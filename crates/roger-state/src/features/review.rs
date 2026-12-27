@@ -133,7 +133,7 @@ pub struct ReviewFacts {
 impl ReviewFacts {
     pub fn shows_diff_pills(&self) -> bool {
         let state = self.diff_state.unwrap_or(ReviewCardDiffState::NotApplicable);
-        should_show_diff_pills(self.has_repo, self.read_only, state)
+        should_show_diff_pills(self.has_repo && !self.untracked, self.read_only, state)
     }
 
     pub fn can_close_unmerged(&self) -> bool {

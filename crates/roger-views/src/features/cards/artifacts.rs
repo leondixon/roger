@@ -1,9 +1,9 @@
-use crate::features::widgets::small_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactStageAction, Edges, IconKind, InspectorAction, InspectorTab, Role, UiAction,
+    ArtifactStageAction, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
+    InspectorAction, InspectorTab, Role, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{badge, ButtonVariant, Tone};
+use roger_kit::{badge, label, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchDecision};
 use roger_state::features::cards::ExplainerStatus;
@@ -12,7 +12,6 @@ use roger_state::logic::review::review_card::{
 };
 use roger_state::logic::threads::design_canvas::artifact_kind_label;
 
-const LINE_WIDTH: f32 = 600.0;
 const TITLE_CHARS: usize = 28;
 
 #[derive(Default)]
@@ -138,10 +137,11 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
     if pills.is_empty() {
         return None;
     }
-    Some(wrap(pills))
+    let max_width = crate::main_view::deck_card_inner_width(ctx, false, false).max(240.0);
+    Some(wrap(pills, max_width))
 }
 
-fn wrap(pills: Vec<(Element, f32)>) -> Element {
+fn wrap(pills: Vec<(Element, f32)>, max_width: f32) -> Element {
     let line = || {
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
@@ -153,7 +153,7 @@ fn wrap(pills: Vec<(Element, f32)>) -> Element {
     let mut row = line();
     let mut used = 0.0;
     for (element, width) in pills {
-        if used > 0.0 && used + width > LINE_WIDTH {
+        if used > 0.0 && used + width > max_width {
             column = column.child(std::mem::replace(&mut row, line()));
             used = 0.0;
         }
@@ -163,6 +163,48 @@ fn wrap(pills: Vec<(Element, f32)>) -> Element {
     column.child(row)
 }
 
+fn stage_pill_shell(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    accessible: &str,
+    action: UiAction,
+    accent: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let border = if focused {
+        tokens.focus_ring
+    } else if accent {
+        tokens.accent_border
+    } else if hovered {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(accessible)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(9.0, 5.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(6.0)
+}
+
 fn pill(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -170,13 +212,35 @@ fn pill(
     icon: Option<IconKind>,
     action: UiAction,
 ) -> (Element, f32) {
-    let width = 7.0 * text.chars().count() as f32 + if icon.is_some() { 44.0 } else { 26.0 };
-    let button = small_button(ctx, test_id, text, ButtonVariant::Secondary, icon, action);
-    (button, width)
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let fg = if hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let mut el = stage_pill_shell(ctx, test_id, text, action, false);
+    if let Some(icon) = icon {
+        el = el.child(Element::icon(icon, tokens.text_secondary, 12.0));
+    }
+    el = el
+        .child(label(text, 11.5, FontWeight::Medium, fg))
+        .child(Element::icon(
+            IconKind::ArrowUpRight,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_muted.with_alpha(0.6)
+            },
+            11.0,
+        ));
+    let width = 7.0 * text.chars().count() as f32 + if icon.is_some() { 52.0 } else { 36.0 };
+    (el, width)
 }
 
 fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32) {
     let icon = match artifact.kind.as_str() {
+        "design" => IconKind::Grid,
         "video" => IconKind::Play,
         "script" => IconKind::Terminal,
         "diff" => IconKind::GitCompare,
@@ -257,21 +321,71 @@ fn explainer_pill(
 }
 
 fn diff_pills(ctx: &RenderCtx<'_>, diff: &DiffPills<'_>) -> Vec<(Element, f32)> {
+    let tokens = ctx.tokens;
     let open = |tab: InspectorTab| UiAction::OpenInspector {
         task_id: diff.task_id.to_string(),
         tab,
     };
-    let changes = diff.stats.map_or_else(
+    let changes_label = diff.stats.map_or_else(
         || "Diff".to_string(),
         |stats| format!("Diff +{} -{}", stats.additions, stats.deletions),
     );
-    let (changes, changes_width) = pill(
+    let diff_hovered = ctx.is_hovered("stage-diff");
+    let mut changes = stage_pill_shell(
         ctx,
         "stage-diff",
-        &changes,
-        Some(IconKind::GitCompare),
+        &changes_label,
         open(InspectorTab::Diff),
-    );
+        false,
+    )
+    .child(Element::icon(IconKind::GitCompare, tokens.text_secondary, 12.0))
+    .child(label(
+        "Diff",
+        11.5,
+        FontWeight::Medium,
+        if diff_hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_primary
+        },
+    ));
+    if let Some(stats) = diff.stats {
+        changes = changes
+            .child(Element::text(
+                format!("+{}", stats.additions),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.success,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(Element::text(
+                format!("-{}", stats.deletions),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.danger,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
+    }
+    changes = changes.child(Element::icon(
+        IconKind::ArrowUpRight,
+        if diff_hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted.with_alpha(0.6)
+        },
+        11.0,
+    ));
+    let changes_width = 7.0 * changes_label.chars().count() as f32 + 52.0;
     let (impact, impact_width) = pill(
         ctx,
         "stage-impact",
@@ -279,21 +393,54 @@ fn diff_pills(ctx: &RenderCtx<'_>, diff: &DiffPills<'_>) -> Vec<(Element, f32)> 
         Some(IconKind::Share),
         open(InspectorTab::Impact),
     );
-    let guide = match diff.guide_count {
+    let guide_text = match diff.guide_count {
         Some(count) => format!("Review guide {count}"),
         None => "Review guide".to_string(),
     };
-    let (mut guide, guide_width) = pill(
+    let guide_hovered = ctx.is_hovered("stage-review-guide");
+    let mut guide = stage_pill_shell(
         ctx,
         "stage-review-guide",
-        &guide,
-        Some(IconKind::ListChecks),
+        &guide_text,
         open(InspectorTab::ReviewGuide),
-    );
-    let hint = review_guide_tooltip(diff.stats);
-    if should_recommend_review_guide(diff.stats) {
-        guide = guide.with_border(roger_core::Border::new(1.0, ctx.tokens.accent_border));
+        should_recommend_review_guide(diff.stats),
+    )
+    .child(Element::icon(IconKind::ListChecks, tokens.text_secondary, 12.0))
+    .child(label(
+        "Review guide",
+        11.5,
+        FontWeight::Medium,
+        if guide_hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_primary
+        },
+    ));
+    if let Some(count) = diff.guide_count {
+        guide = guide.child(Element::text(
+            count.to_string(),
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
     }
+    guide = guide.child(Element::icon(
+        IconKind::ArrowUpRight,
+        if guide_hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted.with_alpha(0.6)
+        },
+        11.0,
+    ));
+    let guide_width = 7.0 * guide_text.chars().count() as f32 + 52.0;
+    let hint = review_guide_tooltip(diff.stats);
     let title = hint.map_or_else(
         || "Open Review guide full-screen".to_string(),
         |hint| format!("{hint} — open full-screen"),

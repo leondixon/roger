@@ -1,12 +1,16 @@
-use super::shell::{body, footer, head, heading, markdown, prose, row, CardButton};
-use crate::features::composer::{composer, icon_button, Composer};
-use crate::main_view::RenderCtx;
+use super::note::box_composer;
+use super::shell::{body, footer, markdown, prose, row, CardButton};
+use crate::features::composer::Composer;
+use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
-    AnchorTo, ArtifactsAction, Border, CardsAction, FontWeight, IconKind, InspectorTab,
-    ResultsAction, Role, UiAction, UiCommand,
+    AnchorTo, ArtifactsAction, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
+    IconKind, InspectorTab, ResultsAction, Role, TextAlign, TextStyle, ThemeMode, UiAction,
+    UiCommand,
 };
-use roger_kit::{badge, button, divider, hstack, label, menu, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Element, LayoutStyle, Placement};
+use roger_kit::{
+    badge, divider, hstack, label, popover, scroll_area, spacer, ButtonVariant, Tone,
+};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchArtifact, OrchDecision, OrchTask};
 use roger_state::features::cards::decision_draft_key;
 use roger_state::fields::note_field;
@@ -24,6 +28,17 @@ fn action(action: ResultsAction) -> UiAction {
     CardsAction::Results(action).into()
 }
 
+fn artifact_file_icon(kind: &str) -> IconKind {
+    match kind {
+        "design" => IconKind::Grid,
+        "script" => IconKind::Terminal,
+        "video" => IconKind::Play,
+        "diff" => IconKind::GitCompare,
+        "review_guide" => IconKind::ListChecks,
+        _ => IconKind::FileText,
+    }
+}
+
 struct Results<'a> {
     ctx: &'a RenderCtx<'a>,
     decision: &'a OrchDecision,
@@ -33,6 +48,7 @@ struct Results<'a> {
     picked: Vec<&'a OrchTask>,
     busy: bool,
     locked: bool,
+    inner_w: f32,
 }
 
 impl<'a> Results<'a> {
@@ -51,8 +67,9 @@ impl<'a> Results<'a> {
         self.picked.iter().map(|sub| sub.id.clone()).collect()
     }
 
-    fn files(&self, task_id: &str, heading: &str) -> Option<Element> {
+    fn files(&self, task_id: &str, heading: &str, inline: bool) -> Option<Element> {
         let state = self.ctx.state;
+        let tokens = self.ctx.tokens;
         let made: Vec<OrchArtifact> = state
             .artifacts
             .iter()
@@ -63,23 +80,70 @@ impl<'a> Results<'a> {
         if files.is_empty() {
             return None;
         }
-        let mut list = Element::column(Role::List)
-            .with_label(heading)
-            .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0));
+        let mut list = if inline {
+            Element::row(Role::List)
+                .with_label(heading)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).shrink(0.0).clip())
+        } else {
+            Element::column(Role::List)
+                .with_label(heading)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::all(5.0))
+                        .gap(1.0)
+                        .shrink(0.0),
+                )
+        };
         for artifact in files {
             let id = format!("results-file-{}", artifact.id);
-            list = list.child(hstack(0.0).child(button(
-                &id,
-                artifact.title.as_str(),
-                ButtonVariant::Ghost,
-                Some(IconKind::FileText),
-                ArtifactsAction::Open(artifact.id.clone()).into(),
-                self.ctx.is_hovered(&id),
-                self.ctx.is_focused(&id),
-                self.ctx.tokens,
-            )));
+            let hovered = self.ctx.is_hovered(&id);
+            let focused = self.ctx.is_focused(&id);
+            let fg = if hovered || inline {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            };
+            let mut item = Element::row(Role::Button)
+                .with_test_id(&id)
+                .with_label(artifact.title.as_str())
+                .with_tooltip(format!("{}: {}", artifact.kind, artifact.title))
+                .with_action(ArtifactsAction::Open(artifact.id.clone()).into())
+                .with_focusable(true)
+                .with_focused(focused)
+                .with_cursor(CursorKind::Pointer)
+                .with_radius(6.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(6.0, 4.0))
+                        .gap(7.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(if inline { 1.0 } else { 0.0 })
+                        .clip(),
+                )
+                .child(Element::icon(artifact_file_icon(&artifact.kind), fg, 12.0))
+                .child(label(artifact.title.as_str(), 11.0, FontWeight::Regular, fg).ellipsis());
+            if hovered {
+                item = item.with_background(tokens.bg_selected);
+            } else if inline {
+                item = item
+                    .with_background(tokens.bg_elevated)
+                    .with_border(Border::new(1.0, tokens.border_medium));
+            }
+            list = list.child(item);
         }
-        Some(list)
+        if inline {
+            Some(list)
+        } else {
+            Some(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                    .child(divider(tokens))
+                    .child(list),
+            )
+        }
     }
 
     fn result_artifact(&self, sub: &OrchTask) -> Option<&'a OrchArtifact> {
@@ -104,16 +168,44 @@ impl<'a> Results<'a> {
         }
     }
 
-    fn open_button(&self, sub: &OrchTask) -> Element {
-        icon_button(
-            self.ctx,
-            &format!("results-open-{}", sub.id),
-            &format!("Open {}", self.name(sub)),
-            IconKind::ExternalLink,
-            24.0,
-            self.open(sub),
-        )
-        .with_tooltip("Open full screen")
+    fn open_button(&self, sub: &OrchTask, visible: bool) -> Element {
+        let tokens = self.ctx.tokens;
+        let id = format!("results-open-{}", sub.id);
+        let hovered = self.ctx.is_hovered(&id);
+        let mut btn = Element::row(Role::Button)
+            .with_test_id(&id)
+            .with_label(format!("Open {}", self.name(sub)))
+            .with_tooltip("Open full screen")
+            .with_action(self.open(sub))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_radius(6.0)
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface.with_alpha(0.82)
+            })
+            .with_style(
+                LayoutStyle::row()
+                    .w(22.0)
+                    .h(22.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(
+                IconKind::ArrowUpRight,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+                11.0,
+            ));
+        if !visible {
+            btn = btn.with_effects(0.0, 0.0, 0.0);
+        }
+        btn
     }
 
     fn describe(&self, sub: &OrchTask) -> String {
@@ -165,23 +257,52 @@ impl<'a> Results<'a> {
         let mut mark = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
-                    .w(14.0)
-                    .h(14.0)
+                    .w(13.0)
+                    .h(13.0)
                     .align(Align::Center)
-                    .justify(roger_layout::Justify::Center)
+                    .justify(Justify::Center)
                     .shrink(0.0),
             )
-            .with_radius(4.0)
-            .with_border(Border::new(1.0, tokens.border_medium));
+            .with_radius(3.0);
         if checked {
             mark = mark
                 .with_background(tokens.accent_color)
-                .child(Element::icon(IconKind::Check, tokens.text_on_accent, 10.0));
+                .child(Element::icon(IconKind::Check, tokens.text_on_accent, 9.0));
+        } else {
+            let fill = match tokens.theme {
+                ThemeMode::Dark => Color::WHITE,
+                ThemeMode::Light => Color::WHITE,
+            };
+            mark = mark
+                .with_background(fill)
+                .with_border(Border::new(1.0, tokens.border_strong));
         }
         mark
     }
 
-    fn tile(&self, sub: &OrchTask) -> Element {
+    fn tile_link(&self, id: &str, text: &str, act: ResultsAction) -> Element {
+        let tokens = self.ctx.tokens;
+        let hovered = self.ctx.is_hovered(id);
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(text)
+            .with_action(action(act))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+            .child(label(
+                text,
+                10.0,
+                FontWeight::Regular,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            ))
+    }
+
+    fn tile(&self, sub: &OrchTask, picture_h: f32) -> Element {
         let ctx = self.ctx;
         let tokens = ctx.tokens;
         let state = subthread_state(sub);
@@ -189,45 +310,92 @@ impl<'a> Results<'a> {
         let checked = self.picked.iter().any(|picked| picked.id == sub.id);
         let name = self.name(sub);
         let described = self.describe(sub);
+        let main_id = format!("results-pick-{}", sub.id);
+        let open_id = format!("results-open-{}", sub.id);
+        let open_visible = ctx.is_hovered(&main_id)
+            || ctx.is_hovered(&open_id)
+            || ctx.is_focused(&main_id)
+            || ctx.is_focused(&open_id);
 
         let shown = self.result_artifact(sub).map_or_else(
             || "No result".to_string(),
             |artifact| artifact.title.clone(),
         );
-        let picture = Element::column(Role::Region)
+        let mut picture = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .h(72.0)
-                    .p(10.0)
+                    .h(picture_h)
+                    .px(12.0)
                     .align(Align::Center)
-                    .justify(roger_layout::Justify::Center)
+                    .justify(Justify::Center)
                     .shrink(0.0)
                     .clip(),
             )
-            .with_background(tokens.bg_surface)
-            .child(prose(shown, 12.0, FontWeight::Regular, tokens.text_muted));
-        let mut title = row();
+            .with_background(tokens.bg_chat)
+            .child(Element::text(
+                shown,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.text_muted,
+                    align: TextAlign::Center,
+                    wrap: true,
+                },
+            ));
+        if let Some(tag) = self.tag(sub) {
+            picture = picture.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().pos_absolute(AbsoluteInset::tl(8.0, 8.0)))
+                    .child(tag),
+            );
+        }
+        picture = picture.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().pos_absolute(AbsoluteInset::tr(6.0, 6.0)))
+                .child(self.open_button(sub, open_visible)),
+        );
+
+        let mut title = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(7.0)
+                .shrink(0.0),
+        );
         if ready {
             title = title.child(self.checkbox(checked));
         }
-        title = title.child(label(name, 13.0, FontWeight::SemiBold, tokens.text_strong));
+        title = title.child(label(name, 12.0, FontWeight::SemiBold, tokens.text_strong));
         let mut text = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().p(10.0).gap(6.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(9.0, 11.0, 10.0, 11.0))
+                    .gap(3.0)
+                    .shrink(0.0),
+            )
             .child(title)
-            .child(prose(
+            .child(Element::text(
                 described.clone(),
-                12.0,
-                FontWeight::Regular,
-                tokens.text_secondary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.4,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
             ));
         let model =
             format_task_model_label(&sub.model, ctx.state.features.settings.models.as_ref());
         if !model.is_empty() && !matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
-            text = text.child(label(model, 11.0, FontWeight::Regular, tokens.text_muted));
+            text = text.child(label(model, 10.0, FontWeight::Regular, tokens.text_muted));
         }
 
-        let main_id = format!("results-pick-{}", sub.id);
         let mut main = Element::column(Role::Region)
             .with_test_id(main_id.as_str())
             .with_label(format!("{name}. {described}"))
@@ -240,59 +408,12 @@ impl<'a> Results<'a> {
                 .with_checked(Some(checked))
                 .with_focusable(true)
                 .with_disabled(self.busy)
-                .with_cursor(roger_core::CursorKind::Pointer)
+                .with_cursor(CursorKind::Pointer)
                 .with_action(action(ResultsAction::Toggle {
                     decision_id: self.decision.id.clone(),
                     task_id: sub.id.clone(),
                 }));
         }
-
-        let mut tools = row().with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(8.0)
-                .px(10.0)
-                .py(6.0)
-                .shrink(0.0),
-        );
-        if let Some(tag) = self.tag(sub) {
-            tools = tools.child(tag);
-        }
-        tools = tools.child(roger_kit::spacer());
-        if matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
-            let retry = if state == SubthreadState::Failed {
-                "Retry"
-            } else {
-                "Resume"
-            };
-            let resume_id = format!("results-resume-{}", sub.id);
-            let remove_id = format!("results-remove-{}", sub.id);
-            tools = tools
-                .child(
-                    CardButton::new(
-                        &resume_id,
-                        retry,
-                        action(ResultsAction::Resume {
-                            task_id: sub.id.clone(),
-                        }),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .build(ctx),
-                )
-                .child(
-                    CardButton::new(
-                        &remove_id,
-                        "Remove",
-                        action(ResultsAction::Remove {
-                            task_id: sub.id.clone(),
-                        }),
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .build(ctx),
-                );
-        }
-        tools = tools.child(self.open_button(sub));
 
         let mut tile = Element::column(Role::ListItem)
             .with_style(
@@ -301,30 +422,63 @@ impl<'a> Results<'a> {
                     .grow(1.0)
                     .min_w(0.0)
                     .shrink(0.0)
-                    .p(if checked { 2.0 } else { 1.0 })
                     .clip(),
             )
             .with_background(tokens.bg_elevated)
-            .with_radius(10.0)
+            .with_radius(8.0)
             .with_border(if checked {
                 Border::new(2.0, tokens.accent_color)
             } else {
                 Border::new(1.0, tokens.border_subtle)
             })
-            .child(main)
-            .child(tools);
-        if let Some(files) = self.files(&sub.id, &format!("Files from {name}")) {
+            .child(main);
+
+        if matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
+            let retry = if state == SubthreadState::Failed {
+                "Retry"
+            } else {
+                "Resume"
+            };
+            let resume_id = format!("results-resume-{}", sub.id);
+            let remove_id = format!("results-remove-{}", sub.id);
+            let links = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::new(0.0, 11.0, 10.0, 11.0))
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(self.tile_link(
+                    &resume_id,
+                    retry,
+                    ResultsAction::Resume {
+                        task_id: sub.id.clone(),
+                    },
+                ))
+                .child(label("·", 10.0, FontWeight::Regular, tokens.text_muted))
+                .child(self.tile_link(
+                    &remove_id,
+                    "Remove",
+                    ResultsAction::Remove {
+                        task_id: sub.id.clone(),
+                    },
+                ));
+            tile = tile.child(links);
+        }
+
+        if let Some(files) = self.files(&sub.id, &format!("Files from {name}"), false) {
             tile = tile.child(files);
         }
         tile
     }
 
     fn grid(&self) -> Element {
-        let columns = if self.ctx.viewport.width < 900.0 {
-            2
-        } else {
-            3
-        };
+        let columns = ((self.inner_w + 12.0) / 242.0).floor().max(1.0) as usize;
+        let tile_w = ((self.inner_w - 12.0 * (columns.saturating_sub(1)) as f32) / columns as f32)
+            .max(120.0);
+        let picture_h = (tile_w * 9.0 / 16.0).round();
         let mut grid = Element::column(Role::List)
             .with_label("Results")
             .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
@@ -332,7 +486,7 @@ impl<'a> Results<'a> {
             let mut line = Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().gap(12.0).shrink(0.0));
             for sub in chunk {
-                line = line.child(self.tile(sub));
+                line = line.child(self.tile(sub, picture_h));
             }
             for _ in chunk.len()..columns {
                 line = line.child(
@@ -364,7 +518,7 @@ impl<'a> Results<'a> {
                         .clip(),
                 )
                 .with_background(tokens.bg_elevated)
-                .with_radius(10.0)
+                .with_radius(8.0)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .child(markdown(
                     self.ctx,
@@ -372,15 +526,15 @@ impl<'a> Results<'a> {
                     &sub.latest_summary,
                     Some(&sub.id),
                 ))
-                .child(label(name, 13.0, FontWeight::SemiBold, tokens.text_strong))
+                .child(label(name, 12.0, FontWeight::SemiBold, tokens.text_strong))
                 .child(prose(
                     self.describe(sub),
-                    12.0,
+                    11.0,
                     FontWeight::Regular,
                     tokens.text_secondary,
                 ))
-                .child(hstack(0.0).child(self.open_button(sub)));
-            if let Some(files) = self.files(&sub.id, &format!("Files from {name}")) {
+                .child(hstack(0.0).child(self.open_button(sub, true)));
+            if let Some(files) = self.files(&sub.id, &format!("Files from {name}"), false) {
                 tile = tile.child(files);
             }
             line = line.child(tile);
@@ -397,9 +551,9 @@ impl<'a> Results<'a> {
             .map_or("Updating this card", String::as_str);
         label(
             activity,
-            12.0,
+            11.0,
             FontWeight::Regular,
-            self.ctx.tokens.text_muted,
+            self.ctx.tokens.text_secondary,
         )
         .with_test_id("results-working")
     }
@@ -412,7 +566,7 @@ impl<'a> Results<'a> {
         } else {
             &self.decision.title
         };
-        let note = composer(
+        let note = box_composer(
             self.ctx,
             &Composer {
                 field: &field,
@@ -475,7 +629,7 @@ impl<'a> Results<'a> {
                         .enabled(!self.busy)
                         .build(ctx),
                     )
-                    .child(roger_kit::spacer())
+                    .child(spacer())
                     .child(
                         CardButton::new(
                             "results-cancel-close",
@@ -524,7 +678,7 @@ impl<'a> Results<'a> {
         .build(ctx)
         .with_tooltip("Close without picking, then keep or delete the results");
 
-        let mut right = Vec::new();
+        let mut mid = Vec::new();
         let mut singles = None;
         match pair {
             Some(pair) => {
@@ -551,7 +705,7 @@ impl<'a> Results<'a> {
                     [a, b] => format!("Compare {} and {}", button_name(a), button_name(b)),
                     _ => "Tick two to compare".to_string(),
                 };
-                right.push(
+                mid.push(
                     CardButton::new(
                         "results-compare",
                         compare,
@@ -560,13 +714,14 @@ impl<'a> Results<'a> {
                             comparing: true,
                         }),
                     )
+                    .icon(IconKind::Grid)
                     .enabled(self.picked.len() == 2)
                     .build(ctx),
                 );
             }
         }
         if !ctx.state.projects.is_empty() {
-            right.push(
+            mid.push(
                 CardButton::new(
                     "results-repo",
                     "Action in repo…",
@@ -586,7 +741,7 @@ impl<'a> Results<'a> {
         } else {
             plan_label(&self.picked_names())
         };
-        right.push(
+        mid.push(
             CardButton::new(
                 "results-plan",
                 plan,
@@ -605,60 +760,180 @@ impl<'a> Results<'a> {
         } else {
             continue_label(&self.picked_names())
         };
-        right.push(
-            CardButton::new(
-                "results-continue",
-                go,
-                action(ResultsAction::Continue {
-                    decision_id: decision_id(),
-                    picked_ids: self.picked_ids(),
-                }),
-            )
-            .variant(ButtonVariant::Primary)
-            .kbd("⌘1")
-            .enabled(!self.locked && !self.picked.is_empty())
-            .build(ctx),
-        );
+        let primary = CardButton::new(
+            "results-continue",
+            go,
+            action(ResultsAction::Continue {
+                decision_id: decision_id(),
+                picked_ids: self.picked_ids(),
+            }),
+        )
+        .variant(ButtonVariant::Primary)
+        .kbd("⌘1")
+        .enabled(!self.locked && !self.picked.is_empty())
+        .build(ctx);
+
+        if self.inner_w < 600.0 && pair.is_none() {
+            return Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(22.0, 11.0))
+                        .gap(8.0)
+                        .shrink(0.0),
+                )
+                .child(row().child(close))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .align(Align::Center)
+                                .gap(6.0)
+                                .shrink(0.0),
+                        )
+                        .children(mid),
+                )
+                .child(row().child(primary));
+        }
+
+        let mut right = mid;
+        right.push(primary);
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().shrink(0.0))
             .children(singles)
-            .child(footer(vec![close], right))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(22.0, 11.0))
+                            .align(Align::Center)
+                            .gap(10.0)
+                            .shrink(0.0),
+                    )
+                    .child(close)
+                    .child(spacer())
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .align(Align::Center)
+                                    .gap(6.0)
+                                    .shrink(0.0),
+                            )
+                            .children(right),
+                    ),
+            )
     }
 
     fn repo_menu(&self) -> Option<Element> {
-        let items = self
-            .ctx
-            .state
-            .projects
-            .iter()
-            .map(|project| {
-                MenuItem::new(
-                    format!("results-repo-{}", project.id),
-                    project.name.as_str(),
-                    action(ResultsAction::PlanInRepo {
+        let tokens = self.ctx.tokens;
+        let placement = Placement {
+            side: Side::Top,
+            align: Align::End,
+            offset: 6.0,
+        };
+        popover(self.ctx.ui, REPO_MENU, placement, tokens, || {
+            let mut list = scroll_area(self.ctx.ui, "results-repo-list", tokens).with_style(
+                LayoutStyle::column()
+                    .w(200.0)
+                    .padding(Edges::all(4.0))
+                    .gap(2.0)
+                    .clip(),
+            );
+            list.style.max_height = Dim::Px(220.0);
+            for project in &self.ctx.state.projects {
+                let id = format!("results-repo-{}", project.id);
+                let hovered = self.ctx.is_hovered(&id);
+                let focused = self.ctx.is_focused(&id);
+                let dot_color =
+                    Color::parse_css(&project.color).unwrap_or(tokens.accent_color);
+                let mut item = Element::row(Role::MenuItem)
+                    .with_test_id(&id)
+                    .with_label(project.name.as_str())
+                    .with_action(action(ResultsAction::PlanInRepo {
                         decision_id: self.decision.id.clone(),
                         project_id: project.id.clone(),
-                    }),
-                )
-            })
-            .collect();
-        menu(
-            self.ctx.ui,
-            REPO_MENU,
-            Placement::default(),
-            items,
-            self.ctx.tokens,
-        )
-        .map(|menu| menu.with_label("Choose target repository"))
+                    }))
+                    .with_focusable(true)
+                    .with_focused(focused)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_radius(6.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(8.0, 6.0))
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w(8.0).h(8.0).shrink(0.0))
+                            .with_background(dot_color)
+                            .with_radius(4.0),
+                    )
+                    .child(
+                        label(
+                            project.name.as_str(),
+                            11.0,
+                            FontWeight::Regular,
+                            if hovered {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_primary
+                            },
+                        )
+                        .ellipsis(),
+                    );
+                if hovered || focused {
+                    item = item.with_background(tokens.bg_surface_hover);
+                }
+                list = list.child(item);
+            }
+            list.with_role(Role::Menu)
+                .with_label("Choose target repository")
+        })
     }
+}
+
+fn results_head(ctx: &RenderCtx<'_>, right: Element) -> Element {
+    let tokens = ctx.tokens;
+    let kind = hstack(6.0)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.accent_text)
+                .with_radius(3.0),
+        )
+        .child(label(
+            "Results",
+            11.0,
+            FontWeight::SemiBold,
+            tokens.accent_text,
+        ));
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_h(41.0)
+                .padding(Edges::xy(22.0, 6.0))
+                .align(Align::Center)
+                .gap(12.0)
+                .shrink(0.0),
+        )
+        .child(kind)
+        .child(spacer())
+        .child(right)
 }
 
 pub fn build_results_card(
     ctx: &RenderCtx<'_>,
     base: Element,
     card: &DeckCard,
-    active_idx: usize,
-    total: usize,
+    _active_idx: usize,
+    _total: usize,
 ) -> Element {
     let tokens = ctx.tokens;
     let decision = card
@@ -668,6 +943,8 @@ pub fn build_results_card(
     let (Some(decision), Some(task)) = (decision, ctx.state.task_by_id(&card.task_id)) else {
         return base;
     };
+    let pair = ctx.state.compared_results(decision);
+    let inner_w = deck_card_inner_width(ctx, true, pair.is_some());
     let subs = ctx.state.result_subthreads(&task.id);
     let results = Results {
         ctx,
@@ -678,8 +955,8 @@ pub fn build_results_card(
         picked: ctx.state.picked_results(decision),
         busy: ctx.state.results_busy(decision),
         locked: ctx.state.results_locked(decision),
+        inner_w,
     };
-    let pair = ctx.state.compared_results(decision);
 
     let counts = match pair {
         Some(_) => CardButton::new(
@@ -711,31 +988,63 @@ pub fn build_results_card(
             } else {
                 &decision.title
             };
-            content = content.child(heading(ctx, title));
-            if let Some(files) = results.files(&task.id, "Files from this thread") {
-                content = content
-                    .child(label(
-                        "From this thread",
-                        11.0,
-                        FontWeight::SemiBold,
-                        tokens.text_muted,
-                    ))
-                    .child(files);
+            let title_el = Element::text(
+                title,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 16.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_role(Role::Heading);
+            let mut intro = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                .child(title_el);
+            if let Some(files) = results.files(&task.id, "Files from this thread", true) {
+                intro = intro.child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .align(Align::Center)
+                                .gap(10.0)
+                                .shrink(0.0),
+                        )
+                        .child(label(
+                            "From this thread",
+                            11.0,
+                            FontWeight::SemiBold,
+                            tokens.text_muted,
+                        ))
+                        .child(files),
+                );
             }
-            let summary = if decision.summary.trim().is_empty() {
-                &decision.question
-            } else {
-                &decision.summary
-            };
-            if !summary.is_empty() {
-                content = content.child(markdown(
+            if !decision.summary.trim().is_empty() {
+                intro = intro.child(markdown(
                     ctx,
                     &format!("results-{}", decision.id),
-                    summary,
+                    &decision.summary,
                     Some(&task.id),
                 ));
+            } else if !decision.question.is_empty() {
+                intro = intro.child(Element::text(
+                    &decision.question,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.5,
+                        color: tokens.text_secondary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                ));
             }
-            content = content.child(results.grid());
+            content = content.child(intro).child(results.grid());
         }
     }
     if task.status == roger_protocol::OrchTaskStatus::Running {
@@ -751,13 +1060,7 @@ pub fn build_results_card(
         .confirming
         .contains(&decision.id);
     base.with_label("Results card")
-        .child(head(
-            ctx,
-            "Results",
-            tokens.accent_text,
-            vec![counts],
-            (active_idx, total),
-        ))
+        .child(results_head(ctx, counts))
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))

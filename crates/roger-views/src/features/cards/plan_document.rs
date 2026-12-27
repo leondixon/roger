@@ -1,8 +1,13 @@
 use super::plan_replies::markdown;
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, FontWeight, IconKind, Role, UiAction};
+use roger_core::{
+    Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Role,
+    ScrollAxis, TextAlign, TextStyle, UiAction,
+};
 use roger_kit::rich::highlight_text;
-use roger_kit::{button, chip_toggle, label, paragraph, spacer, ButtonVariant};
+use roger_kit::{
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer, ButtonVariant,
+};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
 use roger_state::features::cards::plan_document::PlanDocumentView;
@@ -108,42 +113,119 @@ fn section_tabs(
     sections: &[&PlanDisplaySection],
     open: Option<&str>,
 ) -> Element {
+    let tokens = ctx.tokens;
     let all = ctx.state.plan_reading(decision_id).all_sections;
-    let mut tabs = Element::row(Role::TabList)
+    let scroller = scroll_area(ctx.ui, "plan-section-tabs", tokens);
+    let mut list = scroll_axis(scroller, ScrollAxis::Horizontal)
+        .with_role(Role::TabList)
         .with_label("Plan sections")
         .with_style(
             LayoutStyle::row()
-                .w_full()
-                .gap(4.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(2.0)
                 .align(Align::Center)
-                .shrink(0.0)
                 .clip(),
         )
         .arrow_navigation(true);
+    if let Some(scroll) = list.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
     let revised = view.previous_version.is_some();
     for (index, section) in sections.iter().enumerate() {
         let changed = revised && section.status != PlanSectionStatus::Unchanged;
         let name = section_name(section);
-        let mut text = if changed {
+        let asked = view.decisions_in(&section.id);
+        let badge_text = match asked {
+            [] => None,
+            [(at, _)] => Some(format!("D{}", at + 1)),
+            several => Some(format!("{}D", several.len())),
+        };
+        let replying = view.has_open_reply(&section.id);
+        let active = !all && open == Some(section.id.as_str());
+        let test_id = format!("plan-section-{index}");
+        let hovered = ctx.is_hovered(&test_id);
+        let fg = if active {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let weight = if active {
+            FontWeight::SemiBold
+        } else {
+            FontWeight::Medium
+        };
+        let mut label_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0));
+        if changed {
+            label_row = label_row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(tokens.accent_text)
+                    .with_radius(2.5),
+            );
+        }
+        if replying {
+            label_row = label_row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(tokens.warning)
+                    .with_radius(2.5),
+            );
+        }
+        label_row = label_row.child(label(name, 11.0, weight, fg));
+        if let Some(tag) = badge_text.as_deref() {
+            label_row = label_row.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .px(4.0)
+                            .py(1.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if active {
+                        tokens.accent_soft
+                    } else {
+                        tokens.bg_surface_hover
+                    })
+                    .with_radius(6.0)
+                    .child(Element::text(
+                        tag,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.3,
+                            color: if active {
+                                tokens.accent_text
+                            } else {
+                                tokens.text_secondary
+                            },
+                            align: TextAlign::Center,
+                            wrap: false,
+                        },
+                    )),
+            );
+        }
+        let underline = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
+            .with_background(if active {
+                tokens.accent_color
+            } else {
+                Color::TRANSPARENT
+            });
+        let mut accessible = if changed {
             format!("• {name}")
         } else {
             name.to_string()
         };
-        let asked = view.decisions_in(&section.id);
-        match asked {
-            [] => {}
-            [(at, _)] => text.push_str(&format!(" · D{}", at + 1)),
-            several => text.push_str(&format!(" · {}D", several.len())),
+        if let Some(tag) = badge_text.as_deref() {
+            accessible.push_str(&format!(" · {tag}"));
         }
-        let replying = view.has_open_reply(&section.id);
-        let mut tab = iconed_chip(
-            ctx,
-            &format!("plan-section-{index}"),
-            &text,
-            !all && open == Some(section.id.as_str()),
-            replying.then_some(IconKind::MessageSquare),
-            select(decision_id, section),
-        );
         let mut notes: Vec<String> = asked
             .iter()
             .map(|(at, prompt)| format!("Decision {}: {prompt}", at + 1))
@@ -151,21 +233,81 @@ fn section_tabs(
         if replying {
             notes.push("Has open reply".to_string());
         }
-        if !notes.is_empty() {
-            let notes = notes.join(" · ");
-            tab = tab
-                .with_label(format!("{text}, {notes}"))
-                .with_tooltip(notes);
+        let mut tab = Element::column(Role::Tab)
+            .with_test_id(&test_id)
+            .with_label(if notes.is_empty() {
+                accessible
+            } else {
+                format!("{accessible}, {}", notes.join(" · "))
+            })
+            .with_selected(active)
+            .with_action(select(decision_id, section))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::column()
+                    .padding(Edges::new(9.0, 10.0, 0.0, 10.0))
+                    .gap(7.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(label_row)
+            .child(underline);
+        if hovered && !active {
+            tab = tab.with_background(tokens.bg_surface_hover);
         }
-        tabs = tabs.child(tab);
+        if !notes.is_empty() {
+            tab = tab.with_tooltip(notes.join(" · "));
+        }
+        list = list.child(tab);
     }
-    tabs.child(spacer()).child(chip(
-        ctx,
-        "plan-all-sections",
-        "All sections",
-        all,
-        CardsAction::TogglePlanSections(decision_id.to_string()),
-    ))
+
+    let all_hovered = ctx.is_hovered("plan-all-sections");
+    let mut all_btn = Element::row(Role::Button)
+        .with_test_id("plan-all-sections")
+        .with_label("All sections")
+        .with_selected(all)
+        .with_action(CardsAction::TogglePlanSections(decision_id.to_string()).into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(8.0, 3.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(label(
+            "All sections",
+            11.0,
+            FontWeight::Medium,
+            if all || all_hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_muted
+            },
+        ));
+    if all {
+        all_btn = all_btn.with_background(tokens.bg_surface_active);
+    } else if all_hovered {
+        all_btn = all_btn.with_background(tokens.bg_surface_hover);
+    }
+
+    Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(list)
+                .child(all_btn),
+        )
+        .child(divider(tokens))
 }
 
 fn select(decision_id: &str, section: &PlanDisplaySection) -> UiAction {
@@ -222,23 +364,42 @@ fn pager(
         }
     };
     let before = at.checked_sub(1).and_then(|at| sections.get(at));
-    row()
-        .with_label("Plan section navigation")
-        .child(step("plan-section-previous", "Previous", "← ", before))
-        .child(spacer())
-        .child(label(
-            format!("{} / {}", at + 1, sections.len()),
-            11.5,
-            FontWeight::Medium,
-            ctx.tokens.text_muted,
-        ))
-        .child(spacer())
-        .child(step(
-            "plan-section-next",
-            "Next",
-            "Next: ",
-            sections.get(at + 1),
-        ))
+    Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(divider(ctx.tokens))
+        .child(
+            Element::row(Role::Region)
+                .with_label("Plan section navigation")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::new(12.0, 0.0, 4.0, 0.0))
+                        .gap(12.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(step("plan-section-previous", "Previous", "← ", before))
+                .child(spacer())
+                .child(Element::text(
+                    format!("{} / {}", at + 1, sections.len()),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.3,
+                        color: ctx.tokens.text_muted,
+                        align: TextAlign::Center,
+                        wrap: false,
+                    },
+                ))
+                .child(spacer())
+                .child(step(
+                    "plan-section-next",
+                    "Next",
+                    "Next: ",
+                    sections.get(at + 1),
+                )),
+        )
 }
 
 fn section_name(section: &PlanDisplaySection) -> &str {

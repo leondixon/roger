@@ -1,12 +1,13 @@
 use super::{transcript, Entry, Kind, Transcript};
-use crate::features::composer::{composer, Composer, Stop};
+use crate::features::cards::box_composer;
+use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, ChatsAction, CursorKind, Edges, FontWeight, IconKind, OutcomeApply, Role, SubmitKey,
-    UiAction,
+    Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, OutcomeApply,
+    Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{badge, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{badge, divider, label, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchDecisionChatMessage, StreamTarget};
 use roger_state::features::chats::{discussion_target, DiscussionScope, OUTCOME_FIELD};
@@ -53,16 +54,20 @@ pub fn decision_chat(ctx: &RenderCtx<'_>, decision_id: &str) -> Element {
                 .grow(1.0)
                 .w_full()
                 .min_h(0.0)
-                .gap(8.0)
-                .p(12.0),
+                .shrink(1.0)
+                .clip(),
         )
         .child(topbar(ctx, &pane))
+        .child(divider(ctx.tokens))
         .child(context(ctx, &pane))
+        .child(divider(ctx.tokens))
         .child(messages(ctx, &pane))
+        .child(divider(ctx.tokens))
         .child(footer(ctx, &pane))
 }
 
 pub fn discuss_button(ctx: &RenderCtx<'_>, test_id: &str, decision_id: &str) -> Element {
+    let tokens = ctx.tokens;
     let state = ctx.state;
     let question_id = state
         .decision_by_id(decision_id)
@@ -77,19 +82,59 @@ pub fn discuss_button(ctx: &RenderCtx<'_>, test_id: &str, decision_id: &str) -> 
     let tooltip = scope.map_or_else(String::new, |scope| {
         format!("Open full-card chat for {}", scope.label)
     });
-    let button = small_button(
-        ctx,
-        test_id,
-        "Discuss",
-        ButtonVariant::Secondary,
-        Some(IconKind::MessageSquare),
-        UiAction::ToggleDecisionDiscuss,
-    )
-    .with_tooltip(tooltip);
-    if said == 0 {
-        return button;
+    let open = state.decision_discuss_open;
+    let hovered = ctx.is_hovered(test_id);
+    let (bg, border, fg) = if open {
+        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+    } else if hovered {
+        (tokens.bg_surface_hover, tokens.border_medium, tokens.text_strong)
+    } else {
+        (Color::TRANSPARENT, tokens.border_subtle, tokens.text_secondary)
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label("Discuss")
+        .with_tooltip(tooltip)
+        .with_action(UiAction::ToggleDecisionDiscuss)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(10.0, 4.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(6.0)
+        .child(Element::icon(IconKind::MessageSquare, fg, 12.0))
+        .child(label("Discuss", 11.0, FontWeight::Medium, fg));
+    if said > 0 {
+        button = button.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().px(5.0).align(Align::Center).shrink(0.0))
+                .with_background(if open {
+                    tokens.accent_color.with_alpha(0.28)
+                } else {
+                    tokens.bg_selected
+                })
+                .with_radius(999.0)
+                .child(Element::text(
+                    said.to_string(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 10.5,
+                        weight: FontWeight::Medium,
+                        line_height: 1.45,
+                        color: if open { tokens.text_strong } else { fg },
+                        align: TextAlign::Center,
+                        wrap: false,
+                    },
+                )),
+        );
     }
-    button.child(badge(said.to_string(), Tone::Accent, ctx.tokens))
+    button
 }
 
 impl Pane<'_> {
@@ -104,29 +149,82 @@ fn row() -> LayoutStyle {
 
 fn topbar(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     let tokens = ctx.tokens;
-    let back = small_button(
-        ctx,
-        "dchat-back",
-        "Back to decision",
-        ButtonVariant::Ghost,
-        Some(IconKind::ChevronLeft),
-        UiAction::ToggleDecisionDiscuss,
-    );
+    let back_hovered = ctx.is_hovered("dchat-back");
+    let back_fg = if back_hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_primary
+    };
+    let back = Element::row(Role::Button)
+        .with_test_id("dchat-back")
+        .with_label("Back to decision")
+        .with_action(UiAction::ToggleDecisionDiscuss)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(9.0, 4.0))
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if back_hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(
+            1.0,
+            if back_hovered {
+                tokens.border_medium
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .with_radius(6.0)
+        .child(Element::icon(IconKind::ChevronLeft, back_fg, 12.0))
+        .child(label("Back to decision", 11.0, FontWeight::Medium, back_fg));
+    let scope_pill = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_selected)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .child(label(
+            format!("{} · Read-only", pane.scope.label),
+            10.5,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
     let heading = Element::row(Role::Region)
-        .with_style(row().grow(1.0).min_w(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .align(Align::Center)
+                .gap(7.0)
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(label(
             "Decision Chat",
-            tokens.size_sm,
+            11.0,
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
-        .child(badge(
-            format!("{} · Read-only", pane.scope.label),
-            Tone::Neutral,
-            tokens,
-        ));
+        .child(scope_pill);
     Element::row(Role::Region)
-        .with_style(row().w_full().shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(22.0, 10.0))
+                .align(Align::Center)
+                .gap(10.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_chat)
         .child(back)
         .child(heading)
         .children(controls(ctx, pane))
@@ -220,6 +318,11 @@ fn context(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     } else {
         IconKind::ChevronRight
     };
+    let glass_bg = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.025),
+        ThemeMode::Light => Color::rgba(1.0, 1.0, 1.0, 0.84),
+    };
+    let toggle_hovered = ctx.is_hovered("dchat-context-toggle");
     let header = Element::row(Role::Button)
         .with_test_id("dchat-context-toggle")
         .with_label(format!("Question: {prompt} {action}"))
@@ -227,31 +330,46 @@ fn context(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
         .with_action(toggle.into())
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .with_style(row().w_full().padding(Edges::xy(10.0, 7.0)))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(6.0),
+        )
         .child(Element::icon(chevron, tokens.text_muted, 13.0))
         .child(label(
             "Question:",
-            tokens.size_xs,
-            FontWeight::SemiBold,
+            11.0,
+            FontWeight::Medium,
             tokens.text_muted,
         ))
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().grow(1.0).min_w(0.0))
-                .child(text_line(
-                    prompt.to_string(),
-                    tokens.size_sm,
-                    tokens.text_primary,
-                )),
+                .child(label(prompt, 11.0, FontWeight::Medium, tokens.text_primary).ellipsis()),
         )
-        .child(text_line(action, tokens.size_xs, tokens.text_muted));
+        .child(label(
+            action,
+            11.0,
+            FontWeight::Regular,
+            if toggle_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            },
+        ));
     let mut block = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(8.0)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(22.0, 9.0))
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .with_background(glass_bg)
         .child(header);
     if expanded {
-        block = block.child(options(ctx, pane));
+        block = block.child(divider(tokens)).child(options(ctx, pane));
     }
     block
 }
@@ -362,42 +480,112 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
 
 fn invitation(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     let tokens = ctx.tokens;
-    let centred = |text: String, size: f32| wrapped(text, size, tokens.text_muted);
-    let starters = STARTERS.iter().enumerate().map(|(index, text)| {
+    let starter_chip = |index: usize, text: &str| {
+        let id = format!("dchat-starter-{index}");
+        let hovered = ctx.is_hovered(&id);
         let fill = ChatsAction::UseStarter {
             target: pane.target.clone(),
-            text: (*text).to_string(),
+            text: text.to_string(),
         };
-        small_button(
-            ctx,
-            &format!("dchat-starter-{index}"),
-            *text,
-            ButtonVariant::Secondary,
-            None,
-            fill.into(),
+        Element::row(Role::Button)
+            .with_test_id(&id)
+            .with_label(text)
+            .with_action(fill.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(11.0, 5.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(999.0)
+            .child(label(
+                text,
+                11.0,
+                FontWeight::Regular,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            ))
+    };
+    let row1 = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
         )
-    });
+        .child(starter_chip(0, STARTERS[0]))
+        .child(starter_chip(1, STARTERS[1]));
+    let row2 = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(starter_chip(2, STARTERS[2]));
     Element::column(Role::Region)
         .with_test_id("dchat-empty")
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .gap(8.0)
-                .p(12.0)
-                .align(Align::Center),
+                .padding(Edges::xy(12.0, 18.0))
+                .gap(9.0)
+                .align(Align::Center)
+                .shrink(0.0),
         )
-        .child(wrapped(
+        .child(label(
             format!("Discuss {} without leaving this card", pane.scope.label),
-            tokens.size_base,
+            13.0,
+            FontWeight::SemiBold,
             tokens.text_strong,
         ))
-        .child(centred(
-            "Ask trade-off questions or verify repository details read-only. This never edits \
-             files or resolves the decision until you apply an outcome."
-                .to_string(),
-            tokens.size_sm,
-        ))
-        .children(starters)
+        .child(
+            Element::text(
+                "Ask trade-off questions or verify repository details read-only. This never edits \
+                 files or resolves the decision until you apply an outcome.",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.5,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Center,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().max_w(460.0)),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(row1)
+                .child(row2),
+        )
 }
 
 fn hint(reply: &DecisionChatReply, allow_custom: bool) -> Option<String> {
@@ -597,25 +785,32 @@ fn footer(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     );
     let (decision_id, question_id) = pane.ids();
     let live = state.features.chats.live_reply(&pane.target);
-    composer(
-        ctx,
-        &Composer {
-            field: &field,
-            draft: &draft,
-            value,
-            placeholder: &placeholder,
-            lines: 1..=6,
-            submit: ChatsAction::SendDiscussion {
-                decision_id,
-                question_id,
-            }
-            .into(),
-            send_label: "Ask",
-            stop: live.map(|_| Stop {
-                label: "Stop generating",
-                action: UiAction::StopStream(pane.target.clone()),
-            }),
-            catch_all: true,
-        },
-    )
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(22.0, 12.0))
+                .shrink(0.0),
+        )
+        .child(box_composer(
+            ctx,
+            &Composer {
+                field: &field,
+                draft: &draft,
+                value,
+                placeholder: &placeholder,
+                lines: 1..=6,
+                submit: ChatsAction::SendDiscussion {
+                    decision_id,
+                    question_id,
+                }
+                .into(),
+                send_label: "Ask",
+                stop: live.map(|_| Stop {
+                    label: "Stop generating",
+                    action: UiAction::StopStream(pane.target.clone()),
+                }),
+                catch_all: true,
+            },
+        ))
 }

@@ -3,7 +3,8 @@ use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, CursorKind, FontWeight, IconKind, InspectorTab, NativeAction, Role, UiAction,
+    Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab, NativeAction, Role,
+    TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, label, mode_toggle, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -31,18 +32,30 @@ pub fn build_blocked_card(
     };
     let id = task.id.as_str();
 
-    let ticket = assigned_issue_key(task)
-        .map(|key| (key.to_owned(), format!("This thread is assigned {key}")))
-        .or_else(|| {
-            let id = internal_ticket_id(task, &ctx.state.ticket_prefixes())?;
-            Some((id, "Internal ticket".to_string()))
-        });
-    let details = ticket
-        .into_iter()
-        .map(|(ticket, hint)| {
-            label(ticket, 11.0, FontWeight::Medium, tokens.text_muted).with_tooltip(hint)
-        })
-        .collect();
+    let details: Vec<Element> = if let Some(key) = assigned_issue_key(task) {
+        vec![
+            label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
+                .with_tooltip(format!("This thread is assigned {key}")),
+        ]
+    } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
+        vec![
+            Element::text(
+                ticket_id,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_tooltip("Internal ticket"),
+        ]
+    } else {
+        Vec::new()
+    };
     let settled = task.status == OrchTaskStatus::Cancelled
         || task.merged_at.is_some()
         || task.acknowledged_at.is_some();
@@ -75,9 +88,9 @@ pub fn build_blocked_card(
 
     let mut waiting = section(ctx, "Waiting for").child(prose(
         rule,
-        11.5,
+        12.0,
         FontWeight::Regular,
-        tokens.text_muted,
+        tokens.text_secondary,
     ));
     for blocker in blockers {
         waiting = waiting.child(blocker_row(ctx, blocker));
@@ -126,6 +139,14 @@ pub fn build_blocked_card(
             .kbd("⌘2")
             .build(ctx),
         ],
+    )
+    .with_style(
+        LayoutStyle::row()
+            .w_full()
+            .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
+            .align(Align::Center)
+            .gap(8.0)
+            .shrink(0.0),
     );
 
     base.child(head_with_controls(

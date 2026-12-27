@@ -738,16 +738,16 @@ fn merges(app: &mut TestHarness<impl ViewRenderer>) -> Vec<String> {
 fn a_double_click_on_merge_does_not_merge_the_next_thread() {
     let mut app = harness(two_to_merge());
     fn next(app: &mut TestHarness<impl ViewRenderer>) {
-        app.state_mut().tasks.retain(|task| task.id == "otask_till");
+        app.state_mut().tasks.retain(|task| task.id == "otask_second");
     }
     run(
         &mut app,
-        json!([{ "op": "click", "test_id": "task-merge-otask_second" }]),
+        json!([{ "op": "click", "test_id": "task-merge-otask_till" }]),
     );
-    assert_eq!(merges(&mut app), ["otask_second"]);
+    assert_eq!(merges(&mut app), ["otask_till"]);
     next(&mut app);
 
-    let merge = "task-merge-otask_till";
+    let merge = "task-merge-otask_second";
     let point = point_on(&app.render_frame().unwrap(), merge).unwrap();
     press(&mut app, point);
     run(&mut app, json!([{ "op": "press_key", "key": "cmd+1" }]));
@@ -760,7 +760,7 @@ fn a_double_click_on_merge_does_not_merge_the_next_thread() {
             { "op": "click", "test_id": merge }
         ]),
     );
-    assert_eq!(merges(&mut app), ["otask_till"]);
+    assert_eq!(merges(&mut app), ["otask_second"]);
 }
 
 fn press(app: &mut TestHarness<impl ViewRenderer>, point: Point) {
@@ -788,7 +788,7 @@ fn an_error_toast_does_not_cover_the_cards_buttons() {
         node.unwrap_or_else(|| panic!("no {id}")).bounds
     };
     let toast = bounds("toast-stack");
-    for id in ["task-merge-otask_second", "review-activity"] {
+    for id in ["task-merge-otask_till", "review-activity"] {
         let button = bounds(id);
         assert!(button.y + button.height <= toast.y, "{id} is covered");
     }

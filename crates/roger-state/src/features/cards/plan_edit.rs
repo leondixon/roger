@@ -1,7 +1,5 @@
-use crate::fields::artifact_field;
 use crate::logic::plan::plan_card::is_plan_decision;
 use crate::{AppState, BackendEffect};
-use roger_core::UiCommand;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -21,13 +19,12 @@ impl AppState {
             .active_plan_side_chat
             .remove(decision_id);
         self.features.cards.open_plan_reply.remove(decision_id);
-        let id = artifact_field(&artifact_id);
         self.features.cards.plan_edit = Some(PlanEdit {
             decision_id: decision_id.to_string(),
             artifact_id,
             preview: false,
         });
-        Some(BackendEffect::Ui(UiCommand::Focus { id }))
+        None
     }
 
     pub(crate) fn toggle_plan_preview(&mut self) {

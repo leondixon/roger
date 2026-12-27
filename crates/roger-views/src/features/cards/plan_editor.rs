@@ -2,14 +2,27 @@ use super::plan_replies::markdown;
 use crate::features::artifacts::editing;
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{ArtifactsAction, CardsAction, Edges, FontWeight, IconKind, Role};
-use roger_kit::{divider, label, scroll_area, spacer, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_core::{
+    ArtifactsAction, Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign,
+    TextStyle,
+};
+use roger_kit::{divider, scroll_area, spacer, ButtonVariant, Tone};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::DeckCard;
 
 pub(crate) fn plan_edit_button(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
     let decision_id = card.decision_id.as_deref()?;
+    let editing_now = ctx
+        .state
+        .features
+        .cards
+        .plan_edit
+        .as_ref()
+        .is_some_and(|edit| edit.decision_id == decision_id);
+    if editing_now {
+        return None;
+    }
     let artifact = ctx.state.plan_artifact(decision_id, &card.task_id)?;
     let editable = ctx.state.inspector_task_id.is_none()
         && ctx.state.artifact_text(&artifact.id).is_some()
@@ -72,17 +85,29 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
             Vec::new(),
         )
     });
-    let mut column = Element::column(Role::Region)
+    let body_wrap = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .h(280.0)
+                .shrink(0.0)
+                .clip(),
+        )
+        .with_background(ctx.tokens.bg_chat)
+        .child(body);
+    let column = Element::column(Role::Region)
         .with_test_id("plan-editor")
         .with_label("Plan editor")
         .on_escape(CardsAction::CancelPlanEdit.into())
-        .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+        .with_background(ctx.tokens.bg_chat)
+        .with_border(Border::new(1.0, ctx.tokens.border_medium))
+        .with_radius(8.0)
         .child(bar(ctx, artifact, edit.preview))
         .child(divider(ctx.tokens))
         .children(editing::conflict(ctx, artifact))
         .children(replaced)
-        .child(body);
-    column.style.height = Dim::Px(ctx.viewport.height);
+        .child(body_wrap);
     Some(column)
 }
 
@@ -104,20 +129,41 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
     } else {
         "Live Preview"
     };
+    let save_btn = small_button(
+        ctx,
+        "plan-edit-save",
+        if saving { "Saving…" } else { "Save Plan" },
+        ButtonVariant::Primary,
+        None,
+        ArtifactsAction::Save(artifact.id.clone()).into(),
+    )
+    .with_disabled(!dirty || saving);
+    let save_btn = if !dirty || saving {
+        save_btn.with_effects(0.48, 0.0, 0.0)
+    } else {
+        save_btn
+    };
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
-                .padding(Edges::xy(22.0, 8.0))
+                .padding(Edges::xy(10.0, 7.0))
                 .gap(6.0)
                 .align(Align::Center),
         )
-        .child(label(
+        .with_background(ctx.tokens.bg_surface)
+        .child(Element::text(
             title,
-            12.0,
-            FontWeight::SemiBold,
-            ctx.tokens.text_primary,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: ctx.tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
         .child(spacer())
         .child(
@@ -130,7 +176,7 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
                 } else {
                     ButtonVariant::Ghost
                 },
-                None,
+                Some(IconKind::Grid),
                 CardsAction::TogglePlanPreview.into(),
             )
             .with_selected(preview),
@@ -143,15 +189,5 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
             Some(IconKind::X),
             CardsAction::CancelPlanEdit.into(),
         ))
-        .child(
-            small_button(
-                ctx,
-                "plan-edit-save",
-                if saving { "Saving…" } else { "Save Plan" },
-                ButtonVariant::Primary,
-                None,
-                ArtifactsAction::Save(artifact.id.clone()).into(),
-            )
-            .with_disabled(!dirty || saving),
-        )
+        .child(save_btn)
 }
