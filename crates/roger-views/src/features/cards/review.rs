@@ -375,7 +375,12 @@ impl Card<'_, '_> {
             .node_name
             .as_deref()
             .filter(|node| !node.is_empty())
-            .map(|node| meta(node.to_string()).with_tooltip(format!("Runs on {node}")));
+            .map(|node| {
+                hstack(4.0)
+                    .with_tooltip(format!("Runs on {node}"))
+                    .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
+                    .child(meta(node.to_string()))
+            });
         let model = model_flag(ctx, task);
 
         let left = if narrow {
@@ -1002,7 +1007,7 @@ impl Card<'_, '_> {
         } else {
             let status = task.status.label();
             parts.push(if task.status == OrchTaskStatus::Testing {
-                (status.to_string(), tokens.accent_text)
+                (status.to_string(), muted)
             } else if self.has_conflicts() {
                 (format!("Conflicts with {base}"), tokens.danger)
             } else if task.status == OrchTaskStatus::ReadyToShip {
@@ -1039,9 +1044,12 @@ impl Card<'_, '_> {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut status = line().with_test_id("review-status").with_label(text);
+        let testing = !facts.push_failed && task.status == OrchTaskStatus::Testing;
         for (index, (text, color)) in parts.into_iter().enumerate() {
             if index > 0 {
                 status = status.child(label("·", 11.0, FontWeight::Regular, muted));
+            } else if testing {
+                status = status.child(Element::icon(IconKind::Loader2, muted, 10.0));
             }
             status = status.child(label(text, 11.0, FontWeight::Regular, color));
         }
