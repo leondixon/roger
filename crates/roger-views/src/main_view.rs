@@ -1,13 +1,13 @@
 use roger_core::{
     compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
-    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
-    PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
-    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
+    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight,
+    IconKind, InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
+    PixelSpriteKind, Rect, ResolvedTokens, Role, ScrollAxis, SettingsSection, SetupStep, Shadow,
+    Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
 };
 use roger_kit::{
     autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
-    paragraph, rich::MarkdownView, scroll_area, spacer, tooltip_layer, ButtonVariant,
+    paragraph, rich::MarkdownView, scroll_area, scroll_axis, spacer, tooltip_layer, ButtonVariant,
     Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -1037,23 +1037,53 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         ctx.state.selected_deck_index.min(cards.len() - 1)
     };
     let active_card = cards.get(active_idx);
-    let (left_inset, right_inset, _) = deck_insets(ctx);
     let split = active_card.and_then(|card| plan_side_chat(ctx, card)).is_some();
-    let max_width = deck_max_width(ctx, split);
+    let results_compare = active_card.is_some_and(|card| {
+        card.kind == DeckCardKind::Results
+            && card
+                .decision_id
+                .as_deref()
+                .and_then(|id| ctx.state.decision_by_id(id))
+                .and_then(|decision| ctx.state.compared_results(decision))
+                .is_some()
+    });
+    let plan_compare = active_card.is_some_and(|card| {
+        card.kind == DeckCardKind::Plan
+            && card
+                .decision_id
+                .as_deref()
+                .is_some_and(|id| ctx.state.plan_reading(id).comparing)
+    });
+    let compare_wide = split || results_compare;
+    let wide = active_card.is_some_and(|card| card.kind == DeckCardKind::Results) || plan_compare;
+    let (left_inset, right_inset, _) = deck_insets(ctx, compare_wide);
+    let target_width = deck_max_width(ctx, wide, compare_wide);
+    let animated_width = ctx.ui.motion.value("deck-shell-width", target_width);
     let mut deck_shell_style = LayoutStyle::column()
         .w_full()
-        .max_w(max_width)
+        .max_w(animated_width)
         .gap(10.0)
         .min_h(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
+    let shell_shown = ctx.ui.motion.value("deck-shell-enter", 0.0);
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
+        .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
+        .with_motion("deck-shell-enter", 0.0, 1.0, 180, Ease::Out)
+        .with_effects(shell_shown, 0.0, (1.0 - shell_shown) * 8.0)
         .child(build_deck_nav(ctx, &cards, active_idx))
         .child({
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());
             crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
+            if let Some(active) = active_card {
+                let key = format!("deck-card:{}", active.id);
+                let shown = ctx.ui.motion.value(&key, 0.0);
+                card = card
+                    .with_motion(key, 0.0, 1.0, 160, Ease::Out)
+                    .with_effects(shown, 0.0, (1.0 - shown) * 6.0);
+            }
             card
         })
         .children(crate::features::shell::deck_toasts(ctx));
@@ -1064,7 +1094,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(12.0, right_inset, 23.0, left_inset))
+                .padding(Edges::new(18.0, right_inset, left_inset, right_inset))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
@@ -1072,7 +1102,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .child(deck_shell)
 }
 
-fn deck_insets(ctx: &RenderCtx<'_>) -> (f32, f32, f32) {
+fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     let canvas_w = (ctx.viewport.width - 12.0).max(320.0);
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
@@ -1099,17 +1129,20 @@ fn deck_insets(ctx: &RenderCtx<'_>) -> (f32, f32, f32) {
     };
     let right_clear = dock_clearance(right_dock_w);
     let left_clear = dock_clearance(left_dock_w);
+    let card_max_w = if compare_wide { 1240.0 } else { 680.0 };
     let mirror = |side: f32, other: f32| -> f32 {
-        side.max(other.min((canvas_w - 680.0 - other).floor()))
+        side.max(other.min((canvas_w - card_max_w - other).floor()))
     };
     let right_inset = mirror(right_clear, left_clear);
     let left_inset = mirror(left_clear, right_inset);
     (left_inset, right_inset, canvas_w)
 }
 
-fn deck_max_width(ctx: &RenderCtx<'_>, split: bool) -> f32 {
-    if split {
+fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
+    if compare_wide {
         (ctx.viewport.width * 0.95).min(1240.0)
+    } else if wide {
+        (ctx.viewport.width * 0.94).min(920.0)
     } else {
         820.0
     }
@@ -1162,7 +1195,7 @@ fn build_deck_tab_pill(
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
         .child(dot_el(dot_color, 6.0))
-        .child(label(text, 11.5, FontWeight::Medium, fg));
+        .child(label(text, 11.0, FontWeight::Medium, fg));
 
     if bg.a > 0.0 {
         el = el.with_background(bg);
@@ -1175,12 +1208,9 @@ fn build_deck_tab_pill(
 
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
-    let nav_bg = match tokens.theme {
-        ThemeMode::Dark => Color::from_rgba8(16, 16, 18, 220),
-        ThemeMode::Light => Color::from_rgba8(255, 255, 255, 220),
-    };
-
-    let mut pills = Element::row(Role::TabList)
+    let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
+    let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal)
+        .with_role(Role::TabList)
         .with_label("Pending cards")
         .arrow_navigation(true)
         .with_style(
@@ -1191,6 +1221,9 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 .align(Align::Center)
                 .clip(),
         );
+    if let Some(scroll) = pills.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
 
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
@@ -1216,15 +1249,12 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .px(6.0)
-                .py(4.0)
+                .px(2.0)
                 .align(Align::Center)
                 .justify(Justify::SpaceBetween)
                 .gap(10.0)
                 .shrink(0.0),
         )
-        .with_background(nav_bg)
-        .with_radius(8.0)
         .child(pills);
 
     if !cards.is_empty() {
@@ -1251,6 +1281,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 "Previous card",
                 IconKind::ChevronLeft,
                 UiAction::PrevDeckCard,
+                active_idx == 0,
                 ctx,
             ))
             .child(deck_arrow_button(
@@ -1258,13 +1289,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 "Next card",
                 IconKind::ChevronRight,
                 UiAction::NextDeckCard,
-                ctx,
-            ))
-            .child(deck_arrow_button(
-                "deck-put-away",
-                "Put cards away",
-                IconKind::X,
-                UiAction::SetCanvasMode(CanvasMode::Orbit25),
+                active_idx + 1 >= cards.len(),
                 ctx,
             ));
         header = header.child(arrows);
@@ -1278,10 +1303,11 @@ fn deck_arrow_button(
     accessible_label: &str,
     icon: IconKind,
     action: UiAction,
+    disabled: bool,
     ctx: &RenderCtx<'_>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let hovered = ctx.is_hovered(test_id);
+    let hovered = !disabled && ctx.is_hovered(test_id);
     let mut el = Element::row(Role::Button)
         .with_test_id(test_id)
         .with_label(accessible_label)
@@ -1294,21 +1320,32 @@ fn deck_arrow_button(
                 .shrink(0.0),
         )
         .with_radius(6.0)
-        .with_action(action)
         .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
+        .with_disabled(disabled)
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
         .child(Element::icon(
             icon,
             if hovered {
-                tokens.text_primary
+                tokens.text_strong
             } else {
-                tokens.text_muted
+                tokens.text_secondary
             },
             13.0,
         ));
 
-    if hovered {
-        el = el.with_background(tokens.bg_surface_hover);
+    if !disabled {
+        el = el.with_action(action);
+    }
+    if disabled {
+        el = el.with_effects(0.35, 0.0, 0.0);
+    } else if hovered {
+        el = el
+            .with_background(tokens.bg_surface_hover)
+            .with_border(Border::new(1.0, tokens.border_subtle));
     }
     el
 }
@@ -1325,7 +1362,7 @@ fn build_deck_card(
         offset_y: 2.0,
         blur: 14.0,
         spread: 0.0,
-        color: Color::rgba(0.0, 0.0, 0.0, 0.22),
+        color: Color::rgba(0.0, 0.0, 0.0, 0.16),
     };
 
     let Some(card) = active_card else {
@@ -1788,8 +1825,8 @@ fn build_plan_card(
     let Some(chat) = side else {
         return base;
     };
-    let (left, right, canvas_w) = deck_insets(ctx);
-    let width = deck_max_width(ctx, true).min(canvas_w - left - right);
+    let (left, right, canvas_w) = deck_insets(ctx, true);
+    let width = deck_max_width(ctx, false, true).min(canvas_w - left - right);
     beside_side_chat(ctx, base, above_plan, chat, width)
 }
 

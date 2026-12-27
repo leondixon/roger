@@ -376,12 +376,7 @@ impl AppState {
             ));
         }
 
-        entries.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
-        });
+        entries.sort_by_key(|a| a.0);
 
         entries.into_iter().map(|(_, _, _, _, card)| card).collect()
     }
