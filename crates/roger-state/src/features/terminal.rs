@@ -18,6 +18,7 @@ use std::time::Instant;
 
 const SCREEN_PREFIX: &str = "terminal-screen:";
 const FONT_SIZE: f32 = 12.5;
+const CELL_HEIGHT: f32 = 20.0;
 const MAX_PENDING_BYTES: usize = 256 * 1024;
 const DOUBLE_CLICK_SECS: f64 = 0.4;
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
@@ -83,6 +84,10 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    pub fn view_size(&self) -> Size {
+        self.view
+    }
+
     pub fn visible_text(&self) -> Option<String> {
         let core = self.emulator.lock();
         core.term
@@ -634,7 +639,7 @@ impl AppState {
                 session.cell
             } else {
                 let cell = CellSize::measure(measurer, FONT_SIZE);
-                Size::new(cell.width, cell.height)
+                Size::new(cell.width, CELL_HEIGHT)
             };
             actions.push(
                 TerminalAction::Layout {

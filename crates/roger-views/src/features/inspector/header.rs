@@ -323,7 +323,8 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else {
         ""
     };
-    let title = if state.inspector_tab == InspectorTab::Run {
+    let switchable = state.tasks.len() + state.history_tasks.len() > 1;
+    let title = if !switchable && state.inspector_tab == InspectorTab::Run {
         match state.features.inspector.runs.get(&task.id) {
             Some(run) => format!("Run to test · {}", run.label),
             None => format!("Run to test · {base_title}"),
@@ -341,7 +342,6 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .clip(),
     );
 
-    let switchable = state.tasks.len() + state.history_tasks.len() > 1;
     let mut name = if switchable {
         let hovered = ctx.is_hovered(SWITCHER_ANCHOR);
         let focused = ctx.is_focused(SWITCHER_ANCHOR);

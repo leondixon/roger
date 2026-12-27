@@ -1,8 +1,11 @@
 use super::terminal::{folder_pill, status_pill};
 use crate::features::widgets::{empty_state, loading};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, UiAction};
-use roger_kit::{label, mono_line};
+use roger_core::{
+    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
+    TextAlign, TextStyle, UiAction,
+};
+use roger_kit::{label, mono_line, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, RunCommand, StartTaskTestRunBody, TaskTestRun};
 use roger_state::logic::threads::task_run_helpers::{
@@ -33,11 +36,7 @@ fn action_btn(
     let focused = ctx.is_focused(id);
     let (bg, border, fg) = match tone {
         ActionTone::Accent => (tokens.accent_soft, tokens.accent_border, tokens.accent_text),
-        ActionTone::Danger => (
-            tokens.danger.with_alpha(0.14),
-            tokens.danger.with_alpha(0.38),
-            tokens.danger,
-        ),
+        ActionTone::Danger => Tone::Danger.colors(tokens),
         ActionTone::Default if hovered => (
             tokens.bg_surface_hover,
             tokens.border_medium,
@@ -146,11 +145,17 @@ fn subbar(
                 .with_background(tokens.bg_elevated)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(tokens.radius_sm)
-                .child(label(
+                .child(Element::text(
                     run_target_source_badge(run.source),
-                    tokens.size_2xs,
-                    FontWeight::SemiBold,
-                    tokens.text_secondary,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: tokens.size_2xs,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.45,
+                        color: tokens.text_secondary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
                 ));
             left = left
                 .child(source_pill)
@@ -193,7 +198,7 @@ fn subbar(
                     ctx,
                     "run-restart",
                     "Restart",
-                    (IconKind::Refresh, 11.0),
+                    (IconKind::RotateCw, 11.0),
                     ActionTone::Default,
                     UiAction::Run(Box::new(
                         RunCommand::Start {
@@ -216,7 +221,7 @@ fn subbar(
                 ctx,
                 "run-stop",
                 if stopping { "Stopping…" } else { "Stop" },
-                (IconKind::Stop, 10.0),
+                (IconKind::Square, 10.0),
                 ActionTone::Danger,
                 UiAction::Run(Box::new(command.into())),
             )

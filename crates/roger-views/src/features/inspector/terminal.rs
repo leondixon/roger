@@ -1,11 +1,54 @@
 use crate::features::widgets::{banner, loading, small_button};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, Edges, FontKind, FontWeight, IconKind, Role, TerminalAction, TextAlign, TextStyle};
-use roger_kit::{mono_line, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_core::{
+    Border, CornerRadii, Edges, FontKind, FontWeight, IconKind, PaintCommand, Rect, Role,
+    TerminalAction, TextAlign, TextStyle,
+};
+use roger_kit::{ButtonVariant, Tone};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::RunCommand;
 use roger_state::features::terminal::terminal_screen_id;
 use roger_state::logic::threads::task_run_helpers::{RunStatus, RunTone};
+use std::sync::Arc;
+
+const TEXT_Y_OFFSET: f32 = 2.5;
+
+fn refine_terminal_screen(screen: &mut Element, view_w: f32, view_h: f32) {
+    let inner_bg = screen.background.take();
+    if let ElementKind::Drawing { commands } = &mut screen.kind {
+        let cmds = Arc::make_mut(commands);
+        for cmd in cmds.iter_mut() {
+            if let PaintCommand::RichText { bounds, text, .. } = cmd {
+                bounds.y += TEXT_Y_OFFSET;
+                if text.spans.iter().any(|span| span.text.contains('\u{279c}')) {
+                    let rich = Arc::make_mut(text);
+                    for span in &mut rich.spans {
+                        if span.text.contains('\u{279c}') {
+                            span.text = span.text.replace('\u{279c}', "\u{2192}");
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(fill) = inner_bg {
+            let pad = screen.style.padding;
+            let w = (view_w - pad.left - pad.right).max(0.0);
+            let h = (view_h - pad.top - pad.bottom).max(0.0);
+            if w > 0.0 && h > 0.0 {
+                cmds.insert(
+                    0,
+                    PaintCommand::Rect {
+                        bounds: Rect::new(0.0, 0.0, w, h),
+                        radii: CornerRadii::zero(),
+                        fill,
+                        border: None,
+                        shadow: None,
+                    },
+                );
+            }
+        }
+    }
+}
 
 pub fn view(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
     let state = ctx.state;
@@ -54,7 +97,12 @@ pub fn view(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
     let screen_id = terminal_screen_id(terminal_id);
     let focused = ctx.is_focused(&screen_id);
     let mut screen = match &session.screen {
-        Some(screen) => (**screen).clone(),
+        Some(screen) => {
+            let mut el = (**screen).clone();
+            let view = session.view_size();
+            refine_terminal_screen(&mut el, view.width, view.height);
+            el
+        }
         // why: the window sizes the terminal from this element before there is a screen to show.
         None => Element::container(Role::TextBox).with_label("Interactive terminal"),
     };
@@ -89,7 +137,21 @@ pub fn folder_pill(ctx: &RenderCtx<'_>, test_id: &str, short: &str, full: &str) 
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_sm)
         .child(Element::icon(IconKind::Folder, tokens.text_muted, 11.0))
-        .child(mono_line(short, tokens.size_2xs, tokens.text_muted).ellipsis())
+        .child(
+            Element::text(
+                short,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        )
 }
 
 pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> Element {
@@ -122,13 +184,6 @@ pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> El
         );
     } else if status.tone == RunTone::Success {
         pill = pill.child(Element::icon(IconKind::Check, foreground, 11.0));
-    } else if status.tone == RunTone::Error {
-        pill = pill.child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                .with_background(tokens.danger)
-                .with_radius(3.0),
-        );
     }
     pill.child(Element::text(
         status.label.to_string(),
@@ -136,7 +191,7 @@ pub fn status_pill(ctx: &RenderCtx<'_>, test_id: &str, status: &RunStatus) -> El
             font: FontKind::Mono,
             size: tokens.size_xs,
             weight: FontWeight::Medium,
-            line_height: 1.3,
+            line_height: 1.45,
             color: foreground,
             align: TextAlign::Left,
             wrap: false,
