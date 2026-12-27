@@ -1,7 +1,8 @@
 use super::note::box_composer;
 use super::plan_replies::{edit_blocks, markdown};
 use crate::features::chats::{
-    brand_logo, side_chat_model_popover, transcript, Entry, Kind, Transcript,
+    brand_logo, side_chat_effort_controls, side_chat_model_popover, transcript, Entry, Kind,
+    Transcript,
 };
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
@@ -21,7 +22,7 @@ use roger_protocol::{
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display,
+    resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
 };
 use roger_state::logic::plan::plan_side_chats::{
     active_edit_count, resolve_effective_plan, side_chats_for_decision,
@@ -641,6 +642,7 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
     let tokens = ctx.tokens;
     let models = state.features.settings.models.as_ref();
     let task = state.task_by_id(&chat.task_id);
+    let task_agent = task.map_or("", |task| task.agent_id.as_str());
     let task_model = task.map_or("", |task| task.model.as_str());
     let current = chat.model_override.as_deref().unwrap_or_default();
     let named = |id: &str, fallback: &str| {
@@ -651,24 +653,45 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
             label
         }
     };
-    let fast = state.settings.as_ref().map_or("", |settings| {
+    let (fast_agent, fast) = state.settings.as_ref().map_or(("", ""), |settings| {
         let chat_fast = settings.orchestration_chat_fast_model.trim();
         if chat_fast.is_empty() {
-            settings.orchestration_easy_model.trim()
+            (
+                settings.orchestration_easy_agent.trim(),
+                settings.orchestration_easy_model.trim(),
+            )
         } else {
-            chat_fast
+            (settings.orchestration_chat_fast_agent.trim(), chat_fast)
         }
     });
+    let families = build_unified_model_families(
+        models,
+        &state.agents,
+        state.features.settings.integrations.as_ref(),
+    );
+    let effort_picker = resolve_side_chat_effort_picker(
+        current,
+        task_agent,
+        task_model,
+        fast_agent,
+        fast,
+        &families,
+    );
     let task_label = named(task_model, "Default");
     let fast_label = named(fast, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
+    let model_label = if effort_picker.is_some() {
+        strip_effort_label_suffix(&display.label)
+    } else {
+        display.label.clone()
+    };
     let disabled = chat.status != "open" || replying;
     let button_id = "plan-side-model-button";
     let menu_id = "plan-side-model-menu";
     let hovered = !disabled && ctx.is_hovered(button_id);
     let mut trigger = Element::row(Role::Button)
         .with_test_id(button_id)
-        .with_label(format!("Model: {}", display.label))
+        .with_label(format!("Model: {model_label}"))
         .with_tooltip(display.title)
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: menu_id.into(),
@@ -691,7 +714,7 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
         )
         .children(brand_logo(display.brand, 12.0, tokens))
         .child(label(
-            display.label,
+            model_label,
             11.0,
             FontWeight::Medium,
             if hovered {
@@ -713,14 +736,28 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
         .child(trigger);
+    if let Some(picker) = &effort_picker {
+        row = row.children(side_chat_effort_controls(
+            ctx,
+            "plan-side-effort-button",
+            "plan-side-effort-menu",
+            "plan-side-effort",
+            picker,
+            disabled,
+            |value| {
+                UiAction::run(PlanCommand::SetSideChatModel {
+                    decision_id: chat.decision_id.clone(),
+                    chat_id: chat.id.clone(),
+                    body: PatchSideChatModelBody {
+                        model_override: Some(value),
+                    },
+                })
+            },
+        ));
+    }
     if ctx.ui.popovers.anchor(menu_id).is_none() {
         return row;
     }
-    let families = build_unified_model_families(
-        models,
-        &state.agents,
-        state.features.settings.integrations.as_ref(),
-    );
     let options = build_side_chat_model_options(
         &families,
         &task_label,

@@ -418,10 +418,12 @@ fn another_model_is_chosen_from_the_menu() {
         orchestration_chat_fast_model: "gemini-helium-medium".into(),
         ..Default::default()
     });
+    assert!(shown(&mut harness, "standalone-effort"));
     click(&mut harness, "standalone-model");
     assert!(shown(&mut harness, "standalone-model-default"));
     assert!(shown(&mut harness, "standalone-model-fast"));
-    assert!(shown(&mut harness, "standalone-model-agy::gemini-4-neon-high"));
+    assert!(shown(&mut harness, "standalone-model-agy::gemini-4-neon-medium"));
+    assert!(!shown(&mut harness, "standalone-model-agy::gemini-4-neon-high"));
     shoot(&mut harness, "chat-models");
     click(&mut harness, "standalone-model-fast");
     assert!(matches!(
@@ -430,7 +432,16 @@ fn another_model_is_chosen_from_the_menu() {
             if chat_id == "a" && body.model_override == Some(Some("fast".to_string()))
     ));
     click(&mut harness, "standalone-model");
-    click(&mut harness, "standalone-model-agy::gemini-4-neon-high");
+    click(&mut harness, "standalone-model-agy::gemini-4-neon-medium");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, body }]
+            if chat_id == "a"
+                && body.model_override == Some(Some("agy::gemini-4-neon-medium".to_string()))
+    ));
+    click(&mut harness, "standalone-effort");
+    assert!(shown(&mut harness, "standalone-effort-high"));
+    click(&mut harness, "standalone-effort-high");
     assert!(matches!(
         commands(&mut harness).as_slice(),
         [ChatCommand::PatchStandalone { chat_id, body }]

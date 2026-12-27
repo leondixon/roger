@@ -1,4 +1,4 @@
-use super::brand::{brand_logo, side_chat_model_popover};
+use super::brand::{brand_logo, side_chat_effort_controls, side_chat_model_popover};
 use super::{transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
@@ -18,7 +18,7 @@ use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
 use roger_state::fields::{chat_field, standalone_tab};
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display,
+    resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
 };
 use roger_state::logic::plan::standalone_chats::STANDALONE_CHAT_STARTERS;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -26,6 +26,8 @@ use roger_state::logic::threads::status_ref_text::strip_status_refs;
 const ARCHIVED_BUTTON: &str = "standalone-archived";
 const MODEL_BUTTON: &str = "standalone-model";
 const MODEL_MENU: &str = "standalone-model-menu";
+const EFFORT_BUTTON: &str = "standalone-effort";
+const EFFORT_MENU: &str = "standalone-effort-menu";
 
 pub fn passage_region(chat_id: &str) -> String {
     format!("standalone-messages:{chat_id}")
@@ -708,35 +710,59 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
             label
         }
     };
-    let configured = settings.map_or("", |settings| {
+    let (configured_agent, configured) = settings.map_or(("", ""), |settings| {
         let chat = settings.orchestration_chat_model.trim();
         if !chat.is_empty() {
-            chat
+            (settings.orchestration_chat_agent.trim(), chat)
         } else {
             let hard = settings.orchestration_hard_model.trim();
             if hard.is_empty() {
-                settings.orchestration_medium_model.trim()
+                (
+                    settings.orchestration_medium_agent.trim(),
+                    settings.orchestration_medium_model.trim(),
+                )
             } else {
-                hard
+                (settings.orchestration_hard_agent.trim(), hard)
             }
         }
     });
-    let fast = settings.map_or("", |settings| {
+    let (fast_agent, fast) = settings.map_or(("", ""), |settings| {
         let chat_fast = settings.orchestration_chat_fast_model.trim();
         if chat_fast.is_empty() {
-            settings.orchestration_easy_model.trim()
+            (
+                settings.orchestration_easy_agent.trim(),
+                settings.orchestration_easy_model.trim(),
+            )
         } else {
-            chat_fast
+            (settings.orchestration_chat_fast_agent.trim(), chat_fast)
         }
     });
+    let families = build_unified_model_families(
+        models,
+        &state.agents,
+        state.features.settings.integrations.as_ref(),
+    );
+    let effort_picker = resolve_side_chat_effort_picker(
+        current,
+        configured_agent,
+        configured,
+        fast_agent,
+        fast,
+        &families,
+    );
     let task_label = named(configured, "Default");
     let fast_label = named(fast, "Fast");
     let tokens = ctx.tokens;
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
+    let model_label = if effort_picker.is_some() {
+        strip_effort_label_suffix(&display.label)
+    } else {
+        display.label.clone()
+    };
     let hovered = !replying && ctx.is_hovered(MODEL_BUTTON);
     let mut button = Element::row(Role::Button)
         .with_test_id(MODEL_BUTTON)
-        .with_label(format!("Model: {}", display.label))
+        .with_label(format!("Model: {model_label}"))
         .with_tooltip(display.title)
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: MODEL_MENU.into(),
@@ -759,7 +785,7 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         )
         .children(brand_logo(display.brand, 12.0, tokens))
         .child(label(
-            display.label,
+            model_label,
             11.0,
             FontWeight::Medium,
             if hovered {
@@ -781,14 +807,23 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
         .child(button);
+    if let Some(picker) = &effort_picker {
+        row = row.children(side_chat_effort_controls(
+            ctx,
+            EFFORT_BUTTON,
+            EFFORT_MENU,
+            EFFORT_BUTTON,
+            picker,
+            replying,
+            |value| UiAction::SetStandaloneChatModel {
+                chat_id: chat.id.clone(),
+                model_override: Some(value),
+            },
+        ));
+    }
     if ctx.ui.popovers.anchor(MODEL_MENU).is_none() {
         return row;
     }
-    let families = build_unified_model_families(
-        models,
-        &state.agents,
-        state.features.settings.integrations.as_ref(),
-    );
     let options = build_side_chat_model_options(
         &families,
         &task_label,

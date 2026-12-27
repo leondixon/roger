@@ -1,11 +1,13 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, CursorKind, Edges, FontWeight, IconKind, ObjectFit, ResolvedTokens, Role, Size,
-    ThemeMode, UiAction,
+    AnchorTo, Color, CursorKind, Edges, FontWeight, IconKind, ObjectFit, ResolvedTokens, Role,
+    Size, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{label, popover, scroll_area, spacer};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
-use roger_state::logic::integrations::models::{ModelBrand, ModelOptionGroup, SideChatModelOption};
+use roger_state::logic::integrations::models::{
+    ModelBrand, ModelOptionGroup, SideChatEffortPicker, SideChatModelOption,
+};
 
 const CLAUDE_DARK_SVG: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><g fill='%23d97757'>\
 <rect x='11' y='1.5' width='2' height='10.5' rx='1' transform='rotate(0 12 12)'/>\
@@ -204,4 +206,127 @@ pub fn side_chat_model_popover(
         list.style.max_height = Dim::Px(300.0);
         list
     })
+}
+
+pub fn side_chat_effort_controls(
+    ctx: &RenderCtx<'_>,
+    button_id: &str,
+    menu_id: &str,
+    option_prefix: &str,
+    picker: &SideChatEffortPicker,
+    disabled: bool,
+    pick_action: impl Fn(String) -> UiAction,
+) -> Vec<Element> {
+    let tokens = ctx.tokens;
+    let hovered = !disabled && ctx.is_hovered(button_id);
+    let open = ctx.ui.popovers.anchor(menu_id).is_some();
+    let fg = if hovered || open {
+        tokens.text_strong
+    } else {
+        tokens.text_secondary
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(button_id)
+        .with_label(format!("Reasoning: {}", picker.current.label()))
+        .with_tooltip(format!("Reasoning effort: {}", picker.current.label()))
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
+            id: menu_id.into(),
+            anchor: AnchorTo::Node(button_id.into()),
+        }))
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(button_id))
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(7.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(label(
+            picker.current.label(),
+            11.0,
+            FontWeight::Medium,
+            fg,
+        ))
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0));
+    if hovered || open {
+        button = button.with_background(tokens.bg_surface_hover);
+    }
+    if disabled {
+        button = button.with_effects(0.5, 0.0, 0.0);
+    }
+    let mut elements = vec![button];
+    if !open {
+        return elements;
+    }
+    let placement = Placement {
+        side: Side::Top,
+        align: Align::Start,
+        offset: 4.0,
+    };
+    if let Some(menu) = popover(ctx.ui, menu_id, placement, tokens, || {
+        let mut children = Vec::with_capacity(picker.options.len());
+        for option in &picker.options {
+            let id = format!("{option_prefix}-{}", option.effort.as_str());
+            let selected = option.effort == picker.current;
+            let active = ctx.is_hovered(&id)
+                || ctx.is_focused(&id)
+                || ctx.ui.popovers.highlighted() == Some(id.as_str());
+            let mut row = Element::row(Role::MenuItem)
+                .with_test_id(id)
+                .with_label(option.effort.label())
+                .with_action(pick_action(option.value.clone()))
+                .with_focusable(true)
+                .with_checked(Some(selected))
+                .with_cursor(CursorKind::Pointer)
+                .with_radius(tokens.radius_sm)
+                .with_background(if active {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 6.0))
+                        .gap(10.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(label(
+                    option.effort.label(),
+                    11.5,
+                    if selected {
+                        FontWeight::SemiBold
+                    } else {
+                        FontWeight::Regular
+                    },
+                    if active {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                ))
+                .child(spacer());
+            if selected {
+                row = row.child(Element::icon(IconKind::Check, tokens.accent_color, 13.0));
+            }
+            children.push(row);
+        }
+        Element::column(Role::Menu)
+            .with_label("Choose reasoning effort")
+            .with_style(LayoutStyle::column().min_w(136.0).p(4.0).gap(1.0))
+            .children(children)
+    }) {
+        elements.push(menu);
+    }
+    elements
 }
