@@ -187,7 +187,17 @@ fn push_recovery(card: &Card) -> Vec<Element> {
         .child(heading(card, false, &title, error))
         .child(actions)
         .child(paragraph(hint, 11.5, tokens.text_muted, 1.4));
-    vec![bar, section().child(card.composer())]
+    vec![
+        bar,
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(0.0, PAD_X, 10.0, PAD_X))
+                    .shrink(0.0),
+            )
+            .child(card.composer()),
+    ]
 }
 
 fn blocker_recovery(card: &Card) -> Option<Element> {
@@ -449,7 +459,7 @@ pub(super) fn footer(card: &Card) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::xy(PAD_X, 10.0))
+                .padding(Edges::xy(PAD_X, 11.0))
                 .align(Align::Center)
                 .gap(12.0)
                 .shrink(0.0),
@@ -493,7 +503,7 @@ fn leading(card: &Card) -> Element {
         "review-activity",
         "Activity",
         ButtonVariant::Ghost,
-        None,
+        Some(IconKind::Activity),
         open(InspectorTab::Activity),
     );
     left = left.child(disabled(activity, card.busy));
@@ -542,6 +552,7 @@ fn trailing(card: &Card) -> Element {
         };
         let followup = Act::new("review-followup", followup.label, action)
             .secondary()
+            .icon(IconKind::MessageSquare)
             .tooltip(followup.tooltip);
         let accept = Act::new("review-accept", text, ReviewAction::Accept(id))
             .primary()

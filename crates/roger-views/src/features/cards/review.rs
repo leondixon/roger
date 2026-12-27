@@ -2,8 +2,8 @@ mod decide;
 mod run;
 
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
-use crate::features::cards::model_flag;
-use crate::features::composer::{composer, Composer};
+use crate::features::cards::{flat_composer, model_flag};
+use crate::features::composer::Composer;
 use crate::features::status_chips::{relations_strip, status_marks};
 use crate::features::widgets;
 use crate::main_view::RenderCtx;
@@ -15,7 +15,7 @@ use roger_core::{MdEvent, CardsAction, HoldAction,
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
-    autonomy_toggle, badge, button, hstack, label, menu, paragraph, rich::MarkdownView,
+    autonomy_toggle, badge, button, divider, hstack, label, menu, paragraph, rich::MarkdownView,
     scroll_area, spacer, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
@@ -124,8 +124,7 @@ fn section() -> Element {
     Element::column(Role::Region).with_style(
         LayoutStyle::column()
             .w_full()
-            .padding(Edges::xy(PAD_X, 6.0))
-            .gap(8.0)
+            .gap(7.0)
             .shrink(0.0),
     )
 }
@@ -172,19 +171,29 @@ pub fn build_review_card(
     };
 
     let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
-        .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(PAD_X, 20.0))
+                .gap(16.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
         .child(card.copy());
     body = body.children(card.work());
     body = body.children(card.suggestions());
     body = body.children(card.warning());
     body = body.children(card.target_repo());
     if !card.facts.push_failed {
-        body = body.child(section().child(card.composer()));
+        body = body.child(card.composer());
     }
     body = body.child(card.status_line());
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
+        .child(divider(ctx.tokens))
         .child(body)
         .children(recovery(&card))
         .children(close_confirm(&card))
@@ -258,14 +267,18 @@ impl Card<'_, '_> {
             ("Review", tokens.accent_text)
         };
         let style = LayoutStyle::row()
-            .gap(8.0)
+            .gap(7.0)
             .align(Align::Center)
             .grow(1.0)
             .min_w(0.0)
             .clip();
         let mut left = Element::row(Role::Region)
             .with_style(style)
-            .child(label(kind, 11.0, FontWeight::SemiBold, color).with_test_id("review-kind"));
+            .child(
+                hstack(6.0)
+                    .child(dot(color))
+                    .child(label(kind, 11.0, FontWeight::SemiBold, color).with_test_id("review-kind")),
+            );
         if facts.read_only && !facts.push_failed {
             left = left.child(meta("Read-only".to_string()));
         }
@@ -285,7 +298,7 @@ impl Card<'_, '_> {
         }
         if let Some(key) = assigned_issue_key(task) {
             left = left.child(
-                label(key, 11.0, FontWeight::SemiBold, tokens.accent_text)
+                label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
                     .with_tooltip(format!("This thread is assigned {key}")),
             );
         } else {
@@ -296,7 +309,21 @@ impl Card<'_, '_> {
                 .map(|p| (p.id.clone(), p.ticket_prefix.clone()))
                 .collect();
             if let Some(id) = internal_ticket_id(task, &prefixes) {
-                left = left.child(meta(id).with_tooltip("Internal ticket"));
+                left = left.child(
+                    Element::text(
+                        id,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .with_tooltip("Internal ticket"),
+                );
             }
         }
         for source in &task.source_task_ids {
@@ -319,7 +346,18 @@ impl Card<'_, '_> {
                 left = left.child(
                     hstack(4.0)
                         .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(meta(branch.to_string())),
+                        .child(Element::text(
+                            branch,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )),
                 );
             }
             None => {
@@ -332,7 +370,7 @@ impl Card<'_, '_> {
         }
         left = left.children(model_flag(ctx, task));
 
-        let mut right = hstack(10.0);
+        let mut right = hstack(8.0);
         let settled = task.status == OrchTaskStatus::Cancelled
             || task.merged_at.is_some()
             || task.acknowledged_at.is_some();
@@ -345,7 +383,18 @@ impl Card<'_, '_> {
                 tokens,
             ));
         }
-        right = right.child(meta(format!("{} / {total}", index + 1)));
+        right = right.child(Element::text(
+            format!("{} / {total}", index + 1),
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Regular,
+                line_height: 1.3,
+                color: tokens.text_muted,
+                align: TextAlign::Right,
+                wrap: false,
+            },
+        ));
 
         Element::row(Role::Region)
             .with_style(
@@ -364,9 +413,20 @@ impl Card<'_, '_> {
         let tokens = self.ctx.tokens;
         let title = strip_status_refs(&self.task.title).into_owned();
         let mut copy = section().child(
-            paragraph(title, 17.0, tokens.text_strong, 1.3)
-                .with_role(Role::Heading)
-                .with_test_id("review-title"),
+            Element::text(
+                title,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 17.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.32,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_role(Role::Heading)
+            .with_test_id("review-title"),
         );
         copy = copy.children(self.domains());
 
@@ -533,11 +593,12 @@ impl Card<'_, '_> {
                 if run.code {
                     span.font = FontKind::Mono;
                     span.size = size - 1.5;
+                    span.color = tokens.text_strong;
                     span.chip = Some(SpanChip {
-                        fill: tokens.bg_surface_hover,
-                        border: None,
-                        radius: 4.0,
-                        pad_x: 3.0,
+                        fill: tokens.bg_selected,
+                        border: Some(Border::new(1.0, tokens.border_subtle)),
+                        radius: 5.0,
+                        pad_x: 5.0,
                     });
                 }
                 let mark =
@@ -893,7 +954,7 @@ impl Card<'_, '_> {
         Element::column(Role::Region)
             .with_label(name)
             .with_style(LayoutStyle::column().w_full().shrink(0.0))
-            .child(composer(ctx, &props))
+            .child(flat_composer(ctx, &props))
     }
 
     fn status_line(&self) -> Element {
