@@ -458,6 +458,14 @@ fn main() {
                     continue;
                 }
 
+                // why: tests of branch merging need a turn that leaves a file behind (`writefile: <name>`).
+                for name in prompt_text.lines().filter_map(|l| l.strip_prefix("writefile: ")) {
+                    let path = std::path::Path::new(&current_cwd).join(name.trim());
+                    if let Err(e) = std::fs::write(&path, "written by the mock agent\n") {
+                        eprintln!("mock could not write {name}: {e}");
+                    }
+                }
+
                 // `holdturn=<path>` keeps the turn open until the file exists, then ends it normally.
                 if let Some(release) = prompt_text
                     .split_once("holdturn=")
@@ -700,14 +708,6 @@ fn main() {
                 );
 
                 let mut extra_notes: Vec<String> = Vec::new();
-
-                // why: tests of branch merging need a turn that leaves a file behind (`writefile: <name>`).
-                for name in prompt_text.lines().filter_map(|l| l.strip_prefix("writefile: ")) {
-                    let path = std::path::Path::new(&current_cwd).join(name.trim());
-                    if let Err(e) = std::fs::write(&path, "written by the mock agent\n") {
-                        extra_notes.push(format!("write error: {e}"));
-                    }
-                }
 
                 // 3. Optional interactive permission handshake
                 let needs_perm = require_perm_env

@@ -76,6 +76,8 @@ pub struct WorkerServerState {
     pub proxy_port: u16,
     active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    /// why: git cannot create or change one repository from two turns at once.
+    repo_writes: Arc<Mutex<()>>,
     task_worktrees: Arc<Mutex<HashMap<String, (String, String, String, PathBuf)>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
     cached_agent_caps: Arc<Mutex<Option<(Instant, Vec<WorkerAgentCapability>)>>>,
@@ -120,6 +122,7 @@ impl WorkerServerState {
             proxy_port,
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
+            repo_writes: Arc::new(Mutex::new(())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
             ws_outbound: Arc::new(RwLock::new(None)),
             cached_agent_caps: Arc::new(Mutex::new(None)),
@@ -382,6 +385,7 @@ async fn repo_seed_origin_handler(
     AxumPath(project_id): AxumPath<String>,
     Json(req): Json<WorkerSeedOriginReq>,
 ) -> Response {
+    let _writing = state.repo_writes.lock().await;
     match git_sync::seed_from_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -400,6 +404,7 @@ async fn repo_bundle_handler(
     Query(q): Query<BundleUploadQuery>,
     body: Bytes,
 ) -> Response {
+    let _writing = state.repo_writes.lock().await;
     match git_sync::apply_bundle(
         &state.data_dir,
         &project_id,
@@ -815,15 +820,18 @@ async fn run_remote_turn(
         .mcp_proxy
         .register_task_token(&task_id, &dispatch.session_token);
 
-    let wt_path = match git_sync::ensure_task_worktree(
-        &state.data_dir,
-        &dispatch.project_id,
-        &dispatch.repo_slug,
-        &branch,
-        &dispatch.base_sha,
-    )
-    .await
-    {
+    let made = {
+        let _writing = state.repo_writes.lock().await;
+        git_sync::ensure_task_worktree(
+            &state.data_dir,
+            &dispatch.project_id,
+            &dispatch.repo_slug,
+            &branch,
+            &dispatch.base_sha,
+        )
+        .await
+    };
+    let wt_path = match made {
         Ok(p) => p,
         Err(e) => {
             let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {

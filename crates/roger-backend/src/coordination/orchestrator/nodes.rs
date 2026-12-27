@@ -484,6 +484,26 @@ impl WorkerNodeManager {
         }
     }
 
+    /// why: a machine that drops while being sent work leaves the thread waiting, not failed.
+    async fn offline_if_unreachable(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        error: String,
+    ) -> String {
+        let Ok(Some(node)) = state.db.get_worker_node(node_id) else {
+            return error;
+        };
+        let Ok(token) = self.load_node_token(state, &node) else {
+            return error;
+        };
+        if self.probe_node(&node.tailscale_url, &token).await.is_ok() {
+            return error;
+        }
+        self.mark_node_offline(state, node_id, &error).await;
+        format!("{WORKER_OFFLINE_ERR_PREFIX}{error}")
+    }
+
     async fn mark_node_offline(&self, state: &AppState, node_id: &str, reason: &str) {
         let _ = state.db.update_worker_node_runtime(
             node_id,
@@ -1717,9 +1737,13 @@ impl WorkerNodeManager {
             }
         };
 
-        let base_sha = self
+        let base_sha = match self
             .sync_project_to_worker(&state, &node_id, &project, &base_branch)
-            .await?;
+            .await
+        {
+            Ok(sha) => sha,
+            Err(e) => return Err(self.offline_if_unreachable(&state, &node_id, e).await),
+        };
 
         let _ = store::update_task(
             &state.db,
