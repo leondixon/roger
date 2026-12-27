@@ -187,8 +187,9 @@ impl AppState {
             return None;
         }
         self.features.settings.draft.agent_error = None;
+        let existing = self.agents.iter().any(|agent| agent.id == id);
         let body = UpsertAgentReq {
-            id,
+            id: id.clone(),
             name,
             command,
             description: self.form_text(field::AGENT_DESCRIPTION),
@@ -198,7 +199,11 @@ impl AppState {
             default_model: self.form_text(field::AGENT_MODEL),
             enabled: true,
         };
-        self.request(SettingsCommand::CreateAgent { body })
+        if existing {
+            self.request(SettingsCommand::UpdateAgent { id, body })
+        } else {
+            self.request(SettingsCommand::CreateAgent { body })
+        }
     }
 
     pub(super) fn edit_mcp(&mut self, id: &str) {

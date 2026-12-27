@@ -19,7 +19,7 @@ api_commands! { McpCommand, McpReply;
     write SkipSignIn { server: String } Post "/api/mcp/sign-in/skip", json_body(&json!({ "server": server })) => McpSignInSnapshot, "skip the sign-in";
     read ListSetups {} Get "/api/mcp/setups" => Vec<McpSetup>, "load MCP setups";
     write CreateSetup { body: CreateMcpSetupBody } Post "/api/mcp/setups", json_body(body) => McpSetup, "start the MCP setup";
-    write SelectCandidate { id: String, candidate_id: String, option_id: Option<String> } Post route!("/api/mcp/setups/{}/select", id), json_body(&json!({ "candidate_id": candidate_id, "option_id": option_id })) => McpSetup, "choose the server";
+    write SelectCandidate { id: String, candidate_id: String, option_id: Option<String> } Post route!("/api/mcp/setups/{}/select", id), Some(match option_id { Some(option_id) => json!({ "candidate_id": candidate_id, "option_id": option_id }), None => json!({ "candidate_id": candidate_id }) }) => McpSetup, "choose the server";
     write SetCustom { id: String, body: McpSetupCustomBody } Post route!("/api/mcp/setups/{}/custom", id), json_body(body) => McpSetup, "use the custom server";
     write Approve { id: String, target: String } Post route!("/api/mcp/setups/{}/approve", id), json_body(&json!({ "target": target })) => McpSetup, "approve the server";
     write ConnectOAuth { id: String } Post route!("/api/mcp/setups/{}/connect/oauth", id) => ConnectMcpOAuthResponse, "sign in to the server";

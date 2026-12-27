@@ -534,6 +534,10 @@ pub struct TicketWaveResponse {
     pub error: Option<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TicketBatchSpawnItem {
     #[serde(default)]
@@ -542,7 +546,7 @@ pub struct TicketBatchSpawnItem {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub allow_multiple: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_node_id: Option<String>,

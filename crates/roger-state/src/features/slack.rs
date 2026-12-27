@@ -311,8 +311,12 @@ impl AppState {
                 return self.request(command);
             }
             SlackAction::StopWatching(id) => {
+                let command = SlackCommand::Unwatch { id };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
                 self.features.slack.stop_error = None;
-                return self.request(SlackCommand::Unwatch { id });
+                return self.request(command);
             }
             SlackAction::ToggleTick { id, ts } => {
                 toggle(self.features.slack.ticked.entry(id).or_default(), ts);

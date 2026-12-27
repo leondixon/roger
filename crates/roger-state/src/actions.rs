@@ -498,7 +498,7 @@ impl AppState {
                 self.setup_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 self.edit_prefs(|prefs| prefs.setup_seen = true);
-                None
+                self.complete_onboarding()
             }
             UiAction::SelectModelPreset(preset) => {
                 self.model_preset = preset;
@@ -648,7 +648,11 @@ impl AppState {
             }
             UiAction::SetPerfDisplayStyle(style) => {
                 self.perf_display_style = style;
-                None
+                let value = match style {
+                    PerfDisplayStyle::ThreeChip => "chips",
+                    PerfDisplayStyle::Compact => "compact",
+                };
+                self.patch_settings(json!({ "performance_strip_style": value }))
             }
             UiAction::ToggleThreadGroup(group) => {
                 if let Some(pos) = self
@@ -805,11 +809,15 @@ impl AppState {
                 } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
+                    self.save_cli_paths_before_closing();
+                    self.reset_settings_draft();
                     self.settings_open = false;
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.setup_open {
                     self.setup_open = false;
                     self.active_input = TextInputTarget::Launcher;
+                    self.edit_prefs(|prefs| prefs.setup_seen = true);
+                    return self.complete_onboarding();
                 } else if self.inspector_open() {
                     self.features.inspector.open_file = None;
                     self.inspector_task_id = None;

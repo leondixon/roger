@@ -913,3 +913,45 @@ fn picking_a_suggested_model_only_fills_the_form_field() {
     assert!(state.apply_action(pick.into()).is_none());
     assert_eq!(state.settings_field(forms::field::AGENT_MODEL), "claude-sonnet");
 }
+
+#[test]
+fn closing_setup_marks_onboarding_complete_and_editing_agent_uses_patch() {
+    let mut state = setting_up();
+    let effect = state.apply_action(UiAction::CloseSetup);
+    assert!(matches!(
+        effect,
+        Some(BackendEffect::Api(ref cmd))
+            if matches!(**cmd, ApiCommand::Settings(SettingsCommand::Patch { ref patch })
+                if patch.get("onboarding_completed_at").is_some())
+    ));
+
+    let mut state = opened(SettingsSection::Agents);
+    state.agents = vec![AgentStatusView {
+        id: "helper".into(),
+        name: "Helper".into(),
+        ..Default::default()
+    }];
+    typed(&mut state, field::AGENT_ID, "helper");
+    typed(&mut state, field::AGENT_NAME, "Helper 2");
+    typed(&mut state, field::AGENT_COMMAND, "helper-bin");
+    let command = only(act(&mut state, S::SubmitAgent));
+    assert!(matches!(
+        command,
+        ApiCommand::Settings(SettingsCommand::UpdateAgent { ref id, .. }) if id == "helper"
+    ));
+
+    let select = McpCommand::SelectCandidate {
+        id: "s1".into(),
+        candidate_id: "c1".into(),
+        option_id: None,
+    }
+    .request();
+    assert_eq!(select.body, Some(json!({ "candidate_id": "c1" })));
+
+    let spawn = serde_json::to_value(roger_protocol::TicketBatchSpawnItem {
+        identifier: "ENG-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(spawn.get("allow_multiple").is_none());
+}

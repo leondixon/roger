@@ -8,6 +8,28 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
+fn affects_provider_limits(patch: &serde_json::Value) -> bool {
+    let Some(map) = patch.as_object() else {
+        return false;
+    };
+    const KEYS: [&str; 13] = [
+        "auto_switch_on_provider_limit",
+        "fallback_on_claude_limit",
+        "fallback_on_antigravity_limit",
+        "orchestration_dispatcher_agent",
+        "orchestration_dispatcher_model",
+        "orchestration_main_agent",
+        "orchestration_main_model",
+        "orchestration_build_agent",
+        "orchestration_build_model",
+        "orchestration_sub_agent",
+        "orchestration_sub_model",
+        "orchestration_chat_agent",
+        "orchestration_chat_model",
+    ];
+    KEYS.iter().any(|key| map.contains_key(*key))
+}
+
 impl AppState {
     pub fn apply_response(&mut self, command: &ApiCommand, response: ApiResponse) {
         let key = command.key();
@@ -39,7 +61,9 @@ impl AppState {
             (ApiCommand::Project(command), ApiResponse::Project(reply)) => {
                 self.apply_project_reply(command, reply);
             }
-            (_, ApiResponse::Settings(reply)) => self.apply_settings_reply(reply),
+            (ApiCommand::Settings(command), ApiResponse::Settings(reply)) => {
+                self.apply_settings_reply(command, reply);
+            }
             (ApiCommand::Mcp(command), ApiResponse::Mcp(reply)) => {
                 self.apply_mcp_reply(command, reply);
             }
@@ -627,7 +651,7 @@ impl AppState {
         }
     }
 
-    fn apply_settings_reply(&mut self, reply: SettingsReply) {
+    fn apply_settings_reply(&mut self, command: &SettingsCommand, reply: SettingsReply) {
         let settings = &mut self.features.settings;
         match reply {
             SettingsReply::Get(settings) => self.apply_app_settings(*settings),
@@ -635,6 +659,14 @@ impl AppState {
                 self.apply_app_settings(*settings);
                 if std::mem::take(&mut self.features.setup.finishing) {
                     self.setup_open = false;
+                    self.enqueue(SettingsCommand::IntegrationsStatus {});
+                    self.enqueue(SettingsCommand::Models { refresh: true });
+                    self.enqueue(SettingsCommand::ListAgents {});
+                }
+                if let SettingsCommand::Patch { patch } = command {
+                    if affects_provider_limits(patch) {
+                        self.enqueue(SettingsCommand::ProviderLimits {});
+                    }
                 }
             }
             SettingsReply::ProviderLimits(limits) | SettingsReply::CheckProviderLimits(limits) => {
@@ -668,7 +700,11 @@ impl AppState {
                 upsert_by_id(&mut self.agents, *agent, |agent| &agent.id);
                 self.receive_agents(self.agents.clone());
             }
-            SettingsReply::DeleteAgent(_) => self.enqueue(SettingsCommand::ListAgents {}),
+            SettingsReply::DeleteAgent(_) => {
+                if let SettingsCommand::DeleteAgent { id } = command {
+                    self.agents.retain(|agent| agent.id != *id);
+                }
+            }
             SettingsReply::AgentUpdates(status) => settings.agent_updates = Some(*status),
             SettingsReply::UpdateAgents(reply) => {
                 settings.agent_updates = Some(reply.status);
@@ -742,12 +778,15 @@ impl AppState {
                 self.enqueue(McpCommand::ListServers {});
                 self.enqueue(McpCommand::ListSetups {});
             }
-            McpReply::Remove(_) | McpReply::DismissSetup(_) => {
+            McpReply::Remove(_) => {
+                self.mcp_replied(command);
+                self.enqueue(McpCommand::ListServers {});
+            }
+            McpReply::DismissSetup(_) => {
                 self.mcp_replied(command);
                 if let McpCommand::DismissSetup { id } = command {
                     self.forget_mcp_setup(id);
                 }
-                self.enqueue(McpCommand::ListServers {});
             }
         }
     }
