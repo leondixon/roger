@@ -609,6 +609,7 @@ pub fn markdown(
             DocumentsAction::Event {
                 document: key.clone(),
                 task_id: Some(task.id.clone()),
+                chat_id: None,
                 event,
             }
             .into(),
@@ -640,6 +641,7 @@ pub fn markdown_virtual(
             DocumentsAction::Event {
                 document: key.clone(),
                 task_id: Some(task.id.clone()),
+                chat_id: None,
                 event,
             }
             .into(),

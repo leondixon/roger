@@ -45,6 +45,8 @@ fn render_full(
             Transcript {
                 id: "chat:one".into(),
                 kind,
+                task_id: None,
+                chat_id: None,
                 entries: entries
                     .iter()
                     .enumerate()

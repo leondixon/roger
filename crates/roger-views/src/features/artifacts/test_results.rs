@@ -848,6 +848,7 @@ fn file_line_link(
         .with_action(
             InspectorAction::OpenFile {
                 task_id: Some(task.id.clone()),
+                chat_id: None,
                 path: file.to_string(),
                 line,
                 line_end: line,
@@ -1130,6 +1131,7 @@ mod tests {
             frame.action_for_test_id("test-case-file-1"),
             Some(&InspectorAction::OpenFile {
                 task_id: Some("otask_t1".into()),
+                chat_id: None,
                 path: "src/cart.rs".into(),
                 line: Some(42),
                 line_end: Some(42),

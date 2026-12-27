@@ -228,6 +228,7 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
                 DocumentsAction::Event {
                     document: document.clone(),
                     task_id: None,
+                    chat_id: None,
                     event,
                 }
                 .into(),

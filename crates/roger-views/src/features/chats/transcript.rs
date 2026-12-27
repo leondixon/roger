@@ -35,6 +35,8 @@ pub struct Entry<'a> {
 pub struct Transcript<'a> {
     pub id: String,
     pub kind: Kind,
+    pub task_id: Option<&'a str>,
+    pub chat_id: Option<&'a str>,
     pub entries: Vec<Entry<'a>>,
     pub live: Option<&'a LiveReply>,
     pub error: Option<&'a str>,
@@ -216,7 +218,15 @@ fn message(
         column = column.child(lookups(ctx, entry.tool_calls.len()));
     }
     if !entry.content.is_empty() {
-        column = column.child(markdown(ctx, &key, entry.content, false, marks));
+        column = column.child(markdown(
+            ctx,
+            &key,
+            entry.content,
+            false,
+            props.task_id,
+            props.chat_id,
+            marks,
+        ));
     }
     if !entry.attachments.is_empty() {
         column = column.child(attachments(ctx, entry.attachments));
@@ -251,7 +261,15 @@ fn streaming(
         column = column.child(lookups(ctx, reply.tool_calls.len()));
     }
     let text = shown_text(props.kind, reply);
-    column.child(markdown(ctx, &key, text, !reply.interrupted, marks))
+    column.child(markdown(
+        ctx,
+        &key,
+        text,
+        !reply.interrupted,
+        props.task_id,
+        props.chat_id,
+        marks,
+    ))
 }
 
 fn markdown(
@@ -259,6 +277,8 @@ fn markdown(
     key: &str,
     text: &str,
     streaming: bool,
+    task_id: Option<&str>,
+    chat_id: Option<&str>,
     marks: roger_kit::rich::StatusMarks<'_>,
 ) -> Element {
     let view = ctx.state.features.documents.view(key);
@@ -266,7 +286,8 @@ fn markdown(
         Some(
             DocumentsAction::Event {
                 document: key.to_string(),
-                task_id: None,
+                task_id: task_id.map(str::to_string),
+                chat_id: chat_id.map(str::to_string),
                 event,
             }
             .into(),

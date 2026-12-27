@@ -1,8 +1,13 @@
 use crate::app::AppState;
-use crate::workspace::locate::{resolve_chat_workspace, resolve_request_workspace};
+use crate::models::{AppSettings, ToolCallRecord};
+use crate::workspace::locate::{
+    resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace,
+};
 use super::err_resp;
 use crate::workspace::file_range::stream_file_range;
-use crate::workspace::markdown_files::{self, ReadMarkdownError};
+use crate::workspace::markdown_files::{
+    self, ChatFileContext, ChatFileMessageRef, ReadMarkdownError,
+};
 use crate::workspace::terminal::CreateTerminalReq;
 use axum::{
     extract::{Path, Query, State},
@@ -13,6 +18,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Path as FsPath, PathBuf};
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -53,19 +59,157 @@ fn map_read_file_err(err: ReadMarkdownError) -> Response {
     }
 }
 
+struct OwnedChatFileMessage {
+    content: String,
+    tool_calls: Vec<ToolCallRecord>,
+}
+
+struct ChatFileScope {
+    chat_id: String,
+    workspace_root: PathBuf,
+    extra_workspaces: Vec<PathBuf>,
+    messages: Vec<OwnedChatFileMessage>,
+}
+
+impl ChatFileScope {
+    fn message_refs(&self) -> Vec<ChatFileMessageRef<'_>> {
+        self.messages
+            .iter()
+            .map(|m| ChatFileMessageRef {
+                content: &m.content,
+                tool_calls: &m.tool_calls,
+            })
+            .collect()
+    }
+}
+
+fn registered_project_dirs(state: &AppState) -> Vec<PathBuf> {
+    let Ok(projects) = state.db.list_projects() else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for project in projects {
+        let trimmed = project.path.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    dirs
+}
+
+fn resolve_standalone_workspace(
+    state: &AppState,
+    project_id: Option<&str>,
+    registered_dirs: &[PathBuf],
+    settings: &AppSettings,
+) -> PathBuf {
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(Some(project)) = state.db.get_project(pid) {
+            let trimmed = project.path.trim();
+            if !trimmed.is_empty() && FsPath::new(trimmed).is_dir() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let Some(first) = registered_dirs.first() {
+        return first.clone();
+    }
+    let fallback = resolve_project_workspace(&state.db, None, settings);
+    if fallback.is_dir() {
+        fallback
+    } else if state.data_dir.is_dir() {
+        state.data_dir.clone()
+    } else {
+        fallback
+    }
+}
+
+fn resolve_chat_file_scope(state: &AppState, id: &str) -> Result<ChatFileScope, Response> {
+    match state.db.get_chat(id) {
+        Ok(Some(chat)) => {
+            let settings = state.db.get_settings().unwrap_or_default();
+            let workspace_root = resolve_chat_workspace(&state.db, &chat, &settings);
+            let extra_workspaces = if chat.is_orchestrator {
+                registered_project_dirs(state)
+            } else {
+                Vec::new()
+            };
+            let messages = state
+                .db
+                .list_messages(&chat.id)
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                .into_iter()
+                .map(|m| OwnedChatFileMessage {
+                    content: m.content,
+                    tool_calls: m.tool_calls,
+                })
+                .collect();
+            return Ok(ChatFileScope {
+                chat_id: chat.id,
+                workspace_root,
+                extra_workspaces,
+                messages,
+            });
+        }
+        Ok(None) => {}
+        Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+
+    let standalone = match crate::coordination::orchestrator::store::get_standalone_chat(
+        &state.db, id,
+    ) {
+        Ok(Some(c)) => c,
+        Ok(None) => return Err(err_resp(StatusCode::NOT_FOUND, "Chat not found".into())),
+        Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    };
+    let settings = state.db.get_settings().unwrap_or_default();
+    let extra_workspaces = registered_project_dirs(state);
+    let workspace_root = resolve_standalone_workspace(
+        state,
+        standalone.project_id.as_deref(),
+        &extra_workspaces,
+        &settings,
+    );
+    let messages = crate::coordination::orchestrator::store::list_standalone_chat_messages(
+        &state.db,
+        &standalone.id,
+    )
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .into_iter()
+    .map(|m| OwnedChatFileMessage {
+        content: m.content,
+        tool_calls: m.tool_calls,
+    })
+    .collect();
+
+    Ok(ChatFileScope {
+        chat_id: standalone.id,
+        workspace_root,
+        extra_workspaces,
+        messages,
+    })
+}
+
 async fn read_chat_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<ReadChatFileQuery>,
 ) -> Response {
-    let chat = match state.db.get_chat(&id) {
-        Ok(Some(c)) => c,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Chat not found".into()),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let scope = match resolve_chat_file_scope(&state, &id) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    let settings = state.db.get_settings().unwrap_or_default();
-    let workspace = resolve_chat_workspace(&state.db, &chat, &settings);
-    match markdown_files::read_chat_file(&state.db, &chat.id, &workspace, &q.path).await {
+    let message_refs = scope.message_refs();
+    let ctx = ChatFileContext {
+        chat_id: &scope.chat_id,
+        workspace_root: &scope.workspace_root,
+        extra_workspaces: &scope.extra_workspaces,
+        messages: &message_refs,
+    };
+    match markdown_files::read_chat_file_with_context(&ctx, &q.path).await {
         Ok(file) => Json(file).into_response(),
         Err(e) => map_read_file_err(e),
     }
@@ -89,23 +233,21 @@ async fn serve_chat_file_raw(
     headers: HeaderMap,
     Query(q): Query<ReadChatFileQuery>,
 ) -> Response {
-    let chat = match state.db.get_chat(&id) {
-        Ok(Some(c)) => c,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Chat not found".into()),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    let scope = match resolve_chat_file_scope(&state, &id) {
+        Ok(s) => s,
+        Err(resp) => return resp,
     };
-    let settings = state.db.get_settings().unwrap_or_default();
-    let workspace = resolve_chat_workspace(&state.db, &chat, &settings);
+    let message_refs = scope.message_refs();
+    let ctx = ChatFileContext {
+        chat_id: &scope.chat_id,
+        workspace_root: &scope.workspace_root,
+        extra_workspaces: &scope.extra_workspaces,
+        messages: &message_refs,
+    };
 
     let (resolved, file, meta, kind, mime) =
-        match markdown_files::open_chat_file_raw(
-            &state.db,
-            &chat.id,
-            &workspace,
-            &q.path,
-            q.from.as_deref(),
-        )
-        .await
+        match markdown_files::open_chat_file_raw_with_context(&ctx, &q.path, q.from.as_deref())
+            .await
         {
             Ok(v) => v,
             Err(e) => return map_read_file_err(e),

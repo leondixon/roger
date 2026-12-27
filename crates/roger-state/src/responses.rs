@@ -515,8 +515,8 @@ impl AppState {
                 self.set_success_toast("Fresh Orchestrator session started");
             }
             ChatReply::ReadFile(file) => {
-                if let ChatCommand::ReadFile { path, .. } = command {
-                    self.chat_file_read(path, *file);
+                if let ChatCommand::ReadFile { chat_id, path } = command {
+                    self.chat_file_read(chat_id, path, *file);
                 }
             }
             ChatReply::Permissions(requests) => self.sync_all_permissions(*requests),

@@ -23,6 +23,7 @@ impl AppState {
         if let Some(file) = &self.features.inspector.open_file {
             let target = FileTarget {
                 task_id: file.task_id.clone(),
+                chat_id: file.chat_id.clone(),
                 path: file.path.clone(),
                 line_start: file.line,
                 line_end: file.line_end,
@@ -108,10 +109,15 @@ impl AppState {
                 | ModalTarget::Impact { task_id }
                 | ModalTarget::Activity { task_id }
                 | ModalTarget::Run { task_id } => self.task_by_id(task_id).is_some(),
-                ModalTarget::File(file) => file
-                    .task_id
-                    .as_deref()
-                    .is_none_or(|id| self.task_by_id(id).is_some()),
+                ModalTarget::File(file) => {
+                    file.task_id
+                        .as_deref()
+                        .is_none_or(|id| self.task_by_id(id).is_some())
+                        && file.chat_id.as_deref().is_none_or(|id| {
+                            self.chat.as_ref().is_some_and(|chat| chat.id == id)
+                                || self.standalone_chats.iter().any(|chat| chat.id == id)
+                        })
+                }
             },
             NavEntry::Drawer { .. } => false,
             NavEntry::Deck { card_key } => {
@@ -145,6 +151,7 @@ impl AppState {
             ModalTarget::File(file) => {
                 return self.apply_inspector(InspectorAction::OpenFile {
                     task_id: file.task_id,
+                    chat_id: file.chat_id,
                     path: file.path,
                     line: file.line_start,
                     line_end: file.line_end,

@@ -143,9 +143,16 @@ impl AppState {
         self.inspector_task_id.is_some() || self.features.inspector.open_file.is_some()
     }
 
+    pub fn file_chat_id<'a>(&'a self, open: &'a OpenFile) -> Option<&'a str> {
+        open.chat_id
+            .as_deref()
+            .or_else(|| self.chat.as_ref().map(|chat| chat.id.as_str()))
+    }
+
     pub(crate) fn open_linked_file(
         &mut self,
         task_id: Option<String>,
+        chat_id: Option<String>,
         path: String,
         line: Option<u32>,
         line_end: Option<u32>,
@@ -159,6 +166,7 @@ impl AppState {
         self.inspector_task_id.clone_from(&task_id);
         self.features.inspector.open_file = Some(OpenFile {
             task_id,
+            chat_id,
             path,
             line,
             line_end,
@@ -175,7 +183,7 @@ impl AppState {
             Some(_) if is_image_path(&path) => None,
             Some(task_id) => self.request(ReviewCommand::ReadFile { task_id, path }),
             None => {
-                let Some(chat_id) = self.chat.as_ref().map(|chat| chat.id.clone()) else {
+                let Some(chat_id) = self.file_chat_id(open).map(str::to_string) else {
                     self.features.files.unavailable = Some("Roger isn’t ready yet.".into());
                     return None;
                 };
@@ -191,16 +199,22 @@ impl AppState {
             ApiCommand::Review(ReviewCommand::ReadFile { task_id, path }) => {
                 open.task_id.as_ref() == Some(task_id) && open.path == *path
             }
-            ApiCommand::Chat(ChatCommand::ReadFile { path, .. }) => {
-                open.task_id.is_none() && open.path == *path
+            ApiCommand::Chat(ChatCommand::ReadFile { chat_id, path }) => {
+                open.task_id.is_none()
+                    && self.file_chat_id(open) == Some(chat_id.as_str())
+                    && open.path == *path
             }
             _ => false,
         })
     }
 
-    pub(crate) fn chat_file_read(&mut self, path: &str, file: FileViewerContent) {
+    pub(crate) fn chat_file_read(&mut self, chat_id: &str, path: &str, file: FileViewerContent) {
         let open = self.features.inspector.open_file.as_ref();
-        if !open.is_some_and(|open| open.task_id.is_none() && open.path == path) {
+        if !open.is_some_and(|open| {
+            open.task_id.is_none()
+                && self.file_chat_id(open) == Some(chat_id)
+                && open.path == path
+        }) {
             return;
         }
         let line = open.and_then(|open| open.line);

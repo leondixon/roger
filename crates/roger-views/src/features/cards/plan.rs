@@ -593,6 +593,7 @@ fn build_plan_step_doc(
                 roger_core::DocumentsAction::Event {
                     document: doc_key.clone(),
                     task_id: Some(doc_task.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),
@@ -779,6 +780,7 @@ fn build_plan_step_doc(
                 roger_core::DocumentsAction::Event {
                     document: doc_key.clone(),
                     task_id: Some(doc_task.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),
@@ -817,6 +819,7 @@ fn build_plan_step_doc(
                 roger_core::DocumentsAction::Event {
                     document: doc_key.clone(),
                     task_id: Some(doc_task.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),

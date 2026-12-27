@@ -5,6 +5,8 @@ pub enum InspectorAction {
     Reload(String),
     OpenFile {
         task_id: Option<String>,
+        #[serde(default)]
+        chat_id: Option<String>,
         path: String,
         line: Option<u32>,
         line_end: Option<u32>,

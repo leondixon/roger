@@ -475,6 +475,11 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
         Transcript {
             id: format!("dchat:{}", pane.target.key()),
             kind: Kind::Decision,
+            task_id: ctx
+                .state
+                .decision_by_id(pane.decision_id)
+                .map(|decision| decision.task_id.as_str()),
+            chat_id: None,
             entries: entries.collect(),
             live,
             error: chats.reply_error(&pane.target),

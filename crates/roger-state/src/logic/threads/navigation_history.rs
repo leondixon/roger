@@ -22,6 +22,8 @@ pub fn mouse_nav_direction(button: u16) -> Option<NavDirection> {
 #[serde(rename_all = "camelCase")]
 pub struct FileTarget {
     pub task_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
     pub path: String,
     #[serde(default)]
     pub line_start: Option<u32>,

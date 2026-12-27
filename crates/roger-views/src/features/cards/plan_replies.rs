@@ -166,6 +166,7 @@ pub(super) fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &s
             DocumentsAction::Event {
                 document: document.clone(),
                 task_id: Some(task_id.clone()),
+                chat_id: None,
                 event,
             }
             .into(),

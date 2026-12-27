@@ -237,6 +237,7 @@ pub(super) fn markdown(
             DocumentsAction::Event {
                 document: key.to_string(),
                 task_id: task_id.map(str::to_string),
+                chat_id: None,
                 event,
             }
             .into(),

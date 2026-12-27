@@ -585,6 +585,8 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         Transcript {
             id: format!("plan-side:{}", chat.id),
             kind: Kind::Chat,
+            task_id: Some(&chat.task_id),
+            chat_id: None,
             entries,
             live: ctx.state.shown_reply(&target),
             error: chats.reply_error(&target),

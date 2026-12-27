@@ -2665,6 +2665,187 @@ async fn test_universal_file_viewer_endpoints_e2e() {
 }
 
 #[tokio::test]
+async fn test_standalone_chat_file_viewer_endpoints_e2e() {
+    use crate::coordination::orchestrator::store;
+
+    let (addr, state, server_handle) = spawn_test_server("").await;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let proj_a = std::env::temp_dir().join(format!("roger-sc-proja-{}", uuid::Uuid::new_v4()));
+    let proj_b = std::env::temp_dir().join(format!("roger-sc-projb-{}", uuid::Uuid::new_v4()));
+    let outside = std::env::temp_dir().join(format!("roger-sc-out-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&proj_a).unwrap();
+    std::fs::create_dir_all(proj_b.join("docs")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    std::fs::write(proj_a.join("README.md"), "# Project A\n").unwrap();
+    let proj_b_doc = proj_b.join("docs/guide.md");
+    std::fs::write(&proj_b_doc, "# Project B Guide\nHello from B\n").unwrap();
+    let proj_b_env = proj_b.join(".env");
+    std::fs::write(&proj_b_env, "SECRET=proj_b_secret\n").unwrap();
+
+    let ext_manifest = outside.join("manifest.json");
+    std::fs::write(&ext_manifest, "{\"name\":\"external-manifest\"}\n").unwrap();
+    let ext_unreferenced = outside.join("private.txt");
+    std::fs::write(&ext_unreferenced, "unreferenced secret\n").unwrap();
+
+    state
+        .db
+        .create_project(CreateProjectReq {
+            name: "Project A".into(),
+            description: String::new(),
+            path: Some(proj_a.to_string_lossy().to_string()),
+            color: String::new(),
+            default_use_worktree: None,
+            auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+    state
+        .db
+        .create_project(CreateProjectReq {
+            name: "Project B".into(),
+            description: String::new(),
+            path: Some(proj_b.to_string_lossy().to_string()),
+            color: String::new(),
+            default_use_worktree: None,
+            auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+
+    let standalone = store::create_standalone_chat(
+        &state.db,
+        store::CreateOrchStandaloneChatParams {
+            project_id: None,
+            title: "Standalone File Preview",
+            model_override: None,
+            context_items: &[],
+        },
+    )
+    .unwrap();
+
+    store::add_standalone_chat_message(
+        &state.db,
+        &standalone.id,
+        "assistant",
+        &format!(
+            "Checked [manifest.json](file://{})",
+            ext_manifest.to_string_lossy()
+        ),
+        &[],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+
+    for query_path in [proj_b_doc.to_string_lossy().as_ref(), "docs/guide.md"] {
+        let read_resp = client
+            .get(format!("{base}/api/chats/{}/files/read", standalone.id))
+            .query(&[("path", query_path)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            read_resp.status(),
+            200,
+            "expected 200 on /files/read for {query_path}"
+        );
+        let body: Value = read_resp.json().await.unwrap();
+        assert_eq!(body["viewer_kind"], "markdown");
+        assert_eq!(body["name"], "guide.md");
+        assert_eq!(body["content"], "# Project B Guide\nHello from B\n");
+        let raw_url = body["raw_url"].as_str().unwrap();
+        assert!(raw_url.starts_with(&format!("/api/chats/{}/files/raw?path=", standalone.id)));
+
+        let raw_resp = client
+            .get(format!("{base}/api/chats/{}/files/raw", standalone.id))
+            .query(&[("path", query_path)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            raw_resp.status(),
+            200,
+            "expected 200 on /files/raw for {query_path}"
+        );
+        assert_eq!(
+            raw_resp.text().await.unwrap(),
+            "# Project B Guide\nHello from B\n"
+        );
+    }
+
+    let ext_read = client
+        .get(format!("{base}/api/chats/{}/files/read", standalone.id))
+        .query(&[("path", ext_manifest.to_string_lossy().as_ref())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ext_read.status(), 200);
+    let ext_body: Value = ext_read.json().await.unwrap();
+    assert_eq!(ext_body["viewer_kind"], "json");
+    assert_eq!(ext_body["outside_workspace"], true);
+    assert_eq!(ext_body["content"], "{\"name\":\"external-manifest\"}\n");
+
+    let ext_raw = client
+        .get(format!("{base}/api/chats/{}/files/raw", standalone.id))
+        .query(&[("path", ext_manifest.to_string_lossy().as_ref())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ext_raw.status(), 200);
+    assert_eq!(
+        ext_raw.text().await.unwrap(),
+        "{\"name\":\"external-manifest\"}\n"
+    );
+
+    for blocked in [
+        proj_b_env.to_string_lossy().as_ref(),
+        ".env",
+        ext_unreferenced.to_string_lossy().as_ref(),
+    ] {
+        let r = client
+            .get(format!("{base}/api/chats/{}/files/read", standalone.id))
+            .query(&[("path", blocked)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            403,
+            "expected 403 on /files/read for {blocked}"
+        );
+
+        let raw_r = client
+            .get(format!("{base}/api/chats/{}/files/raw", standalone.id))
+            .query(&[("path", blocked)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            raw_r.status(),
+            403,
+            "expected 403 on /files/raw for {blocked}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&proj_a);
+    let _ = std::fs::remove_dir_all(&proj_b);
+    let _ = std::fs::remove_dir_all(&outside);
+    server_handle.abort();
+}
+
+#[tokio::test]
 async fn test_mcp_crud_and_acp_passthrough_reloads_on_change_e2e() {
     let (addr, state, server_handle) = spawn_test_server("").await;
     let base = format!("http://{addr}");

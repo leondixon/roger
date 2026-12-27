@@ -255,6 +255,7 @@ fn reference_span(
         UiAction::from(DocumentsAction::Event {
             document: format!("card-text:{thread}"),
             task_id: Some(thread.to_string()),
+            chat_id: None,
             event,
         })
     };
