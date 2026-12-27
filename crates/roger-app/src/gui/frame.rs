@@ -692,4 +692,79 @@ mod tests {
             "expected real alert banner to be reported, got {errors:?}"
         );
     }
+
+    #[test]
+    fn merge_recovery_bars_are_not_reported_as_inline_errors() {
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.projects = vec![roger_protocol::Project {
+            id: "p1".into(),
+            name: "Orchard".into(),
+            ticket_prefix: "ORC".into(),
+            default_use_worktree: true,
+            ..Default::default()
+        }];
+        state.tasks = vec![roger_protocol::OrchTask {
+            id: "otask_1".into(),
+            ticket_number: 1,
+            title: "Merge recovery".into(),
+            status: roger_protocol::OrchTaskStatus::Completed,
+            project_id: Some("p1".into()),
+            changed_code: true,
+            branch: Some("roger/merge-recovery".into()),
+            base_branch: Some("main".into()),
+            merge_blocker: Some(roger_protocol::MergeBlockerInfo {
+                code: roger_protocol::MergeBlockerCode::MergeConflict,
+                summary: "Conflicts with main".into(),
+                base_branch: Some("main".into()),
+                files: vec![roger_protocol::MergeBlockerFile {
+                    path: "crates/roger-kit/src/rich.rs".into(),
+                    status: "U".into(),
+                }],
+                total_files: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        state.apply_action(roger_core::UiAction::SetCanvasMode(CanvasMode::Cards));
+
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let frame = roger_views::render_view_with(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &fonts,
+        );
+
+        let blocker = frame.ui_tree.find_by_test_id("review-blocker").unwrap();
+        assert_eq!(blocker.role, Role::Status);
+        assert_eq!(inline_errors(&frame.ui_tree), Vec::<String>::new());
+
+        state.tasks[0].merge_blocker = None;
+        state.tasks[0].merge_push_error = Some("! [rejected] main -> main (fetch first)".into());
+        let push_frame = roger_views::render_view_with(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &fonts,
+        );
+
+        let push_bar = push_frame
+            .ui_tree
+            .find_by_test_id("review-push-recovery")
+            .unwrap();
+        assert_eq!(push_bar.role, Role::Status);
+        assert_eq!(inline_errors(&push_frame.ui_tree), Vec::<String>::new());
+    }
 }

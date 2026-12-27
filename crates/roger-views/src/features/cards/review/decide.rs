@@ -142,7 +142,7 @@ fn bar(card: &Card, danger: bool, test_id: &str) -> Element {
         0.30
     };
     let fill_alpha = if danger && !dark { 0.09 } else { 0.14 };
-    Element::column(Role::Alert)
+    Element::column(Role::Status)
         .with_test_id(test_id)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(

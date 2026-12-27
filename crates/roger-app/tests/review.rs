@@ -326,6 +326,20 @@ fn conflicts_go_to_the_agent_or_are_fixed_by_hand() {
         )
     };
     let mut app = harness(state.clone());
+    let frame = app.render_frame().unwrap();
+    let blocker = frame.ui_tree.find_by_test_id("review-blocker").unwrap();
+    assert_eq!(blocker.role, Role::Status);
+    assert!(
+        !frame.ui_tree.nodes.iter().any(|node| {
+            node.role == Role::Alert
+                && !node
+                    .test_id
+                    .as_deref()
+                    .unwrap_or_default()
+                    .starts_with("toast")
+        }),
+        "merge conflict recovery bar must not render as an alert"
+    );
     shots(&mut app, "review-blocked-conflicts");
     run(
         &mut app,
@@ -388,6 +402,20 @@ fn a_failed_push_is_retried_or_left_for_later() {
     failed.merge_push_error = Some("! [rejected] main -> main (fetch first)".into());
     let state = showing(failed, changes());
     let mut app = harness(state.clone());
+    let frame = app.render_frame().unwrap();
+    let recovery = frame
+        .ui_tree
+        .find_by_test_id("review-push-recovery")
+        .unwrap();
+    assert_eq!(recovery.role, Role::Status);
+    assert!(
+        !frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == Role::Alert),
+        "push recovery bar must not render as an alert"
+    );
     shots(&mut app, "review-push-failed");
     run(
         &mut app,
