@@ -478,14 +478,14 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
     assert!(ctx.contains("prototype and confirm the new visual idea"));
     assert!(ctx.contains("skip prototyping"));
 
-    let preserved = super::super::runner::compact_outcome_fallback(
+    let preserved = super::super::outcome_text::compact_outcome_fallback(
         "- First outcome bullet\n\n-   Second   outcome bullet\n",
         400,
     );
     assert_eq!(preserved, "- First outcome bullet\n- Second outcome bullet");
 
     let table = "Two left.\n\n| Address | Still to do |\n|---|---|\n| uat.app | Add DNS |";
-    assert_eq!(super::super::runner::compact_outcome_fallback(table, 400), table);
+    assert_eq!(super::super::outcome_text::compact_outcome_fallback(table, 400), table);
 
     let tools = crate::mcp::server::orchestrator::task_worker_tools();
     let complete = tools
@@ -513,9 +513,9 @@ fn compact_outcome_fallback_preserves_long_followup_replies_and_truncates_cleanl
     ]
     .join("\n");
     assert!(followup_reply.chars().count() > 700);
-    let preserved = super::super::runner::compact_outcome_fallback(
+    let preserved = super::super::outcome_text::compact_outcome_fallback(
         &followup_reply,
-        super::super::runner::OUTCOME_FALLBACK_MAX_CHARS,
+        super::super::outcome_text::OUTCOME_FALLBACK_MAX_CHARS,
     );
     assert_eq!(preserved, followup_reply);
     assert!(!preserved.ends_with('…'));
@@ -525,9 +525,9 @@ fn compact_outcome_fallback_preserves_long_followup_replies_and_truncates_cleanl
     let with_huge_code = format!(
         "- **First point:** Kept intact before the code dump.\n\n```rust\n{huge_code}```\n\n- **Second point:** Also preserved cleanly after the code dump."
     );
-    let stripped = super::super::runner::compact_outcome_fallback(
+    let stripped = super::super::outcome_text::compact_outcome_fallback(
         &with_huge_code,
-        super::super::runner::OUTCOME_FALLBACK_MAX_CHARS,
+        super::super::outcome_text::OUTCOME_FALLBACK_MAX_CHARS,
     );
     assert!(stripped.contains("**First point:** Kept intact"));
     assert!(stripped.contains("**Second point:** Also preserved cleanly"));
@@ -542,7 +542,7 @@ fn compact_outcome_fallback_preserves_long_followup_replies_and_truncates_cleanl
     .join("\n");
     // Set max_chars so bullet 1 + bullet 2 fit, while bullet 3 would be sliced right inside `**Important`.
     let cap = regression_reply.find("**Important").unwrap() + 3;
-    let cut_bullets = super::super::runner::compact_outcome_fallback(&regression_reply, cap);
+    let cut_bullets = super::super::outcome_text::compact_outcome_fallback(&regression_reply, cap);
     assert!(cut_bullets.chars().count() <= cap);
     assert!(cut_bullets.contains("**First answer:**"));
     assert!(cut_bullets.contains("**Second answer:**"));
@@ -553,7 +553,7 @@ fn compact_outcome_fallback_preserves_long_followup_replies_and_truncates_cleanl
     // 4. Single giant sentence with bold, inline code, and links never cuts mid-word or leaves unclosed tokens.
     let giant_bold = "- Details covering **the orchestrator worker fallback pipeline and `compact_outcome_fallback` behavior** plus [the architecture spec](https://example.com/very/long/path/to/spec) and many trailing words";
     for test_cap in [40, 55, 72, 95, 130, 155] {
-        let out = super::super::runner::compact_outcome_fallback(giant_bold, test_cap);
+        let out = super::super::outcome_text::compact_outcome_fallback(giant_bold, test_cap);
         assert!(
             out.chars().count() <= test_cap,
             "len {} exceeded cap {} for {:?}",
@@ -608,7 +608,7 @@ fn compact_outcome_fallback_preserves_long_followup_replies_and_truncates_cleanl
         .collect::<Vec<_>>()
         .join("\n");
     assert!(long_3500.chars().count() > 2_500);
-    assert!(long_3500.chars().count() < super::super::runner::OUTCOME_FALLBACK_MAX_CHARS);
+    assert!(long_3500.chars().count() < super::super::outcome_text::OUTCOME_FALLBACK_MAX_CHARS);
     let updated = store::update_task(
         &db,
         &task.id,

@@ -865,7 +865,7 @@ fn update_task_on(
     if let Some(summary) = patch.latest_summary {
         let trimmed = summary.trim();
         task.latest_summary = if trimmed.chars().count() > MAX_SUMMARY_CHARS {
-            super::super::runner::compact_outcome_fallback(trimmed, MAX_SUMMARY_CHARS)
+            super::super::outcome_text::compact_outcome_fallback(trimmed, MAX_SUMMARY_CHARS)
         } else {
             trimmed.to_string()
         };

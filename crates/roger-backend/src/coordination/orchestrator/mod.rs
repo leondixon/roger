@@ -15,6 +15,7 @@ pub mod loop_runner;
 pub mod media_snapshot;
 pub(crate) mod merging;
 pub mod nodes;
+mod outcome_text;
 pub mod plan_change_summary;
 pub mod plan_explainer;
 pub mod plan_replies;
