@@ -67,6 +67,42 @@ impl AppState {
         self.sync_impact();
     }
 
+    pub fn resync_after_reconnect(&mut self, bundle: StateSnapshotBundle) {
+        self.apply_bootstrap(bundle);
+        self.enqueue(SettingsCommand::ProviderLimits {});
+        self.enqueue(TaskCommand::RepoActivity {});
+        if self.linear_loaded() || !self.linear_issues.is_empty() {
+            let linear = self.load_linear_issues();
+            self.pending_effects.extend(linear);
+        }
+        if let Some(task_id) = self.inspector_task_id.clone() {
+            if let Some(artifact_id) = self.effective_artifact(&task_id).map(|a| a.id.clone()) {
+                self.features.artifacts.contents.remove(&artifact_id);
+                self.enqueue(ArtifactCommand::Content { artifact_id });
+            }
+            self.reload_task(&task_id);
+        }
+        if let Some(card) = self.selected_deck_card() {
+            match card.kind {
+                crate::DeckCardKind::Review
+                | crate::DeckCardKind::Audit
+                | crate::DeckCardKind::Results => {
+                    self.enqueue(ReviewCommand::Diff {
+                        task_id: card.task_id,
+                    });
+                }
+                crate::DeckCardKind::Plan => {
+                    if let Some(artifact_id) = self.effective_artifact(&card.task_id).map(|a| a.id.clone()) {
+                        self.features.artifacts.contents.remove(&artifact_id);
+                        self.enqueue(ArtifactCommand::Content { artifact_id });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.reload_terminals();
+    }
+
     fn report_missing(&mut self, failures: &[LoadFailure]) {
         let Some(first) = failures.first() else {
             return;

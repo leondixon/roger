@@ -37,15 +37,27 @@ impl AppState {
     }
 
     pub fn load_failed(&mut self, message: &str) {
-        if !self.connection.is_connected() {
-            self.connection = ConnectionStatus::Offline(message.to_string());
-        }
         if self.features.shell.load.done {
             self.set_error_toast_no_autofix(format!("Couldn't reload Roger: {message}"));
         } else {
+            if !self.connection.is_connected() {
+                self.connection = ConnectionStatus::Offline(message.to_string());
+            }
             self.features.shell.load.error = Some(message.to_string());
             self.bump_rev();
         }
+    }
+
+    pub fn resync_failed(&mut self) {
+        self.push_toast(
+            "Reconnected, but failed to sync latest updates",
+            roger_core::ToastVariant::Error,
+            false,
+            Some(super::ToastAction {
+                label: "Retry".into(),
+                action: Box::new(roger_core::ShellAction::Reload.into()),
+            }),
+        );
     }
 
     pub(crate) fn retry_load(&mut self) {
@@ -62,6 +74,8 @@ impl AppState {
         }
         if status.is_connected() {
             self.features.chats.forget_lost_errors();
+        } else if status.is_live() {
+            self.clear_socket_streams();
         }
         self.connection = status;
         self.bump_rev();
@@ -157,5 +171,84 @@ mod tests {
         assert!(state.is_reconnecting());
         state.set_connection(ConnectionStatus::Connected);
         assert!(!state.is_reconnecting());
+    }
+
+    #[test]
+    fn failed_reload_while_already_loaded_keeps_reconnecting_banner() {
+        let mut state = live();
+        state.apply_bootstrap(StateSnapshotBundle::default());
+        state.set_connection(ConnectionStatus::Connected);
+        state.set_connection(ConnectionStatus::Reconnecting { attempt: 1 });
+        state.tick(1_002_000);
+        assert!(state.is_reconnecting());
+        state.load_failed("connection refused");
+        assert!(state.is_reconnecting());
+        assert_eq!(state.connection_error(), None);
+        assert_eq!(state.features.shell.toasts.len(), 1);
+    }
+
+    #[test]
+    fn disconnect_clears_ws_streams_and_resync_reloads_open_views() {
+        let mut state = live();
+        let mut bundle = StateSnapshotBundle::default();
+        bundle.orchestrator.tasks.push(roger_protocol::OrchTask {
+            id: "otask_open".into(),
+            title: "Open thread".into(),
+            status: roger_protocol::OrchTaskStatus::Running,
+            ..Default::default()
+        });
+        bundle.orchestrator.artifacts.push(roger_protocol::OrchArtifact {
+            id: "oart_open".into(),
+            task_id: "otask_open".into(),
+            title: "Plan".into(),
+            kind: "doc".into(),
+            ..Default::default()
+        });
+        state.apply_bootstrap(bundle.clone());
+        state.set_connection(ConnectionStatus::Connected);
+        state.inspector_task_id = Some("otask_open".into());
+        state.inspector_tab = roger_core::InspectorTab::Artifacts;
+        state.features.artifacts.open = Some("oart_open".into());
+        state.features.artifacts.contents.insert(
+            "oart_open".into(),
+            roger_protocol::ArtifactContentResponse::default(),
+        );
+        state.receive_stream_snapshot(roger_protocol::ActiveStreamSnapshot {
+            chat_id: "c1".into(),
+            content: "partial".into(),
+            ..Default::default()
+        });
+        assert!(!state.features.chats.live.is_empty());
+        state.set_connection(ConnectionStatus::Reconnecting { attempt: 1 });
+        assert!(state.features.chats.live.is_empty());
+
+        state.pending_effects.clear();
+        state.requests = Default::default();
+        state.features.settings.models = Some(Default::default());
+        state.resync_after_reconnect(bundle);
+        assert!(!state.features.artifacts.contents.contains_key("oart_open"));
+        assert!(state.pending_effects.iter().any(|e| matches!(
+            e,
+            BackendEffect::Api(cmd) if matches!(
+                cmd.as_ref(),
+                roger_protocol::ApiCommand::Task(roger_protocol::TaskCommand::Detail { task_id })
+                    if task_id == "otask_open"
+            )
+        )));
+        assert!(state.pending_effects.iter().any(|e| matches!(
+            e,
+            BackendEffect::Api(cmd) if matches!(
+                cmd.as_ref(),
+                roger_protocol::ApiCommand::Artifact(roger_protocol::ArtifactCommand::Content { artifact_id })
+                    if artifact_id == "oart_open"
+            )
+        )));
+        assert!(state.pending_effects.iter().any(|e| matches!(
+            e,
+            BackendEffect::Api(cmd) if matches!(
+                cmd.as_ref(),
+                roger_protocol::ApiCommand::Settings(roger_protocol::SettingsCommand::ProviderLimits {})
+            )
+        )));
     }
 }
