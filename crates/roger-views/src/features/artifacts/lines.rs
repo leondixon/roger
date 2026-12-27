@@ -6,9 +6,65 @@ use roger_core::{
 use roger_kit::{code::token_color, virtual_list};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_text::highlight::{highlight_line, Language};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex};
 
 const SIZE: f32 = 12.5;
 const LINE_HEIGHT: f32 = 1.6;
+const LINE_CACHE_MAX: usize = 8;
+
+fn text_sig(text: &str) -> (usize, u64) {
+    let bytes = text.as_bytes();
+    let mut h = DefaultHasher::new();
+    bytes.len().hash(&mut h);
+    bytes[..bytes.len().min(64)].hash(&mut h);
+    let mid = bytes.len() / 2;
+    bytes[mid..bytes.len().min(mid + 64)].hash(&mut h);
+    bytes[bytes.len().saturating_sub(64)..].hash(&mut h);
+    (bytes.len(), h.finish())
+}
+
+fn line_starts(text: &str) -> Arc<Vec<usize>> {
+    static CACHE: LazyLock<Mutex<VecDeque<((usize, u64), Arc<Vec<usize>>)>>> =
+        LazyLock::new(Mutex::default);
+    let sig = text_sig(text);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((_, starts)) = cache.iter().find(|(k, _)| *k == sig) {
+            return Arc::clone(starts);
+        }
+    }
+    let mut starts = Vec::with_capacity((text.len() / 48).max(16));
+    starts.push(0);
+    for (idx, &b) in text.as_bytes().iter().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    let starts = Arc::new(starts);
+    if let Ok(mut cache) = CACHE.lock() {
+        if cache.len() >= LINE_CACHE_MAX {
+            cache.pop_front();
+        }
+        cache.push_back((sig, Arc::clone(&starts)));
+    }
+    starts
+}
+
+pub fn line_count(text: &str) -> usize {
+    line_starts(text).len()
+}
+
+fn slice_line<'a>(text: &'a str, starts: &[usize], index: usize) -> &'a str {
+    let start = starts[index];
+    let end = if index + 1 < starts.len() {
+        starts[index + 1].saturating_sub(1)
+    } else {
+        text.len()
+    };
+    text[start..end].trim_end_matches('\r')
+}
 
 pub struct Code<'a> {
     pub list: &'a str,
@@ -27,6 +83,22 @@ pub fn list(ctx: &RenderCtx<'_>, code: Code<'_>, lines: &[&str]) -> Element {
         SIZE * LINE_HEIGHT,
         ctx.tokens,
         |index| line(ctx, &code, index, lines[index].trim_end_matches('\r')),
+    );
+    list.style.flex_grow = 1.0;
+    list.style.padding = Edges::xy(0.0, 14.0);
+    let region = code.list.to_string();
+    list.with_label(code.label).selection_region(region)
+}
+
+pub fn list_text(ctx: &RenderCtx<'_>, code: Code<'_>, text: &str) -> Element {
+    let starts = line_starts(text);
+    let mut list = virtual_list(
+        ctx.ui,
+        code.list,
+        starts.len(),
+        SIZE * LINE_HEIGHT,
+        ctx.tokens,
+        |index| line(ctx, &code, index, slice_line(text, &starts, index)),
     );
     list.style.flex_grow = 1.0;
     list.style.padding = Edges::xy(0.0, 14.0);

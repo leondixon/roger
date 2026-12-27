@@ -193,14 +193,20 @@ const MAX_WORD_LINE_LEN: usize = 600;
 const MIN_SIMILARITY: f32 = 0.18;
 
 pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
-    static CACHE: LazyLock<Mutex<HashMap<String, Arc<Vec<DiffRow>>>>> =
-        LazyLock::new(Mutex::default);
-    const CACHE_MAX: usize = 64;
+    #[derive(Default)]
+    struct DiffCache {
+        entries: HashMap<String, Arc<Vec<DiffRow>>>,
+        bytes: usize,
+    }
+    static CACHE: LazyLock<Mutex<DiffCache>> = LazyLock::new(Mutex::default);
+    const CACHE_MAX: usize = 8;
+    const CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-    let mut cache = CACHE.lock();
-    if let Some(hit) = cache.get(unified) {
+    let cache = CACHE.lock();
+    if let Some(hit) = cache.entries.get(unified) {
         return hit.clone();
     }
+    drop(cache);
     let mut language = None;
     let mut rows: Vec<DiffRow> = parse_unified_diff(unified)
         .into_iter()
@@ -232,10 +238,15 @@ pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
         .collect();
     mark_changed_words(&mut rows);
     let rows = Arc::new(rows);
-    if cache.len() >= CACHE_MAX {
-        cache.clear();
+    let mut cache = CACHE.lock();
+    if cache.entries.len() >= CACHE_MAX || cache.bytes + unified.len() > CACHE_MAX_BYTES {
+        cache.entries.clear();
+        cache.bytes = 0;
     }
-    cache.insert(unified.to_string(), rows.clone());
+    if unified.len() <= CACHE_MAX_BYTES {
+        cache.bytes += unified.len();
+        cache.entries.insert(unified.to_string(), rows.clone());
+    }
     rows
 }
 

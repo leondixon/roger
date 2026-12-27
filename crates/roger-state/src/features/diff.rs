@@ -16,7 +16,7 @@ pub const DIFF_LIST: &str = "diff-files";
 const LARGE_DIFF_FILES: usize = 15;
 const LARGE_DIFF_OPEN: usize = 8;
 const COPIED_MS: i64 = 1_400;
-const CACHED_DOCS: usize = 8;
+const CACHED_DOCS: usize = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -129,7 +129,14 @@ fn build_doc(diff: &GitDiffResponse, guide: Option<&ChangeGuideResponse>) -> Dif
     }
 }
 
-type DocCache = HashMap<String, (u64, Arc<DiffDoc>)>;
+struct CachedDocEntry {
+    fingerprint: u64,
+    doc: Arc<DiffDoc>,
+    items_key: u64,
+    items: Arc<Vec<DiffItem>>,
+}
+
+type DocCache = HashMap<String, CachedDocEntry>;
 
 static DOCS: LazyLock<Mutex<DocCache>> = LazyLock::new(Mutex::default);
 
@@ -139,29 +146,62 @@ pub(crate) fn clear_diff_doc_cache() {
         .clear();
 }
 
+fn fast_text_fingerprint(text: &str, h: &mut DefaultHasher) {
+    let bytes = text.as_bytes();
+    bytes.len().hash(h);
+    let head = &bytes[..bytes.len().min(64)];
+    let tail = &bytes[bytes.len().saturating_sub(64)..];
+    let mid_start = bytes.len() / 2;
+    let mid = &bytes[mid_start..bytes.len().min(mid_start + 64)];
+    head.hash(h);
+    mid.hash(h);
+    tail.hash(h);
+}
+
 impl AppState {
-    pub fn diff_doc(&self, task_id: &str) -> Option<Arc<DiffDoc>> {
-        let diff = self.task_diffs.get(task_id)?;
-        let guide = self.features.guide.guides.get(task_id);
+    fn diff_fingerprint(diff: &GitDiffResponse, guide: Option<&ChangeGuideResponse>) -> u64 {
         let mut hasher = DefaultHasher::new();
-        diff.raw_diff.hash(&mut hasher);
+        fast_text_fingerprint(&diff.raw_diff, &mut hasher);
         diff.truncated.hash(&mut hasher);
-        for file in &diff.files {
-            (&file.path, &file.status, file.additions, file.deletions).hash(&mut hasher);
+        diff.files.len().hash(&mut hasher);
+        if let Some(first) = diff.files.first() {
+            (&first.path, &first.status, first.additions, first.deletions).hash(&mut hasher);
+        }
+        if let Some(last) = diff.files.last() {
+            (&last.path, &last.status, last.additions, last.deletions).hash(&mut hasher);
         }
         if let Some(guide) = guide {
             (&guide.diff_fingerprint, &guide.generated_at).hash(&mut hasher);
         }
-        let fingerprint = hasher.finish();
-        let mut docs = DOCS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, doc)) = docs.get(task_id).filter(|(known, _)| *known == fingerprint) {
-            return Some(doc.clone());
+        hasher.finish()
+    }
+
+    pub fn diff_doc(&self, task_id: &str) -> Option<Arc<DiffDoc>> {
+        let diff = self.task_diffs.get(task_id)?;
+        let guide = self.features.guide.guides.get(task_id);
+        let fingerprint = Self::diff_fingerprint(diff, guide);
+        let docs = DOCS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = docs
+            .get(task_id)
+            .filter(|entry| entry.fingerprint == fingerprint)
+        {
+            return Some(entry.doc.clone());
         }
+        drop(docs);
         let doc = Arc::new(build_doc(diff, guide));
-        if docs.len() >= CACHED_DOCS {
+        let mut docs = DOCS.lock().unwrap_or_else(PoisonError::into_inner);
+        if docs.len() >= CACHED_DOCS && !docs.contains_key(task_id) {
             docs.clear();
         }
-        docs.insert(task_id.to_string(), (fingerprint, doc.clone()));
+        docs.insert(
+            task_id.to_string(),
+            CachedDocEntry {
+                fingerprint,
+                doc: doc.clone(),
+                items_key: 0,
+                items: Arc::new(Vec::new()),
+            },
+        );
         Some(doc)
     }
 
@@ -214,7 +254,14 @@ impl AppState {
             .all(|&index| self.expanded_in(task_id, doc, scope, index))
     }
 
-    fn expanded_in(&self, task_id: &str, doc: &DiffDoc, scope: &[usize], index: usize) -> bool {
+    fn expanded_at(
+        &self,
+        task_id: &str,
+        doc: &DiffDoc,
+        scope_len: usize,
+        pos_in_scope: usize,
+        index: usize,
+    ) -> bool {
         let path = doc.path(index);
         let chosen = self.features.diff.expanded.get(task_id);
         if let Some(expanded) = chosen.and_then(|paths| paths.get(path)) {
@@ -225,16 +272,68 @@ impl AppState {
             Some(ReviewTier::Skim) => self.features.diff.is_reviewed(task_id, path),
             _ => false,
         };
+        !collapsed && !(scope_len > LARGE_DIFF_FILES && pos_in_scope >= LARGE_DIFF_OPEN)
+    }
+
+    fn expanded_in(&self, task_id: &str, doc: &DiffDoc, scope: &[usize], index: usize) -> bool {
         let at = scope.iter().position(|&file| file == index).unwrap_or(index);
-        !collapsed && !(scope.len() > LARGE_DIFF_FILES && at >= LARGE_DIFF_OPEN)
+        self.expanded_at(task_id, doc, scope.len(), at, index)
+    }
+
+    fn diff_items_key(&self, task_id: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.features.diff.tier.hash(&mut h);
+        if let Some(expanded) = self.features.diff.expanded.get(task_id) {
+            expanded.len().hash(&mut h);
+            for (path, val) in expanded {
+                (path, val).hash(&mut h);
+            }
+        }
+        if let Some(reviewed) = self.features.diff.reviewed.get(task_id) {
+            reviewed.len().hash(&mut h);
+            for path in reviewed {
+                path.hash(&mut h);
+            }
+        }
+        if let Some(filter) = self.diff_filter(task_id) {
+            (&filter.label, &filter.paths).hash(&mut h);
+        }
+        h.finish().max(1)
+    }
+
+    pub fn diff_items_cached(&self, task_id: &str, doc: &DiffDoc) -> Arc<Vec<DiffItem>> {
+        let items_key = self.diff_items_key(task_id);
+        let docs = DOCS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = docs.get(task_id) {
+            if entry.items_key == items_key && std::ptr::eq(entry.doc.as_ref(), doc) {
+                return entry.items.clone();
+            }
+        }
+        drop(docs);
+        let built = Arc::new(self.diff_items(task_id, doc));
+        let mut docs = DOCS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = docs.get_mut(task_id) {
+            if std::ptr::eq(entry.doc.as_ref(), doc) {
+                entry.items_key = items_key;
+                entry.items = built.clone();
+            }
+        }
+        built
     }
 
     pub fn diff_items(&self, task_id: &str, doc: &DiffDoc) -> Vec<DiffItem> {
         let mut items = Vec::new();
         let scope = self.diff_scope(task_id, doc);
+        let scope_len = scope.len();
+        let scope_pos: Option<HashMap<usize, usize>> = (scope_len != doc.files.len())
+            .then(|| scope.iter().enumerate().map(|(pos, &idx)| (idx, pos)).collect());
         for index in self.diff_visible(task_id, doc) {
             items.push(DiffItem::File(index));
-            if self.expanded_in(task_id, doc, &scope, index) {
+            let pos = scope_pos
+                .as_ref()
+                .and_then(|map| map.get(&index).copied())
+                .unwrap_or(index);
+            if self.expanded_at(task_id, doc, scope_len, pos, index) {
                 let file = &doc.files[index];
                 for (hunk, lines) in file.hunks.iter().enumerate() {
                     let row = |line| DiffItem::Line {

@@ -78,18 +78,24 @@ enum Row<'a> {
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
-    let rows = rows(ctx, task);
-    let count = rows.len();
+    let (header_rows, tail_messages) = rows(ctx, task);
+    let header_len = header_rows.len();
+    let count = header_len + tail_messages.len();
     let mut list = virtual_list(ctx.ui, LIST, count, 72.0, tokens, |index| {
+        let item = if index < header_len {
+            &header_rows[index]
+        } else {
+            &Row::Message(&tail_messages[index - header_len])
+        };
         let top = if index == 0 {
             24.0
-        } else if is_raw_detail_row(&rows[index]) {
+        } else if is_raw_detail_row(item) {
             10.0
         } else {
             16.0
         };
         let bottom = if index + 1 == count { 40.0 } else { 0.0 };
-        let row = row(ctx, task, &rows[index]);
+        let row = row(ctx, task, item);
         Element::row(Role::ListItem)
             .with_style(
                 LayoutStyle::row()
@@ -250,9 +256,9 @@ fn autonomy_banner_shown(task: &OrchTask, autonomous: bool) -> bool {
         )
 }
 
-fn rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask) -> Vec<Row<'a>> {
+fn rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask) -> (Vec<Row<'a>>, &'a [OrchTaskMessage]) {
     let state = ctx.state;
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(12);
     let parent = task
         .parent_task_id
         .as_deref()
@@ -273,8 +279,8 @@ fn rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask) -> Vec<Row<'a>> {
     if !task.goal.is_empty() {
         rows.push(Row::Goal);
     }
-    raw_log_rows(ctx, task, &mut rows);
-    rows
+    let tail = raw_log_rows(ctx, task, &mut rows);
+    (rows, tail)
 }
 
 fn messages<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> &'a [OrchTaskMessage] {
@@ -284,7 +290,11 @@ fn messages<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> &'a [OrchTaskMessage] {
         .map_or(&[], Vec::as_slice)
 }
 
-fn raw_log_rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask, rows: &mut Vec<Row<'a>>) {
+fn raw_log_rows<'a>(
+    ctx: &RenderCtx<'a>,
+    task: &'a OrchTask,
+    rows: &mut Vec<Row<'a>>,
+) -> &'a [OrchTaskMessage] {
     let state = ctx.state;
     let command = TaskCommand::Detail {
         task_id: task.id.clone(),
@@ -294,21 +304,21 @@ fn raw_log_rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask, rows: &mut Vec<Row<
     let messages = messages(ctx, task);
     let live = has_live_turn(ctx, task);
     let summary = state.features.inspector.summaries.get(&task.id);
-    let recorded: usize = messages.iter().map(|m| m.tool_calls.len()).sum();
-    let tools = recorded + live_tools(ctx, task).len();
+    let has_tools = !live_tools(ctx, task).is_empty()
+        || (messages.is_empty() && summary.is_some_and(|s| s.tool_call_count > 0));
     let has_summary_counts = summary.is_some_and(|s| s.tool_call_count > 0 || s.message_count > 0);
     if messages.is_empty()
-        && tools == 0
+        && !has_tools
         && !live
         && !has_summary_counts
         && error.is_none()
         && !loading
     {
-        return;
+        return &[];
     }
     rows.push(Row::RawToggle);
     if !state.inspector_dialogue_expanded {
-        return;
+        return &[];
     }
     if live {
         rows.push(Row::Live);
@@ -317,12 +327,13 @@ fn raw_log_rows<'a>(ctx: &RenderCtx<'a>, task: &'a OrchTask, rows: &mut Vec<Row<
         rows.push(Row::DetailError(error));
     }
     if !messages.is_empty() {
-        rows.extend(messages.iter().map(Row::Message));
+        return messages;
     } else if loading {
         rows.push(Row::DetailLoading);
     } else if error.is_none() && !live {
         rows.push(Row::NoSteps);
     }
+    &[]
 }
 
 fn live_tools<'a>(ctx: &RenderCtx<'a>, task: &OrchTask) -> &'a [ToolCallRecord] {

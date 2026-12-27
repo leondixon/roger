@@ -346,10 +346,19 @@ impl Scrolls {
     }
 
     pub(crate) fn clear_absent(&mut self, regions: &[ScrollRegion]) {
+        const MAX_IDLE_ROW_HEIGHTS: usize = 256;
+        const MAX_SCROLL_STATES: usize = 64;
         for (id, state) in &mut self.0 {
             if !regions.iter().any(|r| r.id == *id) {
                 state.natural_height = None;
+                if state.rows.heights.len() > MAX_IDLE_ROW_HEIGHTS {
+                    state.rows = RowHeights::default();
+                }
             }
+        }
+        if self.0.len() > MAX_SCROLL_STATES {
+            self.0
+                .retain(|id, _| regions.iter().any(|r| r.id == *id));
         }
     }
 }

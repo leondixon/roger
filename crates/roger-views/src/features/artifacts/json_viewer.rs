@@ -172,8 +172,7 @@ fn build(ctx: &RenderCtx<'_>, json: &JsonView, target: &JsonTarget<'_>) -> Eleme
     let view = fill().child(controls);
     match json {
         JsonView::Document { formatted, .. } => {
-            let lines: Vec<&str> = formatted.split('\n').collect();
-            let mut list = lines::list(
+            let mut list = lines::list_text(
                 ctx,
                 lines::Code {
                     list: &target.list_id,
@@ -183,7 +182,7 @@ fn build(ctx: &RenderCtx<'_>, json: &JsonView, target: &JsonTarget<'_>) -> Eleme
                     language,
                     marked: None,
                 },
-                &lines,
+                formatted,
             );
             if let Some(region) = &target.selection_region {
                 list = list.selection_region(region.clone());

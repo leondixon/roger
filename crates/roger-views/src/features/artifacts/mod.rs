@@ -566,6 +566,72 @@ pub fn markdown(
     root
 }
 
+pub fn markdown_virtual(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    key: String,
+    scroll_id: &str,
+    reading_width: f32,
+    source: &str,
+    selection_region: String,
+) -> Option<Element> {
+    let view = ctx.state.features.documents.view(&key);
+    let events = |event: MdEvent| {
+        Some(
+            DocumentsAction::Event {
+                document: key.clone(),
+                task_id: Some(task.id.clone()),
+                event,
+            }
+            .into(),
+        )
+    };
+    let md = MarkdownView {
+        events: Some(&events),
+        state: Some(&view),
+        size: ctx.tokens.size_md,
+        ..MarkdownView::new(&key)
+    };
+    let blocks = md.parse_blocks(source);
+    if blocks.len() <= 40 {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let mut area = virtual_list(ctx.ui, scroll_id, blocks.len(), 56.0, tokens, |index| {
+        let (mut el, mut top) = md.render_block(&blocks, index, tokens);
+        if index > 0
+            && matches!(blocks[index - 1], roger_text::md::Block::Heading { level: 1, .. })
+            && top >= 6.0
+        {
+            top -= 2.0;
+        }
+        normalize_artifact_markdown(&mut el, tokens);
+        Element::row(Role::ListItem)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .shrink(0.0)
+                    .justify(roger_layout::Justify::Center)
+                    .padding(Edges::new(top, 0.0, 0.0, 0.0)),
+            )
+            .child(
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .max_w(reading_width)
+                            .shrink(0.0),
+                    )
+                    .child(el),
+            )
+    })
+    .selection_region(selection_region);
+    area.style.flex_grow = 1.0;
+    area.style.width = Dim::Percent(100.0);
+    area.style.padding = Edges::xy(28.0, 22.0);
+    Some(area)
+}
+
 fn font_engine() -> &'static FontEngine {
     static ENGINE: OnceLock<FontEngine> = OnceLock::new();
     ENGINE.get_or_init(FontEngine::new)
