@@ -127,11 +127,13 @@ fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
 }
 
 fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
-    if is_quiet_light_orbit(ctx) {
+    let has_recent = ctx.state.dock_threads().selection.visible_count > 0;
+    let expanded = if is_quiet_light_orbit(ctx) {
         !ctx.state.threads_dock_expanded || ctx.state.threads_dock_view != ThreadsDockView::Recent
     } else {
         ctx.state.threads_dock_expanded
-    }
+    };
+    expanded && (has_recent || ctx.state.threads_dock_view != ThreadsDockView::Recent)
 }
 
 fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
