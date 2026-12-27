@@ -1,4 +1,4 @@
-use roger_protocol::{SyncHubConfig, SyncState};
+use roger_protocol::{SyncHubConfig, SyncState, SyncStatus};
 use roger_shell::keychain::{SecretStore, HUB_KEYCHAIN_SERVICE};
 use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
@@ -315,6 +315,28 @@ impl HubManager {
                     };
                     let outcome = probe_hub(&address, resolved.as_deref(), timeout).await;
                     if let HubProbeOutcome::Connected(info) = outcome {
+                        let sync_outcome = if let Some(client) = local_client {
+                            let config = SyncHubConfig {
+                                address: address.clone(),
+                                token: resolved.clone().unwrap_or_default(),
+                            };
+                            Some(client.put_sync_hub(&config).await)
+                        } else {
+                            None
+                        };
+                        if let Some(SyncApiOutcome::Refused(detail)) = sync_outcome {
+                            send(HubMessage {
+                                kind: HubEventKind::Connect,
+                                generation,
+                                event: HubEvent::ConnectFinished {
+                                    address,
+                                    outcome: HubProbeOutcome::Refused(detail),
+                                    saved_token: false,
+                                    at_ms: now_ms(),
+                                },
+                            });
+                            return;
+                        }
                         let saved_token = if let Some(new_token) = typed {
                             let write = tokio::task::spawn_blocking(move || {
                                 secrets.set(HUB_KEYCHAIN_SERVICE, &account, &new_token)
@@ -338,15 +360,6 @@ impl HubManager {
                             }
                         } else {
                             resolved.is_some()
-                        };
-                        let sync_outcome = if let Some(client) = local_client {
-                            let config = SyncHubConfig {
-                                address: address.clone(),
-                                token: resolved.unwrap_or_default(),
-                            };
-                            Some(client.put_sync_hub(&config).await)
-                        } else {
-                            None
                         };
                         send(HubMessage {
                             kind: HubEventKind::Connect,
@@ -434,8 +447,10 @@ impl HubManager {
                     self.start_polling(runtime, address.clone(), false, send);
                 }
             }
-            HubEvent::SyncStatusUpdated { .. } => {
-                self.pushed_successfully = true;
+            HubEvent::SyncStatusUpdated { status } => {
+                if status.on {
+                    self.pushed_successfully = true;
+                }
                 self.sync_unsupported = false;
             }
             HubEvent::SyncUnsupported => {
@@ -536,9 +551,30 @@ impl HubManager {
         let secrets = Arc::clone(&self.secrets);
         let account = self.account.clone();
         let handle = runtime.spawn(async move {
-            let Ok(token) = resolve_token(secrets, account, None).await else {
-                return;
+            let token = match resolve_token(secrets, account, None).await {
+                Ok(token) => token,
+                Err(()) => {
+                    send(HubMessage {
+                        kind: HubEventKind::Poll,
+                        generation,
+                        event: HubEvent::HealthCheck {
+                            outcome: HubProbeOutcome::KeychainError,
+                            at_ms: now_ms(),
+                        },
+                    });
+                    return;
+                }
             };
+            if token.is_none() {
+                let status = client.get_sync_status().await;
+                if matches!(
+                    status,
+                    SyncApiOutcome::Status(ref s) if s.on || s.state != SyncState::Off
+                ) {
+                    emit_sync_outcome(status, generation, &send);
+                    return;
+                }
+            }
             let config = SyncHubConfig {
                 address,
                 token: token.unwrap_or_default(),
@@ -709,6 +745,13 @@ fn emit_sync_outcome(
 ) {
     let event = match outcome {
         SyncApiOutcome::Status(status) => HubEvent::SyncStatusUpdated { status },
+        SyncApiOutcome::Refused(detail) => HubEvent::SyncStatusUpdated {
+            status: SyncStatus {
+                state: SyncState::Refused,
+                detail: Some(detail),
+                ..SyncStatus::default()
+            },
+        },
         SyncApiOutcome::NotSupported => HubEvent::SyncUnsupported,
         SyncApiOutcome::RefusedNonLoopback => HubEvent::SyncRefusedNonLoopback,
         SyncApiOutcome::ReadOnly | SyncApiOutcome::Unavailable => return,
@@ -987,7 +1030,17 @@ mod tests {
                         || req.contains("Authorization: Bearer local-secret"))
                     {
                         ("401 Unauthorized", "")
+                    } else if req.starts_with("PUT /api/sync/hub ") && current == "hub_mode" {
+                        ("409 Conflict", r#"{"error":"This Roger is the hub."}"#)
+                    } else if req.starts_with("PUT /api/sync/hub ") && req.contains(r#""token":"""#)
+                    {
+                        ("400 Bad Request", r#"{"error":"The hub token is missing."}"#)
                     } else if req.starts_with("DELETE /api/sync/hub ") {
+                        (
+                            "200 OK",
+                            r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
+                        )
+                    } else if req.starts_with("GET /api/sync/status ") && current == "off" {
                         (
                             "200 OK",
                             r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
@@ -1407,6 +1460,114 @@ mod tests {
                 }) if status.state == SyncState::UpToDate
             ),
             "expected sync polling to resume after failed retry, got: {resumed:?}"
+        );
+    }
+
+    #[test]
+    fn missing_token_on_startup_reports_refused_instead_of_staying_silent() {
+        let rt = Runtime::new().unwrap();
+        let local_mode = Arc::new(std::sync::Mutex::new("off".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        let prefs = HubPrefs {
+            address: Some("http://127.0.0.1:48354".into()),
+            connected: true,
+            hub_name: Some("Studio Hub".into()),
+            last_seen_ms: Some(1000),
+        };
+        manager.start_from_prefs(&rt, &prefs, Arc::clone(&send));
+
+        let mut refused = None;
+        for _ in 0..3 {
+            if let Ok(msg) = rx.recv_timeout(Duration::from_secs(2)) {
+                if let HubEvent::SyncStatusUpdated { status } = msg.event {
+                    refused = Some(status);
+                    break;
+                }
+            }
+        }
+        let status = refused.expect("expected SyncStatusUpdated with Refused");
+        assert_eq!(status.state, SyncState::Refused);
+        assert_eq!(status.detail.as_deref(), Some("The hub token is missing."));
+    }
+
+    #[test]
+    fn hub_mode_local_backend_409_does_not_connect_or_save_token() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_hits = Arc::new(AtomicUsize::new(0));
+        let hub_url = rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+
+        let local_mode = Arc::new(std::sync::Mutex::new("hub_mode".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url,
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            matches!(
+                msg.event,
+                HubEvent::ConnectFinished {
+                    outcome: HubProbeOutcome::Refused(ref detail),
+                    saved_token: false,
+                    ..
+                } if detail == "This Roger is the hub."
+            ),
+            "unexpected event: {:?}",
+            msg.event
+        );
+        manager.after_event(&rt, &msg.event, Arc::clone(&send));
+        assert_eq!(store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap(), None);
+
+        std::thread::sleep(Duration::from_millis(120));
+        let reqs = local_reqs.lock().unwrap();
+        assert!(
+            !reqs.iter().any(|r| r.starts_with("GET /api/sync/status ")),
+            "expected no sync polling after 409 refusal, got: {reqs:?}"
         );
     }
 }

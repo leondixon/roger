@@ -11,6 +11,7 @@ pub const HUB_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncApiOutcome {
     Status(SyncStatus),
+    Refused(String),
     NotSupported,
     RefusedNonLoopback,
     ReadOnly,
@@ -27,6 +28,7 @@ pub enum HubProbeOutcome {
     Unreachable,
     InvalidAddress(String),
     KeychainError,
+    Refused(String),
 }
 
 pub fn is_loopback_backend_url(raw: &str) -> bool {
@@ -111,6 +113,17 @@ async fn send_sync_request(request: reqwest::RequestBuilder) -> SyncApiOutcome {
     };
     match response.status().as_u16() {
         404 => SyncApiOutcome::NotSupported,
+        400 | 409 => {
+            let detail = response
+                .text()
+                .await
+                .ok()
+                .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+                .and_then(|value| value["error"].as_str().map(str::trim).map(str::to_string))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Hub refused the connection.".to_string());
+            SyncApiOutcome::Refused(detail)
+        }
         200..=299 => {
             let Ok(body) = response.text().await else {
                 return SyncApiOutcome::Unavailable;
@@ -410,6 +423,10 @@ mod tests {
                     let current = mode.lock().unwrap().clone();
                     let (status, body) = if current == "404" {
                         ("404 Not Found", "")
+                    } else if current == "409" {
+                        ("409 Conflict", r#"{"error":"This Roger is the hub."}"#)
+                    } else if current == "400" {
+                        ("400 Bad Request", r#"{"error":"The hub token is missing."}"#)
                     } else if !(req.contains("authorization: Bearer local-auth")
                         || req.contains("Authorization: Bearer local-auth"))
                     {
@@ -473,6 +490,18 @@ mod tests {
         assert_eq!(
             client.get_sync_status().await,
             SyncApiOutcome::NotSupported
+        );
+
+        *mode.lock().unwrap() = "409".to_string();
+        assert_eq!(
+            client.put_sync_hub(&cfg).await,
+            SyncApiOutcome::Refused("This Roger is the hub.".into())
+        );
+
+        *mode.lock().unwrap() = "400".to_string();
+        assert_eq!(
+            client.put_sync_hub(&cfg).await,
+            SyncApiOutcome::Refused("The hub token is missing.".into())
         );
 
         let requests = seen.lock().unwrap();
