@@ -1205,19 +1205,29 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                         ))
                         .align(Align::Center),
                 )
-                .child(fade_strip(0.35, 8.0))
-                .child(fade_strip(0.75, 8.0))
+                .child(fade_strip(0.08, 2.0))
+                .child(fade_strip(0.23, 2.0))
+                .child(fade_strip(0.38, 2.0))
+                .child(fade_strip(0.54, 2.0))
+                .child(fade_strip(0.69, 2.0))
+                .child(fade_strip(0.85, 2.0))
+                .child(fade_strip(0.96, 1.0))
                 .child(
                     Element::row(Role::Region)
                         .with_style(
                             LayoutStyle::row()
                                 .h(22.0)
-                                .padding(Edges::new(0.0, 2.0, 0.0, 4.0))
+                                .padding(Edges::new(0.0, 0.0, 0.0, 3.0))
                                 .gap(1.0)
                                 .align(Align::Center),
                         )
                         .with_background(fade_bg)
-                        .with_radius(tokens.radius_sm)
+                        .with_radii(roger_core::CornerRadii {
+                            tl: 0.0,
+                            tr: tokens.radius_sm,
+                            br: tokens.radius_sm,
+                            bl: 0.0,
+                        })
                         .children(row_actions),
                 );
             if hover_t < 0.999 {
