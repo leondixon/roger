@@ -534,5 +534,34 @@ pub fn markdown(
         size: ctx.tokens.size_md,
         ..MarkdownView::new(&key)
     };
-    markdown.view(source, ctx.tokens)
+    let mut root = markdown.view(source, ctx.tokens);
+    normalize_markdown_tables(&mut root);
+    root
+}
+
+fn normalize_markdown_tables(el: &mut Element) {
+    if el.style.grid_columns > 0 {
+        for cell in &mut el.children {
+            cell.style.padding = Edges::new(5.0, 8.0, 6.0, 8.0);
+            normalize_table_text(cell);
+        }
+        return;
+    }
+    for child in &mut el.children {
+        normalize_markdown_tables(child);
+    }
+}
+
+fn normalize_table_text(el: &mut Element) {
+    if let roger_layout::ElementKind::RichText { text, .. } = &mut el.kind {
+        let rich = std::sync::Arc::make_mut(text);
+        rich.size = 12.5;
+        rich.line_height = 1.62;
+        for span in &mut rich.spans {
+            span.size = 12.5;
+        }
+    }
+    for child in &mut el.children {
+        normalize_table_text(child);
+    }
 }

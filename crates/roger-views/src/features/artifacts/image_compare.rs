@@ -323,7 +323,7 @@ fn slider_view(
         0.0
     };
     let stage_w = (ctx.viewport.width - rail_w - 64.0).clamp(320.0, 1240.0).floor();
-    let stage_h = (ctx.viewport.height - 220.0).clamp(220.0, 720.0).floor();
+    let stage_h = (ctx.viewport.height - 270.0).clamp(220.0, 660.0).floor();
     let split_x = (stage_w * split).round();
 
     let after_img = Element::image(after_src, NATURAL, ObjectFit::Contain)

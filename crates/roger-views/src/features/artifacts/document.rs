@@ -106,8 +106,7 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
             LayoutStyle::column()
                 .w_full()
                 .max_w(READING_WIDTH)
-                .shrink(0.0)
-                .padding(Edges::xy(22.0, 16.0)),
+                .shrink(0.0),
         )
         .child(markdown(ctx, task, key, source))
         .selection_region(selection::region(artifact));
@@ -115,6 +114,7 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
     area.style.flex_grow = 1.0;
     area.style.width = roger_layout::Dim::Percent(100.0);
+    area.style.padding = Edges::xy(28.0, 22.0);
     area.style.align_items = Align::Center;
     area
 }

@@ -1,32 +1,65 @@
-use crate::features::widgets::{
-    empty_state, icon_button, loading, small_button, text_line, wrapped,
-};
+use crate::features::widgets::{empty_state, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CornerRadii, DiffAction, Edges, FontKind, FontWeight, IconKind, Role,
-    ScrollAxis, TextAlign, TextStyle, ThemeMode, UiAction, UiCommand,
+    AnchorTo, BlockBreak, Border, Color, CornerRadii, CursorKind, DiffAction, Edges, FontKind,
+    FontWeight, IconKind, ResolvedTokens, RichText, Role, ScrollAxis, Selectable, SpanChip,
+    TextAlign, TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{badge, code, label, menu, mono_line, virtual_list, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchTask, ReviewCommand, ReviewTier};
 use roger_state::features::diff::{DiffDoc, DiffItem, DIFF_LIST};
 use roger_state::logic::review::change_guide::{split_path, tier_label, DiffTierFilter};
 use roger_state::logic::review::diff::{
     diff_stat_blocks, DiffHunk, DiffLineKind, DiffStatBlock, ParsedDiffFile,
 };
-use roger_text::diff::{DiffLine, DiffLineKind as RowKind, DiffRow};
-use roger_text::highlight::{highlight_line, Language};
+use roger_text::highlight::{highlight_line, Language, Token, TokenKind};
+use std::ops::Range;
 
 const JUMP: &str = "diff-jump";
 const CHARACTER: f32 = 7.0;
 const GUTTERS: f32 = 120.0;
 const LARGE_DIFF_FILE_COUNT: usize = 15;
 
-fn diff_border_color(theme: ThemeMode) -> Color {
+const fn hex(v: u32) -> Color {
+    Color::rgb(
+        ((v >> 16) & 0xff) as f32 / 255.0,
+        ((v >> 8) & 0xff) as f32 / 255.0,
+        (v & 0xff) as f32 / 255.0,
+    )
+}
+
+const fn hex_a(v: u32, a: f32) -> Color {
+    let c = hex(v);
+    Color::rgba(c.r, c.g, c.b, a)
+}
+
+fn pick(theme: ThemeMode, dark: Color, light: Color) -> Color {
     match theme {
-        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09),
-        ThemeMode::Light => Color::rgb(208.0 / 255.0, 215.0 / 255.0, 222.0 / 255.0),
+        ThemeMode::Dark => dark,
+        ThemeMode::Light => light,
     }
+}
+
+fn diff_border_color(theme: ThemeMode) -> Color {
+    pick(theme, Color::rgba(1.0, 1.0, 1.0, 0.09), hex(0xd0d7de))
+}
+
+fn diff_token_color(kind: TokenKind, tokens: &ResolvedTokens) -> Color {
+    let (dark, light) = match kind {
+        TokenKind::Keyword => (0x569cd6, 0xb31d28),
+        TokenKind::String => (0xce9178, 0x0a3069),
+        TokenKind::Number => (0xb5cea8, 0x0550ae),
+        TokenKind::Comment => (0x6a9955, 0x57606a),
+        TokenKind::Function => (0xdcdcaa, 0x6639ba),
+        TokenKind::Type => (0x4ec9b0, 0x953800),
+        TokenKind::Attribute => (0x9cdcfe, 0x0550ae),
+        TokenKind::Meta => (0xc586c0, 0x6639ba),
+        TokenKind::Inserted => return tokens.success,
+        TokenKind::Deleted => return tokens.danger,
+        TokenKind::Hunk => return tokens.accent_text,
+    };
+    pick(tokens.theme, hex(dark), hex(light))
 }
 
 pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
@@ -424,36 +457,25 @@ fn jump_menu(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc) -> Option<Elem
     menu(ctx.ui, JUMP, Placement::default(), items, ctx.tokens)
 }
 
-fn framed_body_row(ctx: &RenderCtx<'_>, mut inner: Element, is_last: bool) -> Element {
-    let border = diff_border_color(ctx.tokens.theme);
-    inner.style.flex_grow = 1.0;
-    inner.style.min_width = Dim::Px(0.0);
-    let side = || {
-        Element::container(Role::Region)
-            .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
-            .with_background(border)
-    };
-    let row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Stretch))
-        .child(side())
-        .child(inner)
-        .child(side());
+fn round_last_row(mut inner: Element, is_last: bool) -> Element {
     if !is_last {
-        return row;
+        return inner;
     }
-    let bottom = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
-        .with_background(border);
-    Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
-        .with_radii(CornerRadii {
-            tl: 0.0,
-            tr: 0.0,
-            br: 8.0,
+    inner.radii = CornerRadii {
+        tl: inner.radii.tl,
+        tr: inner.radii.tr,
+        br: 8.0,
+        bl: 8.0,
+    };
+    if let Some(first) = inner.children.first_mut() {
+        first.radii = CornerRadii {
+            tl: first.radii.tl,
+            tr: first.radii.tr,
+            br: first.radii.br,
             bl: 8.0,
-        })
-        .child(row)
-        .child(bottom)
+        };
+    }
+    inner
 }
 
 fn row(
@@ -471,11 +493,14 @@ fn row(
     );
     let element = match items[index] {
         DiffItem::File(file) => file_header(ctx, task, doc, file, show_review_toggle),
-        DiffItem::Notice(file) => framed_body_row(ctx, notice(ctx, &doc.files[file]), is_last),
+        DiffItem::Notice(file) => round_last_row(notice(ctx, &doc.files[file]), is_last),
         DiffItem::Line { file, hunk, line } => {
             let file = &doc.files[file];
             let key = format!("diff-line-{index}");
-            framed_body_row(ctx, line_row(ctx, key, file, &file.hunks[hunk], line, wrap), is_last)
+            round_last_row(
+                line_row(ctx, key, file, &file.hunks[hunk], line, wrap),
+                is_last,
+            )
         }
         DiffItem::Gap => Element::container(Role::Region)
             .with_style(LayoutStyle::default().w_full().h(10.0).shrink(0.0)),
@@ -488,6 +513,44 @@ fn row(
     element
 }
 
+fn push_diff_spans(
+    line: &str,
+    colors: &[Token],
+    marks: &[Range<usize>],
+    mark: Option<SpanChip>,
+    style: &TextStyle,
+    tokens: &ResolvedTokens,
+    out: &mut Vec<TextSpan>,
+) {
+    let mut at = 0;
+    while at < line.len() {
+        let color = colors.iter().find(|t| t.range.end > at);
+        let marked = marks.iter().find(|m| m.end > at);
+        let mut end = line.len();
+        let mut span = TextSpan::new("", style);
+        if let Some(token) = color {
+            if token.range.start <= at {
+                end = end.min(token.range.end);
+                span.color = diff_token_color(token.kind, tokens);
+                span.italic = token.kind == TokenKind::Comment;
+            } else {
+                end = end.min(token.range.start);
+            }
+        }
+        if let Some(range) = marked {
+            if range.start <= at {
+                end = end.min(range.end);
+                span.chip = mark;
+            } else {
+                end = end.min(range.start);
+            }
+        }
+        span.text = line[at..end].to_string();
+        out.push(span);
+        at = end;
+    }
+}
+
 pub(crate) fn line_row(
     ctx: &RenderCtx<'_>,
     key: String,
@@ -496,49 +559,212 @@ pub(crate) fn line_row(
     line: Option<usize>,
     wrap: bool,
 ) -> Element {
-    let row = match line.and_then(|line| hunk.lines.get(line)) {
-        None => {
-            let section = &hunk.section_heading;
-            let text = format!(
-                "@@ -{},{} +{},{} @@ {section}",
-                hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+    let tokens = ctx.tokens;
+    let theme = tokens.theme;
+    let ln_border = pick(
+        theme,
+        Color::rgba(1.0, 1.0, 1.0, 0.05),
+        Color::rgba(0.0, 0.0, 0.0, 0.06),
+    );
+    let Some(line) = line.and_then(|idx| hunk.lines.get(idx)) else {
+        let row_bg = pick(theme, hex_a(0x388bfd, 0.11), hex(0xddf4ff));
+        let gutter_bg = pick(theme, hex_a(0x388bfd, 0.18), hex(0xb6e3ff));
+        let fg = pick(theme, hex(0x79b8ff), hex(0x0969da));
+        let range_text = format!(
+            "@@ -{},{} +{},{} @@",
+            hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+        );
+        let style = TextStyle {
+            font: FontKind::Mono,
+            size: 11.0,
+            weight: FontWeight::Regular,
+            line_height: 1.55,
+            color: fg,
+            align: TextAlign::Left,
+            wrap,
+        };
+        let mut spans = vec![TextSpan::new(range_text, &style)];
+        if !hunk.section_heading.is_empty() {
+            let mut ctx_span = TextSpan::new(format!(" {}", hunk.section_heading), &style);
+            ctx_span.color = fg.with_alpha(0.78);
+            spans.push(ctx_span);
+        }
+        let gutter = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(76.0)
+                    .shrink(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center),
+            )
+            .with_background(gutter_bg)
+            .child(Element::text(
+                "···",
+                TextStyle {
+                    align: TextAlign::Center,
+                    wrap: false,
+                    ..style.clone()
+                },
+            ));
+        let sign_gap = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(18.0).shrink(0.0));
+        let code_el = Element::rich_text(RichText::new(&style, spans))
+            .with_selectable(Selectable {
+                key: format!("{key}/0"),
+                brk: BlockBreak::Line,
+                ..Selectable::default()
+            })
+            .with_style(
+                LayoutStyle::default()
+                    .grow(1.0)
+                    .shrink(if wrap { 1.0 } else { 0.0 })
+                    .min_w(0.0)
+                    .padding(Edges::new(2.0, 12.0, 2.0, 4.0)),
             );
-            DiffRow {
-                line: DiffLine {
-                    kind: RowKind::Hunk,
-                    text: text.trim_end().to_string(),
-                    old_line: None,
-                    new_line: None,
-                },
-                words: Vec::new(),
-                tokens: Vec::new(),
-            }
-        }
-        Some(line) => {
-            let (kind, sign) = match line.kind {
-                DiffLineKind::Add => (RowKind::Added, "+"),
-                DiffLineKind::Del => (RowKind::Removed, "-"),
-                DiffLineKind::Context | DiffLineKind::Meta => (RowKind::Context, " "),
-            };
-            let meta = line.kind == DiffLineKind::Meta;
-            let language = Language::from_path(&file.new_path).filter(|_| !meta);
-            DiffRow {
-                line: DiffLine {
-                    kind,
-                    text: format!("{}{}", if meta { "" } else { sign }, line.text),
-                    old_line: line.old_line,
-                    new_line: line.new_line,
-                },
-                words: line.changed.clone(),
-                tokens: language.map_or_else(Vec::new, |l| highlight_line(&line.text, l)),
-            }
-        }
+        return Element::row(Role::Region)
+            .with_test_id(key)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_h(21.0)
+                    .min_w(0.0)
+                    .shrink(0.0)
+                    .align(Align::Stretch),
+            )
+            .with_background(row_bg)
+            .child(gutter)
+            .child(sign_gap)
+            .child(code_el);
     };
-    let mut rows = code::diff_rows(&key, std::slice::from_ref(&row), 0..1, wrap, ctx.tokens);
-    rows.pop().map_or_else(
-        || Element::row(Role::Region),
-        |element| element.with_test_id(key),
+
+    let (row_bg, gutter_bg, ln_color, sign_color, word_bg, sign) = match line.kind {
+        DiffLineKind::Add => (
+            pick(theme, hex_a(0x2ea043, 0.16), hex(0xe6ffec)),
+            pick(theme, hex_a(0x2ea043, 0.22), hex(0xccffd8)),
+            pick(theme, hex(0x68c97a), hex(0x1a7f37)),
+            pick(theme, hex(0x3fb950), hex(0x1a7f37)),
+            pick(theme, hex_a(0x3fb950, 0.36), hex(0xabf2bc)),
+            "+",
+        ),
+        DiffLineKind::Del => (
+            pick(theme, hex_a(0xf85149, 0.16), hex(0xffebe9)),
+            pick(theme, hex_a(0xf85149, 0.22), hex(0xffd7d5)),
+            pick(theme, hex(0xe67c76), hex(0xcf222e)),
+            pick(theme, hex(0xf85149), hex(0xcf222e)),
+            pick(theme, hex_a(0xf85149, 0.38), hex_a(0xff8182, 0.4)),
+            "−",
+        ),
+        DiffLineKind::Context | DiffLineKind::Meta => (
+            pick(theme, hex(0x141519), Color::WHITE),
+            pick(theme, hex(0x141519), Color::WHITE),
+            pick(theme, hex(0x828b99), hex(0x656d76)),
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            "",
+        ),
+    };
+    let meta = line.kind == DiffLineKind::Meta;
+    let code_color = if meta {
+        tokens.text_muted
+    } else {
+        pick(theme, hex(0xd4d8e0), hex(0x1f2328))
+    };
+    let style = TextStyle {
+        font: FontKind::Mono,
+        size: if meta { 11.0 } else { 11.5 },
+        weight: FontWeight::Regular,
+        line_height: code::DIFF_ROW_HEIGHT / 11.5,
+        color: code_color,
+        align: TextAlign::Left,
+        wrap,
+    };
+    let number = |n: Option<u32>, divider: bool| {
+        let mut cell = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(38.0)
+                    .padding(Edges::new(0.0, if divider { 6.0 } else { 7.0 }, 0.0, 7.0))
+                    .shrink(0.0)
+                    .align(Align::Stretch),
+            )
+            .with_background(gutter_bg)
+            .child(
+                Element::text(
+                    n.map(|v| v.to_string()).unwrap_or_default(),
+                    TextStyle {
+                        color: ln_color,
+                        align: TextAlign::Right,
+                        wrap: false,
+                        ..style.clone()
+                    },
+                )
+                .with_style(LayoutStyle::default().grow(1.0)),
+            );
+        if divider {
+            cell = cell.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+                    .with_background(ln_border),
+            );
+        }
+        cell
+    };
+    let language = Language::from_path(&file.new_path).filter(|_| !meta);
+    let hl = language.map_or_else(Vec::new, |l| highlight_line(&line.text, l));
+    let mark = SpanChip {
+        fill: word_bg,
+        border: None,
+        radius: 2.0,
+        pad_x: 0.0,
+    };
+    let mut spans = Vec::new();
+    push_diff_spans(&line.text, &hl, &line.changed, Some(mark), &style, tokens, &mut spans);
+    if spans.is_empty() {
+        spans.push(TextSpan::new(" ", &style));
+    }
+    let code_el = Element::rich_text(RichText::new(&style, spans))
+        .with_selectable(Selectable {
+            key: format!("{key}/0"),
+            brk: BlockBreak::Line,
+            ..Selectable::default()
+        })
+        .with_style(
+            LayoutStyle::default()
+                .grow(1.0)
+                .shrink(if wrap { 1.0 } else { 0.0 })
+                .min_w(0.0)
+                .padding(Edges::new(0.0, 12.0, 0.0, 4.0)),
+        );
+    let sign_el = Element::text(
+        sign,
+        TextStyle {
+            color: sign_color,
+            weight: FontWeight::SemiBold,
+            align: TextAlign::Center,
+            wrap: false,
+            ..style.clone()
+        },
     )
+    .with_style(
+        LayoutStyle::default()
+            .w(18.0)
+            .padding(Edges::new(0.0, 4.0, 0.0, 6.0))
+            .shrink(0.0),
+    );
+    Element::row(Role::Region)
+        .with_test_id(key)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .shrink(0.0)
+                .align(Align::Stretch),
+        )
+        .with_background(row_bg)
+        .child(number(line.old_line, true))
+        .child(number(line.new_line, false))
+        .child(sign_el)
+        .child(code_el)
 }
 
 fn notice(ctx: &RenderCtx<'_>, file: &ParsedDiffFile) -> Element {
@@ -619,34 +845,18 @@ fn file_header(
         wrap: false,
     };
 
-    let mut title = Element::row(Role::Button)
-        .with_test_id(format!("diff-file-{index}"))
-        .with_label(format!("{verb} diff for {}", file.display_path))
+    let mut path_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
                 .gap(6.0)
                 .align(Align::Center)
+                .shrink(1.0)
+                .min_w(0.0)
                 .clip(),
         )
-        .with_action(
-            DiffAction::SetExpanded {
-                task_id: task.id.clone(),
-                path: path.clone(),
-                expanded: !expanded,
-            }
-            .into(),
-        )
-        .with_focusable(true)
-        .with_selected(focused)
-        .with_cursor(roger_core::CursorKind::Pointer)
-        .child(Element::icon(chevron, tokens.text_secondary, 12.0))
-        .child(Element::icon(IconKind::FileCode2, tokens.text_secondary, 12.0))
         .child(Element::text(name, name_style));
     if !dir.is_empty() {
-        title = title.child(
+        path_row = path_row.child(
             Element::text(
                 dir.trim_end_matches('/'),
                 TextStyle {
@@ -662,6 +872,34 @@ fn file_header(
             .ellipsis(),
         );
     }
+
+    let mut title = Element::row(Role::Button)
+        .with_test_id(format!("diff-file-{index}"))
+        .with_label(format!("{verb} diff for {}", file.display_path))
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .padding(Edges::xy(2.0, 1.0))
+                .gap(5.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .with_action(
+            DiffAction::SetExpanded {
+                task_id: task.id.clone(),
+                path: path.clone(),
+                expanded: !expanded,
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_selected(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(chevron, tokens.text_secondary, 13.0))
+        .child(Element::icon(IconKind::FileCode2, tokens.text_secondary, 13.0))
+        .child(path_row);
     if let Some((text, tone)) = status(file) {
         let (pill_bg, _, pill_fg) = tone.colors(tokens);
         title = title.child(
@@ -687,16 +925,22 @@ fn file_header(
         title = title.child(text_line(hint, 10.5, tokens.text_muted));
     }
 
-    let mut blocks = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(1.5).shrink(0.0).align(Align::Center));
+    let del_color = pick(tokens.theme, hex(0xf85149), hex(0xcf222e));
+    let mut blocks = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .gap(1.5)
+            .margin(Edges::new(0.0, 0.0, 0.0, 2.0))
+            .shrink(0.0)
+            .align(Align::Center),
+    );
     let neutral_block = match tokens.theme {
         ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.14),
-        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.14),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.12),
     };
     for block in diff_stat_blocks(file.additions, file.deletions, 5) {
         let color: Color = match block {
             DiffStatBlock::Add => tokens.success,
-            DiffStatBlock::Del => tokens.danger,
+            DiffStatBlock::Del => del_color,
             DiffStatBlock::Neutral => neutral_block,
         };
         blocks = blocks.child(
@@ -707,40 +951,14 @@ fn file_header(
         );
     }
 
-    let copied = state.features.diff.just_copied(&path, state.now_ms);
-    let border = if focused {
-        Border::new(1.0, tokens.focus_ring)
-    } else {
-        Border::new(1.0, diff_border)
-    };
-    let radii = CornerRadii {
-        tl: 8.0,
-        tr: 8.0,
-        br: if expanded { 0.0 } else { 8.0 },
-        bl: if expanded { 0.0 } else { 8.0 },
-    };
-    let mut row = Element::row(Role::ListItem)
-        .with_test_id(format!("diff-file-row-{index}"))
-        .with_label(file.display_path.clone())
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .h(32.0)
-                .shrink(0.0)
-                .px(8.0)
-                .gap(6.0)
-                .align(Align::Center),
-        )
-        .with_background(header_bg)
-        .with_border(border)
-        .with_radii(radii)
-        .child(title);
+    let mut diffstat = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(4.0).shrink(0.0).align(Align::Center));
     if file.additions > 0 {
-        row = row.child(Element::text(
+        diffstat = diffstat.child(Element::text(
             format!("+{}", file.additions),
             TextStyle {
                 font: FontKind::Mono,
-                size: tokens.size_xs,
+                size: 11.0,
                 weight: FontWeight::SemiBold,
                 line_height: 1.3,
                 color: tokens.success,
@@ -750,22 +968,70 @@ fn file_header(
         ));
     }
     if file.deletions > 0 {
-        row = row.child(Element::text(
+        diffstat = diffstat.child(Element::text(
             format!("−{}", file.deletions),
             TextStyle {
                 font: FontKind::Mono,
-                size: tokens.size_xs,
+                size: 11.0,
                 weight: FontWeight::SemiBold,
                 line_height: 1.3,
-                color: tokens.danger,
+                color: del_color,
                 align: TextAlign::Left,
                 wrap: false,
             },
         ));
     }
-    row = row.child(blocks);
+    if file.additions > 0 || file.deletions > 0 {
+        diffstat = diffstat.child(blocks);
+    }
+
+    let copy_id = format!("diff-copy-{index}");
+    let copied = state.features.diff.just_copied(&path, state.now_ms);
+    let copy_hovered = ctx.is_hovered(&copy_id);
+    let copy_focused = ctx.is_focused(&copy_id);
+    let copy_btn = Element::row(Role::Button)
+        .with_test_id(&copy_id)
+        .with_label(format!("Copy path {path}"))
+        .with_tooltip("Copy file path")
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if copy_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(5.0)
+        .with_action(DiffAction::CopyPath(path.clone()).into())
+        .with_focusable(true)
+        .with_focused(copy_focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(
+            if copied {
+                IconKind::Check
+            } else {
+                IconKind::Copy
+            },
+            if copy_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+            12.0,
+        ));
+
+    let mut meta_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(6.0).shrink(0.0).align(Align::Center));
+    if file.additions > 0 || file.deletions > 0 {
+        meta_row = meta_row.child(diffstat);
+    }
     if show_review_toggle {
-        row = row.child(
+        meta_row = meta_row.child(
             small_button(
                 ctx,
                 &format!("diff-reviewed-{index}"),
@@ -783,15 +1049,41 @@ fn file_header(
             .with_checked(Some(reviewed)),
         );
     }
-    row.child(icon_button(
-        ctx,
-        &format!("diff-copy-{index}"),
-        &format!("Copy path {path}"),
-        if copied {
-            IconKind::Check
-        } else {
-            IconKind::Copy
-        },
-        DiffAction::CopyPath(path.clone()).into(),
-    ))
+    meta_row = meta_row.child(copy_btn);
+
+    let radii = CornerRadii {
+        tl: 8.0,
+        tr: 8.0,
+        br: if expanded { 0.0 } else { 8.0 },
+        bl: if expanded { 0.0 } else { 8.0 },
+    };
+    let mut header = Element::row(Role::ListItem)
+        .with_test_id(format!("diff-file-row-{index}"))
+        .with_label(file.display_path.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(34.0)
+                .shrink(0.0)
+                .padding(Edges::xy(8.0, 6.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .with_background(header_bg)
+        .with_radii(radii)
+        .child(title)
+        .child(meta_row);
+    if focused {
+        header = header.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    if !expanded {
+        return header;
+    }
+    let sep = Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+        .with_background(diff_border);
+    Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(header)
+        .child(sep)
 }
