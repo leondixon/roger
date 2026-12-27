@@ -85,11 +85,7 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         FieldProps {
             value: Some(props.value),
             placeholder: props.placeholder,
-            size: if props.draft == LAUNCHER_DRAFT {
-                ctx.tokens.size_ui
-            } else {
-                ctx.tokens.size_base
-            },
+            size: ctx.tokens.size_ui,
             lines: props.lines.clone(),
             submit_key,
             on_submit: Some(props.submit.clone()),
