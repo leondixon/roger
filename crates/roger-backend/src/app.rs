@@ -12,7 +12,7 @@ use crate::mcp::registry::McpRegistry;
 use crate::mcp::setup::McpSetups;
 use crate::mcp::sign_in::McpSignIns;
 use crate::models::ActiveStreamSnapshot;
-use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenInfo, SessionTokenStore};
+use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenStore};
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::agent_updates::AgentUpdateService;
 use crate::workspace::terminal::TerminalManager;
@@ -23,11 +23,7 @@ use tokio::sync::{oneshot, Mutex};
 #[cfg(test)]
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
-pub enum AuthContext {
-    UiClient,
-    AgentSession(SessionTokenInfo),
-}
+pub use crate::auth::AuthContext;
 
 pub struct ActiveStreamEntry {
     pub stream_id: String,

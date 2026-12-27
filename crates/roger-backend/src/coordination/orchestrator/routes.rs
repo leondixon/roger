@@ -5762,7 +5762,7 @@ pub(super) fn artifact_html(state: &AppState, artifact: &OrchArtifact) -> Result
 
 async fn api_artifact_still(
     State(state): State<AppState>,
-    Extension(signer): Extension<crate::PreviewSigner>,
+    Extension(signer): Extension<crate::auth::PreviewSigner>,
     Path(id): Path<String>,
 ) -> Response {
     let artifact = match store::get_artifact(&state.db, &id) {
