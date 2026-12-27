@@ -23,15 +23,13 @@ fn action_btn(
     ctx: &RenderCtx<'_>,
     id: &str,
     text: impl Into<String>,
-    icon: IconKind,
-    icon_size: f32,
+    icon: (IconKind, f32),
     tone: ActionTone,
-    disabled: bool,
     action: UiAction,
 ) -> Element {
     let tokens = ctx.tokens;
     let text = text.into();
-    let hovered = !disabled && ctx.is_hovered(id);
+    let hovered = ctx.is_hovered(id);
     let focused = ctx.is_focused(id);
     let (bg, border, fg) = match tone {
         ActionTone::Accent => (tokens.accent_soft, tokens.accent_border, tokens.accent_text),
@@ -47,7 +45,7 @@ fn action_btn(
         ),
         ActionTone::Default => (Color::TRANSPARENT, tokens.border_subtle, tokens.text_primary),
     };
-    let mut btn = Element::row(Role::Button)
+    Element::row(Role::Button)
         .with_test_id(id)
         .with_label(text.clone())
         .with_style(
@@ -59,23 +57,17 @@ fn action_btn(
                 .align(Align::Center),
         )
         .with_background(bg)
-        .with_border(Border::new(1.0, if focused { tokens.focus_ring } else { border }))
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { border },
+        ))
         .with_radius(tokens.radius_sm)
         .with_action(action)
-        .with_disabled(disabled)
         .with_focusable(true)
         .with_focused(focused)
-        .with_cursor(if disabled {
-            CursorKind::Default
-        } else {
-            CursorKind::Pointer
-        })
-        .child(Element::icon(icon, fg, icon_size))
-        .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
-    if disabled {
-        btn = btn.with_effects(0.6, 0.0, 0.0);
-    }
-    btn
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(icon.0, fg, icon.1))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg))
 }
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -187,10 +179,8 @@ fn subbar(
                 ctx,
                 "run-open-url",
                 text,
-                IconKind::ExternalLink,
-                11.0,
+                (IconKind::ExternalLink, 11.0),
                 ActionTone::Accent,
-                false,
                 UiAction::Native(NativeAction::OpenExternal(url.to_string())),
             )
             .with_tooltip(format!("Open {url}")),
@@ -203,10 +193,8 @@ fn subbar(
                     ctx,
                     "run-restart",
                     "Restart",
-                    IconKind::Refresh,
-                    11.0,
+                    (IconKind::Refresh, 11.0),
                     ActionTone::Default,
-                    false,
                     UiAction::Run(Box::new(
                         RunCommand::Start {
                             task_id: task.id.clone(),
@@ -224,19 +212,20 @@ fn subbar(
                 run_id: Some(run.id.clone()),
             };
             let stopping = ctx.state.is_loading(command.clone());
-            right = right.child(
-                action_btn(
-                    ctx,
-                    "run-stop",
-                    if stopping { "Stopping…" } else { "Stop" },
-                    IconKind::Stop,
-                    10.0,
-                    ActionTone::Danger,
-                    stopping,
-                    UiAction::Run(Box::new(command.into())),
-                )
-                .with_tooltip("Stop running process"),
-            );
+            let mut btn = action_btn(
+                ctx,
+                "run-stop",
+                if stopping { "Stopping…" } else { "Stop" },
+                (IconKind::Stop, 10.0),
+                ActionTone::Danger,
+                UiAction::Run(Box::new(command.into())),
+            )
+            .with_tooltip("Stop running process")
+            .with_disabled(stopping);
+            if stopping {
+                btn = btn.with_effects(0.6, 0.0, 0.0);
+            }
+            right = right.child(btn);
         }
     }
     right = right.child(
@@ -276,10 +265,8 @@ fn back_to_card(ctx: &RenderCtx<'_>) -> Element {
         ctx,
         "run-back",
         "Back to card",
-        IconKind::ArrowLeft,
-        11.0,
+        (IconKind::ArrowLeft, 11.0),
         ActionTone::Default,
-        false,
         UiAction::CloseInspector,
     )
 }

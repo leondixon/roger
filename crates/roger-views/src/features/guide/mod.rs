@@ -421,47 +421,76 @@ fn head(
                 ),
         );
     }
-    let rank = |id: &str, text: &str| {
-        small_button(
-            ctx,
-            id,
-            text,
-            ButtonVariant::Secondary,
-            None,
-            GuideAction::Generate(task.id.clone()).into(),
-        )
-        .with_disabled(ctx.state.read_only)
+    let text_btn = |id: &str, text: &str| {
+        let hovered = ctx.is_hovered(id);
+        let focused = ctx.is_focused(id);
+        let mut style = TextStyle {
+            font: FontKind::Sans,
+            size: 11.5,
+            weight: FontWeight::Medium,
+            line_height: 1.4,
+            color: tokens.accent_text,
+            align: TextAlign::Left,
+            wrap: false,
+        };
+        if ctx.state.read_only {
+            style.color = tokens.text_muted;
+        }
+        let mut span = TextSpan::new(text, &style);
+        span.underline = hovered && !ctx.state.read_only;
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(text)
+            .with_style(LayoutStyle::row().shrink(0.0).align(Align::Center))
+            .with_action(GuideAction::Generate(task.id.clone()).into())
+            .with_disabled(ctx.state.read_only)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(if ctx.state.read_only {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
+            .child(Element::rich_text(RichText::new(&style, vec![span])))
     };
     if generating(ctx, &task.id) || review.state == RankingState::Pending {
         rows.push(
-            loading(
-                ctx,
-                "guide-pending",
-                "AI is still ranking. Changes caught by the built-in rules are already shown.",
-            ),
+            Element::row(Role::Region)
+                .with_test_id("guide-pending")
+                .with_label("AI is still ranking")
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::Refresh, tokens.text_muted, 12.0))
+                .child(wrapped(
+                    "AI is still ranking. Changes caught by the built-in rules are already shown.",
+                    11.5,
+                    tokens.text_muted,
+                )),
         );
     } else if review.state == RankingState::RulesOnly {
-        rows.push(inline(vec![
-            text_line(
-                "AI has not ranked these changes.",
-                tokens.size_sm,
-                tokens.text_secondary,
-            ),
-            rank("guide-rank", "Rank with AI"),
-        ]));
+        rows.push(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(text_line(
+                    "AI has not ranked these changes.",
+                    11.5,
+                    tokens.text_muted,
+                ))
+                .child(text_btn("guide-rank", "Rank with AI")),
+        );
     } else if review.state == RankingState::Failed {
         let message = match review.error.as_deref() {
             Some(error) if !error.is_empty() => format!("AI ranking failed: {error}"),
             _ => "AI ranking failed".to_string(),
         };
-        rows.push(banner(
-            ctx,
-            "guide-failed",
-            Tone::Warning,
-            &message,
-            "",
-            vec![rank("guide-rank-retry", "Retry")],
-        ));
+        rows.push(
+            Element::row(Role::Region)
+                .with_test_id("guide-failed")
+                .with_label(message.clone())
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 12.0))
+                .child(text_line(message, 11.5, tokens.text_primary))
+                .child(text_btn("guide-rank-retry", "Retry")),
+        );
     }
     for warning in &review.guide_warnings {
         rows.push(wrapped(

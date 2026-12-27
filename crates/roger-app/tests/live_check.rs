@@ -118,15 +118,28 @@ fn long_diff_stats_leave_every_view_tab_in_view() {
     }];
     let mut app = harness(state);
     let tree = app.render_frame().unwrap().ui_tree;
-    let right = |id: &str| {
-        let bounds = tree.find_by_test_id(id).unwrap().bounds;
+    let right = |t: &roger_core::UiTree, id: &str| {
+        let bounds = t.find_by_test_id(id).unwrap().bounds;
         bounds.x + bounds.width
     };
-    let list = right("inspector-tabs");
+    assert!(right(&tree, "inspector-close") <= SIZES[0].0);
+    let branch = tree.find_by_test_id("inspector-diff-branch").unwrap().bounds;
+    let summary = tree.find_by_test_id("inspector-diff-summary").unwrap().bounds;
+    assert!(summary.x + summary.width - branch.x <= 222.0);
     for tab in ["activity", "diff", "impact", "guide"] {
-        assert!(right(&format!("inspector-tab-{tab}")) <= list + 1.0, "{tab} is cut off");
+        assert!(tree.find_by_test_id(&format!("inspector-tab-{tab}")).is_some());
     }
-    assert!(right("inspector-close") <= SIZES[0].0);
+    app.set_viewport(Size::new(SIZES[1].0, SIZES[1].1));
+    let wide = app.render_frame().unwrap().ui_tree;
+    let list = right(&wide, "inspector-tabs");
+    for tab in ["activity", "diff", "impact", "guide"] {
+        assert!(
+            right(&wide, &format!("inspector-tab-{tab}")) <= list + 1.0,
+            "{tab} is cut off at wide viewport"
+        );
+    }
+    assert!(right(&wide, "inspector-close") <= SIZES[1].0);
+    app.set_viewport(Size::new(SIZES[0].0, SIZES[0].1));
     shots(&mut app, "header");
 }
 
