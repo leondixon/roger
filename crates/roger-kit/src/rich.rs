@@ -983,6 +983,7 @@ impl Builder<'_, '_> {
         let outer = self.copy.borrow().prefix.rest.clone();
         let marker = format!("> [!{}]\n{outer}> ", title.to_uppercase());
         let content = self.with_prefix(&marker, "> ", BlockBreak::Paragraph, || self.container(body, key, &style));
+        // why: markdown callouts are document content, not live error alerts for accessibility or dev auto-fix.
         Element::column(Role::Region)
             .with_label(format!("{title}: {}", blocks_text(body)))
             .with_style(

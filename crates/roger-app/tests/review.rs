@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     ArtifactStageAction, CanvasMode, InspectorAction, InspectorTab, NativeAction, ResolvedTokens,
-    ReviewAction, RunToTestAction, Size, TextMeasurer, UiAction, ViewMode,
+    ReviewAction, Role, RunToTestAction, Size, TextMeasurer, UiAction, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -1331,4 +1331,48 @@ fn activity_summary_updates_do_not_turn_into_review_card_warnings() {
             "label_contains": "Final checks were interrupted by a restart"
         }]),
     );
+}
+
+#[test]
+fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
+    let mut reviewed = task();
+    reviewed.latest_summary = "\
+> [!NOTE]
+> Context note.
+
+> [!TIP]
+> Why / Mental model: Card headers align on one baseline.
+
+> [!IMPORTANT]
+> Keep the contract stable.
+
+> [!WARNING]
+> Check edge cases.
+
+> [!CAUTION]
+> Destructive operation."
+        .into();
+    let state = showing(reviewed, changes());
+    let mut app = harness(state);
+    let tree = app.render_frame().unwrap().ui_tree;
+
+    let alerts: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.role == Role::Alert)
+        .map(|node| node.label.as_str())
+        .collect();
+    assert!(
+        alerts.is_empty(),
+        "expected no Role::Alert nodes, got {alerts:?}"
+    );
+
+    for prefix in ["Note: ", "Tip: ", "Important: ", "Warning: ", "Caution: "] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|node| node.role == Role::Region && node.label.starts_with(prefix)),
+            "expected a Role::Region node starting with {prefix:?}"
+        );
+    }
 }
