@@ -1052,7 +1052,7 @@ fn file_chip(
             font: FontKind::Sans,
             size: 12.0,
             weight: FontWeight::Regular,
-            line_height: 1.35,
+            line_height: 1.45,
             color: fg,
             align: TextAlign::Left,
             wrap: false,
@@ -1166,6 +1166,14 @@ fn file_chip(
 }
 
 pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
+    tray_with_padding(ctx, draft, Edges::new(0.0, 4.0, 2.0, 4.0))
+}
+
+pub fn unpadded_tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
+    tray_with_padding(ctx, draft, Edges::default())
+}
+
+fn tray_with_padding(ctx: &RenderCtx<'_>, draft: &str, padding: Edges) -> Option<Element> {
     let extras = ctx.state.features.composer.extras.get(draft)?;
     if extras.attachments.is_empty() && extras.context.is_empty() {
         return None;
@@ -1174,8 +1182,10 @@ pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
         .with_test_id(format!("tray-{draft}"))
         .with_style(
             LayoutStyle::column()
-                .gap(6.0)
-                .padding(Edges::new(0.0, 4.0, 2.0, 4.0)),
+                .w_full()
+                .gap(5.0)
+                .padding(padding)
+                .align(Align::Start),
         );
     if !extras.context.is_empty() {
         let chips: Vec<_> = extras

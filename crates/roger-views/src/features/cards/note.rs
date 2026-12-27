@@ -1,4 +1,6 @@
-use crate::features::composer::{attach_button, field, menus, send, surface_id, tray, Composer};
+use crate::features::composer::{
+    attach_button, field, menus, note_attach_button, send, surface_id, unpadded_tray, Composer,
+};
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, Edges, Role, SubmitKey, UiAction, UiCommand};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
@@ -9,7 +11,7 @@ pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element
     let tokens = ctx.tokens;
     let surface = surface_id(props);
     let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
-    let chips = tray(ctx, props.draft);
+    let chips = unpadded_tray(ctx, props.draft);
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
@@ -48,7 +50,7 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
     let tokens = ctx.tokens;
     let surface = surface_id(props);
     let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
-    let chips = tray(ctx, props.draft);
+    let chips = unpadded_tray(ctx, props.draft);
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
@@ -89,6 +91,8 @@ fn compact_field(
     submit_key: Option<SubmitKey>,
 ) -> Element {
     let mut wrapped = field(ctx, props);
+    wrapped.style.padding = Edges::xy(0.0, 6.0);
+    wrapped.style.min_height = roger_layout::Dim::Auto;
     for child in &mut wrapped.children {
         if let ElementKind::Editor(spec) = &mut child.kind {
             spec.style.size = 12.0;
@@ -114,11 +118,11 @@ pub(crate) fn note_composer_with_submit(
     let tokens = ctx.tokens;
     let surface = surface_id(props);
     let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
-    let chips = tray(ctx, props.draft);
+    let chips = unpadded_tray(ctx, props.draft);
     let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
+        .with_style(LayoutStyle::row().w_full().align(Align::End).gap(7.0))
         .child(compact_field(ctx, props, submit_key))
-        .child(attach_button(ctx, props));
+        .child(note_attach_button(ctx, props));
     if show_send {
         row = row.child(send(ctx, props));
     }

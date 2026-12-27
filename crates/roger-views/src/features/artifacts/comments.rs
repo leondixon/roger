@@ -1,15 +1,13 @@
-use super::attachments::attachments;
+use super::attachments::attachment_strip;
 use super::editing::{action, bar_button, mode, BarButtonTone};
 use crate::features::cards::note_composer_with_submit;
-use crate::features::composer::{attach_button, surface_id, tray, Composer};
-use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
+use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CommentFilter, CursorKind, DocMode, DocumentAction, Edges, FontKind, FontWeight,
     IconKind, Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{label, scroll_area, ButtonVariant};
+use roger_kit::{label, scroll_area};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchArtifactAnnotation};
 use roger_state::features::artifacts::documents::{
@@ -24,6 +22,172 @@ fn amber(theme: ThemeMode) -> Color {
         ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
         ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
     }
+}
+
+fn mix_color(base: Color, tint: Color, weight: f32) -> Color {
+    let inv = 1.0 - weight;
+    Color::rgba(
+        base.r * inv + tint.r * weight,
+        base.g * inv + tint.g * weight,
+        base.b * inv + tint.b * weight,
+        base.a,
+    )
+}
+
+fn close_rail_button(ctx: &RenderCtx<'_>, artifact_id: &str) -> Element {
+    let tokens = ctx.tokens;
+    let id = "comments-close";
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label("Close annotations rail")
+        .with_tooltip("Close annotations")
+        .with_style(
+            LayoutStyle::row()
+                .w(24.0)
+                .h(24.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(tokens.radius_sm)
+        .with_action(action(DocumentAction::ToggleComments(
+            artifact_id.to_string(),
+        )))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(IconKind::X, fg, 13.0));
+    if focused {
+        el = el.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    el
+}
+
+fn card_icon_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    name: &str,
+    tip: &str,
+    icon: IconKind,
+    danger: bool,
+    act: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let fg = if hovered {
+        if danger {
+            tokens.danger
+        } else {
+            tokens.text_primary
+        }
+    } else {
+        tokens.text_muted
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(name)
+        .with_tooltip(tip)
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_active
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(tokens.radius_sm)
+        .with_action(act)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(icon, fg, 11.0));
+    if focused {
+        el = el.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    el
+}
+
+fn mini_btn(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    primary: bool,
+    disabled: bool,
+    act: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = !disabled && ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, border, fg) = if primary {
+        (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            Color::TRANSPARENT,
+            tokens.text_on_accent,
+        )
+    } else {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            tokens.border_subtle,
+            tokens.text_primary,
+        )
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(8.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { border },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(act)
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .child(label(text, tokens.size_xs, FontWeight::Regular, fg));
+    if disabled {
+        el = el.with_effects(0.5, 0.0, 0.0);
+    }
+    el
 }
 
 pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
@@ -107,13 +271,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         )
         .child(count_pill)
         .child(roger_kit::spacer())
-        .child(icon_button(
-            ctx,
-            "comments-close",
-            "Close annotations rail",
-            IconKind::X,
-            action(DocumentAction::ToggleComments(artifact.id.clone())),
-        ));
+        .child(close_rail_button(ctx, &artifact.id));
     let filters = [
         (
             CommentFilter::Open,
@@ -168,7 +326,8 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .grow(1.0)
-                    .padding(Edges::xy(4.0, 4.0))
+                    .h(24.0)
+                    .px(4.0)
                     .align(Align::Center)
                     .justify(Justify::Center),
             )
@@ -200,7 +359,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     list.style.padding = Edges::all(8.0);
     let pin_numbers: std::collections::HashMap<&str, usize> = comments
         .iter()
-        .filter(|comment| comment.kind == "pin" && comment.status != "resolved")
+        .filter(|comment| comment.status != "resolved")
         .enumerate()
         .map(|(index, comment)| (comment.id.as_str(), index + 1))
         .collect();
@@ -366,6 +525,15 @@ fn card(
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
     if comment.kind == "pin" {
         if let Some(number) = pin_number {
+            let sent = comment.status == "sent";
+            let (pin_bg, pin_fg) = if sent {
+                (tokens.accent_color, tokens.text_on_accent)
+            } else {
+                (
+                    amber(tokens.theme),
+                    Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0),
+                )
+            };
             head = head.child(
                 Element::row(Role::Badge)
                     .with_label(format!("Pin {number}"))
@@ -377,14 +545,9 @@ fn card(
                             .align(Align::Center)
                             .justify(Justify::Center),
                     )
-                    .with_background(amber(tokens.theme))
+                    .with_background(pin_bg)
                     .with_radius(9.0)
-                    .child(label(
-                        number.to_string(),
-                        10.0,
-                        FontWeight::Bold,
-                        Color::WHITE,
-                    )),
+                    .child(label(number.to_string(), 10.0, FontWeight::Bold, pin_fg)),
             );
         } else {
             head = head.child(Element::icon(IconKind::MapPin, tokens.text_muted, 12.0));
@@ -397,7 +560,7 @@ fn card(
                 font: FontKind::Mono,
                 size: tokens.size_2xs,
                 weight: FontWeight::Regular,
-                line_height: 1.3,
+                line_height: 1.45,
                 color: tokens.text_secondary,
                 align: TextAlign::Left,
                 wrap: false,
@@ -405,18 +568,47 @@ fn card(
         ))
         .child(roger_kit::spacer())
         .child(
-            text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+            Element::text(
+                age,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_tooltip(format_full_timestamp(
                 &comment.created_at,
                 ctx.state.utc_offset_minutes,
             )),
         );
     let accent = amber(tokens.theme);
+    let edit_draft = comment_edit_draft(id);
+    let edit_surface = format!("files:{edit_draft}");
+    let hovered = ctx.is_hovered(&test_id)
+        || (editing
+            && (ctx.is_hovered("comment-edit-box")
+                || ctx.is_hovered(COMMENT_EDIT_FIELD)
+                || ctx.is_hovered(&edit_surface)
+                || ctx.is_hovered(&format!("tray-{edit_draft}"))));
     let border = if selected {
         accent
     } else if ctx.is_focused(&test_id) {
         tokens.focus_ring
+    } else if hovered {
+        tokens.border_medium
     } else {
         tokens.border_subtle
+    };
+    let bg = if selected {
+        mix_color(tokens.bg_surface, accent, 0.08)
+    } else if hovered {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
     };
     let mut card = Element::column(Role::ListItem)
         .with_test_id(test_id)
@@ -429,11 +621,7 @@ fn card(
                 .padding(Edges::xy(10.0, 9.0))
                 .gap(6.0),
         )
-        .with_background(if selected {
-            accent.with_alpha(0.08)
-        } else {
-            tokens.bg_surface
-        })
+        .with_background(bg)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
         .with_selected(selected)
@@ -451,13 +639,14 @@ fn card(
         card = card.child(edit_box(ctx, id));
     } else {
         if !comment.body.is_empty() {
-            card = card.child(wrapped(
+            card = card.child(roger_kit::paragraph(
                 comment.body.clone(),
-                tokens.size_sm,
+                tokens.size_xs,
                 tokens.text_primary,
+                1.45,
             ));
         }
-        card = card.children(attachments(ctx, &test_id_of(id), &comment.attachments));
+        card = card.children(attachment_strip(ctx, &test_id_of(id), &comment.attachments));
     }
     let mut card = card.child(card_foot(ctx, artifact, comment, editing));
     if comment.status == "resolved" {
@@ -473,13 +662,15 @@ fn test_id_of(comment_id: &str) -> String {
 pub fn quoted(ctx: &RenderCtx<'_>, quote: &str) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().padding(Edges::xy(8.0, 4.0)))
-        .with_background(tokens.bg_surface_hover)
+        .with_style(LayoutStyle::column().w_full().padding(Edges::xy(8.0, 5.0)))
+        .with_background(tokens.bg_chat)
+        .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_sm)
-        .child(wrapped(
-            format!("“{quote}”"),
+        .child(roger_kit::paragraph(
+            quote,
             tokens.size_xs,
             tokens.text_secondary,
+            1.4,
         ))
 }
 
@@ -496,35 +687,36 @@ fn card_foot(
         "resolved" => ("Resolved", tokens.success),
         _ => ("Open", amber(tokens.theme)),
     };
-    let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(2.0).align(Align::Center))
-        .child(label(status, tokens.size_2xs, FontWeight::Medium, status_color))
-        .child(roger_kit::spacer());
-    let button = |name: &str, text: &str, icon: IconKind, action: UiAction| {
-        icon_button(ctx, &format!("comment-{id}-{name}"), text, icon, action)
-    };
+    let mut acts = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0));
+    let quote_text = comment
+        .quote
+        .clone()
+        .filter(|q| !q.is_empty())
+        .unwrap_or_else(|| comment.body.clone());
+    if !quote_text.is_empty() {
+        acts = acts.child(card_icon_button(
+            ctx,
+            &format!("comment-{id}-quote-side-chat"),
+            "Quote in side chat",
+            "Quote in side chat",
+            IconKind::MessageSquare,
+            false,
+            action(DocumentAction::DiscussPassage {
+                artifact_id: artifact.id.clone(),
+                text: quote_text,
+                heading: comment.heading.clone(),
+            }),
+        ));
+    }
     if !editing {
-        let quote_text = comment
-            .quote
-            .clone()
-            .filter(|q| !q.is_empty())
-            .unwrap_or_else(|| comment.body.clone());
-        if !quote_text.is_empty() {
-            row = row.child(button(
-                "quote-side-chat",
-                "Quote in side chat",
-                IconKind::MessageSquare,
-                action(DocumentAction::DiscussPassage {
-                    artifact_id: artifact.id.clone(),
-                    text: quote_text,
-                    heading: comment.heading.clone(),
-                }),
-            ));
-        }
-        row = row.child(button(
-            "edit",
+        acts = acts.child(card_icon_button(
+            ctx,
+            &format!("comment-{id}-edit"),
             "Edit annotation",
+            "Edit",
             IconKind::Edit,
+            false,
             action(DocumentAction::EditComment(id.clone())),
         ));
         let resolved = comment.status == "resolved";
@@ -533,28 +725,42 @@ fn card_foot(
             annotation_id: id.clone(),
             status: next.to_string(),
         };
-        row = row.child(if resolved {
-            button(
-                "reopen",
+        acts = acts.child(if resolved {
+            card_icon_button(
+                ctx,
+                &format!("comment-{id}-reopen"),
                 "Reopen annotation",
+                "Reopen",
                 IconKind::RotateCcw,
+                false,
                 action(set),
             )
         } else {
-            button(
-                "resolve",
+            card_icon_button(
+                ctx,
+                &format!("comment-{id}-resolve"),
                 "Mark annotation resolved",
+                "Resolve",
                 IconKind::Check,
+                false,
                 action(set),
             )
         });
     }
-    row.child(button(
-        "delete",
+    acts = acts.child(card_icon_button(
+        ctx,
+        &format!("comment-{id}-delete"),
         "Delete annotation",
+        "Delete",
         IconKind::Trash2,
+        true,
         action(DocumentAction::DeleteComment(id.clone())),
-    ))
+    ));
+    Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+        .child(label(status, tokens.size_2xs, FontWeight::Medium, status_color))
+        .child(roger_kit::spacer())
+        .child(acts)
 }
 
 fn edit_box(ctx: &RenderCtx<'_>, comment_id: &str) -> Element {
@@ -568,7 +774,7 @@ fn edit_box(ctx: &RenderCtx<'_>, comment_id: &str) -> Element {
         draft: &draft,
         value,
         placeholder: "",
-        lines: 2..=8,
+        lines: 1..=7,
         submit: action(DocumentAction::SaveComment),
         send_label: "Save",
         stop: None,
@@ -578,27 +784,24 @@ fn edit_box(ctx: &RenderCtx<'_>, comment_id: &str) -> Element {
         .with_label("Edit annotation")
         .on_escape(action(DocumentAction::CancelCommentEdit));
     let buttons = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
         .child(roger_kit::spacer())
-        .child(small_button(
+        .child(mini_btn(
             ctx,
             "comment-edit-cancel",
             "Cancel",
-            ButtonVariant::Ghost,
-            None,
+            false,
+            false,
             action(DocumentAction::CancelCommentEdit),
         ))
-        .child(
-            small_button(
-                ctx,
-                "comment-edit-save",
-                "Save",
-                ButtonVariant::Primary,
-                None,
-                action(DocumentAction::SaveComment),
-            )
-            .with_disabled(!can_save),
-        );
+        .child(mini_btn(
+            ctx,
+            "comment-edit-save",
+            "Save",
+            true,
+            !can_save,
+            action(DocumentAction::SaveComment),
+        ));
     Element::column(Role::Region)
         .with_test_id("comment-edit-box")
         .with_style(LayoutStyle::column().w_full().gap(6.0))
@@ -634,55 +837,28 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         draft: &draft,
         value,
         placeholder,
-        lines: 2..=6,
+        lines: 1..=7,
         submit: add.clone(),
         send_label: "Add note",
         stop: None,
         catch_all: false,
     };
-    let editor = text_field(
-        ctx.ui,
-        &field,
-        FieldProps {
-            value: Some(value),
-            placeholder,
-            size: tokens.size_sm,
-            lines: 2..=6,
-            submit_key: SubmitKey::CmdEnter,
-            on_submit: Some(add.clone()),
-            ..FieldProps::default()
-        },
-        tokens,
-    )
-    .with_label("New annotation note");
-    let has_files = ctx.state.features.composer.extras.contains_key(&draft);
+    let note_el = note_composer_with_submit(ctx, &props, false, Some(SubmitKey::CmdEnter))
+        .with_label("New annotation note");
+    let has_files = !ctx.state.ready_attachments(&draft).is_empty();
+    let uploading = ctx.state.is_uploading(&draft);
     let empty = value.trim().is_empty() && !has_files;
     let adding = ctx.state.is_adding_comment(id);
-    let mut note_row = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::new(4.0, 2.0, 4.0, 2.0))
-                .gap(4.0)
-                .align(Align::Start),
-        )
-        .child(editor)
-        .child(attach_button(ctx, &props));
-    note_row.style.min_width = roger_layout::Dim::Px(0.0);
-    let mut note = Element::column(Role::Region)
-        .with_test_id(surface_id(&props))
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(6.0))
-        .accepts_files();
-    note = note.children(tray(ctx, &draft)).child(note_row);
     let add_id = "comment-add";
-    let add_disabled = empty || adding;
+    let add_disabled = empty || adding || uploading;
     let add_hovered = !add_disabled && ctx.is_hovered(add_id);
     let mut add_btn = Element::row(Role::Button)
         .with_test_id(add_id)
         .with_label(if adding { "Adding…" } else { "Add note" })
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(10.0, 4.0))
+                .h(26.0)
+                .px(10.0)
                 .shrink(0.0)
                 .align(Align::Center)
                 .justify(Justify::Center),
@@ -716,6 +892,10 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         .with_style(LayoutStyle::row().w_full().align(Align::Center))
         .child(roger_kit::spacer())
         .child(add_btn);
+    let composer_col = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(6.0))
+        .child(note_el)
+        .child(buttons);
     let sending = ctx.state.is_sending_comments(id);
     let text = match (sending, open) {
         (true, _) => "Sending…".to_string(),
@@ -724,6 +904,7 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         (false, open) => format!("Send {open} annotations to thread"),
     };
     let disabled = sending || open == 0;
+    let send_hovered = !disabled && ctx.is_hovered("comments-send");
     let cta_bg = amber(tokens.theme);
     let cta_fg = Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0);
     let mut send = Element::row(Role::Button)
@@ -753,10 +934,12 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         .child(Element::icon(IconKind::Send, cta_fg, 12.0))
         .child(label(text, tokens.size_xs, FontWeight::SemiBold, cta_fg));
     if disabled {
-        send = send.with_effects(0.45, 0.0, 0.0);
+        send = send.with_effects(0.42, 0.0, 0.0);
+    } else if send_hovered {
+        send = send.with_effects(0.92, 0.0, 0.0);
     }
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0).p(10.0).gap(8.0))
-        .child(note.child(buttons))
+        .child(composer_col)
         .child(send)
 }

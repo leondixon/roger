@@ -4,7 +4,7 @@ mod tray;
 pub mod launcher;
 
 pub use menus::menus;
-pub use tray::{hover_preview, tray};
+pub use tray::{hover_preview, tray, unpadded_tray};
 
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -160,6 +160,41 @@ pub fn attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         pick.into(),
     )
     .with_tooltip("Attach files or images (⌘U)")
+}
+
+pub fn note_attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let id = format!("{}-attach", prefix(props));
+    let hovered = ctx.is_hovered(&id);
+    let ink = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let pick = ComposerAction::PickFiles {
+        draft: props.draft.to_string(),
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label("Attach files or images")
+        .with_tooltip("Attach files or images (⌘U)")
+        .with_action(pick.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(15.0)
+        .with_style(
+            LayoutStyle::row()
+                .w(30.0)
+                .h(30.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::Paperclip, ink, 13.0));
+    if hovered {
+        button = button.with_background(tokens.bg_surface_hover);
+    }
+    button
 }
 
 pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
