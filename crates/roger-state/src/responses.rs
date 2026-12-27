@@ -114,25 +114,83 @@ impl AppState {
             }
             TaskReply::Cancel(task)
             | TaskReply::Stop(task)
-            | TaskReply::Resume(task)
             | TaskReply::Block(task)
             | TaskReply::Unblock(task)
             | TaskReply::StartNow(task)
-            | TaskReply::UpdateQueued(task)
-            | TaskReply::DeleteQueued(task)
-            | TaskReply::DrainQueued(task)
             | TaskReply::SpawnFollowup(task)
             | TaskReply::ShowResults(task) => self.receive_task(*task),
+            TaskReply::Resume(task) => {
+                let from_dock = self.features.dock.awaiting.contains_key(&task.id);
+                let title = task.title.clone();
+                self.receive_task(*task);
+                if !from_dock {
+                    self.set_success_toast(format!("Resumed “{title}”"));
+                }
+            }
+            TaskReply::UpdateQueued(task) => {
+                self.end_queued_edit();
+                self.receive_task(*task);
+                self.set_success_toast("Updated queued message");
+            }
+            TaskReply::DeleteQueued(task) => {
+                self.receive_task(*task);
+                self.set_info_toast("Cancelled queued message");
+            }
+            TaskReply::DrainQueued(task) => {
+                let prev_count = self
+                    .task_by_id(&task.id)
+                    .map_or(1, |known| known.queued_messages.len());
+                let title = task.title.clone();
+                let task_id = task.id.clone();
+                let running = task.status == OrchTaskStatus::Running;
+                self.receive_task(*task);
+                if running {
+                    self.resolve_pending_decisions_for_new_turn(&task_id, None);
+                }
+                self.unacknowledge_task(&task_id);
+                let label = if prev_count > 1 {
+                    format!("Sent {prev_count} queued follow-ups to “{title}”")
+                } else {
+                    format!("Sent queued follow-up to “{title}”")
+                };
+                self.set_success_toast(label);
+            }
             TaskReply::Send(task) => {
+                let prev_queued = self
+                    .task_by_id(&task.id)
+                    .map_or(0, |known| known.queued_messages.len());
+                let was_queued = task.queued_messages.len() > prev_queued;
+                let title = task.title.clone();
+                let task_id = task.id.clone();
+                let running = task.status == OrchTaskStatus::Running;
                 if let TaskCommand::Send { body, .. } = command {
-                    self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    if running && !was_queued {
+                        self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    }
                     self.document_message_sent(&body.content);
                 }
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
+                if self.inspector_task_id.as_deref() == Some(task_id.as_str()) {
+                    let msg = if was_queued {
+                        format!("Queued follow-up for “{title}”")
+                    } else {
+                        format!("Sent follow-up to “{title}”")
+                    };
+                    self.set_success_toast(msg);
+                }
             }
             TaskReply::Merge(reply) => self.receive_task(reply.task),
-            TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
+            TaskReply::CancelMerge(reply) => {
+                let from_dock = self.features.dock.awaiting.contains_key(&reply.task.id);
+                let title = reply.task.title.clone();
+                let task_id = reply.task.id.clone();
+                self.receive_task(reply.task);
+                if !from_dock {
+                    self.unacknowledge_task(&task_id);
+                    self.set_info_toast(format!("Cancelled automatic merge for “{title}”"));
+                }
+            }
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
                 self.receive_task(reply.task);
@@ -878,6 +936,10 @@ impl AppState {
             ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {
                 self.features.shell.project_form.confirming_remove = false;
+                false
+            }
+            ApiCommand::Task(TaskCommand::SetAutonomy { task_id, .. }) => {
+                self.card_autonomy_overrides.remove(task_id);
                 false
             }
             ApiCommand::Task(TaskCommand::Send { task_id, body }) => {

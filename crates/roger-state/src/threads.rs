@@ -36,15 +36,24 @@ impl AppState {
             self.live_activity
                 .insert(task_id.to_string(), activity.clone());
             self.edit_task(task_id, |task| task.current_activity = Some(activity));
+            self.set_info_toast(if kind == "Note" {
+                "Note sent to thread"
+            } else {
+                "Follow-up sent"
+            });
         } else {
-            effect = self.request(TaskCommand::Send {
+            let command = TaskCommand::Send {
                 task_id: task_id.to_string(),
                 body: SendTaskMessageBody {
                     content: text.clone(),
                     attachments,
                     requested_node_id: None,
                 },
-            });
+            };
+            if self.is_loading(command.clone()) {
+                return None;
+            }
+            effect = self.request(command);
             effect.as_ref()?;
         }
         self.features.composer.extras.remove(task_id);
@@ -55,11 +64,6 @@ impl AppState {
         if self.inspector_task_id.as_deref() == Some(task_id) || kind == "Follow-up" {
             self.inspector_input_text.clear();
         }
-        self.set_info_toast(if kind == "Note" {
-            "Note sent to thread"
-        } else {
-            "Follow-up sent"
-        });
         effect
     }
 
@@ -157,9 +161,13 @@ impl AppState {
     }
 
     pub(crate) fn stop_thread(&mut self, task_id: String) -> Option<BackendEffect> {
-        let effect = self.request(TaskCommand::Stop {
+        let command = TaskCommand::Stop {
             task_id: task_id.clone(),
-        });
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        let effect = self.request(command);
         if effect.is_none() && !self.connection.is_demo() {
             return None;
         }
@@ -171,7 +179,13 @@ impl AppState {
             task.block_note = Some("Stopped by user.".to_string());
         });
         self.live_activity.remove(&task_id);
-        self.set_info_toast(format!("Stopped turn: {title}"));
+        self.set_info_toast(format!("Stopped “{title}”"));
+        if self.inspector_task_id.as_deref() == Some(task_id.as_str()) {
+            self.pending_effects
+                .push(BackendEffect::Ui(roger_core::UiCommand::Focus {
+                    id: "inspector-input".to_string(),
+                }));
+        }
         effect
     }
 
