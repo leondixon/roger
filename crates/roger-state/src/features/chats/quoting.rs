@@ -52,7 +52,10 @@ impl AppState {
                 }
             }
         }
-        if field.ends_with("-note-input") {
+        if field.ends_with("-note-input")
+            || field.starts_with("note:")
+            || field.starts_with("step-note:")
+        {
             self.active_input = TextInputTarget::CardNote;
         }
         // why: an editor on screen places the caret itself; any other field is only text.

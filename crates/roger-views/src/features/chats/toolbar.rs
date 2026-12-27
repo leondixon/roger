@@ -7,13 +7,13 @@ use roger_core::{
 };
 use roger_kit::{ButtonVariant, Selected};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
-use roger_protocol::StreamTarget;
+use roger_protocol::{OrchDecision, StreamTarget};
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::chats::discussion_target;
 use roger_state::features::diff::DIFF_LIST;
 use roger_state::features::review::review_field;
-use roger_state::fields::{chat_field, note_field, plan_reply_field};
-use roger_state::{DeckCard, DeckCardKind};
+use roger_state::fields::{chat_field, note_field, plan_reply_field, step_note_field};
+use roger_state::{DeckCard, DeckCardKind, PlanStage};
 
 pub const INSPECTOR_PASSAGE: &str = "inspector-passage";
 const LAUNCHER_FIELD: &str = "launcher-input";
@@ -64,20 +64,37 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         DeckCardKind::Results => decision.map(note_field),
         DeckCardKind::Review | DeckCardKind::Audit => Some(review_field(&card.task_id)),
         DeckCardKind::Plan => {
-            let decision = decision?;
-            if let Some(reply) = state.features.cards.open_plan_reply.get(decision) {
+            let decision_id = decision?;
+            if let Some(reply) = state.features.cards.open_plan_reply.get(decision_id) {
                 return Some(plan_reply_field(reply));
             }
-            let side_chat = state.features.chats.active_plan_side_chat.get(decision);
+            let side_chat = state.features.chats.active_plan_side_chat.get(decision_id);
             if let Some(chat_id) = side_chat {
                 return Some(chat_field(&StreamTarget::PlanSideChat {
                     chat_id: chat_id.clone(),
                 }));
             }
-            discussion_field(ctx).or_else(|| Some("plan-note-input".to_string()))
+            if let Some(field) = discussion_field(ctx) {
+                return Some(field);
+            }
+            if let Some(dec) = state.decision_by_id(decision_id) {
+                if let PlanStage::Question { question, .. } = state.plan_stage(dec) {
+                    return Some(step_note_field(decision_id, &question.id));
+                }
+            }
+            Some(note_field(decision_id))
         }
         DeckCardKind::Decision => {
-            discussion_field(ctx).or_else(|| Some("decision-note-input".to_string()))
+            if let Some(field) = discussion_field(ctx) {
+                return Some(field);
+            }
+            if decision
+                .and_then(|id| state.decision_by_id(id))
+                .is_some_and(OrchDecision::is_version_choice)
+            {
+                return None;
+            }
+            Some(note_field(decision.unwrap_or(card.id.as_str())))
         }
         DeckCardKind::McpSetup
         | DeckCardKind::Permission

@@ -1,6 +1,6 @@
 use super::catch_up::catch_up_block_padded;
 use super::decision::decision_option_list_with;
-use super::note::step_note;
+use super::note::{make_selectable, FLOATING_NOTE_CLEARANCE};
 use super::plan::plan_build_model_row;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -10,7 +10,7 @@ use roger_core::{
 use roger_kit::{divider, label, rich::MarkdownView, scroll_area, spacer};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
-use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
+use roger_state::logic::plan::plan_card::plan_questions;
 use roger_state::logic::plan::plan_sections::find_display_section_by_heading;
 use roger_state::{DeckCard, PlanStage};
 
@@ -48,6 +48,7 @@ pub(super) fn build_plan_step_decision(
     let mut container = scroll_area(ctx.ui, "plan-decision-body", tokens).with_style(
         LayoutStyle::column()
             .w_full()
+            .padding(Edges::new(0.0, 0.0, FLOATING_NOTE_CLEARANCE, 0.0))
             .grow(1.0)
             .shrink(1.0)
             .min_h(0.0)
@@ -67,9 +68,6 @@ pub(super) fn build_plan_step_decision(
             .filter(|heading| !heading.is_empty());
 
         let question_id = question.map_or(dec.id.as_str(), |q| q.id.as_str());
-        let is_other = ctx
-            .state
-            .is_option_selected(&dec.id, question_id, PLAN_OTHER_OPTION_ID);
         let has_step_note = !ctx
             .state
             .step_note_value(&dec.id, question_id)
@@ -114,23 +112,26 @@ pub(super) fn build_plan_step_decision(
             )
             .child(eyebrow)
             .child(
-                crate::features::status_chips::status_linked_text(
-                    ctx,
-                    &card.task_id,
-                    question_text,
-                    TextStyle {
-                        font: FontKind::Sans,
-                        size: 17.0,
-                        weight: FontWeight::SemiBold,
-                        line_height: 1.32,
-                        color: tokens.text_strong,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                    false,
-                )
-                .with_letter_spacing_em(-0.018)
-                .with_role(Role::Heading),
+                make_selectable(
+                    crate::features::status_chips::status_linked_text(
+                        ctx,
+                        &card.task_id,
+                        question_text,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 17.0,
+                            weight: FontWeight::SemiBold,
+                            line_height: 1.32,
+                            color: tokens.text_strong,
+                            align: TextAlign::Left,
+                            wrap: true,
+                        },
+                        false,
+                    )
+                    .with_letter_spacing_em(-0.018)
+                    .with_role(Role::Heading),
+                    format!("plan-question-{}-{}", dec.id, question_id),
+                ),
             );
 
         let view_in_plan_hovered = ctx.is_hovered("plan-view-in-plan");
@@ -265,19 +266,6 @@ pub(super) fn build_plan_step_decision(
 
         let list = decision_option_list_with(ctx, dec, "Plan decision options", true, false)
             .child(divider(tokens));
-        let note_placeholder = if is_other {
-            "Write your custom answer for this decision…"
-        } else {
-            "Add a note or nuance for this decision… (optional)"
-        };
-        let inline_note = Element::column(Role::Region)
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .padding(Edges::xy(22.0, 14.0))
-                    .shrink(0.0),
-            )
-            .child(step_note(ctx, &dec.id, question_id, note_placeholder));
 
         container = container
             .children(catch_up_block_padded(ctx, card))
@@ -286,7 +274,7 @@ pub(super) fn build_plan_step_decision(
         if let Some(anchored_context) = anchored_context {
             container = container.child(anchored_context).child(divider(tokens));
         }
-        container = container.child(list).child(inline_note);
+        container = container.child(list);
     }
 
     container
@@ -431,7 +419,7 @@ pub(super) fn build_plan_step_approve(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(0.0, 0.0, 20.0, 0.0))
+                .padding(Edges::new(0.0, 0.0, FLOATING_NOTE_CLEARANCE, 0.0))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
