@@ -21,9 +21,8 @@ use crate::features::widgets::{empty_state, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, Border, Color, CornerRadii, CursorKind, DocumentsAction, Edges,
-    FeatureAction, FontKind, FontWeight, IconKind, InspectorAction, MdEvent, NativeAction,
-    ResolvedTokens, RichText, Role, TextAlign, TextMeasurer, TextSpan, TextStyle, ThemeMode,
-    UiAction,
+    FeatureAction, FontWeight, IconKind, InspectorAction, MdEvent, NativeAction, ResolvedTokens,
+    RichText, Role, TextMeasurer, TextSpan, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
@@ -577,9 +576,6 @@ fn normalize_artifact_markdown(el: &mut Element, tokens: &ResolvedTokens) {
         rebuild_artifact_table(el, tokens);
         return;
     }
-    if promote_inline_file_links(el, tokens) {
-        return;
-    }
     for i in 0..el.children.len().saturating_sub(1) {
         if is_h1(&el.children[i]) && el.children[i + 1].style.margin.top >= 6.0 {
             el.children[i + 1].style.margin.top -= 2.0;
@@ -637,91 +633,6 @@ fn measure_rich_line_width(rich: &RichText) -> f32 {
         }
     }
     width
-}
-
-fn promote_inline_file_links(el: &mut Element, tokens: &ResolvedTokens) -> bool {
-    let ElementKind::RichText { text, .. } = &el.kind else {
-        return false;
-    };
-    if !text.spans.iter().any(is_file_link_span) {
-        return false;
-    }
-    if text.spans.iter().any(|s| s.text.contains('\n')) || measure_rich_line_width(text) > 740.0 {
-        return false;
-    }
-    let rich = (**text).clone();
-    let mut row = Element::row(Role::Region).with_style(LayoutStyle {
-        margin: el.style.margin,
-        ..LayoutStyle::row().w_full().align(Align::Center)
-    });
-    let mut pending: Vec<TextSpan> = Vec::new();
-    let flush = |row: Element, pending: &mut Vec<TextSpan>| -> Element {
-        if pending.is_empty() {
-            return row;
-        }
-        let spans = std::mem::take(pending);
-        let part = RichText {
-            spans,
-            wrap: false,
-            ..rich.clone()
-        };
-        row.child(
-            Element::rich_text(part)
-                .with_cursor(CursorKind::Text)
-                .with_style(LayoutStyle::default().shrink(0.0)),
-        )
-    };
-    for span in rich.spans.clone() {
-        if is_file_link_span(&span) {
-            row = flush(row, &mut pending);
-            let pill = file_link_pill(&span, tokens);
-            row = row.child(pill);
-        } else {
-            pending.push(span);
-        }
-    }
-    row = flush(row, &mut pending);
-    *el = row;
-    true
-}
-
-fn file_link_pill(span: &TextSpan, tokens: &ResolvedTokens) -> Element {
-    let border = tokens.accent_color.with_alpha(0.28);
-    let mut pill = Element::row(Role::Button)
-        .with_label(span.text.clone())
-        .with_style(
-            LayoutStyle::row()
-                .padding(Edges::new(0.0, 6.0, 0.0, 5.0))
-                .margin(Edges::xy(1.0, 0.0))
-                .gap(4.0)
-                .shrink(0.0)
-                .align(Align::Center),
-        )
-        .with_background(tokens.accent_soft)
-        .with_border(Border::new(1.0, border))
-        .with_radius(5.0)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(
-            IconKind::FileText,
-            tokens.accent_text.with_alpha(0.85),
-            12.0,
-        ))
-        .child(Element::text(
-            span.text.clone(),
-            TextStyle {
-                font: FontKind::Mono,
-                size: 12.0,
-                weight: FontWeight::Medium,
-                line_height: 1.45,
-                color: tokens.accent_text,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ));
-    if let Some(action) = span.action.clone() {
-        pill = pill.with_action(action);
-    }
-    pill
 }
 
 fn rebuild_artifact_table(el: &mut Element, tokens: &ResolvedTokens) {
