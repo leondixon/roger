@@ -1,17 +1,71 @@
-use super::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, LayerKind, RichText, Role,
-    SearchFilter, ShellAction, TextAlign, TextSpan, TextStyle,
+    Color, CursorKind, Edges, FontKind, FontWeight, IconKind, LayerKind, RichText, Role,
+    SearchFilter, Shadow, ShellAction, SpanChip, TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{kbd_chip, label, paragraph, scroll_area, tab_pill};
+use roger_kit::{divider, focus_ringed, label, paragraph, scroll_area};
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
 use roger_state::features::shell::{search_hit_id, Search, SearchHit, ThreadPreview};
 
 const WIDE_WINDOW: f32 = 820.0;
 const LIST_HEIGHT: f32 = 360.0;
 const PREVIEW_WIDTH: f32 = 248.0;
+
+fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let bg = if hovered {
+        tokens.bg_surface_hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let btn = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label("Close")
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(bg)
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .w(28.0)
+                .h(28.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(Element::icon(IconKind::X, fg, 15.0));
+    focus_ringed(btn, ctx.is_focused(test_id), tokens)
+}
+
+fn search_kbd(text: &str, muted: bool, ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let color = if muted {
+        tokens.text_muted
+    } else {
+        tokens.text_secondary
+    };
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .min_w(16.0)
+                .h(16.0)
+                .px(4.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface_active)
+        .with_radius(4.0)
+        .child(label(text, 10.5, FontWeight::Regular, color))
+}
 
 pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
     let search = ctx.state.features.shell.search.as_ref()?;
@@ -21,20 +75,25 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
         .flatten();
     let width = if preview.is_some() { 740.0 } else { 560.0 };
     let width = (ctx.viewport.width - 32.0).min(width);
-    let top = (ctx.viewport.height * 0.1).round();
+    let top = (ctx.viewport.height * 0.18).round();
 
     let header = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(18.0, 18.0, 12.0, 18.0))
+                .align(Align::Center)
+                .gap(12.0)
+                .shrink(0.0),
+        )
         .child(
             label("Search", 15.0, FontWeight::SemiBold, tokens.text_strong)
+                .with_role(Role::Heading)
                 .with_style(LayoutStyle::default().grow(1.0)),
         )
-        .child(icon_button(
+        .child(close_button(
             ctx,
             "search-close",
-            "Close",
-            IconKind::X,
-            28.0,
             ShellAction::CloseSearch.into(),
         ));
 
@@ -43,14 +102,22 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
         SearchFilter::Threads => "Search threads…",
         SearchFilter::Commands => "Search commands…",
     };
+    let input_bg = if ctx.is_focused("search-input") {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
+    };
     let input = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(12.0, 8.0))
+                .w_full()
+                .padding(Edges::xy(10.0, 8.0))
+                .margin(Edges::new(0.0, 0.0, 8.0, 0.0))
+                .gap(10.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(input_bg)
         .with_radius(tokens.radius_md)
         .child(
             text_field(
@@ -68,9 +135,13 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
             .with_label(placeholder.trim_end_matches('…')),
         );
 
+    let mut body_style = LayoutStyle::row().w_full().align(Align::Stretch);
+    if preview.is_some() {
+        body_style = body_style.gap(12.0).min_h(196.0);
+    }
     let mut body = Element::row(Role::Region)
         .with_test_id("search-body")
-        .with_style(LayoutStyle::row().gap(12.0).align(Align::Stretch))
+        .with_style(body_style)
         .child(results(ctx, search));
     if let Some(hit) = preview {
         body = body
@@ -82,23 +153,38 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
             .child(preview_pane(ctx, hit, &search.query));
     }
 
+    let content = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().p(18.0).shrink(0.0))
+        .child(input)
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .margin(Edges::new(0.0, 0.0, 10.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(tabs(ctx, search)),
+        )
+        .child(body);
+
     let card = Element::column(Role::Dialog)
         .with_test_id("search-card")
         .with_label("Search")
-        .with_style(
-            LayoutStyle::column()
-                .w(width)
-                .padding(Edges::all(14.0))
-                .gap(10.0)
-                .shrink(0.0),
-        )
+        .with_style(LayoutStyle::column().w(width).shrink(0.0).clip())
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(14.0)
+        .with_radius(12.0)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 24.0,
+            blur: 64.0,
+            spread: 0.0,
+            color: tokens.shadow_modal,
+        })
         .child(header)
-        .child(input)
-        .child(tabs(ctx, search))
-        .child(body)
+        .child(divider(tokens))
+        .child(content)
+        .child(divider(tokens))
         .child(hints(ctx));
 
     let mut backdrop = Element::column(Role::Region)
@@ -110,7 +196,7 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
                 .padding(Edges::new(top, 0.0, 0.0, 0.0))
                 .align(Align::Center),
         )
-        .with_background(Color::rgba(0.0, 0.0, 0.0, 0.52))
+        .with_background(Color::rgba(0.0, 0.0, 0.0, 0.50))
         .with_layer(LayerSpec {
             kind: LayerKind::Modal,
             anchor: None,
@@ -126,29 +212,97 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
 }
 
 fn tabs(ctx: &RenderCtx<'_>, search: &Search) -> Element {
+    let tokens = ctx.tokens;
+    let is_light = tokens.bg_elevated.r > 0.5;
     let counts = search.counts.map(|(threads, commands)| {
         [threads + commands, threads, commands].map(|count| count.to_string())
     });
-    let mut row = Element::row(Role::TabList)
+    let mut track = Element::row(Role::TabList)
         .with_label("Filter results")
-        .with_style(LayoutStyle::row().gap(4.0).shrink(0.0));
+        .with_style(
+            LayoutStyle::row()
+                .p(2.0)
+                .gap(2.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_radius(9.0);
     for (index, filter) in SearchFilter::ALL.into_iter().enumerate() {
         let (id, name) = match filter {
             SearchFilter::All => ("search-tab-all", "All"),
             SearchFilter::Threads => ("search-tab-threads", "Threads"),
             SearchFilter::Commands => ("search-tab-commands", "Commands"),
         };
-        row = row.child(tab_pill(
-            id,
-            name,
-            counts.as_ref().map(|counts| counts[index].as_str()),
-            search.filter == filter,
-            ShellAction::SearchFilter(filter).into(),
-            ctx.is_hovered(id),
-            ctx.tokens,
-        ));
+        let active = search.filter == filter;
+        let hovered = ctx.is_hovered(id);
+        let bg = if active {
+            if is_light {
+                Color::WHITE
+            } else {
+                tokens.bg_surface_active
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+        let fg = if active {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        };
+        let mut pill = Element::row(Role::Tab)
+            .with_test_id(id)
+            .with_label(name)
+            .with_selected(active)
+            .with_action(ShellAction::SearchFilter(filter).into())
+            .with_cursor(CursorKind::Pointer)
+            .with_background(bg)
+            .with_radius(7.0)
+            .with_style(
+                LayoutStyle::row()
+                    .h(26.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(label(name, 12.0, FontWeight::Medium, fg));
+        if active && is_light {
+            pill = pill.with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 1.0,
+                blur: 2.0,
+                spread: 0.0,
+                color: Color::rgba(0.0, 0.0, 0.0, 0.08),
+            });
+        }
+        if let Some(count) = counts.as_ref().map(|c| c[index].as_str()) {
+            let (badge_bg, badge_fg) = if active {
+                (tokens.accent_soft, tokens.accent_text)
+            } else {
+                (tokens.bg_surface_hover, tokens.text_secondary)
+            };
+            pill = pill.child(
+                Element::row(Role::Badge)
+                    .with_style(
+                        LayoutStyle::row()
+                            .h(16.0)
+                            .px(5.0)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(badge_bg)
+                    .with_radius(999.0)
+                    .child(label(count, 10.5, FontWeight::Medium, badge_fg)),
+            );
+        }
+        track = track.child(pill);
     }
-    row
+    track
 }
 
 fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
@@ -160,7 +314,7 @@ fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
             Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
-                        .h(96.0)
+                        .padding(Edges::xy(12.0, 24.0))
                         .align(Align::Center)
                         .justify(Justify::Center),
                 )
@@ -181,16 +335,16 @@ fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
             LayoutStyle::column()
                 .min_h(0.0)
                 .max_h(LIST_HEIGHT.min(ctx.viewport.height * 0.5))
-                .gap(2.0)
                 .clip(),
         );
     let mut index = 0;
-    for group in &search.groups {
+    for (group_idx, group) in search.groups.iter().enumerate() {
+        let top_pad = if group_idx == 0 { 6.0 } else { 12.0 };
         list = list.child(
             Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
-                        .padding(Edges::new(6.0, 10.0, 4.0, 10.0))
+                        .padding(Edges::new(top_pad, 10.0, 4.0, 10.0))
                         .shrink(0.0),
                 )
                 .child(label(
@@ -244,7 +398,7 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
         .with_label(format!("{}, {}", hit.title, hit.subtitle))
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(10.0, 7.0))
+                .padding(Edges::xy(10.0, 8.0))
                 .gap(10.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -261,7 +415,7 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
         .child(Element::icon(icon, tokens.text_muted, 14.0))
         .child(text);
     if let Some(shortcut) = &hit.shortcut {
-        row = row.child(kbd_chip(shortcut, false, tokens));
+        row = row.child(search_kbd(shortcut, true, ctx));
     }
     row
 }
@@ -289,7 +443,12 @@ fn highlighted(
         let mut span = TextSpan::new(part.to_string(), &style);
         if matched {
             span.color = tokens.accent_text;
-            span.weight = FontWeight::SemiBold;
+            span.chip = Some(SpanChip {
+                fill: tokens.accent_soft,
+                border: None,
+                radius: 2.0,
+                pad_x: 1.0,
+            });
         }
         span
     };
@@ -324,11 +483,30 @@ fn preview_pane(ctx: &RenderCtx<'_>, hit: &SearchHit, query: &str) -> Element {
         IconKind::Bolt
     };
     let head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(8.0).align(Align::Start))
-        .child(Element::icon(icon, tokens.text_muted, 15.0))
+        .with_style(LayoutStyle::row().gap(8.0).align(Align::Start).shrink(0.0))
         .child(
-            paragraph(hit.title.clone(), 13.5, tokens.text_strong, 1.35)
-                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(Element::icon(icon, tokens.text_muted, 15.0)),
+        )
+        .child(
+            Element::text(
+                hit.title.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.5,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
         );
     let pane = scroll_area(ctx.ui, "search-preview", tokens)
         .with_label("Preview")
@@ -337,36 +515,78 @@ fn preview_pane(ctx: &RenderCtx<'_>, hit: &SearchHit, query: &str) -> Element {
                 .w(PREVIEW_WIDTH)
                 .min_h(0.0)
                 .max_h(LIST_HEIGHT.min(ctx.viewport.height * 0.5))
+                .padding(Edges::new(2.0, 2.0, 2.0, 14.0))
                 .shrink(0.0)
-                .gap(8.0)
                 .clip(),
         )
         .child(head);
     match &hit.thread {
         Some(thread) => thread_preview(ctx, pane, thread, query),
         None => {
-            let mut pane = pane.child(paragraph(
-                hit.subtitle.clone(),
-                12.5,
-                tokens.text_secondary,
-                1.45,
-            ));
+            let mut pane = pane.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .margin(Edges::new(8.0, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(paragraph(
+                        hit.subtitle.clone(),
+                        12.5,
+                        tokens.text_secondary,
+                        1.45,
+                    )),
+            );
             if let Some(shortcut) = &hit.shortcut {
-                pane = pane.child(detail(ctx, "Shortcut", shortcut));
+                pane = pane.child(
+                    Element::row(Role::Region)
+                        .with_label(format!("Shortcut: {shortcut}"))
+                        .with_style(
+                            LayoutStyle::row()
+                                .margin(Edges::new(10.0, 0.0, 0.0, 0.0))
+                                .gap(8.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .child(label(
+                            "Shortcut",
+                            12.5,
+                            FontWeight::Regular,
+                            tokens.text_muted,
+                        ))
+                        .child(search_kbd(shortcut, false, ctx)),
+                );
             }
-            pane.child(label(
-                "Press ↵ to run",
-                12.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ))
+            pane.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .margin(Edges::new(12.0, 0.0, 0.0, 0.0))
+                            .gap(4.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(label(
+                        "Press",
+                        11.5,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    ))
+                    .child(search_kbd("↵", false, ctx))
+                    .child(label(
+                        "to run",
+                        11.5,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )),
+            )
         }
     }
 }
 
 fn thread_preview(
     ctx: &RenderCtx<'_>,
-    mut pane: Element,
+    pane: Element,
     thread: &ThreadPreview,
     query: &str,
 ) -> Element {
@@ -375,32 +595,82 @@ fn thread_preview(
         .project
         .as_ref()
         .map_or("No project", |(name, _)| name.as_str());
-    let mut project_row = detail(ctx, "Project", project);
     let color = thread
         .project
         .as_ref()
         .and_then(|(_, color)| Color::parse_css(color).ok());
+    let mut project_val = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .gap(5.0)
+                .align(Align::Center)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .clip(),
+        );
     if let Some(color) = color {
-        project_row = project_row.child(
+        project_val = project_val.child(
             Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(8.0).h(8.0).shrink(0.0))
+                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
                 .with_background(color)
-                .with_radius(4.0),
+                .with_radius(3.5),
         );
     }
-    pane = pane.child(project_row);
-    for (name, value) in [
-        ("Ticket", &thread.ticket),
-        ("Branch", &thread.branch),
-        ("Model", &thread.model),
-    ] {
-        if let Some(value) = value {
-            pane = pane.child(detail(ctx, name, value));
-        }
+    project_val = project_val.child(label(
+        project,
+        12.5,
+        FontWeight::Regular,
+        tokens.text_secondary,
+    ));
+
+    let mut meta = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .margin(Edges::new(10.0, 0.0, 0.0, 0.0))
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .child(meta_row(
+            ctx,
+            IconKind::Folder,
+            &format!("Project: {project}"),
+            project_val,
+        ));
+
+    if let Some(ticket) = &thread.ticket {
+        meta = meta.child(meta_text(ctx, IconKind::Layers, "Ticket", ticket));
     }
-    pane.child(detail(ctx, "Status", &thread.status))
+    if let Some(branch) = &thread.branch {
+        meta = meta.child(meta_text(ctx, IconKind::GitBranch, "Branch", branch));
+    }
+    if let Some(model) = &thread.model {
+        meta = meta.child(meta_text(ctx, IconKind::Cpu, "Model", model));
+    }
+    meta = meta.child(meta_text(ctx, IconKind::Clock, "Status", &thread.status));
+
+    let snippet = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .margin(Edges::new(12.0, 0.0, 0.0, 0.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::container(Role::Region)
+                .with_style(
+                    LayoutStyle::default()
+                        .w_full()
+                        .h(1.0)
+                        .margin(Edges::new(0.0, 0.0, 6.0, 0.0))
+                        .shrink(0.0),
+                )
+                .with_background(tokens.border_subtle),
+        )
         .child(label(
-            thread.snippet_label,
+            thread.snippet_label.to_uppercase(),
             11.0,
             FontWeight::SemiBold,
             tokens.text_muted,
@@ -411,26 +681,59 @@ fn thread_preview(
             query,
             12.5,
             FontWeight::Regular,
-            tokens.text_secondary,
+            tokens.text_primary,
             true,
-        ))
+        ));
+
+    pane.child(meta).child(snippet)
 }
 
-fn detail(ctx: &RenderCtx<'_>, name: &str, value: &str) -> Element {
+fn meta_row(ctx: &RenderCtx<'_>, icon: IconKind, aria: &str, value: Element) -> Element {
     let tokens = ctx.tokens;
     Element::row(Role::Region)
-        .with_label(format!("{name}: {value}"))
-        .with_style(LayoutStyle::row().gap(8.0).align(Align::Center).shrink(0.0))
-        .child(
-            label(name, 12.0, FontWeight::Regular, tokens.text_muted)
-                .with_style(LayoutStyle::default().w(56.0).shrink(0.0)),
+        .with_label(aria)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
         )
-        .child(label(
-            value,
-            12.5,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(14.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .child(Element::icon(icon, tokens.text_muted, 12.0)),
+        )
+        .child(value)
+}
+
+fn meta_text(ctx: &RenderCtx<'_>, icon: IconKind, name: &str, value: &str) -> Element {
+    let tokens = ctx.tokens;
+    meta_row(
+        ctx,
+        icon,
+        &format!("{name}: {value}"),
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .clip(),
+            )
+            .child(label(
+                value,
+                12.5,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            )),
+    )
 }
 
 fn hints(ctx: &RenderCtx<'_>) -> Element {
@@ -439,9 +742,11 @@ fn hints(ctx: &RenderCtx<'_>) -> Element {
         .with_test_id("search-hints")
         .with_style(
             LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(18.0, 12.0))
                 .gap(6.0)
                 .align(Align::Center)
-                .justify(Justify::Center)
+                .justify(Justify::Start)
                 .shrink(0.0),
         );
     let hints: [(&[&str], &str); 4] = [
@@ -450,14 +755,23 @@ fn hints(ctx: &RenderCtx<'_>) -> Element {
         (&["Tab"], "Filter"),
         (&["Esc"], "Close"),
     ];
-    for (keys, what) in hints {
-        for key in keys {
-            row = row.child(kbd_chip(key, false, tokens));
+    for (idx, (keys, what)) in hints.into_iter().enumerate() {
+        if idx > 0 {
+            let sep_color = Color::rgba(
+                tokens.text_muted.r,
+                tokens.text_muted.g,
+                tokens.text_muted.b,
+                tokens.text_muted.a * 0.6,
+            );
+            row = row.child(label("·", 11.5, FontWeight::Regular, sep_color));
         }
-        row = row.child(
-            label(what, 11.5, FontWeight::Regular, tokens.text_muted)
-                .with_style(LayoutStyle::default().margin(Edges::new(0.0, 8.0, 0.0, 0.0))),
-        );
+        let mut group = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).shrink(0.0));
+        for key in keys {
+            group = group.child(search_kbd(key, false, ctx));
+        }
+        group = group.child(label(what, 11.5, FontWeight::Regular, tokens.text_muted));
+        row = row.child(group);
     }
     row
 }
