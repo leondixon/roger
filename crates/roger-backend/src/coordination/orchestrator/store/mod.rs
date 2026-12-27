@@ -7,6 +7,7 @@ mod plan_replies;
 mod routing_feedback;
 mod side_chats;
 mod tasks;
+mod thread_proposals;
 
 pub use annotations::*;
 pub use artifacts::*;
@@ -19,6 +20,7 @@ pub use routing_feedback::*;
 pub use roger_db::init_orchestrator_tables;
 pub use side_chats::*;
 pub use tasks::*;
+pub use thread_proposals::*;
 
 use chrono::{SecondsFormat, Utc};
 
@@ -37,6 +39,9 @@ pub(crate) const ARTIFACT_SIDE_CHAT_ID_PREFIX: &str = "aschat_";
 
 
 pub(crate) const STANDALONE_CHAT_ID_PREFIX: &str = "oschat_";
+
+
+pub(crate) const THREAD_PROPOSAL_ID_PREFIX: &str = "tprop_";
 
 
 pub(crate) fn now_rfc3339() -> String {

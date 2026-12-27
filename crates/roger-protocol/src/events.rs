@@ -155,6 +155,9 @@ pub enum OrchEvent {
     StandaloneChatUpdated {
         side_chat: Box<OrchStandaloneChat>,
     },
+    ThreadProposalUpdated {
+        proposal: Box<OrchThreadProposal>,
+    },
     PlanExplainerStatus {
         task_id: String,
         decision_id: String,

@@ -18,6 +18,7 @@ mod settings;
 mod snapshot;
 mod standalone_chats;
 mod tasks;
+mod thread_proposals;
 mod tool_activity;
 mod workers;
 
@@ -41,5 +42,6 @@ pub use settings::*;
 pub use snapshot::*;
 pub use standalone_chats::*;
 pub use tasks::*;
+pub use thread_proposals::*;
 pub use tool_activity::*;
 pub use workers::*;

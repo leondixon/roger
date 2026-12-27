@@ -16,5 +16,8 @@ api_commands! { ChatCommand, ChatReply;
     write CreateStandalone { body: CreateStandaloneChatBody } Post "/api/orchestrator/side-chats", json_body(body) => StandaloneChatResponse, "start the chat";
     write PatchStandalone { chat_id: String, body: PatchStandaloneChatBody } Patch route!("/api/orchestrator/side-chats/{}", chat_id), json_body(body) => StandaloneChatResponse, "update the chat";
     write DiscardStandalone { chat_id: String } Post route!("/api/orchestrator/side-chats/{}/discard", chat_id) => StandaloneChatResponse, "delete the chat";
+    write PatchThreadProposal { proposal_id: String, body: PatchThreadProposalBody } Patch route!("/api/orchestrator/thread-proposals/{}", proposal_id), json_body(body) => ThreadProposalResponse, "update the proposed thread";
+    write StartThreadProposal { proposal_id: String, body: PatchThreadProposalBody } Post route!("/api/orchestrator/thread-proposals/{}/start", proposal_id), json_body(body) => StartThreadProposalResponse, "start the proposed thread";
+    write DismissThreadProposal { proposal_id: String, body: DismissThreadProposalBody } Post route!("/api/orchestrator/thread-proposals/{}/dismiss", proposal_id), json_body(body) => ThreadProposalResponse, "dismiss the proposed thread";
     read Skills { chat_id: Option<String>, project_id: Option<String>, agent_id: Option<String> } Get with_query("/api/skills", &[("chat_id", chat_id.as_deref()), ("project_id", project_id.as_deref()), ("agent_id", agent_id.as_deref())]) => SkillsResponse, "load skills";
 }

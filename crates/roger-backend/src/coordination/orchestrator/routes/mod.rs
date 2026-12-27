@@ -81,6 +81,7 @@ use super::artifact_side_chat;
 use super::plan_replies;
 use super::plan_side_chat;
 use super::standalone_chat;
+use super::thread_proposals;
 use crate::app::AppState;
 use crate::workspace::git_diff::MergeBlockerInfo;
 use axum::{
@@ -417,5 +418,6 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(plan_side_chat::api_discard_side_chat),
         )
         .merge(standalone_chat::router())
+        .merge(thread_proposals::router())
 }
 

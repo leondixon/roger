@@ -14,6 +14,8 @@ const ARTIFACT: &str = "artifact:";
 const CHAT: &str = "chat:";
 const FILES: &str = "files:";
 const SLACK_REPLY: &str = "slack-reply:";
+const PROPOSAL_TITLE: &str = "proposal-title:";
+const PROPOSAL_PROMPT: &str = "proposal-prompt:";
 
 pub fn note_field(decision_id: &str) -> String {
     format!("{NOTE}{decision_id}")
@@ -47,10 +49,22 @@ pub fn files_target(draft: &str) -> String {
     format!("{FILES}{draft}")
 }
 
+pub fn proposal_title_field(proposal_id: &str) -> String {
+    format!("{PROPOSAL_TITLE}{proposal_id}")
+}
+
+pub fn proposal_prompt_field(proposal_id: &str) -> String {
+    format!("{PROPOSAL_PROMPT}{proposal_id}")
+}
+
 impl AppState {
     pub fn field_text(&self, id: &str) -> &str {
         let fields = &self.features.shell.fields;
         fields.get(id).map_or("", String::as_str)
+    }
+
+    pub fn set_field(&mut self, id: impl Into<String>, text: impl Into<String>) {
+        self.features.shell.fields.insert(id.into(), text.into());
     }
 
     pub(crate) fn field_value(&self, id: &str) -> &str {

@@ -185,6 +185,7 @@ pub enum StreamEvent {
     LiveEdit {
         side_chat: Value,
     },
+    ThreadProposal(Box<OrchThreadProposal>),
     Done {
         message: Option<Value>,
         side_chat: Option<Value>,
@@ -220,6 +221,11 @@ impl StreamEvent {
             "live_edit" => Self::LiveEdit {
                 side_chat: payload["side_chat"].take(),
             },
+            "thread_proposal" => {
+                Self::ThreadProposal(Box::new(serde_json::from_value(unwrap(
+                    payload, "proposal",
+                ))?))
+            }
             "done" => {
                 if payload.get("side_chat").is_some() || payload.get("message").is_some() {
                     let mut part = |key: &str| {

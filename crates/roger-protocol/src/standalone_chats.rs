@@ -1,5 +1,5 @@
 use crate::common::double_option;
-use crate::{AttachedContextItem, Attachment, ToolCallRecord};
+use crate::{AttachedContextItem, Attachment, OrchThreadProposal, ToolCallRecord};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -38,6 +38,8 @@ pub struct OrchStandaloneChatMessage {
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default)]
     pub artifact_ids: Vec<String>,
+    #[serde(default)]
+    pub thread_proposals: Vec<OrchThreadProposal>,
     #[serde(default)]
     pub created_at: String,
 }

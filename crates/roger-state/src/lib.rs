@@ -30,8 +30,10 @@ pub use client::{
 pub use decisions::PlanStage;
 pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
 pub use effect::{BackendEffect, HubEffect};
+pub use features::chats::ThreadProposalEditDraft;
 pub use features::settings::HubEvent;
 pub use features::FeatureState;
+pub use logic::threads::routing_feedback::WorkTypeRoutingPreview;
 pub use native::{ChatNotification, NativeState, WebSurfaceState};
 pub use requests::Requests;
 pub use side_chat::{
@@ -797,6 +799,23 @@ impl AppState {
     pub fn can_action_in_repo(&self, task: &OrchTask) -> bool {
         (task.is_repoless() || task.work_stage == "research")
             && !self.available_target_projects().is_empty()
+    }
+
+    pub fn preview_work_type_routing(&self, work_type: &str) -> WorkTypeRoutingPreview {
+        crate::logic::threads::routing_feedback::preview_work_type_routing(
+            work_type,
+            self.settings.as_ref(),
+            self.features.settings.models.as_ref(),
+        )
+    }
+
+    pub fn available_work_types(&self) -> Vec<roger_protocol::WorkTypeEntry> {
+        let default_overrides = roger_protocol::WorkTypeIndexOverrides::default();
+        let overrides = self
+            .settings
+            .as_ref()
+            .map_or(&default_overrides, |s| &s.work_type_index_overrides);
+        roger_protocol::merged_work_type_index(overrides)
     }
 
     /// Matches Roger's `withTargetProject` prompt prefix for launcher submissions.

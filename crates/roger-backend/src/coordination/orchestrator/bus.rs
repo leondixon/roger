@@ -320,6 +320,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanSideChatUpdated { .. }
             | OrchEvent::ArtifactSideChatUpdated { .. }
             | OrchEvent::StandaloneChatUpdated { .. }
+            | OrchEvent::ThreadProposalUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. }

@@ -1,5 +1,5 @@
 use crate::coordination::orchestrator::autonomy::{self, DecisionPolicy};
-use crate::coordination::orchestrator::{blockers, linear_blockers};
+use crate::coordination::orchestrator::blockers;
 use crate::coordination::orchestrator::build_teams;
 use crate::coordination::orchestrator::bus::resolve_agent_for_model_switch;
 use crate::coordination::orchestrator::domain_context;
@@ -12,22 +12,21 @@ use crate::coordination::orchestrator::routes::{
     resolve_decision_with_attachments, SafeFileError,
 };
 use crate::coordination::orchestrator::runner::{
-    ensure_task_worktree, promote_task_worktree, require_project_folder, resolve_task_workspace,
+    ensure_task_worktree, promote_task_worktree, resolve_task_workspace,
     send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
+use crate::coordination::orchestrator::spawn::{self, SpawnTaskRequest};
 use crate::coordination::orchestrator::status_refs;
 use crate::coordination::orchestrator::subthreads::{self, SubthreadSpec};
 use crate::coordination::orchestrator::store::{
     self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
     UpdateOrchArtifactParams, UpdateOrchTaskParams,
 };
-use crate::coordination::orchestrator::ticket_manager;
 use crate::coordination::orchestrator::types::{
     coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, AutonomyMode,
     ConflictResolution, LoopMode, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion,
-    OrchEvent, OrchLoopConfig, OrchLoopState, OrchSuggestedAction, OrchTask, OrchTaskStatus,
-    RoutingSlot,
+    OrchEvent, OrchLoopConfig, OrchSuggestedAction, OrchTask, OrchTaskStatus, RoutingSlot,
 };
 use crate::coordination::orchestrator::work_types::{self, ResolvedRouting, UnclassifiedProposal};
 use roger_protocol::{
@@ -43,7 +42,6 @@ use crate::mcp::server::protocol::{
 use crate::models::{ModelPreset, PatchSettingsReq, TierFallbackProfile, TierModelChoice};
 use crate::runtime::acp_manager::is_orchestrator_session;
 use crate::runtime::providers;
-use crate::workspace::git_diff;
 use uuid::Uuid;
 use axum::{
     body::Bytes,
@@ -55,6 +53,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1093,57 +1092,8 @@ fn parse_work_key_input(args: &Value) -> Result<Option<String>, String> {
         .transpose()
 }
 
-const GENERIC_REPLY_TITLES: &[&str] = &[
-    "y",
-    "yes",
-    "yep",
-    "yeah",
-    "yup",
-    "ya",
-    "n",
-    "no",
-    "nah",
-    "nope",
-    "ok",
-    "okay",
-    "k",
-    "kk",
-    "sure",
-    "go",
-    "do it",
-    "do this",
-    "proceed",
-    "continue",
-    "lgtm",
-    "approved",
-    "approve",
-    "sounds good",
-    "thanks",
-    "thank you",
-    "thx",
-    "ty",
-    "please",
-    "pls",
-];
-
-fn validate_task_title(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("Task title cannot be empty".to_string());
-    }
-    let normalized: String = trimmed
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    if normalized.chars().count() < 2 || GENERIC_REPLY_TITLES.contains(&normalized.as_str()) {
-        return Err(format!(
-            "Task title “{trimmed}” is too generic; provide a short descriptive title of the work to perform."
-        ));
-    }
-    Ok(trimmed.to_string())
-}
+#[cfg(test)]
+use crate::coordination::orchestrator::spawn::validate_task_title;
 
 fn parse_worker_slot(raw: Option<&str>, field_name: &str) -> Result<Option<RoutingSlot>, String> {
     let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -2459,44 +2409,15 @@ async fn execute_tool(
             Err(e) => ToolOutput::err(e),
         },
         "task_spawn" => {
-            let title = match arg_required_str(&args, &["title"]).and_then(|v| validate_task_title(&v))
-            {
+            let title = match arg_required_str(&args, &["title"]) {
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            let goal = arg_str_raw(&args, "goal")
-                .or_else(|| arg_str_raw(&args, "prompt"))
-                .unwrap_or_else(|| title.clone());
-            let prompt = arg_str_raw(&args, "prompt").unwrap_or_else(|| goal.clone());
             let source_task_ids = match parse_ids_input(&args, "source_task_ids") {
-                Ok(Some(raw_ids)) if !raw_ids.is_empty() => {
-                    match handoff::resolve_source_task_ids(&state.db, &raw_ids) {
-                        Ok(ids) => ids,
-                        Err(e) => return ToolOutput::err(e),
-                    }
-                }
-                Ok(_) => Vec::new(),
+                Ok(Some(ids)) => ids,
+                Ok(None) => Vec::new(),
                 Err(e) => return ToolOutput::err(e),
             };
-            let prompt = if !source_task_ids.is_empty() {
-                match handoff::build_inherited_context_prompt(
-                    state,
-                    &source_task_ids,
-                    &prompt,
-                    false,
-                ) {
-                    Ok(seeded) => seeded,
-                    Err(e) => return ToolOutput::err(e),
-                }
-            } else {
-                prompt
-            };
-            let explicit_use_worktree = arg_bool(&args, "use_worktree");
-            let project_id = arg_str(&args, "project_id");
-            let mut branch = arg_str(&args, "branch");
-            let mut base_branch: Option<String> = None;
-            let worktree_hint = arg_str(&args, "worktree_hint");
-            let mut worktree_path: Option<String> = None;
             let autonomy_mode = match arg_str(&args, "autonomy_mode") {
                 Some(raw) => match AutonomyMode::parse_strict(&raw) {
                     Ok(m) => m,
@@ -2506,327 +2427,96 @@ async fn execute_tool(
             };
             let loop_config = match args.get("loop_config") {
                 None | Some(Value::Null) => None,
-                Some(raw) => {
-                    let parsed: OrchLoopConfig = match serde_json::from_value(raw.clone()) {
-                        Ok(cfg) => cfg,
-                        Err(e) => return ToolOutput::err(format!("Invalid 'loop_config': {e}")),
-                    };
-                    match parsed.normalized() {
-                        Ok(norm) => norm,
-                        Err(e) => return ToolOutput::err(e),
-                    }
-                }
+                Some(raw) => match serde_json::from_value::<OrchLoopConfig>(raw.clone()) {
+                    Ok(cfg) => Some(cfg),
+                    Err(e) => return ToolOutput::err(format!("Invalid 'loop_config': {e}")),
+                },
             };
             let work_key = match parse_work_key_input(&args) {
                 Ok(k) => k,
                 Err(e) => return ToolOutput::err(e),
             };
-            if let Some(ref key) = work_key {
-                if let Err(e) = store::check_work_key_free(&state.db, key, None) {
-                    return ToolOutput::err(e);
-                }
-            }
-
-            let mut blocker_ids = match parse_ids_input(&args, "blocked_by") {
-                Ok(Some(ids)) if !ids.is_empty() => match blockers::check(state, &ids).await {
-                    Ok(ids) => ids,
-                    Err((_, e)) => return ToolOutput::err(e),
-                },
-                Ok(_) => Vec::new(),
+            let blocked_by = match parse_ids_input(&args, "blocked_by") {
+                Ok(Some(ids)) => ids,
+                Ok(None) => Vec::new(),
                 Err(e) => return ToolOutput::err(e),
             };
-            let resolved_linear = if let Some(key) = work_key
-                .as_deref()
-                .and_then(|k| linear_blockers::linear_work_key(Some(k)))
-            {
-                linear_blockers::resolve_work_key_blockers(state, &key, None).await
-            } else {
-                linear_blockers::ResolvedLinearBlockers::default()
-            };
-            for tid in &resolved_linear.thread_ids {
-                if !blocker_ids.contains(tid) {
-                    blocker_ids.push(tid.clone());
-                }
-            }
-            let linear_note = linear_blockers::format_block_note(&resolved_linear);
-            let linear_blockers_list = resolved_linear.linear_blockers;
-            let has_blockers = !blocker_ids.is_empty() || !linear_blockers_list.is_empty();
-
-            let loaded_project = if let Some(ref pid) = project_id {
-                match state.db.get_project(pid) {
-                    Ok(Some(p)) => Some(p),
-                    Ok(None) => {
-                        if explicit_use_worktree == Some(true) {
-                            return ToolOutput::err(format!("Project '{pid}' not found"));
-                        }
-                        None
-                    }
-                    Err(e) => return ToolOutput::err(e),
-                }
-            } else {
-                None
-            };
-            // The card is created before the turn starts, so refusing only there would leave it dead.
-            if let Some(Err(e)) = loaded_project.as_ref().map(require_project_folder) {
-                return ToolOutput::err(e);
-            }
-
-            let (resolved, unclassified_proposal) =
-                match resolve_requested_routing(&state.db, &args, "bounded_feature") {
-                    Ok(r) => r,
-                    Err(e) => return ToolOutput::err(e),
-                };
-
-            let requested_node_id = args
-                .get("requested_node_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| state.workers.take_pending_launcher_node());
-            // why: a Turbo lead runs here; the machine picked for it is for its slices.
-            let effective_node_target = requested_node_id
-                .as_deref()
-                .or_else(|| {
-                    loaded_project
-                        .as_ref()
-                        .and_then(|p| p.default_node_id.as_deref())
-                })
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let targets_remote_node = autonomy_mode != AutonomyMode::Turbo
-                && effective_node_target.is_some_and(|raw| {
-                    !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("local")
-                });
-            let effective_is_auto = autonomy_mode != AutonomyMode::Turbo
-                && effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
-            let defer_for_remote_placement = targets_remote_node
-                || (effective_is_auto
-                    && state
-                        .db
-                        .list_worker_nodes()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|n| n.enabled));
-
-            let repo_default_worktree = match loaded_project {
-                Some(ref proj) => {
-                    proj.default_use_worktree
-                        && !proj.path.trim().is_empty()
-                        && git_diff::is_git_repo(&PathBuf::from(proj.path.trim())).await
-                }
-                None => false,
-            };
-            let use_worktree = repo_default_worktree || explicit_use_worktree == Some(true);
-            let mut created_worktree: Option<(PathBuf, PathBuf, String)> = None;
-
-            if use_worktree {
-                let Some(ref proj) = loaded_project else {
-                    return ToolOutput::err("project_id is required when use_worktree=true");
-                };
-                let repo_path = PathBuf::from(proj.path.trim());
-                if proj.path.trim().is_empty() || !repo_path.is_dir() {
-                    return ToolOutput::err(
-                        "Cannot create a worktree: selected project has no valid folder path",
-                    );
-                }
-                let resolved_base = branch
-                    .clone()
-                    .or_else(|| {
-                        proj.default_branch
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                    })
-                    .or(git_diff::current_git_branch(&repo_path).await);
-                // Created when the thread starts, so it includes what its blockers merge.
-                if (has_blockers && repo_default_worktree) || defer_for_remote_placement {
-                    base_branch = resolved_base;
-                    branch = None;
-                } else {
-                    let hint = worktree_hint.as_deref().unwrap_or(title.as_str());
-                    match git_diff::create_git_worktree(
-                        &repo_path,
-                        &state.db.worktrees_dir,
-                        &proj.name,
-                        resolved_base.as_deref(),
-                        Some(hint),
-                    )
-                    .await
-                    {
-                        Ok(wt) => {
-                            base_branch = resolved_base;
-                            created_worktree =
-                                Some((repo_path, wt.path.clone(), wt.branch.clone()));
-                            branch = Some(wt.branch);
-                            worktree_path = Some(wt.path.to_string_lossy().to_string());
-                        }
-                        Err(e) => return ToolOutput::err(e),
-                    }
-                }
-            } else if let Some(ref proj) = loaded_project {
-                let repo_path = PathBuf::from(proj.path.trim());
-                if !proj.path.trim().is_empty() && repo_path.is_dir() && branch.is_none() {
-                    branch = git_diff::current_git_branch(&repo_path).await;
-                }
-            }
-
-            let task = match store::create_task(
-                &state.db,
-                CreateOrchTaskParams {
-                    title,
-                    goal,
-                    project_id,
-                    branch,
-                    base_branch,
-                    worktree_path,
-                    agent_id: resolved.agent_id,
-                    model: resolved.model,
-                    work_type: Some(resolved.work_type),
-                    routing_slot: Some(resolved.slot),
-                    base_routing_slot: Some(resolved.base_slot),
-                    slot_escalation_reason: resolved.escalation_reason,
-                    is_writer: false,
-                    work_key,
-                    allow_duplicate_work_key: false,
-                    parent_task_id: None,
-                    source_task_ids,
-                    requested_node_id,
-                },
+            let routing_slot = match parse_worker_slot(
+                arg_str(&args, "routing_slot").as_deref(),
+                "routing_slot",
             ) {
-                Ok(t) => t,
-                Err(e) => {
-                    if let Some((repo_path, wt_path, wt_branch)) = created_worktree {
-                        let _ = git_diff::remove_git_worktree(
-                            &repo_path,
-                            &state.db.worktrees_dir,
-                            &wt_path,
-                            Some(&wt_branch),
-                        )
-                        .await;
-                    }
-                    return ToolOutput::err(e);
-                }
+                Ok(s) => s,
+                Err(e) => return ToolOutput::err(e),
             };
-            let task = if autonomy_mode.is_autonomous() || loop_config.is_some() {
-                match store::update_task(
-                    &state.db,
-                    &task.id,
-                    UpdateOrchTaskParams {
-                        autonomy_mode: autonomy_mode.is_autonomous().then_some(autonomy_mode),
-                        loop_config: loop_config.clone().map(Some),
-                        loop_state: loop_config
-                            .as_ref()
-                            .map(|_| Some(OrchLoopState::initial_running())),
-                        ..Default::default()
-                    },
-                ) {
-                    Ok(Some(updated)) => updated,
-                    Ok(None) => task,
-                    Err(e) => {
-                        if let Some((repo_path, wt_path, wt_branch)) = created_worktree {
-                            let _ = git_diff::remove_git_worktree(
-                                &repo_path,
-                                &state.db.worktrees_dir,
-                                &wt_path,
-                                Some(&wt_branch),
-                            )
-                            .await;
-                        }
-                        return ToolOutput::err(e);
-                    }
-                }
-            } else {
-                task
+            let fallback_slot = match parse_worker_slot(
+                arg_str(&args, "fallback_slot").as_deref(),
+                "fallback_slot",
+            ) {
+                Ok(s) => s,
+                Err(e) => return ToolOutput::err(e),
             };
-            if has_blockers {
-                let explicit_note = arg_str_raw(&args, "block_note");
-                let note = match (explicit_note, linear_note) {
-                    (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
-                    (a, b) => a.or(b),
-                };
-                let held = linear_blockers::apply_initial_holds(
-                    state,
-                    &task.id,
-                    &prompt,
-                    &blocker_ids,
-                    &linear_blockers_list,
-                    note.as_deref(),
-                )
-                .await;
-                return match held {
-                    Ok(task) => {
-                        if let Some(proposal) = unclassified_proposal {
-                            let evo_state = state.clone();
-                            let evo_prompt = prompt.clone();
-                            tokio::spawn(async move {
-                                let _ = work_types::maybe_spawn_evolution_thread(
-                                    &evo_state,
-                                    &proposal,
-                                    &evo_prompt,
-                                )
-                                .await;
-                            });
-                        }
-                        state
-                            .orchestrator
-                            .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
-                        let linear_keys: Vec<&str> =
-                            linear_blockers_list.iter().map(|(k, _)| k.as_str()).collect();
-                        let routing_display = format_routing_badge(
-                            task.routing_slot,
-                            task.work_type.as_deref(),
-                            &task.model,
-                        );
+            let req = SpawnTaskRequest {
+                title,
+                goal: arg_str_raw(&args, "goal"),
+                prompt: arg_str_raw(&args, "prompt"),
+                source_task_ids,
+                project_id: arg_str(&args, "project_id"),
+                branch: arg_str(&args, "branch"),
+                explicit_use_worktree: arg_bool(&args, "use_worktree"),
+                worktree_hint: arg_str(&args, "worktree_hint"),
+                work_type: arg_str(&args, "work_type"),
+                one_way_door: arg_bool(&args, "one_way_door").unwrap_or(false),
+                routing_slot,
+                fallback_slot,
+                suggested_slug: arg_str(&args, "suggested_slug"),
+                unclassified_reason: arg_str(&args, "unclassified_reason"),
+                agent_id: arg_str(&args, "agent_id"),
+                model: arg_str(&args, "model"),
+                work_key,
+                blocked_by,
+                block_note: arg_str_raw(&args, "block_note"),
+                autonomy_mode,
+                loop_config,
+                requested_node_id: arg_str(&args, "requested_node_id"),
+                consume_pending_launcher_node: true,
+                start: arg_bool(&args, "start").unwrap_or(true),
+                default_work_type: "bounded_feature",
+            };
+            match spawn::spawn_orchestrator_task(state, req).await {
+                Ok(outcome) => {
+                    let task = outcome.task;
+                    let routing_display = format_routing_badge(
+                        task.routing_slot,
+                        task.work_type.as_deref(),
+                        &task.model,
+                    );
+                    if outcome.blocked {
                         ToolOutput::ok_json(&json!({
                             "task": task,
                             "started": false,
                             "blocked": true,
-                            "linear_blockers": linear_keys,
+                            "linear_blockers": outcome.linear_blockers,
                             "work_type": task.work_type,
                             "routing_slot": task.routing_slot,
                             "base_routing_slot": task.base_routing_slot,
                             "slot_escalation_reason": task.slot_escalation_reason,
                             "routing_display": routing_display
                         }))
-                    }
-                    Err(e) => {
-                        discard_unstarted_task(state, &task.id).await;
-                        ToolOutput::err(e)
-                    }
-                };
-            }
-            state
-                .orchestrator
-                .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
-
-            let start = arg_bool(&args, "start").unwrap_or(true);
-            if start && !prompt.trim().is_empty() {
-                let evo_prompt = prompt.clone();
-                match ticket_manager::start_new_thread(state, &task.id, prompt, Vec::new()).await {
-                    Ok(task) => {
-                        if let Some(proposal) = unclassified_proposal {
-                            let evo_state = state.clone();
-                            tokio::spawn(async move {
-                                let _ = work_types::maybe_spawn_evolution_thread(
-                                    &evo_state,
-                                    &proposal,
-                                    &evo_prompt,
-                                )
-                                .await;
-                            });
-                        }
-                        let queued = task.status == OrchTaskStatus::Queued;
-                        let routing_display = format_routing_badge(
-                            task.routing_slot,
-                            task.work_type.as_deref(),
-                            &task.model,
-                        );
+                    } else if outcome.started || outcome.queued {
                         ToolOutput::ok_json(&json!({
                             "task": task,
-                            "started": !queued,
-                            "queued": queued,
+                            "started": outcome.started,
+                            "queued": outcome.queued,
+                            "work_type": task.work_type,
+                            "routing_slot": task.routing_slot,
+                            "base_routing_slot": task.base_routing_slot,
+                            "slot_escalation_reason": task.slot_escalation_reason,
+                            "routing_display": routing_display
+                        }))
+                    } else {
+                        ToolOutput::ok_json(&json!({
+                            "task": task,
+                            "started": false,
                             "work_type": task.work_type,
                             "routing_slot": task.routing_slot,
                             "base_routing_slot": task.base_routing_slot,
@@ -2834,38 +2524,8 @@ async fn execute_tool(
                             "routing_display": routing_display
                         }))
                     }
-                    Err(e) => {
-                        discard_unstarted_task(state, &task.id).await;
-                        ToolOutput::err(e)
-                    }
                 }
-            } else {
-                if let Some(proposal) = unclassified_proposal {
-                    let evo_state = state.clone();
-                    let evo_prompt = prompt.clone();
-                    tokio::spawn(async move {
-                        let _ = work_types::maybe_spawn_evolution_thread(
-                            &evo_state,
-                            &proposal,
-                            &evo_prompt,
-                        )
-                        .await;
-                    });
-                }
-                let routing_display = format_routing_badge(
-                    task.routing_slot,
-                    task.work_type.as_deref(),
-                    &task.model,
-                );
-                ToolOutput::ok_json(&json!({
-                    "task": task,
-                    "started": false,
-                    "work_type": task.work_type,
-                    "routing_slot": task.routing_slot,
-                    "base_routing_slot": task.base_routing_slot,
-                    "slot_escalation_reason": task.slot_escalation_reason,
-                    "routing_display": routing_display
-                }))
+                Err(e) => ToolOutput::err(e.into_message()),
             }
         }
         "task_block" => {

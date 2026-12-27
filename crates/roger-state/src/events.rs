@@ -427,6 +427,9 @@ impl AppState {
             OrchEvent::StandaloneChatUpdated { side_chat } => {
                 self.upsert_standalone_chat(*side_chat);
             }
+            OrchEvent::ThreadProposalUpdated { proposal } => {
+                self.upsert_thread_proposal(*proposal);
+            }
             OrchEvent::PlanReplyUpdated { reply } => {
                 let task_id = reply.task_id.clone();
                 self.upsert_plan_reply(reply);

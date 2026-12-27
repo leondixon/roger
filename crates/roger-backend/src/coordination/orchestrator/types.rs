@@ -8,7 +8,7 @@ pub use roger_protocol::{
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
-    RoutingSlot, WorkTypeEntry,
+    OrchThreadProposal, RoutingSlot, ThreadProposalStatus, WorkTypeEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -518,6 +518,8 @@ pub struct OrchDecisionChatMessage {
     pub thoughts: Vec<String>,
     #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub thread_proposals: Vec<OrchThreadProposal>,
     pub created_at: String,
 }
 
@@ -584,6 +586,8 @@ pub struct OrchArtifactSideChatMessage {
     pub thoughts: Vec<String>,
     #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub thread_proposals: Vec<OrchThreadProposal>,
     pub created_at: String,
 }
 
@@ -624,6 +628,8 @@ pub struct OrchStandaloneChatMessage {
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default)]
     pub artifact_ids: Vec<String>,
+    #[serde(default)]
+    pub thread_proposals: Vec<OrchThreadProposal>,
     pub created_at: String,
 }
 
@@ -856,6 +862,9 @@ pub enum OrchEvent {
     StandaloneChatUpdated {
         side_chat: Box<OrchStandaloneChat>,
     },
+    ThreadProposalUpdated {
+        proposal: Box<OrchThreadProposal>,
+    },
     PlanExplainerStatus {
         task_id: String,
         decision_id: String,
@@ -908,6 +917,7 @@ impl OrchEvent {
             Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
             Self::ArtifactSideChatUpdated { .. } => "artifact_side_chat_updated",
             Self::StandaloneChatUpdated { .. } => "standalone_chat_updated",
+            Self::ThreadProposalUpdated { .. } => "thread_proposal_updated",
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
@@ -942,6 +952,7 @@ impl OrchEvent {
             Self::ArtifactPublished { artifact, .. }
             | Self::ArtifactUpdated { artifact, .. } => Some(artifact.task_id.as_str()),
             Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
+            Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WakeupStatus { .. }
             | Self::StandaloneChatUpdated { .. } => None,
@@ -958,6 +969,7 @@ impl OrchEvent {
                 | Self::PlanSideChatUpdated { .. }
                 | Self::ArtifactSideChatUpdated { .. }
                 | Self::StandaloneChatUpdated { .. }
+                | Self::ThreadProposalUpdated { .. }
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }

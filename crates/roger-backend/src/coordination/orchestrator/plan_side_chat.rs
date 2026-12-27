@@ -6,6 +6,10 @@ use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::routes::read_artifact_text;
 use super::store::{self, CreateOrchPlanSideChatParams, UpdateOrchArtifactParams};
+use super::thread_proposals::{
+    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
+};
 use super::types::{
     cap_text, compact_single_line, OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchEvent,
     OrchPlanEdit, OrchPlanQuestionUpdate, OrchPlanSideChat, OrchPlanSideChatEdit, OrchTask,
@@ -613,7 +617,7 @@ fn with_clean_messages(
         store::list_decision_chat_messages(db, &side_chat.decision_id, Some(&side_chat.id))?;
     for message in &mut side_chat.messages {
         if message.role == "assistant" {
-            message.content = strip_plan_edits(&message.content);
+            message.content = strip_thread_proposals(&strip_plan_edits(&message.content));
         }
     }
     Ok(side_chat)
@@ -1071,7 +1075,7 @@ pub(super) async fn api_stream_side_chat(
             .into_iter()
             .map(|mut m| {
                 if m.role == "assistant" {
-                    m.content = strip_plan_edits(&m.content);
+                    m.content = strip_thread_proposals(&strip_plan_edits(&m.content));
                 }
                 m
             })
@@ -1095,7 +1099,7 @@ pub(super) async fn api_stream_side_chat(
         task.project_id.as_deref(),
         DomainContextDetail::Compact,
     );
-    let context_block = build_side_chat_context_block(
+    let mut context_block = build_side_chat_context_block(
         &task,
         &decision,
         &side_chat,
@@ -1103,6 +1107,8 @@ pub(super) async fn api_stream_side_chat(
         effective_questions,
         domain_map.as_deref(),
     );
+    context_block.push_str("\n\n");
+    context_block.push_str(&build_thread_proposal_context_block(&state.db));
 
     let project = task
         .project_id
@@ -1152,6 +1158,8 @@ pub(super) async fn api_stream_side_chat(
         let mut cancel_tx_opt = Some(cancel_tx);
         let mut client_cancelled = false;
         let mut scanner = PlanEditScanner::default();
+        let mut proposal_scanner = ThreadProposalScanner::default();
+        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
         let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
@@ -1175,7 +1183,18 @@ pub(super) async fn api_stream_side_chat(
                             for scan_ev in scanner.push(&chunk) {
                                 match scan_ev {
                                     ScannerEvent::Text(text) => {
-                                        emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
+                                        for prop_ev in proposal_scanner.push(&text) {
+                                            match prop_ev {
+                                                ScannerEvent::Text(clean) => {
+                                                    emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
+                                                }
+                                                ScannerEvent::EditBlock(raw_prop) => {
+                                                    if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                                                        pending_proposals.push(parsed);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     ScannerEvent::EditBlock(raw_block) => {
                                         if let Some(parsed) = parse_plan_edit_block(&raw_block) {
@@ -1224,7 +1243,23 @@ pub(super) async fn api_stream_side_chat(
 
         for scan_ev in scanner.finish() {
             if let ScannerEvent::Text(text) = scan_ev {
-                emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
+                for prop_ev in proposal_scanner.push(&text) {
+                    match prop_ev {
+                        ScannerEvent::Text(clean) => {
+                            emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
+                        }
+                        ScannerEvent::EditBlock(raw_prop) => {
+                            if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                                pending_proposals.push(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for prop_ev in proposal_scanner.finish() {
+            if let ScannerEvent::Text(clean) = prop_ev {
+                emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
             }
         }
 
@@ -1236,11 +1271,12 @@ pub(super) async fn api_stream_side_chat(
             }
         }
 
-        let mut cleaned_content = strip_plan_edits(&raw_accumulated);
+        let mut cleaned_content = strip_thread_proposals(&strip_plan_edits(&raw_accumulated));
         if client_cancelled {
             cleaned_content = super::standalone_chat::cut_off(&cleaned_content);
         }
-        let should_save = !cleaned_content.is_empty() || !turn_edit_ids.is_empty();
+        let should_save =
+            !cleaned_content.is_empty() || !turn_edit_ids.is_empty() || !pending_proposals.is_empty();
         if should_save {
             match store::add_decision_chat_message(
                 &state_clone.db,
@@ -1252,7 +1288,26 @@ pub(super) async fn api_stream_side_chat(
                 thoughts,
                 tool_calls,
             ) {
-                Ok(saved_msg) => {
+                Ok(mut saved_msg) => {
+                    if !pending_proposals.is_empty() {
+                        let persisted = persist_parsed_proposals(
+                            &state_clone,
+                            "plan_side",
+                            &chat_id_clone,
+                            &saved_msg.id,
+                            task_clone.project_id.as_deref(),
+                            pending_proposals,
+                        );
+                        for proposal in &persisted {
+                            emit_sse(
+                                &sse_tx,
+                                "thread_proposal",
+                                json!({ "proposal": proposal }).to_string(),
+                            )
+                            .await;
+                        }
+                        saved_msg.thread_proposals = persisted;
+                    }
                     let updated_chat = {
                         let lock = state_clone
                             .orchestrator

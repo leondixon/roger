@@ -287,6 +287,26 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_orch_standalone_chat_msgs
             ON orch_standalone_chat_messages(chat_id, created_at);
 
+        CREATE TABLE IF NOT EXISTS orch_thread_proposals (
+            id TEXT PRIMARY KEY,
+            chat_kind TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+            work_type TEXT NOT NULL DEFAULT 'bounded_feature',
+            work_key TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            spawned_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_orch_thread_proposals_chat
+            ON orch_thread_proposals(chat_kind, chat_id, position);
+
         CREATE TABLE IF NOT EXISTS orch_events (
             id TEXT PRIMARY KEY,
             event_type TEXT NOT NULL,

@@ -33,7 +33,11 @@ const MAX_ANCHORED_SECTION_CHARS: usize = 3_500;
 const MAX_PLAN_SPEC_CONTEXT_CHARS: usize = 6_000;
 const MAX_NOTE_CONTEXT_CHARS: usize = 1_000;
 
-use super::side_chat_common::{emit_sse, err_resp};
+use super::side_chat_common::{emit_sse, err_resp, ScannerEvent};
+use super::thread_proposals::{
+    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
+};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct DecisionChatQuery {
@@ -529,7 +533,7 @@ pub async fn api_stream_decision_chat(
         task.project_id.as_deref(),
         DomainContextDetail::Compact,
     );
-    let context_block = build_decision_chat_context_block_with_domain(
+    let mut context_block = build_decision_chat_context_block_with_domain(
         &task,
         &decision,
         &question_id,
@@ -540,6 +544,8 @@ pub async fn api_stream_decision_chat(
         primary_plan_markdown.as_deref(),
         domain_map.as_deref(),
     );
+    context_block.push_str("\n\n");
+    context_block.push_str(&build_thread_proposal_context_block(&state.db));
 
     let project = task
         .project_id
@@ -557,6 +563,7 @@ pub async fn api_stream_decision_chat(
     let state_clone = state.clone();
     let decision_id_clone = id.clone();
     let question_id_clone = question_id.clone();
+    let fallback_project_id = task.project_id.clone();
 
     tokio::spawn(async move {
         if let Ok(data) = serde_json::to_string(&user_msg) {
@@ -584,7 +591,9 @@ pub async fn api_stream_decision_chat(
 
         let mut cancel_tx_opt = Some(cancel_tx);
         let mut client_cancelled = false;
-        let mut accumulated = String::new();
+        let mut proposal_scanner = ThreadProposalScanner::default();
+        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
+        let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
         let mut stream_err: Option<String> = None;
@@ -602,8 +611,19 @@ pub async fn api_stream_decision_chat(
                     let Some(ev) = maybe_ev else { break; };
                     match ev {
                         AcpStreamEvent::Delta(text) => {
-                            accumulated.push_str(&text);
-                            emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
+                            raw_accumulated.push_str(&text);
+                            for prop_ev in proposal_scanner.push(&text) {
+                                match prop_ev {
+                                    ScannerEvent::Text(clean) => {
+                                        emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
+                                    }
+                                    ScannerEvent::EditBlock(raw_prop) => {
+                                        if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                                            pending_proposals.push(parsed);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         AcpStreamEvent::Thought(text) => {
                             thoughts.push(text.clone());
@@ -625,9 +645,13 @@ pub async fn api_stream_decision_chat(
         }
 
         let join_res = turn_handle.await;
-        if client_cancelled {
-            accumulated = super::standalone_chat::cut_off(&accumulated);
+
+        for prop_ev in proposal_scanner.finish() {
+            if let ScannerEvent::Text(clean) = prop_ev {
+                emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
+            }
         }
+
         if stream_err.is_none() {
             match join_res {
                 Ok(Ok(())) => {}
@@ -636,18 +660,42 @@ pub async fn api_stream_decision_chat(
             }
         }
 
-        if !accumulated.trim().is_empty() {
+        let mut cleaned = strip_thread_proposals(&raw_accumulated);
+        if client_cancelled {
+            cleaned = super::standalone_chat::cut_off(&cleaned);
+        }
+        let should_save = !cleaned.is_empty() || !pending_proposals.is_empty();
+        if should_save {
             match store::add_decision_chat_message(
                 &state_clone.db,
                 &decision_id_clone,
                 &question_id_clone,
                 "assistant",
-                &accumulated,
+                &cleaned,
                 Vec::new(),
                 thoughts,
                 tool_calls,
             ) {
-                Ok(saved) => {
+                Ok(mut saved) => {
+                    if !pending_proposals.is_empty() {
+                        let persisted = persist_parsed_proposals(
+                            &state_clone,
+                            "decision",
+                            &decision_id_clone,
+                            &saved.id,
+                            fallback_project_id.as_deref(),
+                            pending_proposals,
+                        );
+                        for proposal in &persisted {
+                            emit_sse(
+                                &sse_tx,
+                                "thread_proposal",
+                                json!({ "proposal": proposal }).to_string(),
+                            )
+                            .await;
+                        }
+                        saved.thread_proposals = persisted;
+                    }
                     if let Ok(data) = serde_json::to_string(&saved) {
                         emit_sse(&sse_tx, "done", data).await;
                     }
