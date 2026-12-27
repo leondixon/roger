@@ -1,18 +1,20 @@
 use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::DEFAULT_BACKEND_URL;
+use crate::features::cards::catch_up::CardCatchUpEntry;
 use crate::features::FeatureState;
 use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
-    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState,
-    AutonomyMode, Chat, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
-    OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus, PermissionOption,
-    ExternalIntegrationsStatus, PermissionRequestEvent, Project, ProjectRepoIndex, RepoDomainNode,
-    SlackConversationKind, SlackMessage, SlackStatus, SlackThread, SlackThreadMessage,
+    AutonomyMode, CatchUpPoint, CatchUpSource, Chat, ExternalIntegrationsStatus,
+    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact,
+    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTask,
+    OrchTaskBlocker, OrchTaskStatus, PermissionOption, PermissionRequestEvent, Project,
+    ProjectRepoIndex, RepoDomainNode, SlackConversationKind, SlackMessage, SlackStatus,
+    SlackThread, SlackThreadMessage, ThreadCatchUp,
 };
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const MODEL_HAIKU: &str = "Claude Haiku 5.5 (Medium)";
 /// why: this is 2026-12-26T00:50:00Z.
@@ -777,6 +779,11 @@ pub fn build_demo_state() -> AppState {
                 demo_rule("npm-test-pfs", "npm test", PROJECT_NAME),
                 demo_rule("git-status-stock", "git status", "Stock Counter"),
             ],
+            thread_last_seen_ms: BTreeMap::from([
+                ("otask_fruit_5".to_string(), DEMO_NOW_MS - 3 * 3_600_000),
+                ("otask_fruit_4".to_string(), DEMO_NOW_MS - 2 * 3_600_000),
+                ("otask_fruit_1".to_string(), DEMO_NOW_MS - 4 * 3_600_000),
+            ]),
             ..UiPrefs::default()
         },
         pending_permissions: vec![demo_permission()],
@@ -844,6 +851,60 @@ fn demo_slack_threads() -> Vec<SlackThread> {
 
 fn demo_features() -> FeatureState {
     let mut features = FeatureState::default();
+    let demo_catch_up = |since_hours: i64, purpose: &str, points: &[&str]| CardCatchUpEntry {
+        open: false,
+        loading: false,
+        since_ms: Some(DEMO_NOW_MS - since_hours * 3_600_000),
+        updated_since: false,
+        content: Some(ThreadCatchUp {
+            purpose: purpose.to_string(),
+            points: points
+                .iter()
+                .map(|text| CatchUpPoint {
+                    text: (*text).to_string(),
+                })
+                .collect(),
+            generated_at: "2026-12-26T00:50:00.000Z".to_string(),
+            model: Some(MODEL_HAIKU.to_string()),
+            source: CatchUpSource::Model,
+        }),
+        requested_at_ms: None,
+    };
+    features.cards.catch_up.entries.insert(
+        "otask_fruit_5".to_string(),
+        demo_catch_up(
+            3,
+            "Plan an optional gift wrapping toggle and fee for the fruit shop basket.",
+            &[
+                "Drafted the Basket, Price, and Checks sections in the plan.",
+                "Fee applies in cart totals after any discount code.",
+                "No code has been edited yet while the plan awaits your call.",
+            ],
+        ),
+    );
+    features.cards.catch_up.entries.insert(
+        "otask_fruit_4".to_string(),
+        demo_catch_up(
+            2,
+            "Stop the basket from emptying whenever a shopper reloads the page.",
+            &[
+                "Traced the reset to in-memory-only cart state.",
+                "Prepared browser storage options before changing cart code.",
+            ],
+        ),
+    );
+    features.cards.catch_up.entries.insert(
+        "otask_fruit_1".to_string(),
+        demo_catch_up(
+            4,
+            "Support PIXEL10 and FRUITY25 promo codes in the basket totals.",
+            &[
+                "Codes are normalised for case and spaces before matching.",
+                "Free delivery threshold is checked after the discount.",
+                "Added basket unit tests covering codes and delivery.",
+            ],
+        ),
+    );
     let message = |ts: &str, author: &str, text: &str| SlackThreadMessage {
         message: SlackMessage {
             ts: ts.to_string(),

@@ -1080,3 +1080,23 @@ fn a_plan_revised_under_unsaved_text_is_only_overwritten_on_request() {
         "{sent:?}"
     );
 }
+
+#[test]
+fn demo_catch_up_opens_closes_and_reopens_from_card_head() {
+    let mut state = AppState::demo();
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "card-catch-up" },
+            { "op": "assert_node", "test_id": "catch-up-last-seen" },
+            { "op": "assert_node", "test_id": "catch-up-purpose" },
+            { "op": "assert_node", "test_id": "catch-up-needs" },
+            { "op": "click", "test_id": "catch-up-close" },
+            { "op": "assert_absent", "test_id": "card-catch-up" },
+            { "op": "click", "test_id": "card-catch-up-btn" },
+            { "op": "assert_node", "test_id": "card-catch-up" }
+        ]),
+    );
+}
