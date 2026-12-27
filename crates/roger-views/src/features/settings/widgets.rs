@@ -929,19 +929,33 @@ impl View<'_> {
         }
         let element = row(8.0)
             .with_role(Role::Switch)
+            .with_body_tracking()
             .with_test_id(id)
             .with_label(name)
+            .with_style(
+                LayoutStyle::row()
+                    .gap(8.0)
+                    .min_h(19.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
             .with_radius(4.0)
             .with_action(action.into())
             .with_focusable(true)
             .with_checked(Some(checked))
             .with_cursor(CursorKind::Pointer)
             .child(tick)
-            .child(label(
+            .child(Element::text(
                 name,
-                12.5,
-                FontWeight::Regular,
-                self.tokens.text_secondary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: self.tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             ));
         self.ringed(element, id)
     }

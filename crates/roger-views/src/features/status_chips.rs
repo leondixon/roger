@@ -76,6 +76,7 @@ pub(crate) fn status_chip(
     } else {
         Role::Badge
     })
+    .with_normal_tracking()
     .with_test_id(id.clone())
     .with_label(spoken);
     if resolved {

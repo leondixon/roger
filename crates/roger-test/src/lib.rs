@@ -166,7 +166,12 @@ pub enum TestStep {
     Shot {
         path: String,
     },
-    DumpTree,
+    DumpTree {
+        #[serde(default)]
+        bounds: bool,
+        #[serde(default)]
+        path: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -905,10 +910,17 @@ impl<R: ViewRenderer> TestHarness<R> {
                         .with_context(|| format!("step {index} (shot '{path}') failed"))?;
                     shots_written.push(path.clone());
                 }
-                TestStep::DumpTree => {
-                    let tree = self
-                        .dump_tree()
-                        .with_context(|| format!("step {index} (dump_tree) failed"))?;
+                TestStep::DumpTree { bounds, path } => {
+                    let frame = self.render_frame()?;
+                    let tree = if *bounds {
+                        frame.ui_tree.format_indented_with_bounds()
+                    } else {
+                        frame.ui_tree.format_indented()
+                    };
+                    if let Some(path) = path {
+                        std::fs::write(path, &tree)
+                            .with_context(|| format!("failed to write tree to {path}"))?;
+                    }
                     trees.push(tree);
                 }
             }

@@ -370,12 +370,15 @@ fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Eleme
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().px(8.0).py(3.0))
-                .child(label(
-                    "ARCHIVED CHATS",
-                    tokens.size_2xs,
-                    FontWeight::SemiBold,
-                    tokens.text_muted,
-                )),
+                .child(
+                    label(
+                        "ARCHIVED CHATS",
+                        tokens.size_2xs,
+                        FontWeight::SemiBold,
+                        tokens.text_muted,
+                    )
+                    .with_letter_spacing_em(0.03),
+                ),
         )
         .child(list)
 }

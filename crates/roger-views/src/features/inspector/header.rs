@@ -193,6 +193,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                     FontWeight::SemiBold,
                     tokens.text_strong,
                 )
+                .with_letter_spacing_em(-0.01)
                 .with_test_id("inspector-title")
                 .with_tooltip(file.path.clone()),
             )
@@ -366,6 +367,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 FontWeight::SemiBold,
                 tokens.text_strong,
             )
+            .with_letter_spacing_em(-0.01)
             .ellipsis(),
         );
         for candidate in widest_option_candidates(state, &title) {
@@ -375,6 +377,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 FontWeight::SemiBold,
                 Color::TRANSPARENT,
             )
+            .with_letter_spacing_em(-0.01)
             .with_role(Role::Region)
             .with_label("");
             ghost.style.height = Dim::Px(0.0);
@@ -389,7 +392,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .h(28.0)
-                    .padding(Edges::new(0.0, 14.0, 0.0, 8.0))
+                    .padding(Edges::new(0.0, 22.0, 0.0, 8.0))
                     .gap(0.0)
                     .align(Align::Center)
                     .shrink(1.0)
@@ -414,8 +417,8 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .child(
                 Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0).with_style(
                     LayoutStyle::default().pos_absolute(AbsoluteInset::new(
-                        Some(7.0),
-                        Some(3.0),
+                        Some(8.0),
+                        Some(6.0),
                         None,
                         None,
                     )),
@@ -428,6 +431,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             FontWeight::SemiBold,
             tokens.text_strong,
         )
+        .with_letter_spacing_em(-0.01)
         .with_test_id("inspector-title")
         .ellipsis()
     };

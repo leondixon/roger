@@ -952,7 +952,9 @@ impl Builder<'_, '_> {
             .child(
                 hstack(6.0)
                     .child(Element::icon(icon, fg, 14.0))
-                    .child(label(title, 12.0, FontWeight::SemiBold, fg)),
+                    .child(
+                        label(title, 12.0, FontWeight::SemiBold, fg).with_letter_spacing_em(0.01),
+                    ),
             )
             .child(content)
     }

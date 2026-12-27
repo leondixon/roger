@@ -352,11 +352,68 @@ pub struct Shadow {
     pub color: Color,
 }
 
+pub const BODY_LETTER_SPACING: f32 = -0.143;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum FontKind {
     #[default]
     Sans,
     Mono,
+    SansTracked(i16),
+    MonoTracked(i16),
+}
+
+impl FontKind {
+    pub const fn is_mono(self) -> bool {
+        matches!(self, Self::Mono | Self::MonoTracked(_))
+    }
+
+    pub const fn base(self) -> Self {
+        if self.is_mono() {
+            Self::Mono
+        } else {
+            Self::Sans
+        }
+    }
+
+    pub const fn is_explicit_tracking(self) -> bool {
+        matches!(self, Self::SansTracked(_) | Self::MonoTracked(_))
+    }
+
+    pub const fn normal(self) -> Self {
+        if self.is_mono() {
+            Self::MonoTracked(0)
+        } else {
+            Self::SansTracked(0)
+        }
+    }
+
+    pub fn tracked(self, px: f32) -> Self {
+        let milli = (px * 1000.0)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        if self.is_mono() {
+            Self::MonoTracked(milli)
+        } else {
+            Self::SansTracked(milli)
+        }
+    }
+
+    pub fn letter_spacing(self) -> f32 {
+        match self {
+            Self::Sans | Self::Mono => BODY_LETTER_SPACING,
+            Self::SansTracked(m) | Self::MonoTracked(m) => f32::from(m) * 0.001,
+        }
+    }
+
+    pub const fn cache_key(self) -> u64 {
+        match self {
+            Self::Sans => 0,
+            Self::Mono => 1,
+            Self::SansTracked(m) => 2 | ((m as u16 as u64) << 2),
+            Self::MonoTracked(m) => 3 | ((m as u16 as u64) << 2),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -448,9 +505,10 @@ pub struct ApproxTextMeasurer;
 
 impl TextMeasurer for ApproxTextMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics {
-        let char_w = match style.font {
-            FontKind::Mono => style.size * 0.60,
-            FontKind::Sans => style.size * 0.54,
+        let char_w = if style.font.is_mono() {
+            style.size * 0.60
+        } else {
+            style.size * 0.54
         };
         let line_h = (style.size * style.line_height).max(1.0);
         if text.is_empty() {
@@ -1050,11 +1108,20 @@ impl UiTree {
     }
 
     pub fn format_indented(&self) -> String {
+        self.format_indented_inner(false)
+    }
+
+    pub fn format_indented_with_bounds(&self) -> String {
+        self.format_indented_inner(true)
+    }
+
+    fn format_indented_inner(&self, with_bounds: bool) -> String {
         let map: HashMap<NodeId, &SemanticNode> = self.nodes.iter().map(|n| (n.id, n)).collect();
         let mut out = String::new();
         fn write_node(
             id: NodeId,
             depth: usize,
+            with_bounds: bool,
             map: &HashMap<NodeId, &SemanticNode>,
             out: &mut String,
         ) {
@@ -1095,12 +1162,20 @@ impl UiTree {
             if node.disabled {
                 out.push_str(" [disabled]");
             }
+            if with_bounds {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    out,
+                    " @({:.2},{:.2} {:.2}x{:.2})",
+                    node.bounds.x, node.bounds.y, node.bounds.width, node.bounds.height
+                );
+            }
             out.push('\n');
             for child in &node.children {
-                write_node(*child, depth + 1, map, out);
+                write_node(*child, depth + 1, with_bounds, map, out);
             }
         }
-        write_node(self.root, 0, &map, &mut out);
+        write_node(self.root, 0, with_bounds, &map, &mut out);
         out
     }
 }

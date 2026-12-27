@@ -785,7 +785,11 @@ pub fn text_field(
             text,
             placeholder: props.placeholder.to_string(),
             style: TextStyle {
-                font: props.font,
+                font: if props.font.is_explicit_tracking() {
+                    props.font
+                } else {
+                    props.font.normal()
+                },
                 size: props.size,
                 line_height: tokens.line_height,
                 color: tokens.text_primary,

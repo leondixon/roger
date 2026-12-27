@@ -381,6 +381,14 @@ pub enum ElementKind {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextTracking {
+    #[default]
+    Inherit,
+    Body,
+    Normal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Element {
     pub test_id: Option<String>,
@@ -401,6 +409,8 @@ pub struct Element {
     pub cursor: CursorKind,
     #[serde(default)]
     pub transform: Option<Transform>,
+    #[serde(default)]
+    pub tracking: TextTracking,
     pub kind: ElementKind,
     pub children: Vec<Element>,
     #[serde(default)]
@@ -427,6 +437,7 @@ impl Element {
             checked: None,
             cursor: CursorKind::Default,
             transform: None,
+            tracking: TextTracking::Inherit,
             kind: ElementKind::Box,
             children: Vec::new(),
             interact: None,
@@ -684,6 +695,52 @@ impl Element {
 
     pub fn with_cursor(mut self, cursor: CursorKind) -> Self {
         self.cursor = cursor;
+        self
+    }
+
+    pub fn with_normal_tracking(mut self) -> Self {
+        self.tracking = TextTracking::Normal;
+        self
+    }
+
+    pub fn with_body_tracking(mut self) -> Self {
+        self.tracking = TextTracking::Body;
+        self
+    }
+
+    pub fn with_letter_spacing(mut self, px: f32) -> Self {
+        match &mut self.kind {
+            ElementKind::Text { style, .. } => {
+                style.font = style.font.tracked(px);
+            }
+            ElementKind::Editor(spec) => {
+                spec.style.font = spec.style.font.tracked(px);
+            }
+            ElementKind::RichText { text, .. } => {
+                for span in &mut Arc::make_mut(text).spans {
+                    span.font = span.font.tracked(px);
+                }
+            }
+            _ => {}
+        }
+        self
+    }
+
+    pub fn with_letter_spacing_em(mut self, em: f32) -> Self {
+        match &mut self.kind {
+            ElementKind::Text { style, .. } => {
+                style.font = style.font.tracked(style.size * em);
+            }
+            ElementKind::Editor(spec) => {
+                spec.style.font = spec.style.font.tracked(spec.style.size * em);
+            }
+            ElementKind::RichText { text, .. } => {
+                for span in &mut Arc::make_mut(text).spans {
+                    span.font = span.font.tracked(span.size * em);
+                }
+            }
+            _ => {}
+        }
         self
     }
 
@@ -1890,6 +1947,48 @@ fn cut_rich_to_width(
     Arc::new(build(cuts[kept.saturating_sub(1)]))
 }
 
+pub fn apply_text_tracking(root: &mut Element) {
+    apply_tracking_inner(root, false);
+}
+
+fn apply_tracking_inner(el: &mut Element, in_control: bool) {
+    let inherited = if is_layer(el) { false } else { in_control };
+    let next = match el.tracking {
+        TextTracking::Normal => true,
+        TextTracking::Body => false,
+        TextTracking::Inherit => {
+            inherited
+                || matches!(
+                    el.role,
+                    Role::Button | Role::Tab | Role::Switch | Role::MenuItem | Role::TextBox
+                )
+        }
+    };
+    if next {
+        match &mut el.kind {
+            ElementKind::Text { style, .. } if !style.font.is_explicit_tracking() => {
+                style.font = style.font.normal();
+            }
+            ElementKind::Editor(spec) if !spec.style.font.is_explicit_tracking() => {
+                spec.style.font = spec.style.font.normal();
+            }
+            ElementKind::RichText { text, .. }
+                if text.spans.iter().any(|s| !s.font.is_explicit_tracking()) =>
+            {
+                for s in &mut Arc::make_mut(text).spans {
+                    if !s.font.is_explicit_tracking() {
+                        s.font = s.font.normal();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for child in &mut el.children {
+        apply_tracking_inner(child, next);
+    }
+}
+
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
     let (tree, root_node) = layout_tree(root, viewport, None, None, measurer);
     let mut ctx = EmitContext {
@@ -2550,5 +2649,40 @@ mod tests {
         let plain = painted.plain_text();
         assert!(plain.ends_with('…'), "expected ellipsis, got {plain:?}");
         assert!(plain.len() < 40, "expected truncated text, got {plain:?}");
+    }
+
+    #[test]
+    fn apply_text_tracking_sets_normal_inside_controls_and_preserves_explicit() {
+        let style = TextStyle::default();
+        let mut root = Element::column(Role::Window)
+            .child(Element::text("plain", style.clone()))
+            .child(
+                Element::row(Role::Button)
+                    .child(Element::text("btn", style.clone()))
+                    .child(Element::text("tracked", style.clone()).with_letter_spacing_em(0.02)),
+            )
+            .child(
+                Element::row(Role::ListItem)
+                    .with_normal_tracking()
+                    .child(Element::text("row-btn", style.clone())),
+            )
+            .child(
+                Element::row(Role::MenuItem)
+                    .with_body_tracking()
+                    .child(Element::text("div-hit", style.clone())),
+            );
+        apply_text_tracking(&mut root);
+        let font_of = |el: &Element| match &el.kind {
+            ElementKind::Text { style, .. } => style.font,
+            _ => unreachable!(),
+        };
+        assert_eq!(font_of(&root.children[0]), FontKind::Sans);
+        assert_eq!(font_of(&root.children[1].children[0]), FontKind::Sans.normal());
+        assert_eq!(
+            font_of(&root.children[1].children[1]),
+            FontKind::Sans.tracked(13.0 * 0.02)
+        );
+        assert_eq!(font_of(&root.children[2].children[0]), FontKind::Sans.normal());
+        assert_eq!(font_of(&root.children[3].children[0]), FontKind::Sans);
     }
 }

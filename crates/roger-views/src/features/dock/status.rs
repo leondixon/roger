@@ -315,12 +315,10 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
                 .child(
                     Element::row(Role::Region)
                         .with_style(LayoutStyle::row().w_full())
-                        .child(label(
-                            split.label.clone(),
-                            9.5,
-                            FontWeight::Medium,
-                            tokens.text_muted,
-                        ))
+                        .child(
+                            label(split.label.clone(), 9.5, FontWeight::Medium, tokens.text_muted)
+                                .with_letter_spacing_em(0.01),
+                        )
                         .child(spacer())
                         .child(label(
                             format!("{}%", split.pct),
@@ -459,12 +457,15 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                 );
             for group in &item.groups {
                 if item.groups.len() > 1 {
-                    panel = panel.child(label(
-                        group.name.to_uppercase(),
-                        9.5,
-                        FontWeight::SemiBold,
-                        tokens.text_muted,
-                    ));
+                    panel = panel.child(
+                        label(
+                            group.name.to_uppercase(),
+                            9.5,
+                            FontWeight::SemiBold,
+                            tokens.text_muted,
+                        )
+                        .with_letter_spacing_em(0.05),
+                    );
                 }
                 for bucket in &group.buckets {
                     let text_color = tone_text_color(ctx, bucket.tone);
@@ -603,7 +604,10 @@ pub(super) fn usage(dock: &Dock<'_, '_>) -> Vec<Element> {
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().px(4.0))
-                .child(label("Usage", 11.0, FontWeight::Medium, heading_ink)),
+                .child(
+                    label("Usage", 11.0, FontWeight::Medium, heading_ink)
+                        .with_letter_spacing_em(0.01),
+                ),
         )
         .child(row);
     section = section.children(items.iter().filter_map(|item| usage_popover(ctx, item)));
@@ -914,6 +918,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                                     1.15,
                                     tokens.text_muted,
                                 )
+                                .with_letter_spacing_em(0.02)
                                 .with_style(LayoutStyle::default().margin(Edges::new(
                                     2.0, 0.0, 0.0, 0.0,
                                 ))),
@@ -977,13 +982,10 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                         .gap(6.0)
                         .align(Align::Center),
                 )
-                .child(text_lh(
-                    "Performance",
-                    11.0,
-                    FontWeight::Medium,
-                    1.45,
-                    heading_ink,
-                ))
+                .child(
+                    text_lh("Performance", 11.0, FontWeight::Medium, 1.45, heading_ink)
+                        .with_letter_spacing_em(0.01),
+                )
                 .child(spacer())
                 .child(badge_row),
         );

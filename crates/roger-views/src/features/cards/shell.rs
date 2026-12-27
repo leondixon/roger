@@ -48,7 +48,7 @@ pub(super) fn head_with_controls(
                         .with_background(ink)
                         .with_radius(3.0),
                 )
-                .child(label(kind, 11.0, FontWeight::SemiBold, label_ink)),
+                .child(label(kind, 11.0, FontWeight::SemiBold, label_ink).with_letter_spacing_em(0.02)),
         );
     for detail in details {
         left = left.child(meta_sep(tokens)).child(detail);
@@ -169,13 +169,14 @@ impl<'a> CardButton<'a> {
     }
 
     pub fn build_measured(self, ctx: &RenderCtx<'_>) -> (Element, f32) {
-        let mut width =
-            22.0 + measure_head_text(&self.label, FontKind::Sans, 12.0, FontWeight::Medium);
+        let mut width = 22.0
+            + measure_head_text(&self.label, FontKind::Sans.normal(), 12.0, FontWeight::Medium);
         if self.icon.is_some() {
             width += 19.0;
         }
         if let Some(kbd) = self.kbd {
-            width += 21.0 + measure_head_text(kbd, FontKind::Mono, 10.0, FontWeight::Medium);
+            width +=
+                21.0 + measure_head_text(kbd, FontKind::Mono.normal(), 10.0, FontWeight::Medium);
         }
         (self.build(ctx), width)
     }

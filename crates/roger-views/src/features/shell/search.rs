@@ -135,7 +135,8 @@ fn search_card(ctx: &RenderCtx<'_>, search: &Search) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::xy(10.0, 8.0))
+                .h(35.0)
+                .px(10.0)
                 .margin(Edges::new(0.0, 0.0, 8.0, 0.0))
                 .gap(10.0)
                 .align(Align::Center)
@@ -169,13 +170,20 @@ fn search_card(ctx: &RenderCtx<'_>, search: &Search) -> Element {
         .with_style(body_style)
         .child(results(ctx, search));
     if let Some(hit) = preview {
-        body = body
+        let preview_col = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(PREVIEW_WIDTH)
+                    .align(Align::Stretch)
+                    .shrink(0.0),
+            )
             .child(
                 Element::container(Role::Region)
                     .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
                     .with_background(tokens.border_subtle),
             )
             .child(preview_pane(ctx, hit, &search.query));
+        body = body.child(preview_col);
     }
 
     let content = Element::column(Role::Region)
@@ -340,12 +348,21 @@ fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
                         .padding(Edges::new(top_pad, 10.0, 4.0, 10.0))
                         .shrink(0.0),
                 )
-                .child(label(
-                    group.label.to_uppercase(),
-                    11.0,
-                    FontWeight::SemiBold,
-                    tokens.text_muted,
-                )),
+                .child(
+                    Element::text(
+                        group.label.to_uppercase(),
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 11.0,
+                            weight: FontWeight::SemiBold,
+                            line_height: 1.45,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .with_letter_spacing_em(0.04),
+                ),
         );
         for hit in &group.hits {
             list = list.child(row(ctx, search, hit, index));
@@ -412,6 +429,7 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(search_hit_id(index))
         .with_label(format!("{}, {}", hit.title, hit.subtitle))
+        .with_body_tracking()
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::xy(10.0, 8.0))
@@ -450,7 +468,7 @@ fn highlighted(
         font: FontKind::Sans,
         size,
         weight,
-        line_height: 1.4,
+        line_height: 1.45,
         color,
         align: TextAlign::Left,
         wrap,
@@ -528,7 +546,7 @@ fn preview_pane(ctx: &RenderCtx<'_>, hit: &SearchHit, query: &str) -> Element {
         .with_label("Preview")
         .with_style(
             LayoutStyle::column()
-                .w(PREVIEW_WIDTH)
+                .w(PREVIEW_WIDTH - 1.0)
                 .min_h(0.0)
                 .max_h(LIST_HEIGHT.min(ctx.viewport.height * 0.5))
                 .padding(Edges::new(2.0, 2.0, 2.0, 14.0))
@@ -633,11 +651,17 @@ fn thread_preview(
                 .with_radius(3.5),
         );
     }
-    project_val = project_val.child(label(
+    project_val = project_val.child(Element::text(
         project,
-        12.5,
-        FontWeight::Regular,
-        tokens.text_secondary,
+        TextStyle {
+            font: FontKind::Sans,
+            size: 12.5,
+            weight: FontWeight::Regular,
+            line_height: 1.45,
+            color: tokens.text_secondary,
+            align: TextAlign::Left,
+            wrap: false,
+        },
     ));
 
     let mut meta = Element::column(Role::Region)
@@ -685,12 +709,21 @@ fn thread_preview(
                 )
                 .with_background(tokens.border_subtle),
         )
-        .child(label(
-            thread.snippet_label.to_uppercase(),
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_muted,
-        ))
+        .child(
+            Element::text(
+                thread.snippet_label.to_uppercase(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.45,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(0.04),
+        )
         .child(highlighted(
             ctx,
             &thread.snippet,
@@ -743,11 +776,17 @@ fn meta_text(ctx: &RenderCtx<'_>, icon: IconKind, name: &str, value: &str) -> El
                     .min_w(0.0)
                     .clip(),
             )
-            .child(label(
+            .child(Element::text(
                 value,
-                12.5,
-                FontWeight::Regular,
-                tokens.text_secondary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             )),
     )
 }

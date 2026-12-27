@@ -371,7 +371,14 @@ fn input_mono(
     value: &str,
     placeholder: &str,
 ) -> Element {
-    input_with_font(ctx, id, name, value, placeholder, FontKind::Mono)
+    input_with_font(
+        ctx,
+        id,
+        name,
+        value,
+        placeholder,
+        FontKind::Mono.tracked(13.5 * 0.04),
+    )
 }
 
 fn input_with_font(

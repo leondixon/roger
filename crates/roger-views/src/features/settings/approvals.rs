@@ -1,6 +1,9 @@
 use super::widgets::{column, fill, row, View};
 use super::Section;
-use roger_core::{Edges, FontWeight, IconKind, SettingsAction};
+use roger_core::{
+    Edges, FontKind, FontWeight, IconKind, RichText, SettingsAction, TextAlign, TextSpan,
+    TextStyle,
+};
 use roger_kit::{divider, label, spacer, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::approvals::ApprovalRule;
@@ -62,14 +65,38 @@ pub(super) fn build(view: &View<'_>) -> Section {
             );
         let projects = by_project(view);
         if projects.is_empty() {
-            block = block.child(view.empty_with_icon(
-                "approvals-empty",
-                Some(IconKind::ShieldCheck),
-                "No saved approvals yet",
-                Some(
-                    "Choose Always allow on a permission prompt and Roger will stop asking for that exact action in that project.",
-                ),
-            ));
+            let copy_style = TextStyle {
+                font: FontKind::Sans,
+                size: 12.5,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_secondary,
+                align: TextAlign::Center,
+                wrap: true,
+            };
+            let mut bold = TextSpan::new("Always allow", &copy_style);
+            bold.weight = FontWeight::Bold;
+            let copy = Element::rich_text(RichText::new(
+                &copy_style,
+                vec![
+                    TextSpan::new("Choose ", &copy_style),
+                    bold,
+                    TextSpan::new(
+                        " on a permission prompt and Roger will stop asking for that exact action in that project.",
+                        &copy_style,
+                    ),
+                ],
+            ))
+            .with_style(LayoutStyle::default().max_w(362.0));
+            block = block.child(
+                view.empty_with_icon(
+                    "approvals-empty",
+                    Some(IconKind::ShieldCheck),
+                    "No saved approvals yet",
+                    None,
+                )
+                .child(copy),
+            );
         } else {
             block = block.child(
                 column(12.0)

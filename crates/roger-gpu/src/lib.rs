@@ -774,7 +774,7 @@ impl UiRenderer {
                 }
                 if !pill.suffix.is_empty() {
                     let suffix_style = roger_core::TextStyle {
-                        font: roger_core::FontKind::Sans,
+                        font: roger_core::FontKind::Sans.normal(),
                         size: pill.suffix_size,
                         weight: roger_core::FontWeight::Medium,
                         line_height: 1.0,
@@ -828,7 +828,7 @@ impl UiRenderer {
             let span = &text.spans[glyph.span as usize];
             let key = GlyphKey {
                 ch: glyph.ch,
-                font: span.font,
+                font: span.font.base(),
                 weight: span.weight,
                 px_size: (span.size * scale).round().clamp(8.0, 256.0) as u16,
                 shaped: glyph.shaped,
@@ -1036,7 +1036,7 @@ impl UiRenderer {
                     for glyph in glyphs {
                         let key = GlyphKey {
                             ch: glyph.ch,
-                            font: glyph.font,
+                            font: glyph.font.base(),
                             weight: glyph.weight,
                             px_size: glyph.px_size,
                             shaped: glyph.shaped,

@@ -80,10 +80,11 @@ pub fn render_view_with(
         hot_reload_generation,
     };
 
-    let root = match mode {
+    let mut root = match mode {
         ViewMode::Main => build_main_view(&ctx),
         ViewMode::QuickEntry => build_quick_entry_view(&ctx),
     };
+    roger_layout::apply_text_tracking(&mut root);
 
     compute_frame(&root, viewport, measurer)
 }

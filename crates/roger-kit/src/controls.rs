@@ -353,6 +353,7 @@ pub fn option_row(
     Element::row(Role::ListItem)
         .with_test_id(test_id)
         .with_label(title)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -453,6 +454,7 @@ pub fn mode_toggle(
     let mut el = Element::row(Role::Switch)
         .with_test_id(test_id)
         .with_label(name)
+        .with_body_tracking()
         .with_tooltip(tooltip)
         .with_style(
             LayoutStyle::row()
@@ -568,14 +570,19 @@ pub fn button_with_kbd(
     if bg.a > 0.0 {
         el = el.with_background(bg);
     }
+    let icon_size = if variant == ButtonVariant::Primary {
+        13.0
+    } else {
+        12.0
+    };
     if let Some(icon_kind) = icon {
-        el = el.child(Element::icon(icon_kind, fg, 13.0));
+        el = el.child(Element::icon(icon_kind, fg, icon_size));
     }
     if !text.is_empty() {
         el = el.child(label(text, 12.0, FontWeight::Medium, fg));
     }
     if let Some(trailing) = trailing_icon {
-        el = el.child(Element::icon(trailing, fg, 13.0));
+        el = el.child(Element::icon(trailing, fg, icon_size));
     }
     if let Some(k) = kbd {
         let kbd_bg = if variant == ButtonVariant::Primary {
@@ -729,12 +736,10 @@ pub fn flat_radio_option(
 
     let mut top = hstack(8.0).child(label(label_text, 13.0, label_weight, tokens.text_strong));
     if recommended {
-        top = top.child(label(
-            "Recommended",
-            10.0,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ));
+        top = top.child(
+            label("Recommended", 10.0, FontWeight::SemiBold, tokens.accent_text)
+                .with_letter_spacing_em(0.02),
+        );
     }
 
     let mut body = Element::column(Role::Region)
@@ -755,6 +760,7 @@ pub fn flat_radio_option(
     let mut el = Element::row(Role::ListItem)
         .with_test_id(test_id)
         .with_label(label_text)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()

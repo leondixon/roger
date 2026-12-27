@@ -644,25 +644,20 @@ fn leading(card: &Card) -> Element {
         left = left.child(card.act(close));
     }
     let open = |tab| card.open(&card.task.id, tab);
-    let activity = card.button(
-        "review-activity",
-        "Activity",
-        ButtonVariant::Ghost,
-        Some(IconKind::Activity),
-        open(InspectorTab::Activity),
-    );
-    left = left.child(disabled(activity, card.busy));
+    let activity = Act::new("review-activity", "Activity", open(InspectorTab::Activity))
+        .icon(IconKind::Activity);
+    left = left.child(card.act(activity));
     let artifacts = card.artifact_count();
     if artifacts > 0 {
-        let all = card.button(
+        let all_text = format!("All artifacts ({artifacts})");
+        let all = Act::new(
             "review-all-artifacts",
-            format!("All artifacts ({artifacts})"),
-            ButtonVariant::Ghost,
-            Some(IconKind::Layers),
+            &all_text,
             open(InspectorTab::Artifacts),
-        );
-        let all = all.with_tooltip("Inspect every artifact produced by this thread");
-        left = left.child(disabled(all, card.busy));
+        )
+        .icon(IconKind::Layers)
+        .tooltip("Inspect every artifact produced by this thread");
+        left = left.child(card.act(all));
     }
     left
 }

@@ -280,8 +280,9 @@ fn more_button(
         .with_border(Border::new(1.0, border))
         .with_radius(6.0)
         .child(label(text, 11.0, FontWeight::Medium, fg));
-    let width = super::head::measure_head_text(text, FontKind::Sans, 11.0, FontWeight::Medium)
-        + 18.0;
+    let width =
+        super::head::measure_head_text(text, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
+            + 18.0;
     (el, width)
 }
 

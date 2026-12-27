@@ -124,6 +124,7 @@ pub(crate) fn wrap_head_items(
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_h(15.95)
                     .gap(7.0)
                     .align(Align::Center)
                     .min_w(0.0)
@@ -232,7 +233,18 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             })
             .with_border(Border::new(1.0, border))
             .with_radius(5.0)
-            .child(label(name, 11.0, FontWeight::Regular, fg))
+            .child(Element::text(
+                name,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: fg,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
 }
@@ -251,12 +263,13 @@ pub(super) fn request_head(
     } else {
         (Tone::Danger, tokens.danger)
     };
+    let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
     let mut items = vec![HeadItem::without_sep(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(status_dot(tone, 6.0, tokens))
-            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
-        12.0 + measure_head_text(kind, FontKind::Sans, 11.0, FontWeight::SemiBold),
+            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color).with_letter_spacing_em(0.02)),
+        12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
     match task {
@@ -373,7 +386,7 @@ pub(super) fn request_head(
             };
             if !model_text.is_empty() {
                 let width =
-                    measure_head_text(&model_text, FontKind::Sans, 11.0, FontWeight::Regular);
+                    measure_head_text(&model_text, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     meta(ctx, model_text)
                         .with_tooltip(task.model.clone())

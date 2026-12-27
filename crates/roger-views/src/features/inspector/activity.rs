@@ -227,6 +227,7 @@ fn headline(tokens: &ResolvedTokens, text: &str) -> Element {
             wrap: true,
         },
     )
+    .with_letter_spacing_em(-0.01)
 }
 
 fn column_style() -> LayoutStyle {
@@ -417,12 +418,10 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                             .shrink(0.0)
                             .padding(Edges::new(2.0, 0.0, 0.0, 0.0)),
                     )
-                    .child(label(
-                        "GOAL",
-                        tokens.size_2xs,
-                        FontWeight::SemiBold,
-                        tokens.text_muted,
-                    )),
+                    .child(
+                        label("GOAL", tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
+                            .with_letter_spacing_em(0.04),
+                    ),
             )
             .child(flexible(roger_kit::paragraph(
                 strip_status_refs(&task.goal),
@@ -546,18 +545,21 @@ fn breakdown_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     let mut head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
-        .child(Element::text(
-            "WHAT IT’S BEEN UP TO",
-            TextStyle {
-                font: FontKind::Sans,
-                size: tokens.size_2xs,
-                weight: FontWeight::SemiBold,
-                line_height: 1.45,
-                color: tokens.text_muted,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        .child(
+            Element::text(
+                "WHAT IT’S BEEN UP TO",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.45,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(0.05),
+        );
     if let Some(summary) = summary {
         head = head.child(model_pill(summary, tokens));
         if loading_now {
@@ -687,12 +689,10 @@ fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
         .child(Element::icon(icon, icon_color, icon_size))
-        .child(label(
-            name,
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            foreground,
-        ))
+        .child(
+            label(name, tokens.size_2xs, FontWeight::SemiBold, foreground)
+                .with_letter_spacing_em(0.03),
+        )
         .child(flexible(roger_kit::paragraph(
             focus,
             tokens.size_xs,
@@ -780,18 +780,21 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
                 .gap(3.0)
                 .padding(Edges::new(0.0, 0.0, if last { 0.0 } else { 14.0 }, 0.0)),
         )
-        .child(Element::text(
-            step.phase.to_uppercase(),
-            TextStyle {
-                font: FontKind::Sans,
-                size: tokens.size_2xs,
-                weight: FontWeight::SemiBold,
-                line_height: 1.45,
-                color: phase_color,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                step.phase.to_uppercase(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.45,
+                    color: phase_color,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(0.04),
+        )
         .child(roger_kit::paragraph(
             summary.clone(),
             tokens.size_sm,
@@ -989,12 +992,10 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
             tokens.bg_surface
         })
         .with_border(Border::new(1.0, tokens.border_subtle))
-        .child(label(
-            who,
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            tokens.text_muted,
-        ))
+        .child(
+            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
+                .with_letter_spacing_em(0.03),
+        )
         .children(message.tool_calls.iter().map(|c| tool_row(ctx, c)));
     if !message.attachments.is_empty() {
         let images: Vec<roger_protocol::Attachment> = message

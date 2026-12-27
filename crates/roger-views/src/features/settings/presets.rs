@@ -459,12 +459,10 @@ fn panel(
                     .padding(Edges::new(4.0, 8.0, 3.0, 26.0))
                     .shrink(0.0),
             )
-            .child(label(
-                text.to_uppercase(),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ))
+            .child(
+                label(text.to_uppercase(), 11.0, FontWeight::Medium, tokens.text_muted)
+                    .with_letter_spacing_em(0.03),
+            )
     };
     let option = |preset: &ResolvedPreset| {
         let option_id = format!("{id}-option-{}", preset.id);

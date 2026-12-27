@@ -100,12 +100,15 @@ pub fn side_chat_model_popover(
                                     .padding(Edges::new(4.0, 8.0, 2.0, 8.0))
                                     .shrink(0.0),
                             )
-                            .child(label(
-                                option.group.label().to_uppercase(),
-                                10.0,
-                                FontWeight::SemiBold,
-                                tokens.text_muted,
-                            )),
+                            .child(
+                                label(
+                                    option.group.label().to_uppercase(),
+                                    10.0,
+                                    FontWeight::SemiBold,
+                                    tokens.text_muted,
+                                )
+                                .with_letter_spacing_em(0.04),
+                            ),
                     );
                 }
             }

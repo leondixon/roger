@@ -1,7 +1,7 @@
 //! why: only blocks in the frame are selectable, so a virtualised list must keep the anchor's.
 
 use roger_core::{
-    BlockBreak, Color, CornerRadii, FontKind, FontWeight, PaintCommand, PaintList, Point, Rect,
+    BlockBreak, Color, CornerRadii, FontWeight, PaintCommand, PaintList, Point, Rect,
     RichLayout, RichLine, RichText, Selectable, TextMeasurer, TextSpan, Transform,
 };
 use serde::{Deserialize, Serialize};
@@ -413,7 +413,7 @@ struct Marks<'a> {
 impl<'a> Marks<'a> {
     fn of(span: &'a TextSpan, base: FontWeight) -> Self {
         let padded = span.chip.is_some_and(|c| c.pad_x > 0.0);
-        let mono = span.font == FontKind::Mono;
+        let mono = span.font.is_mono();
         // why: lines of a code block are mono without a padded chip, and their colours and
         // slanted comments mean nothing in Markdown.
         if mono && !padded && span.href.is_none() {

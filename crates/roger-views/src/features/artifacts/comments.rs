@@ -95,12 +95,15 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             tokens.text_strong,
             13.0,
         ))
-        .child(label(
-            "Annotations",
-            tokens.size_xs,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .child(
+            label(
+                "Annotations",
+                tokens.size_xs,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .with_letter_spacing_em(-0.01),
+        )
         .child(count_pill)
         .child(roger_kit::spacer())
         .child(icon_button(

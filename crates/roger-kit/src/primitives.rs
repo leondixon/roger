@@ -233,7 +233,9 @@ pub fn perf_metric_chip(
                 .gap(3.0)
                 .align(Align::Center),
         )
-        .child(label(name, 9.5, FontWeight::Medium, tokens.text_muted))
+        .child(
+            label(name, 9.5, FontWeight::Medium, tokens.text_muted).with_letter_spacing_em(0.02),
+        )
         .child(spacer())
         .child(label(
             value_text,

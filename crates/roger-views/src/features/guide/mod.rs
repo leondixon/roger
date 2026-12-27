@@ -313,6 +313,7 @@ fn head(
                 wrap: true,
             },
         )
+        .with_letter_spacing_em(-0.012)
         .with_role(Role::Heading)
         .with_test_id("guide-title"),
         inline(vec![

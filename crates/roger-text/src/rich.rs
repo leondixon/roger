@@ -65,8 +65,8 @@ fn rich_key(text: &RichText) -> u64 {
     mix((text.align as u64) << 1 | u64::from(text.wrap));
     for s in &text.spans {
         mix(hash_text(&s.text));
+        mix(s.font.cache_key());
         mix(u64::from(s.size.to_bits()) << 32
-            | (s.font as u64) << 16
             | (s.weight as u64) << 8
             | u64::from(s.italic) << 4
             | u64::from(s.underline) << 3
@@ -157,7 +157,10 @@ impl FontEngine {
             return 0.0;
         }
         if let Some(face) = self.primary_face(font) {
-            return face.char_advances(text, weight, size).into_iter().sum();
+            return face
+                .char_advances(text, weight, size, font.letter_spacing())
+                .into_iter()
+                .sum();
         }
         let mut total = 0.0f32;
         let mut prev = None;
@@ -195,7 +198,7 @@ impl FontEngine {
                     PILL_GAP
                         + self.measure_plain_width(
                             &pill.suffix,
-                            FontKind::Sans,
+                            FontKind::Sans.normal(),
                             FontWeight::Medium,
                             pill.suffix_size,
                         )
@@ -251,10 +254,12 @@ impl FontEngine {
     ) {
         let text = span.text.as_str();
         let shapes = self.has_sans_font();
-        let weight = match span.font {
-            FontKind::Mono => FontWeight::Regular,
-            FontKind::Sans => span.weight,
+        let weight = if span.font.is_mono() {
+            FontWeight::Regular
+        } else {
+            span.weight
         };
+        let letter_spacing = span.font.letter_spacing();
         let mut simple_run: Option<Range<usize>> = None;
         let mut run: Option<(Range<usize>, u16, Level)> = None;
 
@@ -265,7 +270,7 @@ impl FontEngine {
             let slice = &text[range.start - base..range.end - base];
             let shaped_adv = self
                 .primary_face(span.font)
-                .map(|face| face.char_advances(slice, weight, span.size));
+                .map(|face| face.char_advances(slice, weight, span.size, letter_spacing));
             let mut prev: Option<char> = None;
             let mut char_idx = 0usize;
             for (rel, cluster) in slice.grapheme_indices(true) {
@@ -319,7 +324,7 @@ impl FontEngine {
                     && faces::is_simple(cluster, |c| self.primary_has(span.font, c)));
             if simple {
                 if let Some(r) = run.take() {
-                    shape_run(text, base, r, idx, weight, span.size, out);
+                    shape_run(text, base, r, idx, weight, span.size, letter_spacing, out);
                 }
                 match &mut simple_run {
                     Some(range) => range.end = end,
@@ -333,7 +338,7 @@ impl FontEngine {
                 Some((range, f, l)) if *f == face && *l == level => range.end = end,
                 _ => {
                     if let Some(r) = run.take() {
-                        shape_run(text, base, r, idx, weight, span.size, out);
+                        shape_run(text, base, r, idx, weight, span.size, letter_spacing, out);
                     }
                     run = Some((start..end, face, level));
                 }
@@ -341,7 +346,7 @@ impl FontEngine {
         }
         flush_simple(&mut simple_run, out);
         if let Some(r) = run.take() {
-            shape_run(text, base, r, idx, weight, span.size, out);
+            shape_run(text, base, r, idx, weight, span.size, letter_spacing, out);
         }
     }
 
@@ -359,7 +364,7 @@ impl FontEngine {
         let baseline_in_line = self.baseline_in_line(base_font, text.size, line_h);
 
         let mut layout = RichLayout {
-            width: widest.ceil(),
+            width: (widest * 64.0).ceil() / 64.0,
             height: lines.len().max(1) as f32 * line_h,
             line_height: line_h,
             lines: Vec::with_capacity(lines.len()),
@@ -448,6 +453,7 @@ impl FontEngine {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shape_run(
     text: &str,
     base: usize,
@@ -455,13 +461,21 @@ fn shape_run(
     span: u32,
     weight: FontWeight,
     size: f32,
+    letter_spacing: f32,
     out: &mut Shaped,
 ) {
     let source = &text[range.start - base..range.end - base];
     let Some(loaded) = faces::face(face) else {
         return;
     };
-    let mut glyphs = loaded.shape(source, range.start, weight, size, level.is_rtl());
+    let mut glyphs = loaded.shape(
+        source,
+        range.start,
+        weight,
+        size,
+        level.is_rtl(),
+        letter_spacing,
+    );
     if level.is_rtl() {
         // why: shaping returns right-to-left runs in visual order, but clusters are kept in
         // logical order until the line is reordered. A stable sort keeps marks with their base.
