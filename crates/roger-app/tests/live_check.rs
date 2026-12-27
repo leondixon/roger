@@ -222,6 +222,7 @@ fn planet_names_are_backed_so_robots_do_not_show_through() {
         let (at, text) = painted
             .iter()
             .enumerate()
+            .rev()
             .find_map(|(at, command)| match command {
                 PaintCommand::Text { bounds, text, .. } if text == name => Some((at, *bounds)),
                 _ => None,
@@ -231,17 +232,26 @@ fn planet_names_are_backed_so_robots_do_not_show_through() {
             .iter()
             .position(|command| matches!(command, PaintCommand::Orbit25 { .. }))
             .unwrap();
+        assert!(at > sky, "{name} must be drawn above the orbit scene");
         assert!(
             painted[sky..at].iter().any(|command| matches!(
                 command,
+                PaintCommand::Text { text: shadow, .. } if shadow == name
+            )),
+            "{name} has no text shadow behind it"
+        );
+        assert!(
+            !painted[sky..at].iter().any(|command| matches!(
+                command,
                 PaintCommand::Rect { bounds, fill, .. }
-                    if fill.a > 0.8
+                    if fill.a > 0.5
                         && bounds.x <= text.x
                         && bounds.x + bounds.width >= text.x + text.width
                         && bounds.height < 30.0
                         && bounds.y <= text.y
+                        && bounds.y + bounds.height >= text.y
             )),
-            "{name} has nothing behind it"
+            "{name} should not have a solid pill behind it"
         );
     }
     shots(&mut app, "orbit");
