@@ -1,11 +1,13 @@
 use super::widgets::{column, fill, row, View};
 use super::Section;
-use roger_core::{FontWeight, IconKind, RecordTarget, SettingsAction};
-use roger_kit::{kbd_chip, label, ButtonVariant, MenuItem};
-use roger_layout::Element;
+use roger_core::{
+    Border, Color, CursorKind, Edges, FontWeight, IconKind, RecordTarget, Role, SettingsAction,
+};
+use roger_kit::{divider, label, spacer, ButtonVariant, MenuItem};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::features::settings::command_name;
 use roger_state::logic::integrations::shortcuts::{
-    format_accelerator, ShortcutBinding, ShortcutAction, ShortcutCommand, BUILTIN_SHORTCUTS,
+    format_accelerator, ShortcutAction, ShortcutBinding, ShortcutCommand, BUILTIN_SHORTCUTS,
 };
 
 const NEW_KEYS: &str = "shortcut-new-keys";
@@ -28,11 +30,48 @@ pub(super) fn build(view: &View<'_>) -> Section {
     }
 }
 
+fn recorder_button(
+    view: &View<'_>,
+    id: &str,
+    aria_label: String,
+    prompt: &str,
+    suffix: Option<&str>,
+    action: SettingsAction,
+) -> Element {
+    let tokens = view.tokens;
+    let mut rec = row(6.0)
+        .with_role(Role::Button)
+        .with_test_id(id)
+        .with_label(aria_label)
+        .with_style(
+            LayoutStyle::row()
+                .h(26.0)
+                .padding(Edges::xy(9.0, 0.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.focus_ring))
+        .with_radius(tokens.radius_sm)
+        .with_action(action.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .capture_keys()
+        .child(label(prompt, 12.0, FontWeight::Medium, tokens.text_strong))
+        .child(view.kbd("Esc", true));
+    if let Some(suffix) = suffix {
+        rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_muted));
+    }
+    rec
+}
+
 fn custom(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
     let draft = &view.state.features.settings.draft;
     let adding = draft.new_shortcut.is_some();
     let add = (!adding).then(|| {
-        view.button(
+        view.card_button(
             "shortcut-add",
             "Add shortcut",
             ButtonVariant::Secondary,
@@ -51,15 +90,22 @@ fn custom(view: &View<'_>) -> Element {
 
     let shortcuts = &view.state.prefs.shortcuts;
     if shortcuts.is_empty() {
-        card = card.child(
-            view.muted("No custom shortcuts yet. Click “Add shortcut” to create one."),
-        );
+        card = card.child(label(
+            "No custom shortcuts yet. Click “Add shortcut” to create one.",
+            12.5,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
     } else {
-        card = card.children(shortcuts.iter().map(|shortcut| binding(view, shortcut)));
+        card = card.child(
+            column(6.0)
+                .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                .children(shortcuts.iter().map(|shortcut| binding(view, shortcut))),
+        );
     }
     let error = draft.record_error.as_deref();
     if let Some(error) = error.filter(|_| !adding) {
-        card = card.child(view.error(error));
+        card = card.child(view.status(error, tokens.warning));
     }
     if let Some(new) = &draft.new_shortcut {
         let commands = || {
@@ -78,24 +124,73 @@ fn custom(view: &View<'_>) -> Element {
         };
         let record = SettingsAction::Record(RecordTarget::NewShortcut);
         let keys = if draft.recording == Some(RecordTarget::NewShortcut) {
-            view.button(
+            recorder_button(
+                view,
                 NEW_KEYS,
-                "Press shortcut… Esc to cancel",
-                ButtonVariant::Secondary,
-                None,
+                "Shortcut".to_string(),
+                "Press shortcut…",
+                Some("to cancel"),
                 record,
             )
-            .with_label("Shortcut")
-            .capture_keys()
-        } else {
-            let text = if new.keys.is_empty() {
-                "Click to record…".to_string()
-            } else {
-                shown(&new.keys)
-            };
-            view.button(NEW_KEYS, &text, ButtonVariant::Secondary, None, record)
+        } else if !new.keys.is_empty() {
+            let text = shown(&new.keys);
+            let hovered = view.ctx.ui.is_hovered(NEW_KEYS);
+            let mut trigger = row(0.0)
+                .with_role(Role::Button)
+                .with_test_id(NEW_KEYS)
                 .with_label("Shortcut")
-                .with_value(text)
+                .with_value(text.clone())
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(4.0, 2.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_radius(tokens.radius_sm)
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_subtle
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ))
+                .with_action(record.into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .child(view.kbd(&text, false));
+            if hovered {
+                trigger = trigger.with_background(tokens.bg_surface_hover);
+            }
+            trigger
+        } else {
+            let hovered = view.ctx.ui.is_hovered(NEW_KEYS);
+            let mut trigger = row(0.0)
+                .with_role(Role::Button)
+                .with_test_id(NEW_KEYS)
+                .with_label("Shortcut")
+                .with_value("Click to record…")
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(6.0, 2.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_radius(tokens.radius_sm)
+                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_action(record.into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .child(label(
+                    "Click to record…",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            if hovered {
+                trigger = trigger.with_background(tokens.bg_surface_hover);
+            }
+            trigger
         };
         let save = if new.keys.is_empty() {
             view.disabled_button("shortcut-save", "Save shortcut", ButtonVariant::Primary)
@@ -108,10 +203,38 @@ fn custom(view: &View<'_>) -> Element {
                 SettingsAction::SaveNewShortcut,
             )
         };
+        let add_row = |name: &str, control: Element| {
+            row(12.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(12.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(label(
+                    name,
+                    12.5,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                ))
+                .child(spacer())
+                .child(control)
+        };
         card = card.child(
-            column(8.0)
+            column(10.0)
                 .with_test_id("shortcut-new")
-                .child(view.form_row(
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(12.0, 10.0))
+                        .gap(10.0)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_elevated)
+                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_radius(tokens.radius_md)
+                .child(add_row(
                     "Action",
                     view.select(
                         "shortcut-new-command",
@@ -120,11 +243,18 @@ fn custom(view: &View<'_>) -> Element {
                         commands,
                     ),
                 ))
-                .child(view.form_row("Shortcut", keys))
-                .children(error.map(|error| view.error(error)))
+                .child(add_row("Shortcut", keys))
+                .children(error.map(|error| view.status(error, tokens.warning)))
                 .child(
                     row(8.0)
-                        .child(fill(0.0))
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                                .gap(8.0)
+                                .align(Align::Center),
+                        )
+                        .child(spacer())
                         .child(view.button(
                             "shortcut-cancel",
                             "Cancel",
@@ -140,6 +270,7 @@ fn custom(view: &View<'_>) -> Element {
 }
 
 fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
+    let tokens = view.tokens;
     let ShortcutAction::Command { command } = shortcut.action;
     let action = command.label();
     let id = &shortcut.id;
@@ -169,49 +300,120 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
     let record = SettingsAction::Record(target.clone());
     let keys = shown(&shortcut.keys);
     let recording = view.state.features.settings.draft.recording.as_ref() == Some(&target);
-    let keys = if recording {
-        view.button(
+    let keys_el = if recording {
+        recorder_button(
+            view,
             &keys_id,
-            "Press keys… Esc",
-            ButtonVariant::Secondary,
+            format!("Record new shortcut for {action}"),
+            "Press keys…",
             None,
             record,
         )
-        .with_label(format!("Record new shortcut for {action}"))
-        .capture_keys()
     } else {
-        view.button(&keys_id, &keys, ButtonVariant::Ghost, None, record)
+        let hovered = view.ctx.ui.is_hovered(&keys_id);
+        let mut trigger = row(0.0)
+            .with_role(Role::Button)
+            .with_test_id(keys_id.clone())
             .with_label(format!(
                 "Change shortcut for {action} (currently {keys})"
             ))
             .with_tooltip("Click to rebind")
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(4.0, 2.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(tokens.radius_sm)
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.border_subtle
+                } else {
+                    Color::TRANSPARENT
+                },
+            ))
+            .with_action(record.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(view.kbd(&keys, false));
+        if hovered {
+            trigger = trigger.with_background(tokens.bg_surface_hover);
+        }
+        trigger
     };
 
-    row(8.0)
+    let mut row_el = row(10.0)
         .with_test_id(format!("shortcut-{id}"))
-        .child(fill(0.0).child(view.select(
-            &select,
-            "Action for shortcut",
-            action,
-            commands,
-        )))
-        .child(keys)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .gap(10.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 13.0))
+        .child(view.select(&select, "Action for shortcut", action, commands))
+        .child(spacer())
+        .child(keys_el)
         .child(view.switch(
             &format!("shortcut-enabled-{id}"),
             &format!("Enable shortcut for {action}"),
             shortcut.enabled,
             save(command, !shortcut.enabled),
         ))
-        .child(view.icon_button(
+        .child(view.danger_icon_button(
             &format!("shortcut-delete-{id}"),
             &format!("Delete shortcut for {action}"),
             IconKind::X,
             SettingsAction::RemoveShortcut(id.clone()),
-        ))
+        ));
+    if !shortcut.enabled {
+        row_el = row_el.with_effects(0.55, 0.0, 0.0);
+    }
+    row_el
 }
 
 fn builtin(view: &View<'_>) -> Element {
     let tokens = view.tokens;
+    let mut list = column(0.0).with_style(LayoutStyle::column().w_full().shrink(0.0));
+    for (i, item) in BUILTIN_SHORTCUTS.iter().enumerate() {
+        if i > 0 {
+            list = list.child(divider(tokens));
+        }
+        list = list.child(
+            row(12.0)
+                .with_test_id(item.id)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 6.0))
+                        .gap(12.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    fill(1.0)
+                        .child(label(
+                            item.label,
+                            13.0,
+                            FontWeight::Medium,
+                            tokens.text_primary,
+                        ))
+                        .child(label(
+                            item.description,
+                            11.5,
+                            FontWeight::Regular,
+                            tokens.text_muted,
+                        )),
+                )
+                .child(view.kbd(&shown(item.keys), false)),
+        );
+    }
     view.card("settings-shortcuts-builtin")
         .child(view.card_header(
             IconKind::Terminal,
@@ -219,19 +421,5 @@ fn builtin(view: &View<'_>) -> Element {
             Vec::new(),
         ))
         .child(view.detail("Standard app shortcuts available throughout Roger."))
-        .children(BUILTIN_SHORTCUTS.iter().map(|item| {
-            row(10.0)
-                .with_test_id(item.id)
-                .child(
-                    fill(1.0)
-                        .child(label(
-                            item.label,
-                            12.5,
-                            FontWeight::Medium,
-                            tokens.text_primary,
-                        ))
-                        .child(view.muted(item.description)),
-                )
-                .child(kbd_chip(&shown(item.keys), false, tokens))
-        }))
+        .child(list)
 }

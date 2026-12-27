@@ -1,8 +1,8 @@
-use super::widgets::{fill, row, Field, View};
+use super::widgets::{column, fill, row, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, SettingsAction};
 use roger_kit::{completions, label, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Element, Placement, Side};
+use roger_layout::{Element, LayoutStyle, Placement, Side};
 use roger_protocol::{AgentStatusView, SettingsCommand, UpsertAgentReq};
 use roger_state::features::settings::field;
 
@@ -48,17 +48,28 @@ pub(super) fn build(view: &View<'_>) -> Section {
     let mut blocks = Vec::new();
     if view.show("agents-list") {
         let entry = super::search::entry("agents-list");
-        blocks.push(view.title(entry.label));
-        blocks.push(view.detail(entry.description));
+        let mut block = column(10.0)
+            .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+            .child(
+                column(2.0)
+                    .child(view.title(entry.label))
+                    .child(view.detail(entry.description)),
+            );
         let command = SettingsCommand::ListAgents {};
         if view.state.agents.is_empty() {
             if let Some(error) = view.state.load_error(command.clone()) {
-                blocks.push(view.error(error));
+                block = block.child(view.error(error));
             } else if view.state.is_loading(command) {
-                blocks.push(view.muted("Loading…"));
+                block = block.child(view.muted("Loading…"));
             }
+        } else {
+            block = block.child(
+                column(10.0)
+                    .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+                    .children(view.state.agents.iter().map(|agent| card(view, agent))),
+            );
         }
-        blocks.extend(view.state.agents.iter().map(|agent| card(view, agent)));
+        blocks.push(block);
     }
     if view.show("agents-add") {
         blocks.push(add_form(view));
@@ -89,35 +100,30 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     let id = &agent.id;
     let key = format!("agent:{id}");
     let availability = if agent.available {
-        view.badge("Available", Tone::Success)
+        view.status_badge(Tone::Success, "Available")
     } else {
-        view.badge("Not found · Check command", Tone::Neutral)
+        view.status_badge(Tone::Neutral, "Not found · Check command")
     };
-    let mut header = row(7.0)
-        .child(Element::icon(IconKind::Sparkle, tokens.text_secondary, 15.0))
-        .child(label(
-            &agent.name,
-            13.5,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(view.badge(id.clone(), Tone::Muted))
-        .child(availability)
-        .child(fill(0.0))
-        .child(view.switch(
-            &format!("agent-enable-{id}"),
-            &format!("Enable {}", agent.name),
-            agent.enabled,
-            run(toggled(agent)),
-        ));
+    let mut actions = vec![view.switch(
+        &format!("agent-enable-{id}"),
+        &format!("Enable {}", agent.name),
+        agent.enabled,
+        run(toggled(agent)),
+    )];
     if !agent.builtin && !view.confirming(&key) {
-        header = header.child(view.icon_button(
+        actions.push(view.danger_icon_button(
             &format!("agent-delete-{id}"),
             &format!("Delete agent {}", agent.name),
             IconKind::X,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
+    let header = view.card_header_titled(
+        IconKind::Sparkle,
+        label(&agent.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        vec![view.pill_badge(id.clone(), Tone::Neutral, true), availability],
+        actions,
+    );
     let mut card = view.card(&format!("agent-{id}")).child(header);
     if view.confirming(&key) {
         card = card.child(view.confirm_bar(
@@ -143,9 +149,9 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
         line.push_str(arg);
     }
     card.child(
-        row(8.0)
-            .child(view.badge(agent.transport.clone(), Tone::Neutral))
-            .child(fill(0.0).child(view.mono(&line))),
+        row(6.0)
+            .child(view.pill_badge(agent.transport.clone(), Tone::Neutral, true))
+            .child(fill(0.0).child(view.mono_primary(&line))),
     )
 }
 
@@ -163,39 +169,51 @@ fn add_form(view: &View<'_>) -> Element {
     });
     let mut card = view
         .card("settings-agents-add")
-        .child(view.card_header(IconKind::Plus, entry.label, Vec::new()))
-        .child(view.detail(entry.description));
+        .child(view.card_header_desc(IconKind::Plus, entry.label, entry.description, Vec::new()));
     if let Some(error) = &draft.agent_error {
         card = card.child(view.error(error));
     }
     card.children(model_suggestions(view))
-        .child(input(field::AGENT_ID, "Agent ID", "e.g. codex-acp"))
-        .child(input(field::AGENT_NAME, "Display name", "e.g. Codex ACP"))
-        .child(view.form_row("Transport", view.detail("ACP (JSON-RPC stdio)")))
-        .child(input(
-            field::AGENT_COMMAND,
-            "Command",
-            "e.g. npx or /usr/local/bin/my-agent",
-        ))
-        .child(input(
-            field::AGENT_ARGS,
-            "Arguments",
-            "Space-separated args (e.g. acp --stdio)",
-        ))
-        .child(input(
-            field::AGENT_MODEL,
-            "Default model",
-            "Optional default model",
-        ))
-        .child(input(
-            field::AGENT_DESCRIPTION,
-            "Description",
-            "Short description",
-        ))
-        .child(row(8.0).child(fill(0.0)).child(view.submit_button(
+        .child(
+            column(8.0)
+                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .child(input(field::AGENT_ID, "Agent ID", "e.g. codex-acp"))
+                .child(input(field::AGENT_NAME, "Display name", "e.g. Codex ACP"))
+                .child(view.form_row(
+                    "Transport",
+                    label(
+                        "ACP (JSON-RPC stdio)",
+                        12.5,
+                        FontWeight::Regular,
+                        view.tokens.text_primary,
+                    ),
+                ))
+                .child(input(
+                    field::AGENT_COMMAND,
+                    "Command",
+                    "e.g. npx or /usr/local/bin/my-agent",
+                ))
+                .child(input(
+                    field::AGENT_ARGS,
+                    "Arguments",
+                    "Space-separated args (e.g. acp --stdio)",
+                ))
+                .child(input(
+                    field::AGENT_MODEL,
+                    "Default model",
+                    "Optional default model",
+                ))
+                .child(input(
+                    field::AGENT_DESCRIPTION,
+                    "Description",
+                    "Short description",
+                )),
+        )
+        .child(row(8.0).child(fill(0.0)).child(view.submit_button_icon(
             "agent-submit",
             "Add Agent",
             "Saving…",
+            Some(IconKind::Plus),
             saving,
             SettingsAction::SubmitAgent,
         )))

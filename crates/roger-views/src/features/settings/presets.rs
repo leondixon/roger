@@ -1,10 +1,10 @@
-use super::widgets::{column, fill, row, Field, View};
+use super::widgets::{column, fill, mix, row, tone_soft_bg, BtnSize, Field, View};
 use roger_core::{
-    AnchorTo, Border, CursorKind, FontWeight, IconKind, Role, SettingsAction, SetupStep, TierPick,
-    UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, SettingsAction,
+    SetupStep, TextAlign, TextStyle, TierPick, UiAction, UiCommand,
 };
-use roger_kit::{label, popover, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Element, LayoutStyle, Placement};
+use roger_kit::{divider, label, popover, ButtonVariant, MenuItem, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::TierChoices;
 use roger_state::features::settings::field;
 use roger_state::logic::integrations::engine_setup::{
@@ -91,6 +91,7 @@ impl Tiers<'_> {
         part: Part,
         name: &str,
         picker: &TierPicker,
+        width: f32,
     ) -> Element {
         let suffix = match part {
             Part::Model => "model",
@@ -122,14 +123,9 @@ impl Tiers<'_> {
             })
         };
         let item = |value: &str, text: &str, chosen: bool| {
-            MenuItem::new(
-                format!("{id}-{value}"),
-                text,
-                action(value.to_string()),
-            )
-            .checked(chosen)
+            MenuItem::new(format!("{id}-{value}"), text, action(value.to_string())).checked(chosen)
         };
-        view.select(&id, name, shown, || {
+        view.select_w(&id, name, shown, width, || {
             if by_effort {
                 picker
                     .efforts
@@ -165,30 +161,29 @@ impl Tiers<'_> {
         let message = format!("{name} isn't ready, so this model can't run.");
         let id = format!("{}-{}-open-setup", self.prefix, tier.as_str());
         Some(
-            row(8.0)
-                .child(fill(0.0).child(view.status(&message, view.tokens.danger)))
-                .child(view.button(
-                    &id,
-                    "Open setup",
-                    ButtonVariant::Secondary,
-                    None,
-                    UiAction::OpenSetup(SetupStep::Engines),
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::new(0.0, 0.0, 10.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(view.banner_simple(
+                    Tone::Warning,
+                    &message,
+                    Some(view.card_button_xs(
+                        &id,
+                        "Open setup",
+                        ButtonVariant::Secondary,
+                        None,
+                        UiAction::OpenSetup(SetupStep::Engines),
+                    )),
                 )),
         )
     }
 
     pub fn rows(&self, view: &View<'_>) -> Vec<Element> {
         let mut rows = Vec::new();
-        let line = |title: &str, description: &str, control: Element| {
-            row(16.0)
-                .with_style(LayoutStyle::row().gap(16.0).py(4.0).align(Align::Center))
-                .child(
-                    fill(2.0)
-                        .child(view.title(title))
-                        .child(view.detail(description)),
-                )
-                .child(control)
-        };
         for tier in TierId::ALL {
             let choice = tier.choice(self.choices);
             let picker = build_tier_picker(tier, choice, self.catalog);
@@ -199,17 +194,28 @@ impl Tiers<'_> {
             } else {
                 copy.description.to_string()
             };
-            rows.push(line(
+            let main_row = view.setting_custom(
                 copy.label,
                 &description,
-                self.menu(view, tier, Part::Model, copy.label, &picker),
-            ));
-            rows.extend(self.not_ready(view, tier, &picker));
+                self.menu(view, tier, Part::Model, copy.label, &picker, 240.0),
+                true,
+            );
+            if let Some(warning) = self.not_ready(view, tier, &picker) {
+                rows.push(
+                    column(0.0)
+                        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                        .child(main_row)
+                        .child(warning),
+                );
+            } else {
+                rows.push(main_row);
+            }
             if !picker.efforts.is_empty() {
-                rows.push(line(
+                rows.push(view.setting_custom(
                     copy.effort_label,
                     copy.effort_description,
-                    self.menu(view, tier, Part::Effort, copy.effort_label, &picker),
+                    self.menu(view, tier, Part::Effort, copy.effort_label, &picker, 240.0),
+                    true,
                 ));
             }
             if tier != TierId::Build {
@@ -218,13 +224,21 @@ impl Tiers<'_> {
             let Some(writer) = build_writer_picker(choice, self.catalog) else {
                 continue;
             };
-            rows.push(line(
+            rows.push(view.setting_custom(
                 "Build writer",
                 "Writes the code for the lead; research stays up to the lead.",
-                self.menu(view, tier, Part::WriterModel, "Build writer", &writer),
+                self.menu(
+                    view,
+                    tier,
+                    Part::WriterModel,
+                    "Build writer",
+                    &writer,
+                    240.0,
+                ),
+                true,
             ));
             if !writer.efforts.is_empty() {
-                rows.push(line(
+                rows.push(view.setting_custom(
                     "Build writer effort",
                     "Reasoning depth for the model that writes the code.",
                     self.menu(
@@ -233,7 +247,9 @@ impl Tiers<'_> {
                         Part::WriterEffort,
                         "Build writer effort",
                         &writer,
+                        240.0,
                     ),
+                    true,
                 ));
             }
         }
@@ -243,29 +259,60 @@ impl Tiers<'_> {
     pub fn picks(&self, view: &View<'_>, tier: TierId, name: &str) -> Element {
         let choice = tier.choice(self.choices);
         let picker = build_tier_picker(tier, choice, self.catalog);
-        let pair = |who: &str, model: Part, effort: Part, picker: &TierPicker| {
+        let pair = |who: &str,
+                    model: Part,
+                    effort: Part,
+                    picker: &TierPicker,
+                    keep_effort_space: bool| {
             let mut pair = row(6.0).child(self.menu(
                 view,
                 tier,
                 model,
                 &format!("{who} model"),
                 picker,
+                178.0,
             ));
             if !picker.efforts.is_empty() {
                 let name = format!("{who} effort");
-                pair = pair.child(self.menu(view, tier, effort, &name, picker));
+                pair = pair.child(self.menu(view, tier, effort, &name, picker, 104.0));
+            } else if keep_effort_space {
+                pair = pair.child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(104.0).h(1.0).shrink(0.0)),
+                );
             }
             pair
         };
         if tier != TierId::Build {
-            return pair(name, Part::Model, Part::Effort, &picker);
+            return pair(name, Part::Model, Part::Effort, &picker, false);
         }
-        let role = |role: &str, pair: Element| {
-            row(6.0).child(view.muted(role)).child(pair)
+        let role = |role_name: &str, pair: Element| {
+            row(6.0)
+                .child(
+                    Element::text(
+                        role_name,
+                        TextStyle {
+                            font: roger_core::FontKind::Sans,
+                            size: 12.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: view.tokens.text_secondary,
+                            align: TextAlign::Right,
+                            wrap: false,
+                        },
+                    )
+                    .with_style(
+                        LayoutStyle::default()
+                            .w(42.0)
+                            .margin(Edges::new(0.0, 4.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    ),
+                )
+                .child(pair)
         };
         let mut picks = column(6.0).child(role(
             "Lead",
-            pair("Build lead", Part::Model, Part::Effort, &picker),
+            pair("Build lead", Part::Model, Part::Effort, &picker, true),
         ));
         if let Some(writer) = build_writer_picker(choice, self.catalog) {
             picks = picks.child(role(
@@ -275,6 +322,7 @@ impl Tiers<'_> {
                     Part::WriterModel,
                     Part::WriterEffort,
                     &writer,
+                    true,
                 ),
             ));
         }
@@ -289,6 +337,17 @@ pub(crate) fn picker(
     presets: &[ResolvedPreset],
     apply: &dyn Fn(String) -> UiAction,
 ) -> Element {
+    picker_w(view, id, 240.0, choices, presets, apply)
+}
+
+pub(crate) fn picker_w(
+    view: &View<'_>,
+    id: &str,
+    width: f32,
+    choices: &TierChoices,
+    presets: &[ResolvedPreset],
+    apply: &dyn Fn(String) -> UiAction,
+) -> Element {
     let draft = &view.state.features.settings.draft;
     let selected = draft.selected_preset.as_deref();
     let matched = find_matching_preset(choices, presets, selected);
@@ -298,47 +357,90 @@ pub(crate) fn picker(
     };
     let shown = match (matched, modified) {
         (Some(preset), _) => preset.name.clone(),
+        (None, Some(preset)) => preset.name.clone(),
+        (None, None) => "Custom".to_string(),
+    };
+    let value_attr = match (matched, modified) {
+        (Some(preset), _) => preset.name.clone(),
         (None, Some(preset)) => format!("{} · modified", preset.name),
         (None, None) => "Custom".to_string(),
     };
     let list = format!("{id}-popover");
     let tokens = view.tokens;
-    let trigger = row(6.0)
+    let open = view.ctx.ui.popovers.anchor(&list).is_some();
+    let hovered = view.ctx.ui.is_hovered(id);
+    let bg = if hovered || open {
+        mix(tokens.bg_elevated, tokens.text_primary, 0.05)
+    } else {
+        tokens.bg_elevated
+    };
+    let border = if view.ctx.ui.is_focused(id) {
+        tokens.focus_ring
+    } else if hovered || open {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    let mut content = row(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(label(shown, 12.5, FontWeight::Regular, tokens.text_primary).ellipsis());
+    if modified.is_some() {
+        content = content.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface)
+                .with_radius(tokens.radius_sm)
+                .child(label("modified", 10.5, FontWeight::Medium, tokens.text_muted)),
+        );
+    }
+    let trigger = row(8.0)
         .with_role(Role::Button)
         .with_test_id(id)
         .with_label("Preset")
-        .with_value(shown.clone())
+        .with_value(value_attr)
         .with_style(
             LayoutStyle::row()
+                .w(width)
                 .h(30.0)
-                .px(10.0)
-                .gap(6.0)
+                .padding(Edges::new(0.0, 8.0, 0.0, 10.0))
+                .gap(8.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(tokens.bg_elevated)
-        .with_border(if view.ctx.ui.is_focused(id) {
-            Border::new(1.0, tokens.focus_ring)
-        } else {
-            Border::new(1.0, tokens.border_medium)
-        })
-        .with_radius(tokens.radius_md)
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(7.0)
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: list.clone(),
             anchor: AnchorTo::Node(id.to_string()),
         }))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .child(label(
-            shown,
-            12.0,
-            FontWeight::Regular,
-            tokens.text_primary,
-        ))
-        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
-    let panel = popover(view.ctx.ui, &list, Placement::default(), tokens, || {
-        panel(view, id, presets, matched, modified, apply)
-    });
+        .child(content)
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0));
+    let panel = popover(
+        view.ctx.ui,
+        &list,
+        Placement {
+            side: Side::Bottom,
+            align: Align::End,
+            offset: 4.0,
+        },
+        tokens,
+        || panel(view, id, presets, matched, modified, apply),
+    );
     column(0.0).child(trigger).children(panel)
 }
 
@@ -351,59 +453,93 @@ fn panel(
     apply: &dyn Fn(String) -> UiAction,
 ) -> Element {
     let tokens = view.tokens;
+    let heading = |text: &str| {
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(4.0, 8.0, 3.0, 26.0))
+                    .shrink(0.0),
+            )
+            .child(label(
+                text.to_uppercase(),
+                11.0,
+                FontWeight::Medium,
+                tokens.text_muted,
+            ))
+    };
     let option = |preset: &ResolvedPreset| {
         let option_id = format!("{id}-option-{}", preset.id);
         let chosen = matched.is_some_and(|m| m.id == preset.id);
         let tick = if chosen {
-            tokens.text_primary
+            tokens.accent_text
         } else {
-            roger_core::Color::TRANSPARENT
+            Color::TRANSPARENT
         };
-        let mut option = row(8.0)
+        let mut option = row(6.0)
             .with_role(Role::MenuItem)
             .with_test_id(option_id.clone())
             .with_label(preset.name.clone())
             .with_style(
                 LayoutStyle::row()
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(8.0)
+                    .w_full()
+                    .padding(Edges::new(6.0, 8.0, 6.0, 4.0))
+                    .gap(6.0)
                     .grow(1.0)
-                    .align(Align::Center),
+                    .align(Align::Start),
             )
-            .with_radius(tokens.radius_sm)
+            .with_radius(tokens.radius_md)
             .with_action(apply(preset.id.clone()))
             .with_focusable(true)
             .with_checked(Some(chosen))
             .with_cursor(CursorKind::Pointer)
-            .child(Element::icon(IconKind::Check, tick, 12.0))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w(16.0)
+                            .h(18.0)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
+                    )
+                    .child(Element::icon(IconKind::Check, tick, 13.0)),
+            )
             .child(
                 fill(1.0)
-                    .child(label(
-                        &preset.name,
-                        12.5,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ))
-                    .child(view.muted(&preset.summary)),
+                    .child(
+                        label(&preset.name, 12.5, FontWeight::Medium, tokens.text_primary)
+                            .ellipsis(),
+                    )
+                    .child(
+                        label(
+                            &preset.summary,
+                            11.5,
+                            FontWeight::Regular,
+                            tokens.text_secondary,
+                        )
+                        .ellipsis(),
+                    ),
             );
-        if view.ctx.ui.is_hovered(&option_id) || view.ctx.ui.is_focused(&option_id) {
+        if chosen || view.ctx.ui.is_hovered(&option_id) || view.ctx.ui.is_focused(&option_id) {
             option = option.with_background(tokens.bg_surface_hover);
         }
         option
     };
     let mut panel = column(2.0)
-        .with_style(LayoutStyle::column().w(320.0).p(6.0).gap(2.0))
+        .with_style(LayoutStyle::column().w(280.0).p(4.0).gap(1.0))
         .with_label("Presets");
-    let built_in = presets.iter().filter(|p| p.builtin);
-    let mut built_in = built_in.peekable();
-    if built_in.peek().is_some() {
-        panel = panel.child(view.muted("Built-in"));
-        panel = panel.children(built_in.map(option));
+    let built_in: Vec<&ResolvedPreset> = presets.iter().filter(|p| p.builtin).collect();
+    if !built_in.is_empty() {
+        panel = panel.child(heading("Built-in"));
+        panel = panel.children(built_in.iter().copied().map(option));
     }
     let custom: Vec<&ResolvedPreset> = presets.iter().filter(|p| !p.builtin).collect();
     if !custom.is_empty() {
-        panel = panel.child(view.muted("Custom"));
+        if !built_in.is_empty() {
+            panel = panel.child(divider(tokens));
+        }
+        panel = panel.child(heading("Custom"));
     }
     for preset in custom {
         let key = format!("preset:{}", preset.id);
@@ -415,48 +551,118 @@ fn panel(
                 SettingsAction::DeletePreset(preset.id.clone()),
             )
         } else {
-            row(4.0).child(option(preset)).child(view.icon_button(
-                &format!("{id}-delete-{}", preset.id),
-                &format!("Delete preset {}", preset.name),
-                IconKind::X,
-                SettingsAction::Confirm(Some(key)),
-            ))
+            row(2.0)
+                .with_style(LayoutStyle::row().w_full().gap(2.0).align(Align::Center))
+                .child(option(preset))
+                .child(view.danger_icon_button(
+                    &format!("{id}-delete-{}", preset.id),
+                    &format!("Delete preset {}", preset.name),
+                    IconKind::X,
+                    SettingsAction::Confirm(Some(key)),
+                ))
         });
     }
+    panel = panel.child(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
+                    .gap(4.0)
+                    .shrink(0.0),
+            )
+            .child(divider(tokens)),
+    );
     if view.state.features.settings.draft.naming_preset {
         return panel.child(name_form(view, id));
     }
     if let Some(preset) = modified {
-        panel = panel.child(
-            view.button(
-                &format!("{id}-update"),
-                &format!("Update \"{}\"", preset.name),
-                ButtonVariant::Ghost,
-                Some(IconKind::Check),
-                SettingsAction::UpdatePreset(preset.id.clone()),
+        let upd_id = format!("{id}-update");
+        let hovered = view.ctx.ui.is_hovered(&upd_id);
+        let mut btn = row(6.0)
+            .with_role(Role::MenuItem)
+            .with_test_id(upd_id)
+            .with_label(format!("Update \"{}\"", preset.name))
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(8.0, 6.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
             )
-            .with_role(Role::MenuItem),
-        );
+            .with_radius(tokens.radius_md)
+            .with_action(SettingsAction::UpdatePreset(preset.id.clone()).into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .child(Element::icon(IconKind::Check, tokens.accent_text, 13.0))
+            .child(
+                label(
+                    format!("Update \"{}\"", preset.name),
+                    12.5,
+                    FontWeight::Medium,
+                    tokens.accent_text,
+                )
+                .ellipsis(),
+            );
+        if hovered {
+            btn = btn.with_background(tokens.accent_soft);
+        }
+        panel = panel.child(btn);
     }
-    let create = if modified.is_some() {
+    let create_text = if modified.is_some() {
         "Save as new preset…"
     } else {
         "Create preset…"
     };
-    panel.child(view.button(
-        &format!("{id}-create"),
-        create,
-        ButtonVariant::Ghost,
-        Some(IconKind::Plus),
-        SettingsAction::NamePreset(true),
-    ))
+    let create_id = format!("{id}-create");
+    let create_hovered = view.ctx.ui.is_hovered(&create_id);
+    let mut create_btn = row(6.0)
+        .with_role(Role::Button)
+        .with_test_id(create_id)
+        .with_label(create_text)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_md)
+        .with_action(SettingsAction::NamePreset(true).into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::icon(
+            IconKind::Plus,
+            if create_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+            13.0,
+        ))
+        .child(label(
+            create_text,
+            12.5,
+            FontWeight::Medium,
+            if create_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+        ));
+    if create_hovered {
+        create_btn = create_btn.with_background(tokens.bg_surface_hover);
+    }
+    panel.child(create_btn)
 }
 
 fn name_form(view: &View<'_>, id: &str) -> Element {
     let named = !view.state.field_text(field::PRESET_NAME).trim().is_empty();
     let save_id = format!("{id}-save");
     let save = if named {
-        view.button(
+        view.button_xs(
             &save_id,
             "Save",
             ButtonVariant::Primary,
@@ -465,17 +671,18 @@ fn name_form(view: &View<'_>, id: &str) -> Element {
         )
         .with_role(Role::MenuItem)
     } else {
-        view.disabled_button(&save_id, "Save", ButtonVariant::Primary)
+        view.disabled_button_sized(&save_id, "Save", ButtonVariant::Primary, BtnSize::Xs, false)
     };
     column(6.0)
+        .with_style(LayoutStyle::column().w_full().p(4.0).gap(6.0).shrink(0.0))
         .child(row(0.0).child(view.field(
             Field::new(field::PRESET_NAME, "Preset name", "Preset name")
                 .submit(SettingsAction::SavePreset),
         )))
         .child(
-            row(8.0)
+            row(4.0)
                 .child(fill(0.0))
-                .child(view.button(
+                .child(view.button_xs(
                     &format!("{id}-create-cancel"),
                     "Cancel",
                     ButtonVariant::Ghost,
@@ -488,5 +695,22 @@ fn name_form(view: &View<'_>, id: &str) -> Element {
 }
 
 pub(crate) fn changed_badge(view: &View<'_>) -> Element {
-    view.badge("Changed", Tone::Warning)
+    Element::row(Role::Badge)
+        .with_label("Changed")
+        .with_style(
+            LayoutStyle::row()
+                .h(18.0)
+                .px(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(tone_soft_bg(Tone::Warning, view.tokens))
+        .with_radius(999.0)
+        .child(label(
+            "Changed",
+            11.0,
+            FontWeight::Medium,
+            view.tokens.warning,
+        ))
 }

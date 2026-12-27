@@ -1,8 +1,8 @@
-use super::widgets::{column, fill, row, Field, View};
+use super::widgets::{column, fill, row, BtnSize, Field, View};
 use super::{focus, run, Section};
 use roger_core::{IconKind, Secrecy, SettingsAction, UiAction};
 use roger_kit::{ButtonVariant, Tone};
-use roger_layout::{Element, LayoutStyle};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{SettingsCommand, SlackStatus, SlackTokenKind};
 use roger_state::features::settings::field;
 
@@ -17,8 +17,8 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
         Secrecy::Masked
     };
     let verb = if shown { "Hide" } else { "Show" };
-    let control = row(4.0)
-        .with_style(LayoutStyle::row().gap(4.0).w(280.0).shrink(0.0))
+    let control = row(6.0)
+        .with_style(LayoutStyle::row().gap(6.0).w(276.0).align(Align::Center).shrink(0.0))
         .child(
             view.field(
                 Field::new(id, info.label, placeholder)
@@ -26,13 +26,13 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
                     .submit(SettingsAction::SaveCredentials),
             ),
         )
-        .child(view.icon_button(
+        .child(view.surface_icon_button(
             &format!("reveal-{entry}"),
             &format!("{verb} {}", info.label),
             if shown { IconKind::EyeOff } else { IconKind::Eye },
             SettingsAction::ToggleReveal(id.to_string()),
         ));
-    view.setting(entry, control)
+    view.setting_custom(info.label, info.description, control, true)
 }
 
 fn credentials(view: &View<'_>) -> Element {
@@ -43,27 +43,39 @@ fn credentials(view: &View<'_>) -> Element {
         .child(view.detail(
             "Stored locally in Roger settings and never exposed to agent subprocesses. Environment variables LINEAR_API_KEY and SLACK_USER_TOKEN also work as fallbacks.",
         ));
+    let mut rows = Vec::new();
     if view.show("linear-key") {
-        card = card.child(credential(view, "linear-key", field::LINEAR_KEY, "lin_api_…"));
+        rows.push(credential(
+            view,
+            "linear-key",
+            field::LINEAR_KEY,
+            "lin_api_…",
+        ));
     }
     if view.show("slack-token") {
-        card = card.child(credential(view, "slack-token", field::SLACK_TOKEN, "xoxp-…"));
+        let mut slack_row = credential(view, "slack-token", field::SLACK_TOKEN, "xoxp-…");
         let bot_only = state.settings.as_ref().is_some_and(|s| {
             s.slack_user_token.is_empty() && !s.slack_bot_token.is_empty()
         });
         if bot_only {
-            card = card.child(view.muted(
-                "Your saved bot token keeps working until you add your own user token.",
-            ));
+            slack_row = column(6.0)
+                .child(slack_row)
+                .child(view.detail(
+                    "Your saved bot token keeps working until you add your own user token.",
+                ));
         }
+        rows.push(slack_row);
+    }
+    if !rows.is_empty() {
+        card = card.child(view.rows(rows));
     }
     let dirty = [field::LINEAR_KEY, field::SLACK_TOKEN]
         .into_iter()
         .any(|id| state.settings_field_changed(id));
     let save = if state.saving_credentials() {
-        view.disabled_button("credentials-save", "Saving…", ButtonVariant::Primary)
+        view.disabled_button_sized("credentials-save", "Saving…", ButtonVariant::Primary, BtnSize::Md, false)
     } else if dirty {
-        view.button(
+        view.button_md(
             "credentials-save",
             "Save credentials",
             ButtonVariant::Primary,
@@ -71,7 +83,13 @@ fn credentials(view: &View<'_>) -> Element {
             SettingsAction::SaveCredentials,
         )
     } else {
-        view.disabled_button("credentials-save", "Save credentials", ButtonVariant::Primary)
+        view.disabled_button_sized(
+            "credentials-save",
+            "Save credentials",
+            ButtonVariant::Primary,
+            BtnSize::Md,
+            false,
+        )
     };
     card.child(row(0.0).child(fill(0.0)).child(save))
 }
@@ -95,21 +113,37 @@ fn service(
     description: &str,
     (tone, label): (Tone, &str),
     action: Option<Element>,
+    extra: Option<Element>,
 ) -> Element {
     let badge = view
-        .badge(label, tone)
+        .status_badge(tone, label)
         .with_test_id(format!("integration-{id}-status"))
         .with_label(label);
-    row(10.0)
+    let line = row(16.0)
         .with_test_id(format!("integration-{id}"))
         .with_label(name)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .py(10.0)
+                .gap(16.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
         .child(
             fill(2.0)
-                .child(view.title(name))
+                .child(
+                    row(6.0)
+                        .child(Element::icon(IconKind::Layers, view.tokens.text_strong, 12.0))
+                        .child(view.title(name)),
+                )
                 .child(view.detail(description)),
         )
-        .child(badge)
-        .children(action)
+        .child(row(8.0).child(badge).children(action));
+    match extra {
+        Some(extra) => column(6.0).child(line).child(extra),
+        None => line,
+    }
 }
 
 fn connect(view: &View<'_>, id: &str, text: &str, target: &str) -> Element {
@@ -127,8 +161,12 @@ fn statuses(view: &View<'_>) -> Element {
     let mut block = column(10.0)
         .with_test_id("integration-status")
         .with_label(entry.label)
-        .child(view.title(entry.label))
-        .child(view.detail(entry.description));
+        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+        .child(
+            column(2.0)
+                .child(view.title(entry.label))
+                .child(view.detail(entry.description)),
+        );
     let command = SettingsCommand::ExternalStatus {};
     if let Some(error) = view.state.load_error(command.clone()) {
         block = block.child(view.error(error));
@@ -141,7 +179,7 @@ fn statuses(view: &View<'_>) -> Element {
     };
 
     let linear = status.linear.configured;
-    block = block.child(service(
+    let linear_row = service(
         view,
         "linear",
         "Linear",
@@ -152,7 +190,8 @@ fn statuses(view: &View<'_>) -> Element {
             (Tone::Neutral, "Not configured")
         },
         (!linear).then(|| connect(view, "linear-connect", "Connect", field::LINEAR_KEY)),
-    ));
+        None,
+    );
 
     let slack = &status.slack;
     let error = slack.error.as_deref().filter(|e| !e.is_empty());
@@ -171,7 +210,7 @@ fn statuses(view: &View<'_>) -> Element {
     } else {
         "Connect"
     };
-    block = block.child(service(
+    let slack_row = service(
         view,
         "slack",
         "Slack",
@@ -179,10 +218,8 @@ fn statuses(view: &View<'_>) -> Element {
         badge,
         (error.is_some() || !slack.configured)
             .then(|| connect(view, "slack-connect", text, field::SLACK_TOKEN)),
-    ));
-    if let Some(error) = error {
-        block = block.child(view.error(error));
-    }
+        error.map(|e| view.status(e, view.tokens.danger)),
+    );
 
     let browser = &status.browser;
     let install = (!browser.playwright_available).then(|| {
@@ -199,7 +236,7 @@ fn statuses(view: &View<'_>) -> Element {
             )
         }
     });
-    block = block.child(service(
+    let browser_row = service(
         view,
         "browser",
         "Browser (Playwright)",
@@ -210,7 +247,9 @@ fn statuses(view: &View<'_>) -> Element {
             (Tone::Neutral, "Fallback mode")
         },
         install,
-    ));
+        None,
+    );
+    block = block.child(view.rows(vec![linear_row, slack_row, browser_row]));
     let failures = [
         view.state.load_error(SettingsCommand::InstallBrowser {}),
         browser.last_error.as_deref(),

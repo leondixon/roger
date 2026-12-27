@@ -1,11 +1,12 @@
 use super::presets::{self, Tiers};
-use super::widgets::{column, fill, row, Field, View};
+use super::widgets::{column, fill, row, BtnSize, Field, Segment, View};
 use super::{run, Section};
 use roger_core::{
-    FallbackProfile, IconKind, Secrecy, SettingsAction, SetupStep, UiAction,
+    Border, Color, Edges, FallbackProfile, FontWeight, IconKind, Role, Secrecy, SettingsAction,
+    SetupStep, ThemeMode, UiAction,
 };
-use roger_kit::{ButtonVariant, MenuItem, Tone};
-use roger_layout::{Element, LayoutStyle};
+use roger_kit::{divider, label, spacer, ButtonVariant, MenuItem, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
     AntigravityUsageResponse, IntegrationCheck, OrchRoutingFeedback, SettingsCommand, TaskCommand,
 };
@@ -88,13 +89,7 @@ fn patch(key: &str, value: impl Into<serde_json::Value>) -> UiAction {
 }
 
 fn line(view: &View<'_>, title: &str, description: &str, control: Element) -> Element {
-    row(16.0)
-        .child(
-            fill(2.0)
-                .child(view.title(title))
-                .child(view.detail(description)),
-        )
-        .child(control)
+    view.setting_custom(title, description, control, true)
 }
 
 fn usage_box(view: &View<'_>, provider: &Provider) -> Option<Element> {
@@ -114,9 +109,9 @@ fn usage_box(view: &View<'_>, provider: &Provider) -> Option<Element> {
             .is_loading(SettingsCommand::AntigravityUsage { refresh: true });
     let refresh = format!("quota-refresh-{}", provider.agent);
     let button = if updating {
-        view.disabled_button(&refresh, "Updating…", ButtonVariant::Ghost)
+        view.disabled_button_sized(&refresh, "Updating…", ButtonVariant::Ghost, BtnSize::Xs, false)
     } else {
-        view.button(
+        view.button_xs(
             &refresh,
             "Refresh",
             ButtonVariant::Ghost,
@@ -127,19 +122,46 @@ fn usage_box(view: &View<'_>, provider: &Provider) -> Option<Element> {
     let mut quota = column(4.0)
         .with_test_id(format!("quota-{}", provider.agent))
         .with_label(provider.quota_title)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(8.0, 0.0, 0.0, 0.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
         .child(
             row(8.0)
-                .child(fill(0.0).child(view.title(provider.quota_title)))
+                .child(fill(0.0).child(label(
+                    provider.quota_title,
+                    12.0,
+                    FontWeight::Medium,
+                    view.tokens.text_secondary,
+                )))
                 .child(button),
         );
     for bucket in usage.groups.iter().flat_map(|group| &group.buckets) {
         quota = quota.child(
             row(8.0)
-                .child(fill(0.0).child(view.detail(&bucket.name)))
-                .child(view.detail(&format!("{}% left", bucket.remaining_pct.round()))),
+                .child(fill(0.0).child(label(
+                    &bucket.name,
+                    12.0,
+                    FontWeight::Regular,
+                    view.tokens.text_primary,
+                )))
+                .child(label(
+                    format!("{}% left", bucket.remaining_pct.round()),
+                    12.0,
+                    FontWeight::Regular,
+                    view.tokens.text_primary,
+                )),
         );
     }
-    Some(quota)
+    Some(
+        column(0.0)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(divider(view.tokens))
+            .child(quota),
+    )
 }
 
 fn card(view: &View<'_>, provider: &Provider) -> Element {
@@ -151,7 +173,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         _ => &all.antigravity,
     });
     let check = listed.or(tested);
-    let (tone, label) = status(check, provider);
+    let (tone, badge_label) = status(check, provider);
     let title = super::search::entry(provider.entry).label;
 
     let test = format!("provider-check-{}", provider.agent);
@@ -159,9 +181,9 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         integration: provider.integration.to_string(),
     };
     let button = if state.is_loading(command.clone()) {
-        view.disabled_button(&test, "Checking…", ButtonVariant::Secondary)
+        view.disabled_button_sized(&test, "Checking…", ButtonVariant::Secondary, BtnSize::Sm, true)
     } else {
-        view.button(
+        view.card_button(
             &test,
             "Check again",
             ButtonVariant::Secondary,
@@ -172,17 +194,24 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
     .with_label(format!("Check {title} connection"));
 
     let badge = view
-        .badge(label.clone(), tone)
+        .status_badge(tone, badge_label.clone())
         .with_test_id(format!("provider-status-{}", provider.agent))
-        .with_label(label);
+        .with_label(badge_label);
+    let header = view.card_header_titled(
+        provider.icon,
+        view.text(title, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
+        vec![badge],
+        vec![button],
+    );
     let mut card = view
         .card(&format!("provider-card-{}", provider.agent))
-        .child(view.card_header(provider.icon, title, vec![badge, button]));
+        .child(header);
     if let Some(detail) = check.map(|c| c.detail.as_str()).filter(|d| !d.is_empty()) {
-        card = card.child(view.muted(detail));
+        card = card.child(view.detail(detail));
     }
 
-    card = card.child(line(
+    let mut rows = Vec::new();
+    rows.push(line(
         view,
         "CLI path",
         &format!("Leave empty to use {} from your PATH.", provider.agent),
@@ -202,7 +231,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         None => model.saved.clone(),
     };
     let id = format!("provider-{}-model", provider.agent);
-    card = card.child(line(
+    rows.push(line(
         view,
         "Default model",
         "Used when no routing tier names a model.",
@@ -234,7 +263,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
     if let Some(efforts) = efforts.filter(|efforts| efforts.len() >= 2) {
         let chosen = model.effort.unwrap_or(EffortLevel::Medium);
         let id = format!("provider-{}-effort", provider.agent);
-        card = card.child(line(
+        rows.push(line(
             view,
             "Default effort",
             "Reasoning effort used with this model.",
@@ -270,7 +299,7 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
         .filter(|d| !d.is_empty())
         .unwrap_or("How often the agent asks before acting.");
     let id = format!("provider-{}-permission", provider.agent);
-    card = card.child(line(
+    rows.push(line(
         view,
         "Permission mode",
         description,
@@ -294,21 +323,21 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
             },
         ),
     ));
-    card.children(usage_box(view, provider))
+    card.child(view.rows(rows)).children(usage_box(view, provider))
 }
 
-fn banner(view: &View<'_>, id: &str, text: &str, action: Element) -> Element {
-    row(8.0)
-        .with_test_id(id)
-        .with_style(LayoutStyle::row().gap(8.0).p(9.0).shrink(0.0))
-        .with_background(view.tokens.accent_soft)
-        .with_radius(view.tokens.radius_md)
-        .child(fill(0.0).child(view.status(text, view.tokens.text_primary)))
-        .child(action)
+fn open_setup_card(view: &View<'_>, id: &str) -> Element {
+    view.card_button(
+        id,
+        "Open setup",
+        ButtonVariant::Secondary,
+        None,
+        UiAction::OpenSetup(SetupStep::Engines),
+    )
 }
 
-fn open_setup(view: &View<'_>, id: &str) -> Element {
-    view.button(
+fn open_setup_xs(view: &View<'_>, id: &str) -> Element {
+    view.card_button_xs(
         id,
         "Open setup",
         ButtonVariant::Secondary,
@@ -318,8 +347,10 @@ fn open_setup(view: &View<'_>, id: &str) -> Element {
 }
 
 fn profile_tabs(view: &View<'_>, profile: FallbackProfile) -> Element {
+    let tokens = view.tokens;
     let limits = view.state.features.settings.provider_limits.as_ref();
     let active = limits.map(|l| l.active_profile.as_str());
+    let all_exhausted = limits.is_some_and(|l| l.all_exhausted);
     let tabs = [
         ("All available", "all", FallbackProfile::All),
         (
@@ -333,25 +364,22 @@ fn profile_tabs(view: &View<'_>, profile: FallbackProfile) -> Element {
             FallbackProfile::AntigravityLimit,
         ),
     ];
-    let labels = tabs.map(|(label, key, _)| {
-        if active == Some(key) {
-            format!("{label}, active now")
-        } else {
-            label.to_string()
-        }
-    });
     let options = tabs
-        .iter()
-        .zip(&labels)
-        .map(|((_, _, value), label)| {
-            (
-                label.as_str(),
-                *value,
-                SettingsAction::SelectProfile(*value).into(),
-            )
+        .into_iter()
+        .map(|(text, key, value)| {
+            let mut seg = Segment::new(text, value, SettingsAction::SelectProfile(value).into());
+            if active == Some(key) {
+                let dot = if key == "all" && !all_exhausted {
+                    tokens.success
+                } else {
+                    tokens.warning
+                };
+                seg = seg.dot(dot).aria_label(format!("{text}, active now"));
+            }
+            seg
         })
         .collect();
-    view.segmented("orch-profile", "Model profile", options, &profile)
+    view.segmented_rich("orch-profile", "Model profile", options, &profile, false)
 }
 
 fn profile_body(view: &View<'_>, profile: FallbackProfile) -> Element {
@@ -359,11 +387,11 @@ fn profile_body(view: &View<'_>, profile: FallbackProfile) -> Element {
     let (catalog, choices) = state.profile_tiers(profile);
     let pick = |pick| SettingsAction::PickTier { profile, pick }.into();
     if let Some(choices) = choices {
-        let mut body = column(4.0).with_test_id("orch-tiers").with_label("Model tiers");
+        let mut items = Vec::new();
         if profile == FallbackProfile::All {
             let presets = state.model_presets(&choices.chat, &choices.modeling_3d);
             let apply = |id| SettingsAction::ApplyPreset(id).into();
-            body = body.child(line(
+            items.push(line(
                 view,
                 "Preset",
                 "Switch all six model tiers at once, or save your current setup.",
@@ -376,21 +404,27 @@ fn profile_body(view: &View<'_>, profile: FallbackProfile) -> Element {
             choices: &choices,
             pick: &pick,
         };
-        return body.children(tiers.rows(view));
+        items.extend(tiers.rows(view));
+        return view
+            .rows(items)
+            .with_test_id("orch-tiers")
+            .with_label("Model tiers");
     }
     if state.features.settings.provider_limits.is_some() {
         return row(8.0)
-            .child(fill(0.0).child(view.detail(
+            .with_style(LayoutStyle::row().w_full().py(12.0).gap(8.0).align(Align::Center))
+            .child(fill(0.0).child(view.muted(
                 "No other engine is ready. Connect one to choose fallback models.",
             )))
-            .child(open_setup(view, "orch-profile-open-setup"));
+            .child(open_setup_xs(view, "orch-profile-open-setup"));
     }
     if state.is_loading(SettingsCommand::ProviderLimits {}) {
-        return view.status("Loading fallback models…", view.tokens.text_secondary);
+        return view.status("Loading fallback models…", view.tokens.text_muted);
     }
     row(8.0)
-        .child(fill(0.0).child(view.error("Couldn't load fallback models.")))
-        .child(view.button(
+        .with_style(LayoutStyle::row().w_full().py(12.0).gap(8.0).align(Align::Center))
+        .child(fill(0.0).child(view.muted("Couldn't load fallback models.")))
+        .child(view.card_button_xs(
             "orch-profile-retry",
             "Retry",
             ButtonVariant::Secondary,
@@ -407,9 +441,9 @@ fn orchestration(view: &View<'_>) -> Element {
     let mut card = view.card("orchestration-card").child(view.card_header(
         IconKind::Layers,
         super::search::entry("provider-orchestration").label,
-        vec![open_setup(view, "orch-open-setup")],
+        vec![open_setup_card(view, "orch-open-setup")],
     ));
-    card = card.child(view.detail(
+    card = card.child(view.muted(
         "Route each request to the right model tier, with fallback models for when Claude goes into credit usage or Antigravity runs out of quota.",
     ));
     card = card.child(line(
@@ -426,12 +460,14 @@ fn orchestration(view: &View<'_>) -> Element {
 
     let setup = state.features.setup.status.as_ref();
     if setup.is_some_and(|status| ready_engines(&status.engines).len() < 2) {
-        card = card.child(banner(
-            view,
-            "orch-second-engine",
-            "Connect a second engine to use auto-switch.",
-            open_setup(view, "orch-second-engine-open-setup"),
-        ));
+        card = card.child(
+            view.banner_simple(
+                Tone::Accent,
+                "Connect a second engine to use auto-switch.",
+                Some(open_setup_xs(view, "orch-second-engine-open-setup")),
+            )
+            .with_test_id("orch-second-engine"),
+        );
     }
     let limited = data
         .provider_limits
@@ -440,9 +476,15 @@ fn orchestration(view: &View<'_>) -> Element {
     if let Some(text) = limited {
         let command = SettingsCommand::CheckProviderLimits {};
         let check = if state.is_loading(command.clone()) {
-            view.disabled_button("orch-check-limits", "Check now", ButtonVariant::Secondary)
+            view.disabled_button_sized(
+                "orch-check-limits",
+                "Check now",
+                ButtonVariant::Secondary,
+                BtnSize::Xs,
+                true,
+            )
         } else {
-            view.button(
+            view.card_button_xs(
                 "orch-check-limits",
                 "Check now",
                 ButtonVariant::Secondary,
@@ -450,17 +492,30 @@ fn orchestration(view: &View<'_>) -> Element {
                 run(command),
             )
         };
-        card = card.child(banner(view, "orch-limit-banner", &text, check));
+        card = card.child(
+            view.banner_simple(Tone::Warning, &text, Some(check))
+                .with_test_id("orch-limit-banner"),
+        );
     }
 
     let profile = data.draft.profile;
-    let mut bar = row(8.0).child(profile_tabs(view, profile)).child(fill(0.0));
+    let mut bar = row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(profile_tabs(view, profile))
+        .child(spacer());
     let (_, choices) = state.profile_tiers(profile);
     if profile != FallbackProfile::All && choices.is_some() {
         if state.fallback_customized(profile) {
             bar = bar
                 .child(view.badge("Customized", Tone::Accent))
-                .child(view.button(
+                .child(view.button_xs(
                     "orch-reset-fallback",
                     "Reset to smart defaults",
                     ButtonVariant::Ghost,
@@ -471,15 +526,23 @@ fn orchestration(view: &View<'_>) -> Element {
             bar = bar.child(view.badge("Smart defaults", Tone::Muted));
         }
     }
-    card = card.child(bar);
+    card = card.child(divider(view.tokens)).child(bar);
     if profile != FallbackProfile::All && !auto_switch {
-        card = card.child(view.detail("Auto-switch is off. Turn it on to use these models."));
+        card = card.child(view.muted("Auto-switch is off. Turn it on to use these models."));
     }
     card.child(profile_body(view, profile))
         .child(refinements(view))
 }
 
+fn slot_bg(tokens: &roger_core::ResolvedTokens) -> Color {
+    match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.04),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.045),
+    }
+}
+
 fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
+    let tokens = view.tokens;
     let models = view.state.features.settings.models.as_ref();
     let short = |model: &str| {
         format_compact_task_model_label(model, models).map_or(model.to_string(), |d| d.label)
@@ -504,9 +567,33 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         }
         None => expected_model.map(short).unwrap_or_default(),
     };
-    let mut route = format!("{from} → {to}");
+    let mut route_label = format!("{from} → {to}");
+    let mut route_row = row(5.0)
+        .child(
+            Element::row(Role::Badge)
+                .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
+                .with_background(tokens.bg_surface_hover)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(4.0)
+                .child(label(from, 10.5, FontWeight::Regular, tokens.text_muted)),
+        )
+        .child(label("→", 11.0, FontWeight::Regular, tokens.text_muted))
+        .child(
+            Element::row(Role::Badge)
+                .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
+                .with_background(tokens.accent_soft)
+                .with_border(Border::new(1.0, tokens.accent_border))
+                .with_radius(4.0)
+                .child(label(to, 10.5, FontWeight::SemiBold, tokens.accent_text)),
+        );
     if let Some(project) = item.project_name.as_deref().filter(|p| !p.is_empty()) {
-        route = format!("{route} · {project}");
+        route_label = format!("{route_label} · {project}");
+        route_row = route_row.child(label(
+            format!("· {project}"),
+            10.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
     }
     let age = format_relative_time(
         &item.created_at,
@@ -514,24 +601,41 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         view.state.utc_offset_minutes,
     );
     if !age.is_empty() {
-        route = format!("{route} · {age}");
+        route_label = format!("{route_label} · {age}");
+        route_row = route_row.child(label(
+            format!("· {age}"),
+            10.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
     }
     let prompt = if item.prompt_snippet.is_empty() {
         &item.task_title
     } else {
         &item.prompt_snippet
     };
-    let mut text = fill(2.0)
-        .child(view.title(&route))
-        .child(view.detail(prompt));
+    let mut text = fill(4.0)
+        .child(route_row)
+        .child(view.text(prompt, 12.0, FontWeight::Medium, tokens.text_primary));
     if !item.reason.is_empty() {
-        text = text.child(view.muted(&format!("“{}”", item.reason)));
+        text = text.child(view.detail(&format!("“{}”", item.reason)));
     }
-    row(8.0)
+    row(10.0)
         .with_test_id(format!("refinement-{}", item.id))
-        .with_label(route)
+        .with_label(route_label)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(11.0, 9.0))
+                .gap(10.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
+        .with_background(slot_bg(tokens))
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
         .child(text)
-        .child(view.icon_button(
+        .child(view.danger_icon_button(
             &format!("refinement-delete-{}", item.id),
             &format!("Delete routing refinement for {}", item.task_title),
             IconKind::X,
@@ -542,23 +646,49 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
 }
 
 fn refinements(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
     let items = &view.state.features.settings.routing_feedback;
-    let mut head = row(8.0)
-        .child(Element::icon(IconKind::Flag, view.tokens.text_secondary, 13.0))
-        .child(view.title("Routing refinements"))
-        .child(view.badge(items.len().to_string(), Tone::Muted))
-        .child(fill(0.0));
+    let count_pill = Element::row(Role::Badge)
+        .with_style(
+            LayoutStyle::row()
+                .min_w(18.0)
+                .h(17.0)
+                .px(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface_hover)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .child(label(
+            items.len().to_string(),
+            10.0,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ));
+    let mut head = row(6.0)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(Element::icon(IconKind::Flag, tokens.spark, 13.0))
+        .child(label(
+            "Routing refinements",
+            12.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(count_pill)
+        .child(spacer());
     if !items.is_empty() {
         if view.confirming("clear-refinements") {
             head = head
-                .child(view.button(
+                .child(view.button_xs(
                     "refinements-clear-cancel",
                     "Cancel",
                     ButtonVariant::Ghost,
                     None,
                     SettingsAction::Confirm(None),
                 ))
-                .child(view.button(
+                .child(view.button_xs(
                     "refinements-clear-confirm",
                     "Confirm clear",
                     ButtonVariant::Danger,
@@ -566,7 +696,7 @@ fn refinements(view: &View<'_>) -> Element {
                     SettingsAction::ClearRoutingFeedback,
                 ));
         } else {
-            head = head.child(view.button(
+            head = head.child(view.button_xs(
                 "refinements-clear",
                 "Clear all",
                 ButtonVariant::Ghost,
@@ -578,17 +708,52 @@ fn refinements(view: &View<'_>) -> Element {
     let mut block = column(8.0)
         .with_test_id("refinements")
         .with_label("Routing refinements")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(12.0, 0.0, 0.0, 0.0))
+                .gap(8.0)
+                .shrink(0.0),
+        )
         .child(head)
-        .child(view.detail(
+        .child(view.muted(
             "Saved from flagging threads. Injected into Roger’s dispatcher context so similar prompts route accurately.",
         ));
     if items.is_empty() {
-        return block.child(view.muted(
-            "No refinements yet. Right-click any thread in the Orchestrator Threads dock and choose “Flag wrong model…” to teach Roger.",
-        ));
+        block = block.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(12.0, 10.0))
+                        .shrink(0.0),
+                )
+                .with_background(slot_bg(tokens))
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_md)
+                .child(roger_kit::paragraph(
+                    "No refinements yet. Right-click any thread in the Orchestrator Threads dock and choose “Flag wrong model…” to teach Roger.",
+                    11.0,
+                    tokens.text_muted,
+                    1.45,
+                )),
+        );
+    } else {
+        block = block.child(
+            column(6.0)
+                .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                .children(items.iter().map(|item| refinement(view, item))),
+        );
     }
-    block = block.children(items.iter().map(|item| refinement(view, item)));
-    block
+    column(0.0)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
+                .shrink(0.0),
+        )
+        .child(divider(tokens))
+        .child(block)
 }
 
 fn number_row(view: &View<'_>, setting: &NumberSetting, title: &str, description: &str) -> Element {
@@ -600,6 +765,7 @@ fn number_row(view: &View<'_>, setting: &NumberSetting, title: &str, description
         Field::new(setting.field, title, "")
             .value(value)
             .secrecy(Secrecy::Open)
+            .align_right()
             .submit(SettingsAction::SaveTypedFields),
     );
     line(
@@ -627,12 +793,8 @@ fn compute(view: &View<'_>) -> Element {
             view.switch(id, title, on, patch(key, !on)),
         )
     };
-    let mut card = view.card("compute-card").child(view.card_header(
-        IconKind::Activity,
-        super::search::entry("provider-compute").label,
-        Vec::new(),
-    ));
-    card = card.child(toggle(
+    let mut rows = Vec::new();
+    rows.push(toggle(
         "compute-caps",
         "Enable compute caps",
         "Queue new threads automatically when CPU, GPU, or RAM exceeds your configured ceiling.",
@@ -641,7 +803,7 @@ fn compute(view: &View<'_>) -> Element {
     ));
     let pause_title = "Auto-pause running threads";
     let pause_description = "Pause the newest running thread if CPU, GPU, or RAM stays over cap, and resume once headroom returns.";
-    card = card.child(if caps {
+    rows.push(if caps {
         toggle(
             "compute-auto-pause",
             pause_title,
@@ -684,45 +846,52 @@ fn compute(view: &View<'_>) -> Element {
         ),
     ];
     for (setting, (title, description)) in NUMBERS.iter().zip(numbers) {
-        card = card.child(number_row(view, setting, title, description));
+        rows.push(number_row(view, setting, title, description));
     }
 
     let style = settings.map_or("", |s| s.performance_strip_style.as_str());
     let style = if style == "compact" { "compact" } else { "chips" };
     let options = [("3-Chip", "chips"), ("Compact", "compact")]
         .map(|(label, value)| (label, value, patch("performance_strip_style", value)));
-    card = card.child(line(
+    rows.push(line(
         view,
         "Performance strip layout",
         "Choose between three metric chips or a compact single-row bar inside the Threads dock.",
-        view.segmented(
+        view.segmented_xs(
             "perf-strip",
             "Performance strip layout",
             options.into(),
             &style,
         ),
     ));
-    card = card.child(toggle(
+    rows.push(toggle(
         "compute-queue-paused",
         "Pause compute queue",
         "Hold all queued threads until you resume the queue or click Start now on a thread.",
         "compute_queue_paused",
         flag(|s| s.compute_queue_paused, false),
     ));
-    card = card.child(toggle(
+    rows.push(toggle(
         "tm-autopilot",
         "Ticket Manager Auto-pilot",
         "Automatically pull and queue ready Linear tickets as compute slots open up.",
         "ticket_manager_autopilot",
         flag(|s| s.ticket_manager_autopilot, false),
     ));
-    card.child(toggle(
+    rows.push(toggle(
         "tm-move-started",
         "Move started Linear tickets to In Progress",
         "Update Linear issue status to the team's first started state when a thread launches.",
         "ticket_manager_move_to_started",
         flag(|s| s.ticket_manager_move_to_started, false),
-    ))
+    ));
+    view.card("compute-card")
+        .child(view.card_header(
+            IconKind::Activity,
+            super::search::entry("provider-compute").label,
+            Vec::new(),
+        ))
+        .child(view.rows(rows))
 }
 
 pub(super) fn build(view: &View<'_>) -> Section {

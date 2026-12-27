@@ -1,8 +1,8 @@
-use super::widgets::{column, fill, row, Field, View};
+use super::widgets::{column, fill, row, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{FontWeight, IconKind, NativeAction, Secrecy, SettingsAction, UiAction};
 use roger_kit::{label, ButtonVariant, Tone};
-use roger_layout::Element;
+use roger_layout::{Element, LayoutStyle};
 use roger_protocol::{
     McpCommand, McpServerConfig, McpSignInServer, McpSignInStatus, PatchMcpServerReq,
     NO_REPO_PROJECT_ID,
@@ -40,10 +40,14 @@ pub(super) fn build(view: &View<'_>) -> Section {
 
 fn block(view: &View<'_>, entry: &str) -> Element {
     let entry = super::search::entry(entry);
-    column(8.0)
+    column(10.0)
         .with_test_id(format!("settings-{}", entry.id))
-        .child(view.title(entry.label))
-        .child(view.detail(entry.description))
+        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+        .child(
+            column(2.0)
+                .child(view.title(entry.label))
+                .child(view.detail(entry.description)),
+        )
 }
 
 fn folder_name(path: &str) -> &str {
@@ -95,7 +99,11 @@ fn sign_ins(view: &View<'_>) -> Element {
         .child(view.muted(&format!(
             "Servers in {workspace} ask one at a time: the next appears once you sign in to or skip this one."
         )))
-        .children(snapshot.servers.iter().map(|server| sign_in(view, server)))
+        .child(
+            column(8.0)
+                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .children(snapshot.servers.iter().map(|server| sign_in(view, server))),
+        )
 }
 
 fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
@@ -107,37 +115,38 @@ fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
         McpSignInStatus::SignedIn => ("Signed in", Tone::Success),
         McpSignInStatus::Expired | McpSignInStatus::Unknown => ("Link expired", Tone::Warning),
     };
-    let mut header = row(7.0)
-        .child(Element::icon(IconKind::Lock, tokens.text_secondary, 14.0))
-        .child(label(server, 13.0, FontWeight::SemiBold, tokens.text_strong))
-        .child(view.badge(status, tone))
-        .child(fill(0.0));
     let start = McpCommand::StartSignIn {
         server: server.clone(),
     };
     let error = view.state.load_error(start.clone());
     let id = format!("mcp-sign-in-{server}");
+    let mut actions = Vec::new();
     match entry.status {
         McpSignInStatus::NeedsSignIn => {
-            header = header
-                .child(if view.state.is_loading(start.clone()) {
-                    view.disabled_button(&id, "Sign in", ButtonVariant::Primary)
-                } else {
-                    view.button(&id, "Sign in", ButtonVariant::Primary, None, run(start))
-                        .with_label(format!("Sign in to {server}"))
-                })
-                .child(
-                    view.button(
-                        &format!("mcp-skip-{server}"),
-                        "Skip",
-                        ButtonVariant::Ghost,
-                        None,
-                        run(McpCommand::SkipSignIn {
-                            server: server.clone(),
-                        }),
-                    )
-                    .with_label(format!("Skip signing in to {server}")),
-                );
+            actions.push(if view.state.is_loading(start.clone()) {
+                view.disabled_button(&id, "Sign in", ButtonVariant::Primary)
+            } else {
+                view.button(
+                    &id,
+                    "Sign in",
+                    ButtonVariant::Primary,
+                    Some(IconKind::ExternalLink),
+                    run(start),
+                )
+                .with_label(format!("Sign in to {server}"))
+            });
+            actions.push(
+                view.button(
+                    &format!("mcp-skip-{server}"),
+                    "Skip",
+                    ButtonVariant::Ghost,
+                    None,
+                    run(McpCommand::SkipSignIn {
+                        server: server.clone(),
+                    }),
+                )
+                .with_label(format!("Skip signing in to {server}")),
+            );
         }
         McpSignInStatus::SigningIn => {
             let url = view.state.features.settings.sign_in_url.clone();
@@ -145,10 +154,22 @@ fn sign_in(view: &View<'_>, entry: &McpSignInServer) -> Element {
                 || run(start),
                 |url| UiAction::Native(NativeAction::OpenExternal(url)),
             );
-            header = header.child(view.button(&id, "Open again", ButtonVariant::Ghost, None, open));
+            actions.push(view.button(
+                &id,
+                "Open again",
+                ButtonVariant::Ghost,
+                Some(IconKind::ExternalLink),
+                open,
+            ));
         }
         _ => {}
     }
+    let header = view.card_header_titled(
+        IconKind::Lock,
+        label(server, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        vec![view.status_badge(tone, status)],
+        actions,
+    );
     let mut card = view.card(&format!("mcp-sign-in-card-{server}")).child(header);
     if entry.status == McpSignInStatus::Expired {
         card = card.child(view.muted("Check again for a fresh sign-in link."));
@@ -225,15 +246,20 @@ fn configured(view: &View<'_>) -> Element {
         if state.is_loading(McpCommand::ListServers {}) {
             return block.child(view.muted("Loading…"));
         }
-        return block.child(view.empty(
+        return block.child(view.empty_with_icon(
             "mcp-empty",
+            Some(IconKind::Database),
             "No MCP servers configured yet",
             Some(
                 "Add a server below or import one from your local Claude or Antigravity config. Enabled servers are passed to Roger and every thread.",
             ),
         ));
     }
-    block = block.children(state.mcp_servers.iter().map(|server| server_card(view, server)));
+    block = block.child(
+        column(8.0)
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+            .children(state.mcp_servers.iter().map(|server| server_card(view, server))),
+    );
     block
 }
 
@@ -248,40 +274,45 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
             ..Default::default()
         },
     };
-    let mut badges = row(6.0).child(view.badge(id.clone(), Tone::Muted));
-    badges = badges.child(if server.enabled {
-        view.badge("Enabled", Tone::Success)
-    } else {
-        view.badge("Disabled", Tone::Neutral)
-    });
+    let mut badges = vec![
+        view.pill_badge(id.clone(), Tone::Neutral, true),
+        if server.enabled {
+            view.status_badge(Tone::Success, "Enabled")
+        } else {
+            view.status_badge(Tone::Neutral, "Disabled")
+        },
+    ];
     if server.transport == "sse" {
-        badges = badges.child(view.badge("Claude ACP only", Tone::Warning));
+        badges.push(view.status_badge(Tone::Warning, "Claude ACP only"));
     }
-    let mut header = row(7.0)
-        .child(Element::icon(IconKind::Database, tokens.text_secondary, 15.0))
-        .child(label(name, 13.5, FontWeight::SemiBold, tokens.text_strong))
-        .child(badges)
-        .child(fill(0.0))
-        .child(view.switch(
+    let mut actions = vec![
+        view.switch(
             &format!("mcp-enable-{id}"),
             &format!("Enable {name}"),
             server.enabled,
             run(toggle),
-        ))
-        .child(view.icon_button(
+        ),
+        view.icon_button(
             &format!("mcp-edit-{id}"),
             &format!("Edit MCP server {name}"),
             IconKind::Edit,
             SettingsAction::EditMcp(id.clone()),
-        ));
+        ),
+    ];
     if !view.confirming(&key) {
-        header = header.child(view.icon_button(
+        actions.push(view.danger_icon_button(
             &format!("mcp-delete-{id}"),
             &format!("Delete MCP server {name}"),
             IconKind::X,
             SettingsAction::Confirm(Some(key.clone())),
         ));
     }
+    let header = view.card_header_titled(
+        IconKind::Database,
+        label(name, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        badges,
+        actions,
+    );
     let mut card = view.card(&format!("mcp-{id}")).child(header);
     if view.confirming(&key) {
         card = card.child(view.confirm_bar(
@@ -298,7 +329,7 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
     }
     card = card.child(
         row(8.0)
-            .child(view.badge(server.transport.clone(), Tone::Neutral))
+            .child(view.pill_badge(server.transport.clone(), Tone::Neutral, true))
             .child(fill(0.0).child(view.mono(&endpoint(server)))),
     );
     if server.transport == "stdio" {
@@ -326,9 +357,15 @@ fn card_setup(view: &View<'_>) -> Element {
     let draft = &view.state.features.settings.draft;
     let name = "Name of a service, such as Linear";
     let button = if draft.card_pending {
-        view.disabled_button("mcp-card-setup", "Opening…", ButtonVariant::Secondary)
+        view.disabled_button_sized(
+            "mcp-card-setup",
+            "Opening…",
+            ButtonVariant::Secondary,
+            BtnSize::Md,
+            false,
+        )
     } else {
-        view.button(
+        view.button_md(
             "mcp-card-setup",
             "Set up with a card",
             ButtonVariant::Secondary,
@@ -336,9 +373,15 @@ fn card_setup(view: &View<'_>) -> Element {
             SettingsAction::SetUpWithCard,
         )
     };
-    column(6.0)
+    column(8.0)
         .with_test_id("settings-mcp-card")
-        .child(view.detail(name))
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+        .child(label(
+            name,
+            12.0,
+            FontWeight::Medium,
+            view.tokens.text_secondary,
+        ))
         .child(
             row(8.0)
                 .child(view.field(
@@ -361,7 +404,7 @@ fn form(view: &View<'_>) -> Element {
         |id| format!("Edit MCP server ({id})"),
     );
     let modes = editing.is_none().then(|| {
-        view.segmented(
+        view.segmented_xs(
             "mcp-mode",
             "MCP input mode",
             vec![
@@ -371,10 +414,12 @@ fn form(view: &View<'_>) -> Element {
             &form.json,
         )
     });
-    let mut card = view
-        .card("settings-mcp-form")
-        .child(view.card_header(IconKind::Plus, &title, modes.into_iter().collect()))
-        .child(view.detail(entry.description));
+    let mut card = view.card("settings-mcp-form").child(view.card_header_desc(
+        IconKind::Plus,
+        &title,
+        entry.description,
+        modes.into_iter().collect(),
+    ));
     if let Some(error) = &form.error {
         card = card.child(view.error(error));
     }
@@ -397,10 +442,16 @@ fn form(view: &View<'_>) -> Element {
     };
     if json {
         card = card
-            .child(view.detail("mcpServers JSON"))
             .child(
-                row(0.0).child(
-                    view.field(
+                column(6.0)
+                    .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                    .child(label(
+                        "mcpServers JSON",
+                        12.0,
+                        FontWeight::Medium,
+                        view.tokens.text_secondary,
+                    ))
+                    .child(row(0.0).child(view.field(
                         Field::new(
                             field::MCP_JSON,
                             "mcpServers JSON",
@@ -408,22 +459,23 @@ fn form(view: &View<'_>) -> Element {
                         )
                         .rows(7)
                         .secrecy(Secrecy::Private),
-                    ),
-                ),
-            )
-            .child(view.muted(
-                "Supports ${ENV_VAR} placeholders expanded from your shell environment at session start.",
-            ));
+                    )))
+                    .child(view.muted(
+                        "Supports ${ENV_VAR} placeholders expanded from your shell environment at session start.",
+                    )),
+            );
     } else {
         let transport = match form.transport.as_str() {
             "" => "stdio",
             transport => transport,
         };
-        card = card.child(match editing {
+        let mut grid =
+            column(8.0).with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        grid = grid.child(match editing {
             Some(id) => view.form_row("Server ID", view.mono(id)),
             None => input(field::MCP_ID, "Server ID", "e.g. playwright"),
         });
-        card = card.child(input(
+        grid = grid.child(input(
             field::MCP_NAME,
             "Display name",
             "e.g. Playwright MCP",
@@ -440,7 +492,7 @@ fn form(view: &View<'_>) -> Element {
                 (name, value, action.into())
             })
             .collect();
-        let mut cell = column(4.0).child(view.segmented(
+        let mut cell = row(8.0).child(view.segmented_xs(
             "mcp-transport",
             "Transport",
             transports,
@@ -449,9 +501,9 @@ fn form(view: &View<'_>) -> Element {
         if transport == "sse" {
             cell = cell.child(view.muted("Supported by Claude ACP (skipped on Antigravity ACP)"));
         }
-        card = card.child(view.form_row("Transport", cell));
-        card = if transport == "stdio" {
-            card.child(input(
+        grid = grid.child(view.form_row("Transport", cell));
+        grid = if transport == "stdio" {
+            grid.child(input(
                 field::MCP_COMMAND,
                 "Command",
                 "e.g. npx or /usr/local/bin/mcp-server",
@@ -467,7 +519,7 @@ fn form(view: &View<'_>) -> Element {
                 "One KEY=value per line\nGITHUB_TOKEN=${GITHUB_TOKEN}",
             ))
         } else {
-            card.child(input(
+            grid.child(input(
                 field::MCP_URL,
                 "Endpoint URL",
                 "https://example.com/mcp",
@@ -478,11 +530,12 @@ fn form(view: &View<'_>) -> Element {
                 "One Header: value per line\nAuthorization: Bearer ${API_TOKEN}",
             ))
         };
-        card = card.child(input(
+        grid = grid.child(input(
             field::MCP_DESCRIPTION,
             "Description",
             "Optional note",
         ));
+        card = card.child(grid);
     }
     let saving = view.state.is_loading(McpCommand::CreateServer {
         body: Default::default(),
@@ -495,19 +548,28 @@ fn form(view: &View<'_>) -> Element {
         "Add MCP Server"
     };
     let cancel = editing.map(|_| {
-        view.button(
+        view.btn_sized(
             "mcp-cancel",
             "Cancel",
             ButtonVariant::Secondary,
+            BtnSize::Md,
             None,
             SettingsAction::ResetMcpForm,
+            true,
         )
     });
     card.child(
         row(8.0)
             .child(fill(0.0))
             .children(cancel)
-            .child(view.submit_button("mcp-submit", action, "Saving…", saving, submit)),
+            .child(view.submit_button_icon(
+                "mcp-submit",
+                action,
+                "Saving…",
+                Some(IconKind::Plus),
+                saving,
+                submit,
+            )),
     )
 }
 
@@ -525,35 +587,43 @@ fn discovered(view: &View<'_>) -> Element {
             "No MCP servers found in Claude Code, Claude Desktop, Claude plugins, Antigravity, or Antigravity plugins."
         }));
     }
-    block.children(found.iter().map(|item| {
-        let config = &item.config;
-        let key = format!("{}-{}", item.source, config.id);
-        let mut header = row(7.0)
-            .child(label(
-                &config.name,
-                13.0,
-                FontWeight::SemiBold,
-                view.tokens.text_strong,
-            ))
-            .child(view.badge(config.transport.clone(), Tone::Neutral))
-            .child(view.badge(item.source_label.clone(), Tone::Neutral))
-            .child(fill(0.0));
-        header = header.child(if item.already_configured {
-            view.badge("In Roger", Tone::Success)
-        } else {
-            view.button(
-                &format!("mcp-import-{key}"),
-                "Import",
-                ButtonVariant::Secondary,
-                None,
-                SettingsAction::ImportDiscovered(config.id.clone()),
-            )
-            .with_label(format!("Import {}", config.name))
-        });
-        view.card(&format!("mcp-found-{key}"))
-            .child(header)
-            .child(view.mono(&endpoint(config)))
-    }))
+    block.child(
+        column(8.0)
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+            .children(found.iter().map(|item| {
+                let config = &item.config;
+                let key = format!("{}-{}", item.source, config.id);
+                let action = if item.already_configured {
+                    view.status_badge(Tone::Success, "In Roger")
+                } else {
+                    view.card_button(
+                        &format!("mcp-import-{key}"),
+                        "Import",
+                        ButtonVariant::Secondary,
+                        None,
+                        SettingsAction::ImportDiscovered(config.id.clone()),
+                    )
+                    .with_label(format!("Import {}", config.name))
+                };
+                let header = view.card_header_titled(
+                    IconKind::Database,
+                    label(
+                        &config.name,
+                        13.5,
+                        FontWeight::SemiBold,
+                        view.tokens.text_strong,
+                    ),
+                    vec![
+                        view.pill_badge(config.transport.clone(), Tone::Neutral, true),
+                        view.pill_badge(item.source_label.clone(), Tone::Neutral, false),
+                    ],
+                    vec![action],
+                );
+                view.card(&format!("mcp-found-{key}"))
+                    .child(header)
+                    .child(view.mono(&endpoint(config)))
+            })),
+    )
 }
 
 fn trusted(view: &View<'_>) -> Element {
@@ -568,40 +638,38 @@ fn trusted(view: &View<'_>) -> Element {
             "No decisions yet. You'll be asked when you open a workspace that declares MCP servers.",
         ));
     }
-    block.children(workspaces.iter().map(|workspace| {
-        let root = &workspace.root;
-        let name = folder_name(root);
-        let status = if workspace.trusted == Some(true) {
-            view.badge("Trusted", Tone::Success)
-        } else {
-            view.badge("Not trusted", Tone::Warning)
-        };
-        let forget = McpCommand::SetWorkspaceTrust {
-            root: root.clone(),
-            trusted: None,
-        };
-        view.card(&format!("mcp-trust-{root}"))
-            .child(
-                row(7.0)
-                    .child(label(
-                        name,
-                        13.0,
-                        FontWeight::SemiBold,
-                        view.tokens.text_strong,
-                    ))
-                    .child(status)
-                    .child(fill(0.0))
-                    .child(
-                        view.button(
+    block.child(
+        column(8.0)
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+            .children(workspaces.iter().map(|workspace| {
+                let root = &workspace.root;
+                let name = folder_name(root);
+                let status = if workspace.trusted == Some(true) {
+                    view.status_badge(Tone::Success, "Trusted")
+                } else {
+                    view.status_badge(Tone::Warning, "Not trusted")
+                };
+                let forget = McpCommand::SetWorkspaceTrust {
+                    root: root.clone(),
+                    trusted: None,
+                };
+                let header = view.card_header_titled(
+                    IconKind::Database,
+                    label(name, 13.5, FontWeight::SemiBold, view.tokens.text_strong),
+                    vec![status],
+                    vec![view
+                        .button(
                             &format!("mcp-forget-{root}"),
                             "Forget",
                             ButtonVariant::Ghost,
                             None,
                             run(forget),
                         )
-                        .with_label(format!("Forget {name}")),
-                    ),
-            )
-            .child(view.mono(root))
-    }))
+                        .with_label(format!("Forget {name}"))],
+                );
+                view.card(&format!("mcp-trust-{root}"))
+                    .child(header)
+                    .child(view.mono(root))
+            })),
+    )
 }

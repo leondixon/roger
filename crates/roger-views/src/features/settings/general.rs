@@ -1,11 +1,12 @@
-use super::widgets::{column, fill, row, View};
+use super::widgets::{column, fill, row, Segment, View};
 use super::Section;
 use roger_core::{
-    AccentName, AppUpdateState, CanvasStyle, FontWeight, NativeAction, QuickEntryStatus,
-    RecordTarget, Role, SettingsAction, SetupStep, ThemeMode, UiAction,
+    AccentName, AppUpdateState, Border, CanvasStyle, Color, CursorKind, Edges, FontWeight,
+    NativeAction, QuickEntryStatus, RecordTarget, Role, SettingsAction, SetupStep, ThemeMode,
+    UiAction,
 };
-use roger_kit::{kbd_chip, label, ButtonVariant};
-use roger_layout::Element;
+use roger_kit::{label, spacer, ButtonVariant};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_state::logic::integrations::shortcuts::format_accelerator;
 use serde_json::json;
 
@@ -26,7 +27,7 @@ fn toggle(view: &View<'_>, entry: &str, key: &str, checked: bool) -> Element {
 
 pub(super) fn build(view: &View<'_>) -> Section {
     let state = view.state;
-    let mut blocks = Vec::new();
+    let mut items = Vec::new();
 
     if view.show("theme") {
         let selected = (!state.theme_system).then_some(state.theme);
@@ -44,20 +45,44 @@ pub(super) fn build(view: &View<'_>) -> Section {
             ),
         ];
         let control = view.segmented("setting-theme", "Theme", options, &selected);
-        blocks.push(view.setting("theme", control));
+        items.push(view.setting("theme", control));
     }
     if view.show("accent") {
         let options = [
-            ("Indigo", AccentName::Indigo),
-            ("Blue", AccentName::Blue),
-            ("Graphite", AccentName::Graphite),
-            ("Amber", AccentName::Amber),
+            (
+                "Indigo",
+                AccentName::Indigo,
+                Color::from_rgba8(0x5e, 0x6a, 0xd2, 0xff),
+            ),
+            (
+                "Blue",
+                AccentName::Blue,
+                Color::from_rgba8(0x25, 0x84, 0xf4, 0xff),
+            ),
+            (
+                "Graphite",
+                AccentName::Graphite,
+                Color::from_rgba8(0x8e, 0x8e, 0x93, 0xff),
+            ),
+            (
+                "Amber",
+                AccentName::Amber,
+                Color::from_rgba8(0xd9, 0x9b, 0x52, 0xff),
+            ),
         ]
         .into_iter()
-        .map(|(name, accent)| (name, accent, UiAction::SetAccent(accent)))
+        .map(|(name, accent, swatch)| {
+            Segment::new(name, accent, UiAction::SetAccent(accent)).swatch(swatch)
+        })
         .collect();
-        let control = view.segmented("setting-accent", "Accent color", options, &state.accent);
-        blocks.push(view.setting("accent", control));
+        let control = view.segmented_rich(
+            "setting-accent",
+            "Accent color",
+            options,
+            &state.accent,
+            false,
+        );
+        items.push(view.setting("accent", control));
     }
     if view.show("orchestrator-canvas") {
         let selected = match state.canvas_style {
@@ -72,12 +97,12 @@ pub(super) fn build(view: &View<'_>) -> Section {
         .map(|(name, style)| (name, style, UiAction::SetCanvasStyle(style)))
         .collect();
         let control = view.segmented("setting-canvas", "Orchestrator canvas", options, &selected);
-        blocks.push(view.setting("orchestrator-canvas", control));
+        items.push(view.setting("orchestrator-canvas", control));
     }
     let settings = state.settings.as_ref();
     if let Some(settings) = settings {
         if view.show("auto-resume-threads") {
-            blocks.push(toggle(
+            items.push(toggle(
                 view,
                 "auto-resume-threads",
                 "auto_resume_threads",
@@ -85,7 +110,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
             ));
         }
         if view.show("auto-plan-explainer-video") {
-            blocks.push(toggle(
+            items.push(toggle(
                 view,
                 "auto-plan-explainer-video",
                 "auto_generate_plan_explainer_video",
@@ -94,11 +119,11 @@ pub(super) fn build(view: &View<'_>) -> Section {
         }
     }
     if view.show("setup-updates") {
-        blocks.push(view.setting("setup-updates", setup_and_updates(view)));
+        items.push(view.setting("setup-updates", setup_and_updates(view)));
     }
     if let Some(settings) = settings {
         if view.show("send-shortcut") {
-            blocks.push(toggle(
+            items.push(toggle(
                 view,
                 "send-shortcut",
                 "send_with_cmd_enter",
@@ -106,7 +131,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
             ));
         }
         if state.dev_backend_status.enabled && view.show("auto-fix-errors") {
-            blocks.push(toggle(
+            items.push(toggle(
                 view,
                 "auto-fix-errors",
                 "dev_auto_fix_errors",
@@ -115,11 +140,11 @@ pub(super) fn build(view: &View<'_>) -> Section {
         }
     }
     if view.show("quick-entry") {
-        blocks.push(quick_entry(view));
+        items.push(quick_entry(view));
     }
     Section {
         actions: Vec::new(),
-        blocks,
+        blocks: vec![view.rows(items)],
     }
 }
 
@@ -154,9 +179,18 @@ fn quick_entry(view: &View<'_>) -> Element {
     let text = fill(2.0)
         .child(view.title(entry.label))
         .child(view.detail(entry.description));
-    let mut head = row(16.0).child(text);
+    let mut head = row(16.0)
+        .with_style(LayoutStyle::row().w_full().gap(16.0).align(Align::Center))
+        .child(text);
+    let wrap = column(6.0).with_style(
+        LayoutStyle::column()
+            .w_full()
+            .py(12.0)
+            .gap(8.0)
+            .shrink(0.0),
+    );
     let Some(status) = &view.state.native.quick_entry else {
-        return column(8.0)
+        return wrap
             .child(head)
             .child(view.muted("Available in the Roger desktop app."));
     };
@@ -169,8 +203,7 @@ fn quick_entry(view: &View<'_>) -> Element {
             shortcut: None,
         }),
     ));
-    column(8.0)
-        .child(head)
+    wrap.child(head)
         .child(shortcut_row(view, status))
         .children(note(view, status))
 }
@@ -179,34 +212,57 @@ fn shortcut_row(view: &View<'_>, status: &QuickEntryStatus) -> Element {
     let tokens = view.tokens;
     let draft = &view.state.features.settings.draft;
     let shown = format_accelerator(&status.shortcut, cfg!(target_os = "macos"));
-    let mut controls = row(8.0).child(label(
-        "Shortcut",
-        12.0,
-        FontWeight::Regular,
-        tokens.text_secondary,
-    ));
+    let mut controls = row(8.0)
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .child(label(
+            "Shortcut",
+            12.0,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ));
     let record = SettingsAction::Record(RecordTarget::QuickEntry);
     controls = if draft.recording == Some(RecordTarget::QuickEntry) {
         controls.child(
-            view.button(
-                CHANGE,
-                "Press new shortcut… Esc to cancel",
-                ButtonVariant::Secondary,
-                None,
-                record,
-            )
-            .with_label("Record a new quick-entry shortcut")
-            .capture_keys(),
+            row(8.0)
+                .with_role(Role::Button)
+                .with_test_id(CHANGE)
+                .with_label("Record a new quick-entry shortcut")
+                .with_style(
+                    LayoutStyle::row()
+                        .h(28.0)
+                        .padding(Edges::xy(10.0, 0.0))
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.accent_soft)
+                .with_border(Border::new(1.0, tokens.accent_border))
+                .with_radius(tokens.radius_sm)
+                .with_action(record.into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .capture_keys()
+                .child(label(
+                    "Press new shortcut…",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_strong,
+                ))
+                .child(
+                    row(4.0)
+                        .child(view.kbd("Esc", true))
+                        .child(label("to cancel", 11.0, FontWeight::Regular, tokens.text_muted)),
+                ),
         )
     } else {
         controls
-            .child(kbd_chip(&shown, false, tokens).with_label(format!("Shortcut {shown}")))
+            .child(view.kbd(&shown, false).with_label(format!("Shortcut {shown}")))
             .child(
                 view.button(CHANGE, "Change", ButtonVariant::Ghost, None, record)
                     .with_label("Change quick-entry shortcut"),
             )
     };
-    controls.child(view.button(
+    controls.child(spacer()).child(view.button(
         "quick-entry-open",
         "Open now",
         ButtonVariant::Secondary,
@@ -219,7 +275,7 @@ fn note(view: &View<'_>, status: &QuickEntryStatus) -> Option<Element> {
     let draft = &view.state.features.settings.draft;
     let recording = draft.recording == Some(RecordTarget::QuickEntry);
     let hint = draft.record_error.as_deref().filter(|_| recording);
-    let warning = view.tokens.danger;
+    let warning = view.tokens.warning;
     let shown = format_accelerator(&status.shortcut, cfg!(target_os = "macos"));
     let element = if let Some(hint) = hint {
         view.status(hint, warning)
