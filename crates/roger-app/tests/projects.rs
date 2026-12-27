@@ -284,3 +284,170 @@ fn click_and_expect(app: &mut TestHarness<impl ViewRenderer>, test_id: &str, com
     run(app, json!([{ "op": "click", "test_id": test_id }]));
     assert_eq!(asked(app), [command]);
 }
+
+#[test]
+fn closing_the_project_dialog_does_not_flag_its_own_ticket_prefix_as_used() {
+    let mut app = harness(live());
+    app.allow_motion();
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-edit-p1" },
+            { "op": "assert_node", "test_id": "project-card" },
+            { "op": "wait", "seconds": 0.25 },
+            { "op": "assert_node", "test_id": "project-prefix-note", "label_contains": "Example ticket: ORC-42" },
+            { "op": "click", "test_id": "project-save" },
+        ]),
+    );
+    let update = ApiCommand::from(ProjectCommand::Update {
+        project_id: "p1".into(),
+        body: UpdateProjectReq::default(),
+    });
+    app.state_mut().apply_response(
+        &update,
+        ApiResponse::Project(ProjectReply::Update(Box::new(orchard()))),
+    );
+    app.render_frame().unwrap();
+    run(&mut app, json!([{ "op": "wait", "seconds": 0.03 }]));
+    let frame = app.render_frame().unwrap();
+    let note = frame.ui_tree.find_by_test_id("project-prefix-note").unwrap();
+    assert_eq!(note.label, "Example ticket: ORC-42");
+    assert_eq!(note.role, Role::Region);
+    assert!(
+        !frame
+            .ui_tree
+            .find_by_test_id("project-save")
+            .unwrap()
+            .disabled,
+        "save button must not flash disabled while closing"
+    );
+    assert!(
+        !frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == Role::Alert),
+        "closing the project dialog must not render an alert"
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_absent", "test_id": "project-card" },
+        ]),
+    );
+
+    let mut cancel_app = harness(live());
+    cancel_app.allow_motion();
+    run(
+        &mut cancel_app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-edit-p1" },
+            { "op": "assert_node", "test_id": "project-card" },
+            { "op": "wait", "seconds": 0.25 },
+            { "op": "assert_node", "test_id": "project-card" },
+            { "op": "press_key", "key": "escape" },
+            { "op": "assert_node", "test_id": "project-card" },
+            { "op": "wait", "seconds": 0.03 },
+        ]),
+    );
+    let cancel_frame = cancel_app.render_frame().unwrap();
+    let cancel_note = cancel_frame
+        .ui_tree
+        .find_by_test_id("project-prefix-note")
+        .unwrap();
+    assert_eq!(cancel_note.label, "Example ticket: ORC-42");
+    assert_eq!(cancel_note.role, Role::Region);
+
+    let mut create_app = harness(live());
+    create_app.allow_motion();
+    run(
+        &mut create_app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-add-project" },
+            { "op": "assert_node", "test_id": "project-card" },
+            { "op": "wait", "seconds": 0.25 },
+            { "op": "click", "test_id": "project:name" },
+            { "op": "type_text", "text": "Harbour" },
+            { "op": "assert_node", "test_id": "project-prefix-note", "label_contains": "Example ticket: " },
+            { "op": "click", "test_id": "project-save" },
+        ]),
+    );
+    let create = ApiCommand::from(ProjectCommand::Create {
+        body: CreateProjectReq::default(),
+    });
+    let created = Project {
+        id: "p2".into(),
+        name: "Harbour".into(),
+        ticket_prefix: create_app
+            .state()
+            .features
+            .shell
+            .project_form
+            .values
+            .ticket_prefix
+            .clone(),
+        ..Default::default()
+    };
+    let expected = format!("Example ticket: {}-42", created.ticket_prefix);
+    create_app.state_mut().apply_response(
+        &create,
+        ApiResponse::Project(ProjectReply::Create(Box::new(created))),
+    );
+    create_app.render_frame().unwrap();
+    run(&mut create_app, json!([{ "op": "wait", "seconds": 0.03 }]));
+    let create_frame = create_app.render_frame().unwrap();
+    let create_note = create_frame
+        .ui_tree
+        .find_by_test_id("project-prefix-note")
+        .unwrap();
+    assert_eq!(create_note.label, expected);
+    assert!(
+        !create_frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == Role::Alert),
+        "closing after creating a project must not render an alert"
+    );
+    run(
+        &mut create_app,
+        json!([
+            { "op": "wait", "seconds": 0.2 },
+            { "op": "assert_absent", "test_id": "project-card" },
+        ]),
+    );
+}
+
+#[test]
+fn duplicate_ticket_prefix_validation_uses_status_role_not_alert() {
+    let mut app = harness(live());
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "repo-chip" },
+            { "op": "click", "test_id": "repo-add-project" },
+            { "op": "click", "test_id": "project:prefix" },
+            { "op": "type_text", "text": "ORC" },
+            {
+                "op": "assert_node",
+                "test_id": "project-prefix-note",
+                "label_contains": "Already used by Orchard."
+            },
+        ]),
+    );
+    let frame = app.render_frame().unwrap();
+    let note = frame.ui_tree.find_by_test_id("project-prefix-note").unwrap();
+    assert_eq!(note.role, Role::Status);
+    assert!(
+        !frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == Role::Alert),
+        "inline ticket prefix validation must not render as an alert"
+    );
+}
