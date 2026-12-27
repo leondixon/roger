@@ -142,6 +142,25 @@ split-debuginfo = "unpacked"
 opt-level = 2
 debug = false
 
+[profile.dev.package.roger-gpu]
+opt-level = 2
+
+[profile.dev.package.roger-text]
+opt-level = 2
+
+[profile.dev.package.roger-layout]
+opt-level = 2
+
+[profile.dev.package.roger-kit]
+opt-level = 2
+
+[profile.dev.package.roger-core]
+opt-level = 2
+
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -28,11 +28,17 @@ pub fn backend_binary_candidates(exe: &Path, dev_root: Option<&Path>) -> Vec<Pat
     };
     let target = root.join("target");
     let debug = target.join("debug/roger-backend");
+    let dev_fast = target.join("dev-fast/roger-backend");
     let release = target.join("release/roger-backend");
+    let is_dev_fast = exe.parent().is_some_and(|dir| dir.ends_with("dev-fast"));
     if dev_root.is_some() {
-        vec![debug, release, sibling]
+        if is_dev_fast {
+            vec![sibling, debug, release]
+        } else {
+            vec![debug, dev_fast, release, sibling]
+        }
     } else {
-        vec![sibling, release, debug]
+        vec![sibling, release, dev_fast, debug]
     }
 }
 
@@ -132,5 +138,10 @@ mod tests {
         );
         assert!(backend_binary_candidates(exe, Some(Path::new("/src")))[0]
             .ends_with("target/debug/roger-backend"));
+        let dev_fast_exe = Path::new("/src/target/dev-fast/roger-app");
+        assert_eq!(
+            backend_binary_candidates(dev_fast_exe, Some(Path::new("/src")))[0],
+            Path::new("/src/target/dev-fast/roger-backend")
+        );
     }
 }
