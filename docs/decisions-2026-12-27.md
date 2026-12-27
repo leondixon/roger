@@ -12,6 +12,9 @@ Made without asking, so each can be checked and undone. Undo with `git revert <c
 | Clashes use the normal decision card, labelled "Two Macs", without the note box or Discuss | One choice, with no way to add a note that would be ignored | `0d0e5e4` | Revert only the `decision.rs` part. Without the rest, these cards are never shown |
 | These cards show even while the thread works | A clash often arrives just as a message starts the thread | `0d0e5e4` | As above |
 | "Recommended" shows only if an agent compared the versions. The first option is still preselected | Otherwise it looks like advice nobody gave | `a359a48` | Revert |
+| The project button under the message box shows even with no projects | It is where you add the first one | `b4f5c69` | Revert |
+| The thread inspector's header starts 88 px in | It sat under the window buttons. The old Roger does the same | `717b6fb` | Revert |
+| Orbit's strip of waiting cards moves left in smaller windows | It ran under the thread list and Slack | `996b787` | Revert |
 | Macs use the name from System Settings | Both could otherwise be called "Mac" | `da88998` | Revert |
 
 ## How syncing behaves
