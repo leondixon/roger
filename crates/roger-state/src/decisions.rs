@@ -352,14 +352,38 @@ impl AppState {
         };
         let answer = body.answer.clone().unwrap_or_default();
         let headline = answer.lines().next().unwrap_or_default().to_string();
+        let will_promote_worktree = is_plan_decision(&decision)
+            && self.task_by_id(&decision.task_id).is_some_and(|task| {
+                let has_project = task
+                    .project_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty());
+                let has_worktree = task
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(|path| !path.trim().is_empty());
+                let default_wt = task
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| self.projects.iter().find(|p| p.id == id))
+                    .is_none_or(|project| project.default_use_worktree);
+                has_project && !has_worktree && default_wt
+            });
         let notice = match (is_plan_decision(&decision), approve) {
             (true, true) => {
                 if let Some(model) = body.model.as_deref() {
-                    let name = crate::logic::integrations::models::format_task_model_label(
+                    let name = crate::logic::threads::build_copy::describe_build(
                         model,
                         self.features.settings.models.as_ref(),
-                    );
-                    format!("Plan approved — building with {name}")
+                    )
+                    .name;
+                    if will_promote_worktree {
+                        format!("Plan approved — promoting worktree & building with {name}")
+                    } else {
+                        format!("Plan approved — building with {name}")
+                    }
+                } else if will_promote_worktree {
+                    "Plan approved — promoting worktree & starting build".to_string()
                 } else {
                     "Plan approved — starting build".to_string()
                 }
@@ -486,7 +510,7 @@ impl AppState {
         let to = self.draft_mut(&next.id);
         to.note = carried.note;
         to.answers = carried.answers;
-        to.build_model = draft.build_model;
+        to.use_build_model = draft.use_build_model;
         let extras = &mut self.features.composer.extras;
         if let Some(files) = extras.remove(&decision_draft_key(&previous.id)) {
             extras.insert(decision_draft_key(&next.id), files);

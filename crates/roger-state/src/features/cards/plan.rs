@@ -203,4 +203,129 @@ mod tests {
             Some("Autonomous mode enabled — auto-resolved pending card")
         );
     }
+
+    #[test]
+    fn plan_build_model_switch_controls_payload_and_toast_on_off_and_not_offered() {
+        use crate::logic::plan::plan_card::{DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL};
+        use roger_core::{CardsAction, UiAction};
+        use roger_protocol::{
+            ApiCommand, ApiResponse, DecisionCommand, DecisionReply, Project,
+        };
+
+        let make_state = |model: &str, with_project: bool| {
+            let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+            state.connection = ConnectionStatus::Connected;
+            if with_project {
+                state.projects = vec![Project {
+                    id: "proj_1".into(),
+                    name: "returns-desk".into(),
+                    default_use_worktree: true,
+                    ..Default::default()
+                }];
+            }
+            state.tasks = vec![OrchTask {
+                id: "otask_1".into(),
+                project_id: with_project.then(|| "proj_1".into()),
+                status: OrchTaskStatus::NeedsDecision,
+                model: model.into(),
+                agent_id: "claude".into(),
+                ..Default::default()
+            }];
+            state.decisions = vec![OrchDecision {
+                id: "odec_1".into(),
+                task_id: "otask_1".into(),
+                kind: "plan".into(),
+                status: "pending".into(),
+                ..Default::default()
+            }];
+            state
+        };
+
+        let mut on = make_state("sonnet-high", true);
+        let offer = on
+            .plan_build_model_offer(&on.decisions[0])
+            .expect("offered when model differs");
+        assert!(offer.checked);
+        assert_eq!(offer.title, "Build with Opus + Sonnet");
+        let cmd = match on.apply_action(UiAction::ApproveDecision {
+            decision_id: "odec_1".into(),
+        }) {
+            Some(BackendEffect::Api(cmd)) => *cmd,
+            _ => panic!("expected resolve command"),
+        };
+        assert!(matches!(
+            cmd,
+            ApiCommand::Decision(DecisionCommand::Resolve { ref body, .. })
+                if body.model.as_deref() == Some(DEFAULT_STAGE2_BUILD_MODEL)
+                    && body.agent_id.as_deref() == Some(DEFAULT_STAGE2_BUILD_AGENT)
+        ));
+        on.apply_response(
+            &cmd,
+            ApiResponse::Decision(DecisionReply::Resolve(Box::new(on.decisions[0].clone()))),
+        );
+        assert_eq!(
+            on.status_toast.as_deref(),
+            Some("Plan approved — promoting worktree & building with Opus + Sonnet")
+        );
+
+        let mut off = make_state("sonnet-high", false);
+        off.apply_action(
+            CardsAction::SetBuildModel {
+                decision_id: "odec_1".into(),
+                enabled: false,
+            }
+            .into(),
+        );
+        let off_offer = off
+            .plan_build_model_offer(&off.decisions[0])
+            .expect("still offered when toggled off");
+        assert!(!off_offer.checked);
+        assert!(off_offer.description.contains("Keeps"));
+        assert!(off_offer.description.contains("Opus + Sonnet"));
+        let off_cmd = match off.apply_action(UiAction::ApproveDecision {
+            decision_id: "odec_1".into(),
+        }) {
+            Some(BackendEffect::Api(cmd)) => *cmd,
+            _ => panic!("expected resolve command"),
+        };
+        assert!(matches!(
+            off_cmd,
+            ApiCommand::Decision(DecisionCommand::Resolve { ref body, .. })
+                if body.model.is_none() && body.agent_id.is_none()
+        ));
+        off.apply_response(
+            &off_cmd,
+            ApiResponse::Decision(DecisionReply::Resolve(Box::new(off.decisions[0].clone()))),
+        );
+        assert_eq!(
+            off.status_toast.as_deref(),
+            Some("Plan approved — starting build")
+        );
+
+        let mut not_offered = make_state(DEFAULT_STAGE2_BUILD_MODEL, false);
+        assert!(not_offered
+            .plan_build_model_offer(&not_offered.decisions[0])
+            .is_none());
+        let same_cmd = match not_offered.apply_action(UiAction::ApproveDecision {
+            decision_id: "odec_1".into(),
+        }) {
+            Some(BackendEffect::Api(cmd)) => *cmd,
+            _ => panic!("expected resolve command"),
+        };
+        assert!(matches!(
+            same_cmd,
+            ApiCommand::Decision(DecisionCommand::Resolve { ref body, .. })
+                if body.model.is_none() && body.agent_id.is_none()
+        ));
+        not_offered.apply_response(
+            &same_cmd,
+            ApiResponse::Decision(DecisionReply::Resolve(Box::new(
+                not_offered.decisions[0].clone(),
+            ))),
+        );
+        assert_eq!(
+            not_offered.status_toast.as_deref(),
+            Some("Plan approved — starting build")
+        );
+    }
 }

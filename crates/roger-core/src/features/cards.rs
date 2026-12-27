@@ -1,4 +1,4 @@
-use roger_protocol::{SlackChannel, TierChoice};
+use roger_protocol::SlackChannel;
 use serde::{Deserialize, Serialize};
 
 mod hold;
@@ -123,7 +123,7 @@ pub enum CardsAction {
     UpdatePlan(String),
     SetBuildModel {
         decision_id: String,
-        choice: Option<TierChoice>,
+        enabled: bool,
     },
     OpenPlanReply {
         decision_id: String,

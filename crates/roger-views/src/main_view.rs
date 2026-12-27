@@ -3412,7 +3412,7 @@ fn build_plan_step_approve(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(0.0, 0.0, 14.0, 0.0))
+                .padding(Edges::new(0.0, 0.0, 20.0, 0.0))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -3496,7 +3496,102 @@ fn build_plan_step_approve(
         body = body.child(settled_list);
     }
 
+    if let Some(row) = decision.and_then(|dec| plan_build_model_row(ctx, dec, true)) {
+        body = body.child(row);
+    }
+
     body
+}
+
+fn plan_build_model_row(
+    ctx: &RenderCtx<'_>,
+    decision: &OrchDecision,
+    top_gap: bool,
+) -> Option<Element> {
+    let offer = ctx.state.plan_build_model_offer(decision)?;
+    let tokens = ctx.tokens;
+    let switch_id = "plan-build-model-switch";
+    let copy = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(2.0),
+        )
+        .child(Element::text(
+            offer.title.clone(),
+            TextStyle {
+                font: FontKind::Sans,
+                size: 12.0,
+                weight: FontWeight::Medium,
+                line_height: 1.35,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ))
+        .child(Element::text(
+            offer.description,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ));
+    let switch = Element::row(Role::Switch)
+        .with_test_id(switch_id)
+        .with_label(offer.title)
+        .with_style(LayoutStyle::row().shrink(0.0))
+        .with_radius(8.0)
+        .with_action(
+            roger_core::CardsAction::SetBuildModel {
+                decision_id: decision.id.clone(),
+                enabled: !offer.checked,
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_checked(Some(offer.checked))
+        .with_cursor(CursorKind::Pointer)
+        .child(crate::features::settings::widgets::switch_sm_animated(
+            ctx.ui,
+            switch_id,
+            offer.checked,
+            tokens,
+        ));
+    let mut row = Element::row(Role::Region)
+        .with_test_id("plan-build-model-row")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(22.0, 11.0))
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween)
+                .gap(14.0)
+                .shrink(0.0),
+        )
+        .child(copy)
+        .child(switch);
+    if offer.checked {
+        row = row.with_background(tokens.bg_surface_hover);
+    }
+    Some(
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::new(if top_gap { 16.0 } else { 0.0 }, 0.0, 0.0, 0.0))
+                    .shrink(0.0),
+            )
+            .child(divider(tokens))
+            .child(row)
+            .child(divider(tokens)),
+    )
 }
 
 fn build_decision_card(

@@ -20,14 +20,20 @@ pub(crate) use settle::OnSuccess;
 use crate::fields::plan_reply_field;
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
+use crate::logic::integrations::models::{
+    format_task_model_label, is_antigravity_detected, is_claude_detected,
+};
+use crate::logic::integrations::provider_limits::{active_limit_reason, uses_limited_provider};
 use crate::logic::plan::plan_card::{
     build_initial_plan_answers, can_offer_build_model, format_plan_submission,
-    is_question_step_valid, plan_questions, resolve_approval_build_model, BuildModelChoice,
-    PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, DEFAULT_STAGE2_BUILD_AGENT,
-    DEFAULT_USE_BUILD_MODEL, PLAN_OTHER_OPTION_ID,
+    is_plan_decision, is_question_step_valid, plan_questions, resolve_approval_build_model,
+    BuildModelChoice, PlanAction, PlanAnswer, PlanAnswers, PlanSubmission,
+    DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL, DEFAULT_USE_BUILD_MODEL,
+    PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_sections::find_display_section_by_heading;
 use crate::logic::plan::plan_replies::merge_plan_reply;
+use crate::logic::threads::build_copy::describe_build;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
@@ -51,8 +57,18 @@ pub struct DecisionDraft {
     pub note: String,
     /// why: a decision without questions keeps its answer under its own id.
     pub answers: PlanAnswers,
-    pub build_model: Option<TierChoice>,
+    pub use_build_model: Option<bool>,
     pub quotes: Vec<OrchPlanQuote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanBuildModelOffer {
+    pub agent: String,
+    pub model: String,
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub checked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -201,8 +217,8 @@ impl AppState {
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
-                choice,
-            } => self.draft_mut(&decision_id).build_model = choice,
+                enabled,
+            } => self.draft_mut(&decision_id).use_build_model = Some(enabled),
             CardsAction::OpenPlanReply {
                 decision_id,
                 reply_id,
@@ -400,40 +416,112 @@ impl AppState {
             .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
     }
 
-    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
-        let is_plan = decision.kind == "plan";
+    pub fn use_plan_build_model(&self, decision_id: &str) -> bool {
+        self.decision_draft(decision_id)
+            .and_then(|draft| draft.use_build_model)
+            .unwrap_or(DEFAULT_USE_BUILD_MODEL)
+    }
+
+    pub fn plan_build_model_offer(&self, decision: &OrchDecision) -> Option<PlanBuildModelOffer> {
+        let is_plan = is_plan_decision(decision);
         if !is_plan {
             return None;
         }
         let task = self.task_by_id(&decision.task_id);
+        let limits = self.features.settings.provider_limits.as_ref();
+        let fallback_build = limits
+            .filter(|limits| limits.active_profile != "all")
+            .map(|limits| &limits.effective.build);
         let settings = self.settings.as_ref();
-        let target_model = settings
-            .map(|s| s.orchestration_build_model.trim())
-            .filter(|m| !m.is_empty());
-        let target_agent = settings
-            .map(|s| s.orchestration_build_agent.trim())
-            .filter(|a| !a.is_empty());
+        let build_agent = fallback_build
+            .map(|choice| choice.agent.trim())
+            .filter(|agent| !agent.is_empty())
+            .or_else(|| {
+                settings
+                    .map(|s| s.orchestration_build_agent.trim())
+                    .filter(|agent| !agent.is_empty())
+            })
+            .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT);
+        let build_model = fallback_build
+            .map(|choice| choice.model.trim())
+            .filter(|model| !model.is_empty())
+            .or_else(|| {
+                settings
+                    .map(|s| s.orchestration_build_model.trim())
+                    .filter(|model| !model.is_empty())
+            })
+            .unwrap_or(DEFAULT_STAGE2_BUILD_MODEL);
+        let models = self.features.settings.models.as_ref();
+        let integrations = self.features.settings.integrations.as_ref();
+        let antigravity_ok = is_antigravity_detected(models, &self.agents, integrations);
+        let claude_ok = is_claude_detected(models, &self.agents, integrations);
         let choice = BuildModelChoice {
             is_plan,
             current_model: task.map_or("", |t| t.model.as_str()),
             current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
-            target_model,
-            target_agent_id: target_agent,
-        };
-        let (antigravity_ok, claude_ok) = match &self.features.settings.integrations {
-            Some(status) => (status.antigravity.available, status.claude_code.available),
-            None => (true, true),
+            target_model: Some(build_model),
+            target_agent_id: Some(build_agent),
         };
         if !can_offer_build_model(choice, antigravity_ok, claude_ok) {
             return None;
         }
+        let checked = self.use_plan_build_model(&decision.id);
+        let build = describe_build(build_model, models);
+        let limit_reason = limits.and_then(active_limit_reason);
+        let task_on_limited_provider = limits
+            .zip(task)
+            .is_some_and(|(limits, task)| uses_limited_provider(limits, task));
+        let task_model_label = task
+            .filter(|t| !t.model.trim().is_empty())
+            .map(|t| format_task_model_label(&t.model, models))
+            .unwrap_or_default();
+        let description = if checked {
+            if let Some(reason) = limit_reason {
+                format!(
+                    "{reason}, so this uses your fallback models. {}",
+                    build.card_description
+                )
+            } else {
+                build.card_description
+            }
+        } else if let Some(reason) = limit_reason.filter(|_| task_on_limited_provider) {
+            format!("{reason}, so Roger still moves this build to a fallback model.")
+        } else {
+            let kept = if task_model_label.is_empty() {
+                "current model"
+            } else {
+                task_model_label.as_str()
+            };
+            format!(
+                "Keeps {kept} for this build instead of switching to {}.",
+                build.name
+            )
+        };
+        Some(PlanBuildModelOffer {
+            agent: build_agent.to_string(),
+            model: build_model.to_string(),
+            name: build.name,
+            title: build.card_title,
+            description,
+            checked,
+        })
+    }
+
+    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
+        let offer = self.plan_build_model_offer(decision)?;
+        let task = self.task_by_id(&decision.task_id);
+        let choice = BuildModelChoice {
+            is_plan: true,
+            current_model: task.map_or("", |t| t.model.as_str()),
+            current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
+            target_model: Some(&offer.model),
+            target_agent_id: Some(&offer.agent),
+        };
         let model =
-            resolve_approval_build_model(choice, PlanAction::Approve, DEFAULT_USE_BUILD_MODEL)?;
+            resolve_approval_build_model(choice, PlanAction::Approve, offer.checked)?.to_string();
         Some(TierChoice {
-            agent: target_agent
-                .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT)
-                .to_string(),
-            model: model.to_string(),
+            agent: offer.agent,
+            model,
         })
     }
 
@@ -535,9 +623,7 @@ impl AppState {
             }
         };
         let build_model = if is_plan && action == PlanAction::Approve {
-            draft
-                .and_then(|draft| draft.build_model.clone())
-                .or_else(|| self.default_plan_build_model(decision))
+            self.default_plan_build_model(decision)
         } else {
             None
         };
