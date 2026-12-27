@@ -1,8 +1,8 @@
 use crate::features::composer::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, FontWeight, IconKind, NativeAction, Role, SettingsSection, SlackAction,
-    SubmitKey, UiAction,
+    Border, Color, CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, SettingsSection,
+    SlackAction, SubmitKey, UiAction,
 };
 use roger_kit::{
     button, divider, label, paragraph, scroll_area, spacer, stick_to_end, text_field,
@@ -35,6 +35,12 @@ fn pill(ctx: &RenderCtx<'_>) -> Element {
     } else {
         "Show Slack".to_string()
     };
+    let hovered = ctx.is_hovered("slack-pill");
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
     let mut button = Element::row(Role::Button)
         .with_test_id("slack-pill")
         .with_label(name)
@@ -44,30 +50,20 @@ fn pill(ctx: &RenderCtx<'_>) -> Element {
         .with_tooltip("Show Slack")
         .with_style(
             LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
+                .h(28.0)
+                .px(9.0)
+                .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_radius(999.0)
-        .with_background(if ctx.is_hovered("slack-pill") {
+        .with_background(if hovered {
             tokens.bg_surface_hover
         } else {
-            tokens.bg_surface
+            Color::TRANSPARENT
         })
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .child(Element::icon(
-            IconKind::MessageSquare,
-            tokens.text_muted,
-            11.0,
-        ))
-        .child(label(
-            "Slack",
-            11.0,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        .child(Element::icon(IconKind::MessageSquare, fg, 11.0))
+        .child(label("Slack", 11.0, FontWeight::Medium, fg));
     if unread > 0 {
         button = button.child(label(
             format!("{unread} new"),
@@ -76,7 +72,7 @@ fn pill(ctx: &RenderCtx<'_>) -> Element {
             tokens.accent_text,
         ));
     }
-    button.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 11.0))
+    button.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 12.0))
 }
 
 fn line(text: &str, color: roger_core::Color) -> Element {
@@ -138,24 +134,29 @@ fn collapse_button(ctx: &RenderCtx<'_>) -> Element {
     .with_tooltip("Collapse Slack")
 }
 
-fn header() -> Element {
+fn header(list_mode: bool) -> Element {
+    let padding = if list_mode {
+        Edges::new(6.0, 8.0, 6.0, 12.0)
+    } else {
+        Edges::xy(8.0, 6.0)
+    };
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
-            .px(8.0)
-            .py(8.0)
-            .gap(4.0)
+            .min_h(44.0)
+            .padding(padding)
+            .gap(2.0)
             .align(Align::Center)
             .shrink(0.0),
     )
 }
 
-fn field_box(ctx: &RenderCtx<'_>, id: &str, field: Element) -> Element {
+fn watch_field_box(ctx: &RenderCtx<'_>, id: &str, field: Element) -> Element {
     let tokens = ctx.tokens;
     let border = if ctx.is_focused(id) {
-        tokens.accent_border
+        tokens.focus_ring
     } else {
-        tokens.border_medium
+        tokens.border_subtle
     };
     Element::column(Role::Region)
         .with_style(
@@ -163,13 +164,47 @@ fn field_box(ctx: &RenderCtx<'_>, id: &str, field: Element) -> Element {
                 .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0)
-                .px(8.0)
-                .py(5.0),
+                .h(28.0)
+                .px(10.0)
+                .justify(Justify::Center),
         )
-        .with_background(tokens.bg_composer)
+        .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
         .child(field)
+}
+
+fn composer_box(ctx: &RenderCtx<'_>, id: &str, field: Element, send: Element) -> Element {
+    let tokens = ctx.tokens;
+    let border = if ctx.is_focused(id) {
+        tokens.border_strong
+    } else {
+        Color::TRANSPARENT
+    };
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(5.0, 5.0, 5.0, 11.0))
+                .gap(6.0)
+                .align(Align::End)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .py(4.0),
+                )
+                .child(field),
+        )
+        .child(send)
 }
 
 fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
@@ -246,11 +281,17 @@ fn row(ctx: &RenderCtx<'_>, thread: &SlackThread, card_open: bool) -> Element {
         tokens.text_muted,
     ));
     let dot = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+        .with_style(
+            LayoutStyle::default()
+                .w(6.0)
+                .h(6.0)
+                .margin(Edges::new(6.0, 0.0, 0.0, 0.0))
+                .shrink(0.0),
+        )
         .with_background(if unread {
             tokens.accent_color
         } else {
-            roger_core::Color::TRANSPARENT
+            Color::TRANSPARENT
         })
         .with_radius(3.0);
     let mut item = Element::row(Role::Button)
@@ -277,7 +318,7 @@ fn list(ctx: &RenderCtx<'_>, mut panel: Element) -> Element {
     let tokens = ctx.tokens;
     let slack = &ctx.state.features.slack;
     let count = ctx.state.slack_threads.len();
-    let mut head = header().child(label(
+    let mut head = header(true).child(label(
         "Slack",
         12.0,
         FontWeight::SemiBold,
@@ -338,7 +379,7 @@ fn list(ctx: &RenderCtx<'_>, mut panel: Element) -> Element {
                         .align(Align::Center)
                         .shrink(0.0),
                 )
-                .child(field_box(ctx, SLACK_WATCH_FIELD, field))
+                .child(watch_field_box(ctx, SLACK_WATCH_FIELD, field))
                 .child(
                     button(
                         submit,
@@ -407,12 +448,25 @@ fn message(
     thread: &SlackThread,
     message: &SlackThreadMessage,
     ticked: bool,
+    picking: bool,
 ) -> Element {
     let tokens = ctx.tokens;
     let ts = &message.message.ts;
     let author = slack_author_name(message, thread);
     let time = format_slack_time(ts, ctx.state.utc_offset_minutes);
+    let msg_id = format!("slack-msg-{ts}");
     let tick_id = format!("slack-tick-{ts}");
+    let show_tick =
+        picking || ticked || ctx.is_hovered(&msg_id) || ctx.is_hovered(&tick_id) || ctx.is_focused(&tick_id);
+    let tick_border = if !show_tick {
+        Color::TRANSPARENT
+    } else if ctx.is_focused(&tick_id) {
+        tokens.accent_border
+    } else if ticked {
+        tokens.accent_color
+    } else {
+        tokens.border_medium
+    };
     let mut tick = Element::row(Role::ListItem)
         .with_label(format!("Select message from {author} at {time}"))
         .with_checked(Some(ticked))
@@ -427,26 +481,22 @@ fn message(
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
-                .w(14.0)
-                .h(14.0)
+                .w(13.0)
+                .h(13.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
-        .with_border(Border::new(
-            1.0,
-            if ctx.is_focused(&tick_id) {
-                tokens.accent_border
-            } else {
-                tokens.border_medium
-            },
-        ))
+        .with_border(Border::new(1.0, tick_border))
         .with_radius(3.0)
         .with_test_id(tick_id);
     if ticked {
-        tick = tick.child(Element::icon(IconKind::Check, tokens.accent_text, 10.0));
+        tick = tick
+            .with_background(tokens.accent_color)
+            .child(Element::icon(IconKind::Check, tokens.text_on_accent, 9.0));
     }
     let mut block = Element::column(Role::Region)
+        .with_test_id(msg_id)
         .with_label(format!("{author} at {time}"))
         .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
         .child(
@@ -486,16 +536,31 @@ fn message(
     block
 }
 
-fn divider_line(text: String, color: roger_core::Color) -> Element {
-    Element::row(Role::Separator)
+fn divider_line(text: String, color: Color, rule: Option<Color>) -> Element {
+    let mut row = Element::row(Role::Separator)
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .gap(8.0)
+                .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
-        )
-        .child(label(text, 10.0, FontWeight::Medium, color))
+        );
+    if let Some(line_color) = rule {
+        let bar = || {
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().grow(1.0).h(1.0))
+                .with_background(line_color)
+        };
+        row = row
+            .child(bar())
+            .child(label(text, 10.0, FontWeight::Medium, color))
+            .child(bar());
+    } else {
+        row = row.child(label(text, 10.0, FontWeight::Medium, color));
+    }
+    row
 }
 
 fn conversation(ctx: &RenderCtx<'_>, thread: &SlackThread) -> Element {
@@ -538,23 +603,25 @@ fn conversation(ctx: &RenderCtx<'_>, thread: &SlackThread) -> Element {
     }
     let fresh = find_new_slack_messages(messages, slack.divider_ts.as_deref());
     let ticked = slack.ticked.get(&thread.id);
+    let picking = ticked.is_some_and(|set| !set.is_empty());
     // why: today's messages need no date above them.
     let mut day = format_slack_day(&(ctx.state.now_ms / 1_000).to_string(), offset);
     for item in messages {
         let ts = &item.message.ts;
         let its_day = format_slack_day(ts, offset);
         if its_day != day {
-            body = body.child(divider_line(its_day.clone(), tokens.text_muted));
+            body = body.child(divider_line(its_day.clone(), tokens.text_muted, None));
             day = its_day;
         }
         if let Some(fresh) = fresh.filter(|fresh| fresh.first_ts == ts) {
             body = body.child(divider_line(
                 format!("{} new", fresh.count),
                 tokens.accent_text,
+                Some(tokens.accent_border),
             ));
         }
         let is_ticked = ticked.is_some_and(|ticked| ticked.contains(ts));
-        body = body.child(message(ctx, thread, item, is_ticked));
+        body = body.child(message(ctx, thread, item, is_ticked, picking));
     }
     body
 }
@@ -613,7 +680,12 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
             Element::row(Role::Region)
                 .with_label(added.clone())
                 .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
-                .child(Element::icon(IconKind::Check, tokens.success, 11.0))
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                        .with_background(tokens.success)
+                        .with_radius(3.0),
+                )
                 .child(label(
                     added.clone(),
                     10.5,
@@ -649,23 +721,17 @@ fn footer(ctx: &RenderCtx<'_>, thread: &SlackThread, name: &str) -> Element {
         tokens,
     )
     .with_label(format!("Reply to {name}"));
-    foot.child(
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::End))
-            .child(field_box(ctx, &field_id, field))
-            .child(
-                icon_button(
-                    ctx,
-                    "slack-send",
-                    "Send reply",
-                    IconKind::ArrowUp,
-                    28.0,
-                    send,
-                )
-                .with_background(tokens.bg_surface_hover)
-                .with_disabled(sending || draft.trim().is_empty()),
-            ),
+    let send_btn = icon_button(
+        ctx,
+        "slack-send",
+        "Send reply",
+        IconKind::ArrowUp,
+        28.0,
+        send,
     )
+    .with_background(tokens.bg_surface_hover)
+    .with_disabled(sending || draft.trim().is_empty());
+    foot.child(composer_box(ctx, &field_id, field, send_btn))
 }
 
 fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) -> Element {
@@ -684,7 +750,7 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
                 .with_label(said.clone()),
         );
     }
-    let mut head = header()
+    let mut head = header(false)
         .child(icon_button(
             ctx,
             "slack-back",

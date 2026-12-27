@@ -1,9 +1,9 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, CursorKind, FontWeight, IconKind, LinearAction, LinearFacet, Role, UiAction,
+    Color, CursorKind, Edges, FontWeight, IconKind, LinearAction, LinearFacet, Role, UiAction,
 };
 use roger_kit::{label, popover, scroll_area, spacer};
-use roger_layout::{Align, Element, LayoutStyle, Placement, Side};
+use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{LinearIssueRef, LinearIssueScope};
 use roger_state::features::linear::LINEAR_FILTER_MENU;
 use roger_state::logic::integrations::linear_pane::{
@@ -51,12 +51,22 @@ fn entry(ctx: &RenderCtx<'_>, entry: Entry<'_>) -> Element {
             LayoutStyle::row()
                 .w_full()
                 .h(26.0)
-                .px(5.0)
+                .padding(Edges::new(0.0, 7.0, 0.0, 4.0))
                 .gap(6.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(Element::icon(IconKind::Check, tick, 12.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(16.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::Check, tick, 12.0)),
+        )
         .child(label(entry.name, 11.0, FontWeight::Medium, ink).ellipsis())
         .child(spacer());
     if let Some(count) = entry.count {

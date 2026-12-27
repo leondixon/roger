@@ -1,11 +1,12 @@
-use super::{ellipsize, press, status_color, status_icon, tag, Press};
+use super::{ellipsize, status_color, status_icon, tag};
 use super::{filter_menu, popover};
+use crate::features::settings::widgets::mix;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DockAction, FontWeight, IconKind, LinearAction, Role,
-    SettingsSection, Shadow, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontWeight, IconKind, LinearAction,
+    Role, SettingsSection, Shadow, UiAction, UiCommand,
 };
-use roger_kit::{label, paragraph, scroll_area, spacer};
+use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{LinearAssignedIssue, LinearErrorCode, LinearIssueScope};
 use roger_state::features::linear::{linear_row_id, LINEAR_FILTER_MENU, LINEAR_ISSUE_POPOVER};
@@ -131,7 +132,7 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
         )
         .child(view.header(overlay, can_filter))
         .children(view.notice())
-        .child(view.body(&listing.groups));
+        .child(view.body(&listing.groups, overlay));
     if overlay {
         pane = pane
             .with_background(tokens.bg_surface)
@@ -247,15 +248,15 @@ impl Pane<'_, '_> {
         let filters = state.linear_filters();
         let count = filters.projects.len() + filters.initiatives.len();
 
+        let title_color = if overlay {
+            tokens.text_secondary
+        } else {
+            tokens.text_muted
+        };
         let mut title = Element::row(Role::Heading)
             .with_label("Linear")
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
-            .child(label(
-                "Linear",
-                11.0,
-                FontWeight::Medium,
-                tokens.text_secondary,
-            ));
+            .child(label("Linear", 11.0, FontWeight::Medium, title_color));
         if state.linear_scope() == LinearIssueScope::All {
             title = title.child(label("All", 10.0, FontWeight::Medium, tokens.accent_text));
         }
@@ -266,7 +267,12 @@ impl Pane<'_, '_> {
             } else {
                 total.to_string()
             };
-            title = title.child(label(text, 10.0, FontWeight::Medium, tokens.text_muted));
+            title = title.child(label(
+                text,
+                10.0,
+                FontWeight::Medium,
+                tokens.text_muted.with_alpha(0.68),
+            ));
         }
 
         let loading = state.linear_loading();
@@ -395,29 +401,63 @@ impl Pane<'_, '_> {
         let mut card = Element::column(Role::Region)
             .with_test_id("linear-message")
             .with_label(title)
-            .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .margin(Edges::all(4.0))
+                    .p(10.0)
+                    .gap(3.0)
+                    .shrink(0.0),
+            )
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
-            .child(paragraph(title, 11.0, tokens.text_primary, 1.35));
+            .child(label(title, 11.0, FontWeight::Medium, tokens.text_primary));
         if let Some(detail) = detail {
             card = card.child(paragraph(detail, 11.0, tokens.text_secondary, 1.35));
         }
         if let Some((id, text, action)) = button {
-            let mut button = Element::row(Role::Button)
+            let hovered = self.ctx.is_hovered(id);
+            let button = Element::row(Role::Button)
                 .with_test_id(id)
                 .with_label(text)
                 .with_action(action)
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_radius(tokens.radius_sm)
-                .with_border(Border::new(1.0, tokens.border_medium))
-                .with_style(LayoutStyle::row().h(22.0).px(10.0).align(Align::Center))
-                .child(label(text, 11.0, FontWeight::Medium, tokens.text_primary));
-            if self.ctx.is_hovered(id) {
-                button = button.with_background(tokens.bg_surface_hover);
-            }
-            card = card.child(Element::row(Role::Region).child(button));
+                .with_background(if hovered {
+                    tokens.bg_surface_active
+                } else {
+                    tokens.bg_surface_hover
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_strong
+                    } else {
+                        tokens.border_medium
+                    },
+                ))
+                .with_style(LayoutStyle::row().h(22.0).px(8.0).align(Align::Center))
+                .child(label(
+                    text,
+                    11.0,
+                    FontWeight::Medium,
+                    if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                ));
+            card = card.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .margin(Edges::new(5.0, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(button),
+            );
         }
         card
     }
@@ -514,13 +554,17 @@ impl Pane<'_, '_> {
         Some(self.message(title, None, Some(clear)))
     }
 
-    fn body(&self, groups: &[LinearPaneGroup<'_>]) -> Element {
+    fn body(&self, groups: &[LinearPaneGroup<'_>], overlay: bool) -> Element {
         let state = self.ctx.state;
+        let padding = if overlay {
+            Edges::new(4.0, 6.0, 6.0, 6.0)
+        } else {
+            Edges::new(2.0, 3.0, 4.0, 3.0)
+        };
         let mut body = scroll_area(self.ctx.ui, "linear-body", self.ctx.tokens).with_style(
             LayoutStyle::column()
                 .w_full()
-                .px(3.0)
-                .py(2.0)
+                .padding(padding)
                 .gap(8.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -703,6 +747,21 @@ impl Pane<'_, '_> {
                 "Start another thread",
             )
         };
+        let start_bg = mix(tokens.bg_elevated, tokens.accent_color, 0.16);
+        let start_style = if link.is_some() {
+            LayoutStyle::row()
+                .w(18.0)
+                .h(18.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0)
+        } else {
+            LayoutStyle::row()
+                .h(18.0)
+                .px(7.0)
+                .align(Align::Center)
+                .shrink(0.0)
+        };
         let mut start = Element::row(Role::Button)
             .with_test_id(start_id)
             .with_label(name)
@@ -712,14 +771,8 @@ impl Pane<'_, '_> {
             .with_cursor(CursorKind::Pointer)
             .with_radius(999.0)
             .with_border(Border::new(1.0, paint(tokens.accent_border)))
-            .with_background(paint(tokens.bg_elevated))
-            .with_style(
-                LayoutStyle::row()
-                    .h(18.0)
-                    .px(7.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            );
+            .with_background(paint(start_bg))
+            .with_style(start_style);
         start = match link {
             None => start.child(label(
                 "Start",
@@ -758,12 +811,7 @@ impl Pane<'_, '_> {
         let tokens = self.ctx.tokens;
         let mut meta = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
-            .child(label(
-                &issue.identifier,
-                9.5,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ));
+            .child(mono_line(&issue.identifier, 9.5, tokens.text_muted));
         let priority = linear_priority_label(issue);
         if !priority.is_empty() {
             let ink = match issue.priority {
@@ -842,22 +890,69 @@ impl Pane<'_, '_> {
     }
 
     fn footer(&self) -> Element {
+        let tokens = self.ctx.tokens;
+        let id = "linear-suggest-wave";
+        let hovered = self.ctx.is_hovered(id);
+        let btn = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label("Suggest wave")
+            .with_action(LinearAction::OpenWave.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_radius(tokens.radius_sm)
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface.with_alpha(0.78)
+            })
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.accent_border
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(24.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(
+                IconKind::Sparkle,
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+                11.0,
+            ))
+            .child(label(
+                "Suggest wave",
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            ));
         Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().px(6.0).py(5.0).shrink(0.0))
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(divider(tokens))
             .child(
-                press(
-                    self.ctx,
-                    Press {
-                        id: "linear-suggest-wave",
-                        name: "Suggest wave",
-                        text: "Suggest wave",
-                        icon: Some(IconKind::Sparkle),
-                        primary: false,
-                        disabled: false,
-                        action: LinearAction::OpenWave,
-                    },
-                )
-                .with_border(Border::new(1.0, self.ctx.tokens.border_subtle)),
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::new(4.0, 6.0, 6.0, 6.0))
+                            .shrink(0.0),
+                    )
+                    .child(btn),
             )
     }
 }

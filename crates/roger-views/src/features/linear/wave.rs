@@ -1,7 +1,7 @@
 use super::{press, tag, Press};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, FontWeight, IconKind, LinearAction, NativeAction, Role, Shadow,
+    Border, CursorKind, Edges, FontWeight, IconKind, LinearAction, NativeAction, Role, Shadow,
     UiAction, WaveSection,
 };
 use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer, switch_sm};
@@ -217,8 +217,7 @@ fn body(ctx: &RenderCtx<'_>, card: &WaveCard) -> Element {
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .px(20.0)
-                .py(14.0)
+                .padding(Edges::new(14.0, 20.0, 16.0, 20.0))
                 .gap(14.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -417,7 +416,7 @@ fn ticket(
     } else if ctx.is_hovered(&id) {
         (tokens.border_medium, tokens.bg_surface_hover)
     } else {
-        (tokens.border_subtle, Color::TRANSPARENT)
+        (tokens.border_subtle, tokens.bg_chat.with_alpha(0.55))
     };
     let mut row = Element::row(Role::ListItem)
         .with_style(LayoutStyle::row().w_full().align(Align::Center).shrink(0.0))
