@@ -93,6 +93,16 @@ pub fn build_mcp_setup_card(
     .child(footer(left, right))
 }
 
+struct McpOption<'a> {
+    id: &'a str,
+    title: &'a str,
+    hint: &'a str,
+    checked: bool,
+    enabled: bool,
+    radio: bool,
+    action: McpCardAction,
+}
+
 type Step = (Vec<Element>, Vec<Element>, Vec<Element>);
 
 impl Card<'_, '_> {
@@ -192,7 +202,15 @@ impl Card<'_, '_> {
         enabled: bool,
         action: McpCardAction,
     ) -> Element {
-        self.option_choice(id, title, hint, checked, enabled, true, action)
+        self.render_option(McpOption {
+            id,
+            title,
+            hint,
+            checked,
+            enabled,
+            radio: true,
+            action,
+        })
     }
 
     fn checkbox_option(
@@ -204,19 +222,27 @@ impl Card<'_, '_> {
         enabled: bool,
         action: McpCardAction,
     ) -> Element {
-        self.option_choice(id, title, hint, checked, enabled, false, action)
+        self.render_option(McpOption {
+            id,
+            title,
+            hint,
+            checked,
+            enabled,
+            radio: false,
+            action,
+        })
     }
 
-    fn option_choice(
-        &self,
-        id: &str,
-        title: &str,
-        hint: &str,
-        checked: bool,
-        enabled: bool,
-        radio: bool,
-        action: McpCardAction,
-    ) -> Element {
+    fn render_option(&self, opt: McpOption<'_>) -> Element {
+        let McpOption {
+            id,
+            title,
+            hint,
+            checked,
+            enabled,
+            radio,
+            action,
+        } = opt;
         let tokens = self.ctx.tokens;
         let live = enabled && self.busy.is_none();
         let active = live && (self.ctx.is_hovered(id) || self.ctx.is_focused(id));

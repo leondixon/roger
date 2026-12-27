@@ -386,6 +386,8 @@ fn a_dock_with_nothing_yet_says_so() {
     run(
         &mut app,
         json!([
+            { "op": "assert_node", "test_id": "dock-expand-btn" },
+            { "op": "click", "test_id": "dock-expand-btn" },
             { "op": "assert_node", "test_id": "dock-compute-strip", "label_contains": "Sampling" },
             { "op": "assert_absent", "test_id": "slack-pill" }
         ]),
