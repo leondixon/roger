@@ -269,6 +269,7 @@ impl AppState {
         self.features.files = crate::features::files::FilesState::default();
         self.features.artifacts.open = None;
         self.features.artifacts.documents.clear_json_cache();
+        self.features.artifacts.test_results.clear_cache();
         self.features.artifacts.contents.clear();
         self.task_messages.clear();
         let keep_card = self.selected_deck_card().map(|c| c.task_id);

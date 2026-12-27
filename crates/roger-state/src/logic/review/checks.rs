@@ -1,3 +1,6 @@
+use crate::logic::threads::test_results::{
+    normalize_check_command, ParsedTestResults, TestResultsFormat,
+};
 use roger_protocol::{
     LoopMode, LoopPhase, LoopStopReason, OrchLoopCheckResult, OrchLoopConfig, OrchLoopState,
     OrchTask, OrchTaskStatus, TaskTestRun,
@@ -50,6 +53,57 @@ pub fn review_checks(task: &OrchTask, run: Option<&TaskTestRun>) -> Vec<ReviewCh
         });
     }
     items
+}
+
+pub fn dedup_checks_against_test_results(
+    items: Vec<ReviewCheckItem>,
+    task: &OrchTask,
+    run: Option<&TaskTestRun>,
+    test_results: &[&ParsedTestResults],
+) -> Vec<ReviewCheckItem> {
+    if test_results.is_empty() {
+        return items;
+    }
+    let test_commands: Vec<String> = test_results
+        .iter()
+        .filter_map(|parsed| parsed.command.as_deref())
+        .map(normalize_check_command)
+        .filter(|cmd| !cmd.is_empty())
+        .collect();
+    let has_cargo_test = test_results
+        .iter()
+        .any(|parsed| parsed.format == TestResultsFormat::CargoTest);
+
+    let matches_test = |raw_cmd: Option<&str>| -> bool {
+        let Some(cmd) = raw_cmd.map(normalize_check_command).filter(|c| !c.is_empty()) else {
+            return false;
+        };
+        if test_commands.iter().any(|tc| tc == &cmd) {
+            return true;
+        }
+        has_cargo_test && (cmd == "cargo test" || cmd.starts_with("cargo test "))
+    };
+
+    items
+        .into_iter()
+        .filter(|item| {
+            if item.tone == ReviewCheckTone::Accent {
+                return true;
+            }
+            if item.id == "loop-check" {
+                let verify = task
+                    .loop_config
+                    .as_ref()
+                    .and_then(|c| c.verify_command.as_deref());
+                return !matches_test(verify);
+            }
+            if item.id.starts_with("run-") {
+                let run_cmd = run.map(|r| r.command.as_str());
+                return !matches_test(run_cmd);
+            }
+            true
+        })
+        .collect()
 }
 
 pub fn format_check_duration(duration_ms: u64) -> String {
@@ -376,5 +430,56 @@ mod tests {
         let short = compact_command_label("cargo clippy --workspace --all-targets -- -D warnings");
         assert!(short.ends_with('…'));
         assert!(short.chars().count() <= MAX_COMMAND_CHARS + 1);
+    }
+
+    #[test]
+    fn deduplicates_loop_check_and_run_matching_test_results_command() {
+        let mut task = base_task();
+        task.loop_config = Some(OrchLoopConfig {
+            mode: LoopMode::ShellCheck,
+            verify_command: Some("npm test".to_string()),
+            ..OrchLoopConfig::default()
+        });
+        task.loop_state = Some(OrchLoopState {
+            iteration: 1,
+            phase: LoopPhase::Stopped,
+            last_check: Some(OrchLoopCheckResult {
+                iteration: 1,
+                passed: true,
+                exit_code: Some(0),
+                duration_ms: 900,
+                ..OrchLoopCheckResult::default()
+            }),
+            ..OrchLoopState::default()
+        });
+        let run = TaskTestRun {
+            id: "r1".to_string(),
+            label: "Tests".to_string(),
+            command: "npm test".to_string(),
+            status: "exited".to_string(),
+            exit_code: Some(0),
+            ..TaskTestRun::default()
+        };
+        let parsed = crate::logic::threads::test_results::parse_test_results(
+            r#"{"command": "npm test", "cases": [{"name": "a", "status": "passed"}]}"#,
+        );
+        let checks = review_checks(&task, Some(&run));
+        assert_eq!(checks.len(), 2);
+        let deduped = dedup_checks_against_test_results(checks, &task, Some(&run), &[&parsed]);
+        assert!(deduped.is_empty());
+
+        let clippy_run = TaskTestRun {
+            id: "r2".to_string(),
+            label: "Clippy".to_string(),
+            command: "cargo clippy".to_string(),
+            status: "exited".to_string(),
+            exit_code: Some(0),
+            ..TaskTestRun::default()
+        };
+        let checks = review_checks(&task, Some(&clippy_run));
+        let deduped =
+            dedup_checks_against_test_results(checks, &task, Some(&clippy_run), &[&parsed]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].label, "Clippy");
     }
 }

@@ -1,4 +1,6 @@
-use super::artifacts::artifact_display_icon;
+use super::artifacts::{
+    artifact_display_icon, test_results_badge_style, test_results_failing_preview,
+};
 use super::note::box_composer;
 use super::shell::{body, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
@@ -86,6 +88,7 @@ impl<'a> Results<'a> {
                         .shrink(0.0),
                 )
         };
+        let mut inline_failures: Vec<Element> = Vec::new();
         for artifact in files {
             let id = format!("results-file-{}", artifact.id);
             let hovered = self.ctx.is_hovered(&id);
@@ -96,6 +99,91 @@ impl<'a> Results<'a> {
                 tokens.text_secondary
             };
             let kind = roger_state::logic::threads::design_canvas::artifact_kind_label(&artifact.kind);
+            if artifact.kind == "test_results" {
+                let parsed = state.parsed_test_results(artifact);
+                let (summary, icon, tone) = match parsed.as_deref() {
+                    Some(parsed) => {
+                        let (icon, tone) = test_results_badge_style(parsed.outcome);
+                        (parsed.pill_summary(), icon, tone)
+                    }
+                    None => (artifact.title.clone(), IconKind::CheckCircle2, None),
+                };
+                let (bg, border, icon_color, summary_color) = match tone {
+                    Some(tone) => {
+                        let (bg, border, fg_tone) = tone.colors(tokens);
+                        (
+                            if hovered { bg.with_alpha(0.24) } else { bg },
+                            Some(border),
+                            fg_tone,
+                            fg_tone,
+                        )
+                    }
+                    None => (
+                        if hovered {
+                            tokens.bg_selected
+                        } else if inline {
+                            tokens.bg_elevated
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        inline.then_some(tokens.border_medium),
+                        fg,
+                        fg,
+                    ),
+                };
+                let mut item = Element::row(Role::Button)
+                    .with_test_id(&id)
+                    .with_label(format!("{}: {summary}", artifact.title))
+                    .with_tooltip(format!("{kind}: {} — {summary}", artifact.title))
+                    .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
+                    .with_focusable(true)
+                    .with_focused(focused)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_radius(6.0)
+                    .with_background(bg)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(6.0, 4.0))
+                            .gap(7.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .shrink(if inline { 1.0 } else { 0.0 })
+                            .clip(),
+                    )
+                    .child(Element::icon(icon, icon_color, 12.0))
+                    .child(
+                        Element::text(
+                            summary,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Medium,
+                                line_height: 1.35,
+                                color: summary_color,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    );
+                if let Some(border) = border {
+                    item = item.with_border(Border::new(1.0, border));
+                }
+                list = list.child(item);
+                if let Some(parsed) = parsed.as_deref() {
+                    if let Some(block) =
+                        test_results_failing_preview(self.ctx, artifact, parsed, !inline)
+                    {
+                        if inline {
+                            inline_failures.push(block);
+                        } else {
+                            list = list.child(block);
+                        }
+                    }
+                }
+                continue;
+            }
             let mut item = Element::row(Role::Button)
                 .with_test_id(&id)
                 .with_label(artifact.title.as_str())
@@ -127,7 +215,16 @@ impl<'a> Results<'a> {
             list = list.child(item);
         }
         if inline {
-            Some(list)
+            if inline_failures.is_empty() {
+                Some(list)
+            } else {
+                Some(
+                    Element::column(Role::Region)
+                        .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                        .child(list)
+                        .children(inline_failures),
+                )
+            }
         } else {
             Some(
                 Element::column(Role::Region)

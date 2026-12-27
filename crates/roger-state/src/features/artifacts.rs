@@ -2,6 +2,7 @@ pub mod design;
 pub mod documents;
 pub mod image_compare;
 pub mod sandbox;
+pub mod test_results;
 
 use crate::logic::threads::artifacts::sort_artifacts_newest_first;
 use crate::{AppState, BackendEffect};
@@ -30,6 +31,7 @@ pub struct ArtifactsState {
     pub failed_videos: HashSet<String>,
     pub documents: documents::DocumentState,
     pub image_compare: Option<image_compare::ImageCompareState>,
+    pub test_results: test_results::TestResultsState,
 }
 
 const VIDEO_SURFACE: &str = "artifact-video-";
@@ -47,6 +49,7 @@ impl AppState {
                 }
                 self.features.artifacts.open = Some(artifact_id.clone());
                 self.load_document(&artifact_id);
+                self.sync_test_results(&artifact_id);
                 self.enqueue(ArtifactCommand::Annotations {
                     artifact_id: artifact_id.clone(),
                 });

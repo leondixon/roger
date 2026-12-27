@@ -4,12 +4,13 @@ use roger_protocol::OrchArtifact;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-pub const ARTIFACT_PRIORITY: [&str; 11] = [
+pub const ARTIFACT_PRIORITY: [&str; 12] = [
     "design",
     "mockup",
     "image",
     "video",
     "mermaid",
+    "test_results",
     "spec",
     "doc",
     "script",

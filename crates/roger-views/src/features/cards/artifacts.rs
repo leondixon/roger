@@ -12,6 +12,7 @@ use roger_state::logic::review::review_card::{
 };
 use roger_state::logic::threads::design_canvas::artifact_kind_label;
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
+use roger_state::logic::threads::test_results::{ParsedTestResults, TestOutcome};
 use roger_state::logic::threads::video::is_video_artifact;
 
 const TITLE_CHARS: usize = 42;
@@ -32,6 +33,7 @@ pub(crate) fn artifact_display_icon(artifact: &OrchArtifact) -> IconKind {
         "video" => IconKind::Film,
         "diff" => IconKind::GitCompare,
         "review_guide" => IconKind::ListChecks,
+        "test_results" => IconKind::CheckCircle2,
         "url" => IconKind::ExternalLink,
         _ => IconKind::FileText,
     }
@@ -152,22 +154,36 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
         pills.push((more.0.with_tooltip(title), more.1));
     }
     let thumbs = super::review_thumbnail_strip(ctx, &stage.artifacts);
-    if pills.is_empty() && thumbs.is_none() {
+    let mut failure_blocks: Vec<Element> = Vec::new();
+    for artifact in &stage.artifacts {
+        if artifact.kind == "test_results" {
+            if let Some(parsed) = ctx.state.parsed_test_results(artifact) {
+                if let Some(block) = test_results_failing_preview(ctx, artifact, &parsed, false) {
+                    failure_blocks.push(block);
+                }
+            }
+        }
+    }
+    if pills.is_empty() && thumbs.is_none() && failure_blocks.is_empty() {
         return None;
     }
     let max_width = crate::main_view::deck_card_inner_width(ctx, false, false).max(240.0);
     let wrapped = (!pills.is_empty()).then(|| wrap(pills, max_width));
-    match (thumbs, wrapped) {
-        (Some(thumbs), Some(wrapped)) => Some(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
-                .child(thumbs)
-                .child(wrapped),
-        ),
-        (Some(thumbs), None) => Some(thumbs),
-        (None, Some(wrapped)) => Some(wrapped),
-        (None, None) => None,
+    if thumbs.is_none() && failure_blocks.is_empty() {
+        return wrapped;
     }
+    let mut col = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+    if let Some(thumbs) = thumbs {
+        col = col.child(thumbs);
+    }
+    if let Some(wrapped) = wrapped {
+        col = col.child(wrapped);
+    }
+    for block in failure_blocks {
+        col = col.child(block);
+    }
+    Some(col)
 }
 
 fn wrap(pills: Vec<(Element, f32)>, max_width: f32) -> Element {
@@ -329,6 +345,9 @@ fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32)
     let script_ok = ctx.state.script_exit_code(&artifact.id) == Some(0);
     let test_id = format!("artifact-pill-{}", artifact.id);
     let hovered = ctx.is_hovered(&test_id);
+    if artifact.kind == "test_results" {
+        return test_results_artifact_pill(ctx, artifact, &test_id, &title, hovered);
+    }
     if script_ok {
         let (ok_bg, ok_border, ok_fg) = Tone::Success.colors(tokens);
         let button = stage_pill_shell(
@@ -373,6 +392,205 @@ fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32)
         .with_label(artifact.title.clone())
         .with_tooltip(format!("Open {kind} full-screen: {}", artifact.title));
     (button, width)
+}
+
+pub(crate) fn test_results_badge_style(
+    outcome: TestOutcome,
+) -> (IconKind, Option<Tone>) {
+    match outcome {
+        TestOutcome::Passed => (IconKind::Check, Some(Tone::Success)),
+        TestOutcome::Failed => (IconKind::X, Some(Tone::Danger)),
+        TestOutcome::Skipped => (IconKind::Minus, Some(Tone::Warning)),
+        TestOutcome::Empty | TestOutcome::Unparsed => (IconKind::CheckCircle2, None),
+    }
+}
+
+fn test_results_artifact_pill(
+    ctx: &RenderCtx<'_>,
+    artifact: &OrchArtifact,
+    test_id: &str,
+    title: &str,
+    hovered: bool,
+) -> (Element, f32) {
+    let tokens = ctx.tokens;
+    let parsed = ctx.state.parsed_test_results(artifact);
+    let (summary, icon, tone) = match parsed.as_deref() {
+        Some(parsed) => {
+            let (icon, tone) = test_results_badge_style(parsed.outcome);
+            (parsed.pill_summary(), icon, tone)
+        }
+        None => (title.to_string(), IconKind::CheckCircle2, None),
+    };
+    let show_title = parsed.is_some() && !title.is_empty();
+    let accessible = if show_title {
+        format!("{}: {summary}", artifact.title)
+    } else {
+        summary.clone()
+    };
+    let mut button = stage_pill_shell(
+        ctx,
+        test_id,
+        &accessible,
+        InspectorAction::ShowArtifact(artifact.id.clone()).into(),
+        false,
+    );
+    let (icon_color, summary_color, arrow_color) = match tone {
+        Some(tone) => {
+            let (bg, border, fg) = tone.colors(tokens);
+            button = button
+                .with_background(if hovered { bg.with_alpha(0.24) } else { bg })
+                .with_border(Border::new(1.0, border));
+            (fg, fg, if hovered { fg } else { fg.with_alpha(0.75) })
+        }
+        None => (
+            tokens.text_muted,
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+            if hovered {
+                tokens.accent_text
+            } else {
+                tokens.text_muted.with_alpha(0.8)
+            },
+        ),
+    };
+    button = button.child(Element::icon(icon, icon_color, 12.0));
+    if show_title {
+        let short_title = match title.char_indices().nth(24) {
+            Some((end, _)) => format!("{}…", &title[..end]),
+            None => title.to_string(),
+        };
+        button = button.child(label(
+            short_title,
+            11.5,
+            FontWeight::Medium,
+            if tone.is_some() {
+                summary_color
+            } else if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ));
+    }
+    button = button
+        .child(Element::text(
+            summary.clone(),
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: summary_color,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
+        .child(Element::icon(IconKind::ArrowUpRight, arrow_color, 11.0))
+        .with_tooltip(format!("{} — {summary} (click to inspect)", artifact.title));
+    let char_count = summary.chars().count() + if show_title { title.chars().count() + 2 } else { 0 };
+    let width = 7.0 * char_count as f32 + 54.0;
+    (button, width)
+}
+
+pub(crate) fn test_results_failing_preview(
+    ctx: &RenderCtx<'_>,
+    artifact: &OrchArtifact,
+    parsed: &ParsedTestResults,
+    compact: bool,
+) -> Option<Element> {
+    let (names, more) = parsed.failing_preview(3);
+    if names.is_empty() {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let id = format!("test-results-failures-{}", artifact.id);
+    let hovered = ctx.is_hovered(&id);
+    let focused = ctx.is_focused(&id);
+    let pad = if compact {
+        Edges::new(2.0, 6.0, 4.0, 22.0)
+    } else {
+        Edges::new(4.0, 8.0, 4.0, 8.0)
+    };
+    let mut col = Element::column(Role::Button)
+        .with_test_id(&id)
+        .with_label(format!(
+            "Failing tests in {}: {}",
+            artifact.title,
+            names.join(", ")
+        ))
+        .with_tooltip(format!("Open test results: {}", artifact.title))
+        .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(pad)
+                .gap(2.0)
+                .shrink(0.0)
+                .clip(),
+        );
+    if hovered {
+        col = col.with_background(tokens.bg_surface_hover);
+    }
+    if focused {
+        col = col.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    for name in names {
+        col = col.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::X, tokens.danger, 10.0))
+                .child(
+                    Element::text(
+                        name,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: if hovered {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_secondary
+                            },
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .ellipsis(),
+                ),
+        );
+    }
+    if more > 0 {
+        col = col.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::new(1.0, 0.0, 0.0, 15.0))
+                        .shrink(0.0),
+                )
+                .child(label(
+                    format!("+{more} more"),
+                    10.5,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                )),
+        );
+    }
+    Some(col)
 }
 
 fn explainer_pill(

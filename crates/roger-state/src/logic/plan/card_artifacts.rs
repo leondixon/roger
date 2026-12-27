@@ -3,12 +3,13 @@ use roger_protocol::OrchArtifact;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
-const PRIORITY: [&str; 11] = [
+const PRIORITY: [&str; 12] = [
     "design",
     "mockup",
     "image",
     "video",
     "mermaid",
+    "test_results",
     "spec",
     "doc",
     "script",
