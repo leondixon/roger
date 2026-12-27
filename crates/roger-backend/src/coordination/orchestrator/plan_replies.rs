@@ -400,7 +400,7 @@ async fn split_note(
     draft_replies(&pieces, quotes, groups)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum PlanChangeOutcome {
     Unchanged,
     /// A block was started but none could be read.

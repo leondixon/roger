@@ -12,28 +12,12 @@ use crate::app::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::AppSettings;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct TicketBatchSpawnItem {
-    pub identifier: String,
-    #[serde(default)]
-    pub project_id: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub allow_multiple: bool,
-    #[serde(default)]
-    pub requested_node_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct TicketBatchSpawnRequest {
-    pub items: Vec<TicketBatchSpawnItem>,
-    #[serde(default)]
-    pub serialize_related: Option<bool>,
-}
+pub use roger_protocol::{
+    TicketBatchSkippedItem, TicketBatchSpawnItem, TicketBatchSpawnRequest,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TicketBatchSpawnedTask {
@@ -41,12 +25,6 @@ pub struct TicketBatchSpawnedTask {
     pub task: OrchTask,
     pub blocked_by_keys: Vec<String>,
     pub queued_for_compute: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct TicketBatchSkippedItem {
-    pub identifier: String,
-    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

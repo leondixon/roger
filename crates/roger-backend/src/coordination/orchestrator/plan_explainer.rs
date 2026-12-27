@@ -2,8 +2,8 @@ use super::activity_summary;
 use super::routes::read_safe_workspace_text;
 use super::store::{self, CreateOrchArtifactParams, UpdateOrchArtifactParams};
 use super::types::{compact_single_line, OrchArtifact, OrchDecision, OrchEvent, OrchTask};
-use crate::creator::video::storyboard::SceneLayout;
-use crate::creator::video::{render_explainer_video, RenderOptions, Storyboard};
+use roger_creator::video::storyboard::SceneLayout;
+use roger_creator::video::{render_explainer_video, RenderOptions, Storyboard};
 use crate::db::Database;
 use crate::events::ServerEvent;
 use crate::app::AppState;
@@ -1238,7 +1238,7 @@ pub(crate) fn extract_storyboard_json(raw: &str) -> Result<Storyboard, String> {
 mod tests {
     use super::*;
     use crate::coordination::orchestrator::store::{CreateOrchDecisionParams, CreateOrchTaskParams};
-    use crate::creator::video::storyboard::SceneLayout;
+    use roger_creator::video::storyboard::SceneLayout;
 
     fn sample_storyboard_json() -> &'static str {
         r##"{

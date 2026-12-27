@@ -64,10 +64,7 @@ pub struct ThreadCatchUpRequest {
     pub refresh: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct CatchUpPoint {
-    pub text: String,
-}
+pub use roger_protocol::CatchUpPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

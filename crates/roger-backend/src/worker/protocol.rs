@@ -10,92 +10,10 @@ use std::net::IpAddr;
 pub const WORKER_PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkerNodeStatus {
-    Online,
-    Degraded,
-    Draining,
-    #[default]
-    Offline,
-}
-
-impl WorkerNodeStatus {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Online => "online",
-            Self::Degraded => "degraded",
-            Self::Draining => "draining",
-            Self::Offline => "offline",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "online" => Self::Online,
-            "degraded" => Self::Degraded,
-            "draining" => Self::Draining,
-            _ => Self::Offline,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct WorkerAgentCapability {
-    pub id: String,
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
-    pub logged_in: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub struct WorkerCapabilities {
-    #[serde(default)]
-    pub agents: Vec<WorkerAgentCapability>,
-    #[serde(default)]
-    pub max_concurrent_tasks: u32,
-    #[serde(default)]
-    pub max_heavy_commands: u32,
-    #[serde(default)]
-    pub cached_project_ids: Vec<String>,
-    #[serde(default)]
-    pub supports_browser_capture: bool,
-    #[serde(default)]
-    pub worker_version: Option<String>,
-    #[serde(default)]
-    pub hostname: Option<String>,
-    #[serde(default)]
-    pub os: Option<String>,
-    #[serde(default)]
-    pub arch: Option<String>,
-    #[serde(default)]
-    pub build_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct WorkerTelemetry {
-    #[serde(default)]
-    pub cpu_pct: f32,
-    #[serde(default)]
-    pub gpu_pct: Option<f32>,
-    #[serde(default)]
-    pub ram_pct: f32,
-    #[serde(default)]
-    pub ram_total_gb: f32,
-    #[serde(default)]
-    pub cpu_cores: usize,
-    #[serde(default)]
-    pub throttled_metrics: Vec<String>,
-    #[serde(default)]
-    pub active_slots: usize,
-    #[serde(default)]
-    pub max_slots: u32,
-    #[serde(default)]
-    pub active_task_ids: Vec<String>,
-}
+pub use roger_backend_models::worker_types::{
+    PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus,
+    WorkerTelemetry,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerHeartbeat {
@@ -113,27 +31,6 @@ pub struct WorkerHeartbeat {
     #[serde(default)]
     pub synced_config_at: Option<String>,
     pub timestamp: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct WorkerNodeRecord {
-    pub id: String,
-    pub name: String,
-    pub tailscale_url: String,
-    pub token_secret_key: String,
-    pub enabled: bool,
-    pub auto_sync_configs: bool,
-    pub routing_priority: i32,
-    pub max_slots_override: Option<u32>,
-    pub status: WorkerNodeStatus,
-    pub capabilities: WorkerCapabilities,
-    pub telemetry: WorkerTelemetry,
-    pub synced_config_hash: Option<String>,
-    pub synced_config_at: Option<String>,
-    pub last_seen_at: Option<String>,
-    pub last_error: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -466,16 +363,6 @@ pub struct WorkerPairReq {
 
 fn default_true_bool() -> bool {
     true
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct PatchWorkerReq {
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub auto_sync_configs: Option<bool>,
-    pub routing_priority: Option<i32>,
-    pub max_slots_override: Option<Option<u32>>,
-    pub pairing_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

@@ -28,7 +28,6 @@ ALL_BACKEND_MODULES = frozenset(
         "llm",
         "runtime",
         "auth",
-        "creator",
         "integrations",
         "mcp",
         "worker",
@@ -53,7 +52,6 @@ BACKEND_ALLOWED = {
     "llm": frozenset({"models", "events", "ticket_prefix", "db"}),
     "runtime": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm"}),
     "auth": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime"}),
-    "creator": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime"}),
     "integrations": frozenset(
         {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "auth"}
     ),
@@ -94,7 +92,6 @@ BACKEND_ALLOWED = {
             "llm",
             "runtime",
             "auth",
-            "creator",
             "integrations",
             "mcp",
             "worker",
@@ -124,9 +121,6 @@ BACKEND_ALLOWED = {
 KNOWN_EXCEPTIONS = {
     ("coordination", "sandbox_mode"): 4,
     ("coordination", "setup"): 2,
-    ("db", "coordination"): 2,
-    ("db", "worker"): 1,
-    ("db", "workspace"): 1,
     ("events", "coordination"): 1,
     ("events", "worker"): 1,
     ("integrations", "sandbox_mode"): 1,
@@ -203,7 +197,20 @@ CRATE_ALLOWED = {
             "roger-test",
         }
     ),
-    "roger-backend": frozenset({"roger-protocol", "roger-sync"}),
+    "roger-backend-models": frozenset({"roger-protocol"}),
+    "roger-creator": frozenset(),
+    "roger-workspace": frozenset({"roger-protocol", "roger-backend-models"}),
+    "roger-db": frozenset({"roger-protocol", "roger-backend-models", "roger-workspace"}),
+    "roger-backend": frozenset(
+        {
+            "roger-protocol",
+            "roger-sync",
+            "roger-backend-models",
+            "roger-creator",
+            "roger-workspace",
+            "roger-db",
+        }
+    ),
 }
 
 

@@ -26,15 +26,9 @@ const CLAUDE_ACP_NPM_URL: &str =
     "https://registry.npmjs.org/@agentclientprotocol/claude-agent-acp/latest";
 const CLAUDE_CLI_NPM_URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AgentComponentUpdate {
-    pub name: String,
-    pub installed_version: Option<String>,
-    pub latest_version: Option<String>,
-    pub update_available: bool,
-}
+pub use roger_protocol::{AgentComponentUpdate, AgentUpdateOutcome};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentUpdateInfo {
     pub id: String,
     pub name: String,
@@ -59,17 +53,6 @@ pub struct AgentUpdatesStatusResponse {
 pub struct UpdateAgentsReq {
     #[serde(default)]
     pub agent_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentUpdateOutcome {
-    pub id: String,
-    pub name: String,
-    pub brand: String,
-    pub success: bool,
-    pub previous_version: Option<String>,
-    pub new_version: Option<String>,
-    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,8 +3,13 @@ use crate::models::{
     ApprovalRequestRecord, AttachedContextItem, Attachment, PermissionRequestEvent, ToolCallRecord,
 };
 use crate::workspace::git_diff::{MergeBlockerInfo, MergeWorktreeResult};
+pub use roger_protocol::{
+    AfterResolve, ConflictResolution, OrchActivityStep, OrchActivitySummary, OrchArtifact,
+    OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
+    OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
+    OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -223,24 +228,7 @@ pub enum LoopStopReason {
     TurnError,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OrchLoopCheckResult {
-    pub iteration: u32,
-    pub passed: bool,
-    #[serde(default)]
-    pub exit_code: Option<i32>,
-    #[serde(default)]
-    pub timed_out: bool,
-    #[serde(default)]
-    pub duration_ms: u64,
-    #[serde(default)]
-    pub output_tail: String,
-    #[serde(default)]
-    pub fingerprint: Option<String>,
-    pub checked_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct OrchLoopState {
     pub iteration: u32,
     #[serde(default)]
@@ -447,26 +435,6 @@ impl OrchTask {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum AfterResolve {
-    Merge,
-    Review,
-}
-
-/// Kept apart from `merge_queued`, which every new turn clears: this must outlive a restart or an
-/// answered question.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ConflictResolution {
-    pub mode: AfterResolve,
-    pub base_branch: String,
-    pub files: Vec<String>,
-    pub attempts: u32,
-    /// The worker called `task_complete`, rather than its turn just ending.
-    pub handed_over: bool,
-    pub original_summary: String,
-}
-
 fn default_suggested_action_kind() -> String {
     "plan".to_string()
 }
@@ -510,14 +478,6 @@ pub struct OrchTaskMessage {
     pub created_at: String,
 }
 
-fn default_decision_kind() -> String {
-    "decision".to_string()
-}
-
-fn default_allow_custom() -> bool {
-    true
-}
-
 /// why: only a person may pick between two versions, so agents and Turbo leave these cards alone.
 pub const VERSIONS_KIND: &str = "versions";
 
@@ -534,60 +494,6 @@ pub fn normalize_decision_kind(raw: Option<&str>) -> Result<String, String> {
             )),
         },
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchDecisionOption {
-    #[serde(default)]
-    pub id: String,
-    pub label: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub recommended: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchDecisionQuestion {
-    #[serde(default)]
-    pub id: String,
-    pub prompt: String,
-    #[serde(default)]
-    pub section_heading: Option<String>,
-    #[serde(default)]
-    pub options: Vec<OrchDecisionOption>,
-    #[serde(default = "default_allow_custom")]
-    pub allow_custom: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchDecision {
-    pub id: String,
-    pub task_id: String,
-    #[serde(default = "default_decision_kind")]
-    pub kind: String,
-    pub title: String,
-    pub question: String,
-    pub summary: String,
-    #[serde(default)]
-    pub options: Vec<OrchDecisionOption>,
-    #[serde(default)]
-    pub questions: Vec<OrchDecisionQuestion>,
-    pub status: String, // "pending" | "resolved" | "dismissed"
-    pub answer: Option<String>,
-    /// "approve" | "revise", set when a plan is resolved.
-    #[serde(default)]
-    pub outcome: Option<String>,
-    pub created_at: String,
-    pub resolved_at: Option<String>,
-}
-
-fn default_artifact_version() -> i64 {
-    1
-}
-
-fn default_artifact_metadata() -> Value {
-    serde_json::json!({})
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -614,23 +520,6 @@ pub struct OrchPlanReplyQuote {
     pub section_heading: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchPlanEdit {
-    #[serde(default)]
-    pub section_heading: Option<String>,
-    #[serde(default)]
-    pub before: String,
-    #[serde(default)]
-    pub after: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchPlanChange {
-    #[serde(default)]
-    pub summary: String,
-    pub edits: Vec<OrchPlanEdit>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchPlanReply {
     pub id: String,
@@ -648,37 +537,6 @@ pub struct OrchPlanReply {
     pub updated_at: String,
     #[serde(default)]
     pub messages: Vec<OrchDecisionChatMessage>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchPlanQuestionUpdate {
-    pub op: String,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub prompt: Option<String>,
-    #[serde(default)]
-    pub section_heading: Option<String>,
-    #[serde(default)]
-    pub options: Option<Vec<OrchDecisionOption>>,
-    #[serde(default)]
-    pub allow_custom: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchPlanSideChatEdit {
-    pub id: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub spec_edits: Vec<OrchPlanEdit>,
-    #[serde(default)]
-    pub question_updates: Vec<OrchPlanQuestionUpdate>,
-    #[serde(default)]
-    pub undone: bool,
-    #[serde(default)]
-    pub message_id: Option<String>,
-    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -701,45 +559,6 @@ pub struct OrchPlanSideChat {
     pub updated_at: String,
     #[serde(default)]
     pub messages: Vec<OrchDecisionChatMessage>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct OrchSideChatQuote {
-    pub id: String,
-    pub kind: String,
-    pub label: String,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub section_heading: Option<String>,
-    #[serde(default)]
-    pub selector: Option<String>,
-    #[serde(default)]
-    pub element_label: Option<String>,
-    #[serde(default)]
-    pub variant_id: Option<String>,
-    #[serde(default)]
-    pub viewport: Option<String>,
-    #[serde(default)]
-    pub html_snippet: Option<String>,
-    #[serde(default)]
-    pub x_pct: Option<f64>,
-    #[serde(default)]
-    pub y_pct: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchArtifactSideChatEdit {
-    pub id: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub content_edits: Vec<OrchPlanEdit>,
-    #[serde(default)]
-    pub undone: bool,
-    #[serde(default)]
-    pub message_id: Option<String>,
-    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -820,38 +639,6 @@ pub struct OrchStandaloneChat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchArtifact {
-    pub id: String,
-    pub task_id: String,
-    pub decision_id: Option<String>,
-    pub kind: String, // "spec" | "doc" | "design" | "mockup" | "mermaid" | "script" | "image" | "diff" | "review_guide" | "url"
-    pub title: String,
-    pub path: Option<String>,
-    pub content: Option<String>,
-    #[serde(default = "default_artifact_version")]
-    pub version: i64,
-    #[serde(default)]
-    pub updated_at: String,
-    #[serde(default)]
-    pub edited_by_user: bool,
-    #[serde(default = "default_artifact_metadata")]
-    pub metadata: Value,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchArtifactRevision {
-    pub id: String,
-    pub artifact_id: String,
-    pub version: i64,
-    pub author: String, // "agent" | "user"
-    pub title: String,
-    pub content: Option<String>,
-    pub summary: Option<String>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchArtifactAnnotation {
     pub id: String,
     pub artifact_id: String,
@@ -872,60 +659,6 @@ pub struct OrchArtifactAnnotation {
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchEventRecord {
-    pub id: String,
-    pub event_type: String,
-    pub task_id: Option<String>,
-    pub payload: Value,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchRoutingFeedback {
-    pub id: String,
-    pub task_id: Option<String>,
-    pub task_title: String,
-    pub prompt_snippet: String,
-    pub project_id: Option<String>,
-    pub project_name: Option<String>,
-    pub actual_agent_id: String,
-    pub actual_model: String,
-    pub actual_tier: Option<String>,
-    pub actual_task_class: Option<String>,
-    pub expected_agent_id: Option<String>,
-    pub expected_model: Option<String>,
-    pub expected_tier: Option<String>,
-    pub reason: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OrchActivityStep {
-    pub phase: String,
-    pub summary: String,
-    pub status: String, // "done" | "in_progress" | "blocked" | "failed"
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrchActivitySummary {
-    pub task_id: String,
-    pub headline: String,
-    #[serde(default)]
-    pub current_focus: Option<String>,
-    #[serde(default)]
-    pub steps: Vec<OrchActivityStep>,
-    pub source: String, // "helium" | "gemini_flash" | "claude_haiku" | "deterministic"
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub cached: bool,
-    pub fingerprint: String,
-    pub message_count: usize,
-    pub tool_call_count: usize,
     pub updated_at: String,
 }
 

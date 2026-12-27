@@ -204,15 +204,6 @@ pub fn drop_expired(db: &Database, provider: LimitProvider) -> Result<bool, Stri
     })
 }
 
-impl ProviderLimitState {
-    fn differs(&self, other: &Self) -> bool {
-        self.exhausted != other.exhausted
-            || self.in_credit_usage != other.in_credit_usage
-            || self.reason != other.reason
-            || self.resets_at != other.resets_at
-    }
-}
-
 fn public_view(provider: LimitProvider, windows: &[LimitWindow]) -> ProviderLimitState {
     if windows.is_empty() {
         return ProviderLimitState::default();

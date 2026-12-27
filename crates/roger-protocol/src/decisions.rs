@@ -12,6 +12,7 @@ pub(crate) fn default_pending() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchDecisionOption {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub label: String,
@@ -23,6 +24,7 @@ pub struct OrchDecisionOption {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchDecisionQuestion {
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub prompt: String,
@@ -154,6 +156,7 @@ pub struct OrchPlanReply {
 pub struct OrchPlanQuestionUpdate {
     #[serde(default)]
     pub op: String,
+    #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,

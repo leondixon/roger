@@ -105,39 +105,13 @@ pub struct SlackChannel {
     pub user_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SlackMessage {
-    pub ts: String,
-    pub channel: String,
-    pub user: String,
-    pub author: String,
-    pub is_app: bool,
-    pub text: String,
-    pub thread_ts: Option<String>,
-    pub reply_count: usize,
-    pub created_at: String,
-}
-
-/// A message as the in-app conversation view shows it; agents never receive these extra fields.
-#[derive(Debug, Clone, Serialize)]
-pub struct SlackThreadMessage {
-    #[serde(flatten)]
-    pub message: SlackMessage,
-    pub is_self: bool,
-    pub has_files: bool,
-}
+pub use roger_protocol::{SlackAccount, SlackMessage, SlackThreadMessage};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SlackPostReq {
     pub channel: String,
     pub text: String,
     pub thread_ts: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SlackAccount {
-    pub user: String,
-    pub team: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

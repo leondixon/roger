@@ -19,21 +19,10 @@ use uuid::Uuid;
 
 const PLAYWRIGHT_READY_MARKER: &str = ".chromium-ready";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LinearComment {
-    pub id: String,
-    pub author: String,
-    pub body: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct LinearViewer {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub email: Option<String>,
-}
+pub use roger_protocol::{
+    ExternalServiceStatus, LinearComment, LinearIssueAssignee, LinearIssueRelation,
+    LinearIssueScope, LinearIssueState, LinearViewer, LinearWorkspace,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearIssue {
@@ -59,27 +48,6 @@ pub struct LinearIssue {
     pub status_color: Option<String>,
     #[serde(default)]
     pub relations: Vec<LinearIssueRelation>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LinearIssueState {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub state_type: String,
-    pub position: f64,
-    pub color: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LinearIssueRelation {
-    pub id: String,
-    pub relation_type: String,
-    pub issue_id: String,
-    pub issue_identifier: String,
-    pub issue_title: String,
-    pub issue_state_name: String,
-    pub issue_state_type: String,
-    pub inverse: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,12 +83,6 @@ pub struct LinearAssignedIssue {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LinearIssueAssignee {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinearIssueProject {
     pub id: String,
     pub name: String,
@@ -131,13 +93,6 @@ pub struct LinearIssueProject {
 pub struct LinearIssueInitiative {
     pub id: String,
     pub name: String,
-}
-
-/// Enough of the workspace for the UI to turn issue keys in text into links.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LinearWorkspace {
-    pub url_key: String,
-    pub team_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,14 +174,6 @@ const LINEAR_ALL_ISSUES_QUERY: &str = concat!(
 
 /// why: bounds the time and API quota one refresh costs, at 2,000 issues of 40 a page.
 const LINEAR_PANE_MAX_PAGES: usize = 50;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LinearIssueScope {
-    #[default]
-    Me,
-    All,
-}
 
 // Archived issues are included: a card may link one long after Linear has archived it.
 const LINEAR_ISSUES_BY_IDENTIFIER_QUERY: &str = r#"
@@ -525,11 +472,6 @@ pub struct BrowserCaptureReq {
     pub title: Option<String>,
     pub source_path: Option<String>,
     pub chat_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ExternalServiceStatus {
-    pub configured: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

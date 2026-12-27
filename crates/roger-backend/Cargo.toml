@@ -30,7 +30,12 @@ ring = "0.17"
 libc = "0.2"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 reqwest.workspace = true
+roger-backend-models.workspace = true
+roger-creator.workspace = true
+roger-db.workspace = true
+roger-protocol.workspace = true
 roger-sync.workspace = true
+roger-workspace.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]

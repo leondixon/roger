@@ -3,7 +3,7 @@ use super::locate::augmented_path_os;
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -29,24 +29,7 @@ const PROMPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 static SCRIPT_SEARCH_PATH: OnceCell<OsString> = OnceCell::const_new();
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TerminalSessionInfo {
-    pub id: String,
-    pub chat_id: Option<String>,
-    pub cwd: String,
-    pub command: Option<String>,
-    pub status: String,
-    pub exit_code: Option<i32>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TerminalBufferResponse {
-    pub id: String,
-    pub data_b64: String,
-    pub status: String,
-    pub exit_code: Option<i32>,
-}
+pub use roger_protocol::{TerminalBufferResponse, TerminalSessionInfo};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateTerminalReq {

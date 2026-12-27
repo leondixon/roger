@@ -6,16 +6,12 @@
 //! - `terminal`: interactive PTY terminal sessions
 //! - `skills`: slash commands and built-in skills
 
-pub(crate) mod attachments;
-pub mod cargo_seed;
-pub mod change_guide;
-pub(crate) mod file_range;
-pub mod git_diff;
 pub(crate) mod locate;
 pub mod markdown_files;
-pub mod repo_index;
-pub mod review_hunks;
 pub mod review_ranking;
-pub mod run_targets;
-pub mod skills;
 pub mod terminal;
+
+pub use roger_workspace::{
+    attachments, cargo_seed, change_guide, file_range, git_diff, repo_index, review_hunks,
+    run_targets, skills,
+};

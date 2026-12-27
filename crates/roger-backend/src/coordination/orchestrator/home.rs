@@ -4,26 +4,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 /// why: a thread runs only on its home Mac; the column is empty for threads that started here.
 pub(super) const HERE: &str = "home_machine_id IS NULL";
 
-pub(super) fn init(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS sync_machines(
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, home_machine_id TEXT);",
-    )
-    .map_err(|e| format!("init sync_machines: {e}"))?;
-    let has_home: bool = conn
-        .query_row(
-            "SELECT count(*) FROM pragma_table_info('orch_tasks') WHERE name='home_machine_id'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("inspect orch_tasks.home_machine_id: {e}"))?;
-    if !has_home {
-        conn.execute("ALTER TABLE orch_tasks ADD COLUMN home_machine_id TEXT", [])
-            .map_err(|e| format!("migrate orch_tasks.home_machine_id: {e}"))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwayHome {
     pub machine: String,

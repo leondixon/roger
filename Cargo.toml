@@ -14,6 +14,10 @@ members = [
     "crates/roger-views",
     "crates/roger-app",
     "crates/roger-sync",
+    "crates/roger-backend-models",
+    "crates/roger-creator",
+    "crates/roger-workspace",
+    "crates/roger-db",
     "crates/roger-backend",
 ]
 
@@ -35,6 +39,10 @@ roger-shell = { path = "crates/roger-shell" }
 roger-test = { path = "crates/roger-test" }
 roger-views = { path = "crates/roger-views" }
 roger-sync = { path = "crates/roger-sync" }
+roger-backend-models = { path = "crates/roger-backend-models" }
+roger-creator = { path = "crates/roger-creator" }
+roger-workspace = { path = "crates/roger-workspace" }
+roger-db = { path = "crates/roger-db" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

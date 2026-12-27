@@ -56,7 +56,7 @@ pub use routes::orchestrator_router;
 pub(crate) use task_lifecycle::reconcile_interrupted_tasks;
 #[cfg(test)]
 pub(crate) use task_lifecycle::reconcile_stale_runtime_tasks;
-pub use store::{init_orchestrator_tables, reset_interrupted_plan_replies};
+pub use store::reset_interrupted_plan_replies;
 pub use types::OrchEvent;
 
 #[cfg(test)]

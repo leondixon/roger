@@ -1,25 +1,23 @@
 mod app;
 mod auth;
 mod coordination;
-mod creator;
-mod db;
 mod events;
 #[cfg(test)]
 mod e2e_tests;
 mod http;
 mod hub;
 mod integrations;
-mod llm;
 mod mcp;
-mod models;
 mod runtime;
 mod sandbox_mode;
 mod server;
 mod sync;
 mod setup;
-mod ticket_prefix;
 mod worker;
 mod workspace;
+
+pub use roger_backend_models::{llm, models, ticket_prefix};
+pub use roger_db as db;
 
 #[cfg(test)]
 pub(crate) use auth::compute_artifact_preview_token;

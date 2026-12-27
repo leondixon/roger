@@ -5,7 +5,6 @@ mod events;
 mod messages;
 mod plan_replies;
 mod routing_feedback;
-mod schema;
 mod side_chats;
 mod tasks;
 
@@ -16,7 +15,8 @@ pub use events::*;
 pub use messages::*;
 pub use plan_replies::*;
 pub use routing_feedback::*;
-pub use schema::init_orchestrator_tables;
+#[cfg(test)]
+pub use roger_db::init_orchestrator_tables;
 pub use side_chats::*;
 pub use tasks::*;
 

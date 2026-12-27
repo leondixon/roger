@@ -1,0 +1,17 @@
+[package]
+name = "roger-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+roger-backend-models.workspace = true
+roger-workspace.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "=1.16.0", features = ["v4"] }

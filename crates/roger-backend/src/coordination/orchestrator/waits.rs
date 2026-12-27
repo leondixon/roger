@@ -77,25 +77,6 @@ pub struct Wait {
     pub outcome: Option<String>,
 }
 
-pub(super) fn init_table(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS orch_task_waits (
-            task_id TEXT NOT NULL,
-            waits_for_id TEXT NOT NULL,
-            waits_for_title TEXT NOT NULL,
-            rule TEXT NOT NULL,
-            held INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            released_at TEXT,
-            outcome TEXT,
-            PRIMARY KEY (task_id, waits_for_id)
-        );
-        CREATE INDEX IF NOT EXISTS idx_orch_task_waits_for
-            ON orch_task_waits(waits_for_id);",
-    )
-    .map_err(|e| format!("create orch_task_waits: {e}"))
-}
-
 fn query(conn: &Connection, filter: &str, args: &[&str]) -> Result<Vec<Wait>, String> {
     let mut stmt = conn
         .prepare(&format!(

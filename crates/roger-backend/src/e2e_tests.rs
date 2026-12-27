@@ -3064,3 +3064,208 @@ async fn workers_http_contract_returns_expected_envelopes() {
 
     server_handle.abort();
 }
+
+#[test]
+fn legacy_upgrade_preserves_data_across_restarts_without_starting_to_sync() {
+    use rusqlite::Connection;
+    use std::fs;
+    use uuid::Uuid;
+    let tmp = std::env::temp_dir().join(format!("roger-upgrade-no-sync-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let db_path = tmp.join("clankers.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                path TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT '#1884fc',
+                default_branch TEXT,
+                default_use_worktree INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO projects VALUES
+                ('proj_1', 'roger', 'Main app', '/tmp/roger', '#1884fc', 'main', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+
+            CREATE TABLE chats (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT 'neon',
+                project_id TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                is_orchestrator INTEGER NOT NULL DEFAULT 0,
+                last_message_preview TEXT NOT NULL DEFAULT '',
+                last_message_at TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO chats VALUES
+                ('chat_orch', 'Orchestrator', 'neon', NULL, 0, 1, 'Hello', '2026-01-05T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-05T00:00:00Z');
+
+            CREATE TABLE chat_messages (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                model TEXT,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO chat_messages VALUES
+                ('cm_1', 'chat_orch', 'user', 'Build widgets', 'neon', '[]', '2026-01-05T00:00:00Z');
+
+            CREATE TABLE orch_tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                goal TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'queued',
+                project_id TEXT,
+                branch TEXT,
+                worktree_path TEXT,
+                agent_id TEXT NOT NULL DEFAULT 'agy',
+                model TEXT NOT NULL DEFAULT 'gemini-4-neon-high',
+                latest_summary TEXT NOT NULL DEFAULT '',
+                current_activity TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO orch_tasks VALUES
+                ('otask_1', 'Ship dark mode', 'Add dark mode', 'paused', 'proj_1', 'feat/dark', NULL, 'agy', 'gemini-4-neon-high', 'In progress', NULL, NULL, '2026-01-02T00:00:00Z', '2026-01-02T01:00:00Z');
+
+            CREATE TABLE orch_task_messages (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                thoughts_json TEXT NOT NULL DEFAULT '[]',
+                tool_calls_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO orch_task_messages VALUES
+                ('omsg_1', 'otask_1', 'user', 'Add dark mode', '[]', '[]', '2026-01-02T00:00:00Z');
+
+            CREATE TABLE orch_decisions (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                question TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                options_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                answer TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+            INSERT INTO orch_decisions VALUES
+                ('odec_1', 'otask_1', 'Default theme', 'Dark by default?', '', '[]', 'pending', NULL, '2026-01-02T00:05:00Z', NULL);
+
+            CREATE TABLE orch_artifacts (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                decision_id TEXT,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                path TEXT,
+                content TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO orch_artifacts VALUES
+                ('oart_1', 'otask_1', NULL, 'doc', 'Spec', NULL, '# Dark mode', '2026-01-02T00:03:00Z');",
+        )
+        .unwrap();
+    }
+
+    for _ in 0..3 {
+        let db = Database::open(&tmp).unwrap();
+        let sync_objects: Vec<(String, String)> = db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT type, name FROM sqlite_master
+                         WHERE type IN ('table', 'trigger') AND lower(name) LIKE '%sync%' AND name != 'sync_machines'
+                         ORDER BY type, name",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string());
+                rows
+            })
+            .unwrap();
+        assert!(
+            sync_objects.is_empty(),
+            "no sync tables or triggers should exist without a hub, found: {sync_objects:?}"
+        );
+        assert_eq!(db.list_projects().unwrap().len(), 1);
+        assert_eq!(db.get_active_orchestrator_chat().unwrap().unwrap().id, "chat_orch");
+        assert_eq!(db.list_messages("chat_orch").unwrap().len(), 1);
+        let tasks = crate::coordination::orchestrator::store::list_tasks(&db, None, None, None).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "otask_1");
+        assert_eq!(tasks[0].ticket_number, 1);
+        assert_eq!(
+            crate::coordination::orchestrator::store::list_task_messages(&db, "otask_1")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            crate::coordination::orchestrator::store::list_decisions(&db, Some("otask_1"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            crate::coordination::orchestrator::store::list_artifacts(&db, Some("otask_1"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(db
+            .with_conn(|conn| crate::coordination::orchestrator::home::away_home(conn, "otask_1"))
+            .unwrap()
+            .is_none());
+        assert!(db
+            .with_conn(|conn| crate::coordination::orchestrator::home::machine_name(conn, "other"))
+            .unwrap()
+            .is_none());
+    }
+
+    let db = Database::open(&tmp).unwrap();
+    db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO sync_machines (id, name) VALUES ('mac-2', 'mini')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE orch_tasks SET home_machine_id = 'mac-2' WHERE id = 'otask_1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .unwrap();
+    let away = db
+        .with_conn(|conn| crate::coordination::orchestrator::home::away_home(conn, "otask_1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(away.machine, "mac-2");
+    assert_eq!(away.name, "mini");
+    assert_eq!(
+        crate::coordination::orchestrator::store::get_task(&db, "otask_1")
+            .unwrap()
+            .unwrap()
+            .node_name
+            .as_deref(),
+        Some("mini")
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
