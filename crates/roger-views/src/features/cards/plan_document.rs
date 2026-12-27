@@ -6,23 +6,14 @@ use roger_core::{
 };
 use roger_kit::rich::highlight_text;
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer, ButtonVariant,
+    button, button_with_kbd, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis,
+    spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
 use roger_state::features::cards::plan_document::PlanDocumentView;
 use roger_state::logic::plan::plan_diff::PlanSectionStatus;
 use roger_state::logic::plan::plan_sections::PlanDisplaySection;
-
-fn chip(
-    ctx: &RenderCtx<'_>,
-    test_id: &str,
-    text: &str,
-    active: bool,
-    action: CardsAction,
-) -> Element {
-    iconed_chip(ctx, test_id, text, active, None, action.into())
-}
 
 fn iconed_chip(
     ctx: &RenderCtx<'_>,
@@ -77,12 +68,13 @@ fn revision_bar(
         ))
         .child(spacer());
     if view.changed() > 0 {
-        bar = bar.child(chip(
+        bar = bar.child(iconed_chip(
             ctx,
             "plan-ai-summary",
             "AI Summary",
             summarising,
-            CardsAction::TogglePlanSummary(decision_id.to_string()),
+            Some(IconKind::Sparkle),
+            CardsAction::TogglePlanSummary(decision_id.to_string()).into(),
         ));
     }
     let compare = if reading.comparing && !summarising {
@@ -90,19 +82,21 @@ fn revision_bar(
     } else {
         format!("Compare with v{previous}")
     };
-    bar.child(chip(
+    bar.child(iconed_chip(
         ctx,
         "plan-show-changes",
         "Show changes",
         !summarising && ctx.state.plan_shows_changes_only(decision_id, view),
-        CardsAction::TogglePlanChanges(decision_id.to_string()),
+        Some(IconKind::Filter),
+        CardsAction::TogglePlanChanges(decision_id.to_string()).into(),
     ))
-    .child(chip(
+    .child(iconed_chip(
         ctx,
         "plan-compare",
         &compare,
         reading.comparing && !summarising,
-        CardsAction::TogglePlanCompare(decision_id.to_string()),
+        Some(IconKind::Columns2),
+        CardsAction::TogglePlanCompare(decision_id.to_string()).into(),
     ))
 }
 
@@ -341,16 +335,23 @@ fn pager(
     sections: &[&PlanDisplaySection],
     at: usize,
 ) -> Element {
-    let step = |test_id: &str, fallback: &str, lead: &str, to: Option<&&PlanDisplaySection>| {
+    let step = |test_id: &str,
+                fallback: &str,
+                lead: &str,
+                icon_left: Option<IconKind>,
+                icon_right: Option<IconKind>,
+                to: Option<&&PlanDisplaySection>| {
         let text = to.map_or_else(
             || fallback.to_string(),
             |section| format!("{lead}{}", section_name(section)),
         );
         let action = select(decision_id, to.copied().unwrap_or(sections[at]));
-        let button = button(
+        let button = button_with_kbd(
             test_id,
             &text,
             ButtonVariant::Ghost,
+            icon_left,
+            icon_right,
             None,
             action,
             ctx.is_hovered(test_id),
@@ -378,7 +379,14 @@ fn pager(
                         .align(Align::Center)
                         .shrink(0.0),
                 )
-                .child(step("plan-section-previous", "Previous", "← ", before))
+                .child(step(
+                    "plan-section-previous",
+                    "Previous",
+                    "",
+                    Some(IconKind::ArrowLeft),
+                    None,
+                    before,
+                ))
                 .child(spacer())
                 .child(Element::text(
                     format!("{} / {}", at + 1, sections.len()),
@@ -397,6 +405,8 @@ fn pager(
                     "plan-section-next",
                     "Next",
                     "Next: ",
+                    None,
+                    Some(IconKind::ArrowRight),
                     sections.get(at + 1),
                 )),
         )

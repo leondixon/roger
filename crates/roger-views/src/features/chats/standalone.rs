@@ -1,22 +1,21 @@
+use super::brand::{brand_logo, side_chat_model_popover};
 use super::{transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ArtifactsAction, Border, ChatsAction, Color, CursorKind, Edges, FontWeight,
-    IconKind, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
+    InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{
-    divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
-};
+use roger_kit::{divider, label, popover, scroll_area, scroll_axis, spacer, ButtonVariant};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
 use roger_state::fields::{chat_field, standalone_tab};
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display, ModelOptionGroup,
+    resolve_side_chat_model_display,
 };
 use roger_state::logic::plan::standalone_chats::STANDALONE_CHAT_STARTERS;
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -160,7 +159,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
                 ChatsAction::NewStandaloneTab.into(),
             )),
     );
-    let mut bar = Element::row(Role::Region)
+    let bar = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -173,15 +172,17 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .child(tabs);
 
     let archived = ctx.state.archived_standalone_chats();
+    let mut controls = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0));
     if !archived.is_empty() {
         let count = archived.len();
-        bar = bar.child(
+        controls = controls.child(
             small_button(
                 ctx,
                 ARCHIVED_BUTTON,
                 count.to_string(),
                 ButtonVariant::Ghost,
-                Some(IconKind::Layers),
+                Some(IconKind::Archive),
                 UiAction::Ui(UiCommand::TogglePopover {
                     id: ARCHIVED_CHATS_POPOVER.into(),
                     anchor: AnchorTo::Node(ARCHIVED_BUTTON.into()),
@@ -195,7 +196,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             align: Align::End,
             offset: 4.0,
         };
-        bar = bar.children(popover(
+        controls = controls.children(popover(
             ctx.ui,
             ARCHIVED_CHATS_POPOVER,
             placement,
@@ -207,13 +208,13 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         ctx,
         "standalone-archive",
         "Archive chat",
-        IconKind::Layers,
+        IconKind::Archive,
         UiAction::ArchiveStandaloneChat(chat.id.clone()),
     );
     if replying {
         archive = archive.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
-    bar.child(archive).child(
+    controls = controls.child(archive).child(
         icon_button(
             ctx,
             "standalone-close",
@@ -222,7 +223,8 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             ChatsAction::SetStandaloneOpen(false).into(),
         )
         .with_tooltip("Close chat (Esc)"),
-    )
+    );
+    bar.child(controls)
 }
 
 fn shortened(mut button: Element) -> Element {
@@ -288,7 +290,7 @@ fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Eleme
                     ctx,
                     &format!("standalone-delete-{}", chat.id),
                     &format!("Delete {title}"),
-                    IconKind::X,
+                    IconKind::Trash2,
                     UiAction::DiscardStandaloneChat(chat.id.clone()),
                 )),
         );
@@ -399,7 +401,7 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
             title.clone(),
             format!("Open artifact: {title}"),
             IconKind::FileText,
-            ArtifactsAction::Open(artifact.id.clone()).into(),
+            InspectorAction::ShowArtifact(artifact.id.clone()).into(),
         ));
     }
     (!pills.is_empty()).then(|| {
@@ -630,12 +632,13 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         .with_radius(6.0)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(6.0, 3.0))
-                .gap(5.0)
+                .h(24.0)
+                .px(7.0)
+                .gap(6.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(Element::icon(IconKind::Cpu, tokens.text_muted, 11.0))
+        .children(brand_logo(display.brand, 12.0, tokens))
         .child(label(
             display.label,
             11.0,
@@ -647,9 +650,9 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
             },
         ));
     if let Some(tag) = display.tag {
-        button = button.child(label(tag, 11.0, FontWeight::Regular, tokens.text_muted));
+        button = button.child(label(tag, 10.5, FontWeight::Regular, tokens.text_muted));
     }
-    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0));
     if hovered {
         button = button.with_background(tokens.bg_surface_hover);
     }
@@ -675,42 +678,23 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         current,
         models,
     );
-    let mut items = Vec::new();
-    let mut group = ModelOptionGroup::Presets;
-    for option in options {
-        if option.group != group {
-            group = option.group;
-            let header = format!("standalone-model-group-{}", items.len());
-            let dismiss = UiAction::Ui(UiCommand::ClosePopover {
-                id: MODEL_MENU.into(),
-            });
-            let name = group.label().to_uppercase();
-            items.push(MenuItem::new(header, name, dismiss).disabled(true));
-        }
-        let selected = option.value.eq_ignore_ascii_case(current.trim());
-        let text = match &option.subtitle {
-            Some(subtitle) if *subtitle != option.label => {
-                format!("{} · {subtitle}", option.label)
+    row = row.children(side_chat_model_popover(
+        ctx,
+        MODEL_MENU,
+        options,
+        current,
+        |value| {
+            if value.is_empty() {
+                "standalone-model-default".to_string()
+            } else {
+                format!("standalone-model-{value}")
             }
-            _ => option.label,
-        };
-        let id = if option.value.is_empty() {
-            "standalone-model-default".to_string()
-        } else {
-            format!("standalone-model-{}", option.value)
-        };
-        let pick = UiAction::SetStandaloneChatModel {
+        },
+        |value| UiAction::SetStandaloneChatModel {
             chat_id: chat.id.clone(),
-            model_override: Some(option.value).filter(|value| !value.is_empty()),
-        };
-        items.push(MenuItem::new(id, text, pick).checked(selected));
-    }
-    let placement = Placement {
-        side: Side::Top,
-        align: Align::Start,
-        offset: 4.0,
-    };
-    row = row.children(menu(ctx.ui, MODEL_MENU, placement, items, ctx.tokens));
+            model_override: Some(value).filter(|value| !value.is_empty()),
+        },
+    ));
     row
 }
 

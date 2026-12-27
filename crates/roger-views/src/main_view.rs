@@ -1451,39 +1451,33 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .min_h(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
-    let shell_shown = ctx.ui.motion.value("deck-shell-enter", 0.0);
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
-        .with_motion("deck-shell-enter", 0.0, 1.0, 180, Ease::Out)
-        .with_effects(shell_shown, 0.0, (1.0 - shell_shown) * 8.0)
         .child(build_deck_nav(ctx, &cards, active_idx))
         .child({
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());
             crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
-            if let Some(active) = active_card {
-                let key = format!("deck-card:{}", active.id);
-                let shown = ctx.ui.motion.value(&key, 0.0);
-                card = card
-                    .with_motion(key, 0.0, 1.0, 160, Ease::Out)
-                    .with_effects(shown, 0.0, (1.0 - shown) * 6.0);
-            }
             card
         })
         .children(crate::features::shell::deck_toasts(ctx));
 
+    let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
+    let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(18.0, right_inset, left_inset, right_inset))
+                .padding(Edges::new(18.0, anim_right, anim_left, anim_right))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
         )
+        .with_motion("deck-stage-pad-left", left_inset, left_inset, 180, Ease::Out)
+        .with_motion("deck-stage-pad-right", right_inset, right_inset, 180, Ease::Out)
         .child(deck_shell)
 }
 
@@ -1531,7 +1525,7 @@ pub(crate) fn deck_card_inner_width(
     let (_, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let max_w = deck_max_width(ctx, wide, compare_wide);
     let card_w = (canvas_w - right_inset * 2.0).max(280.0).min(max_w);
-    (card_w - 44.0).max(220.0)
+    (card_w - 46.0).max(220.0)
 }
 
 fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
@@ -1561,16 +1555,12 @@ fn build_deck_tab_pill(
     tokens: &ResolvedTokens,
 ) -> Element {
     let text = label_text.into();
-    let (bg, border, fg) = if selected {
-        (
-            tokens.bg_surface,
-            Some(Border::new(1.0, tokens.border_subtle)),
-            tokens.text_strong,
-        )
+    let (bg, border_color, fg) = if selected {
+        (tokens.bg_surface, tokens.border_subtle, tokens.text_strong)
     } else if hovered {
-        (tokens.bg_surface_hover, None, tokens.text_primary)
+        (tokens.bg_surface_hover, Color::TRANSPARENT, tokens.text_primary)
     } else {
-        (Color::TRANSPARENT, None, tokens.text_muted)
+        (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_muted)
     };
 
     let mut el = Element::row(Role::Tab)
@@ -1585,6 +1575,7 @@ fn build_deck_tab_pill(
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
+        .with_border(Border::new(1.0, border_color))
         .with_radius(6.0)
         .with_action(action)
         .with_focusable(true)
@@ -1595,9 +1586,6 @@ fn build_deck_tab_pill(
 
     if bg.a > 0.0 {
         el = el.with_background(bg);
-    }
-    if let Some(b) = border {
-        el = el.with_border(b);
     }
     el
 }
@@ -2177,7 +2165,7 @@ fn build_plan_card(
             next_label,
             ButtonVariant::Primary,
             None,
-            Some(IconKind::ChevronRight),
+            Some(IconKind::ArrowRight),
             Some("⌘1"),
             UiAction::SetPlanStep(plan_step + 1),
             ctx.is_hovered("decision-next-step"),
@@ -2224,7 +2212,7 @@ fn build_plan_card(
             "plan-step-back",
             "Back",
             ButtonVariant::Ghost,
-            Some(IconKind::ChevronLeft),
+            Some(IconKind::ArrowLeft),
             None,
             None,
             UiAction::SetPlanStep(plan_step - 1),
@@ -2294,8 +2282,8 @@ fn build_plan_card(
     let Some(chat) = side else {
         return base;
     };
-    let (left, right, canvas_w) = deck_insets(ctx, true);
-    let width = deck_max_width(ctx, false, true).min(canvas_w - left - right);
+    let (_, right, canvas_w) = deck_insets(ctx, true);
+    let width = deck_max_width(ctx, false, true).min(canvas_w - right * 2.0);
     beside_side_chat(ctx, base, above_plan, chat, width)
 }
 
@@ -2392,6 +2380,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .with_role(Role::Heading),
         )
         .child(spacer())
+        .children(crate::features::cards::plan_side_chat_button(ctx, card))
         .children(plan_edit_button(ctx, card))
         .child(
             Element::row(Role::Button)
@@ -3170,18 +3159,22 @@ fn build_decision_card(
         ))
         .child(discuss_btn);
 
+    let decision_title = decision
+        .map(|d| d.title.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(card.title.as_str());
     let mut top_body = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .padding(Edges::new(20.0, 22.0, 16.0, 22.0))
-                .gap(10.0)
+                .gap(6.0)
                 .shrink(0.0),
         )
         .child(eyebrow_row)
         .child(
             Element::text(
-                question_text,
+                decision_title,
                 TextStyle {
                     font: FontKind::Sans,
                     size: 17.0,
@@ -3194,12 +3187,26 @@ fn build_decision_card(
             )
             .with_role(Role::Heading),
         );
+    if !question_text.trim().is_empty() && question_text.trim() != decision_title.trim() {
+        top_body = top_body.child(Element::text(
+            question_text,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.5,
+                weight: FontWeight::Regular,
+                line_height: 1.5,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ));
+    }
 
     let summary_src = decision
         .map(|d| d.summary.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
-    if !summary_src.trim().is_empty() {
+    if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             size: 13.5,

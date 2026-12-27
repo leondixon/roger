@@ -1,10 +1,11 @@
+use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
 use super::shell::{body, footer, head, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, CardsAction, DocumentsAction, FontWeight, IconKind, InspectorTab, MdEvent,
-    Role, UiAction,
+    Border, CardsAction, DocumentsAction, Edges, FontWeight, IconKind, InspectorAction,
+    InspectorTab, MdEvent, PixelSpriteKind, Role, UiAction,
 };
 use roger_kit::{divider, label, stick_to_end, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -70,9 +71,9 @@ fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
                 CardButton::new(
                     &id,
                     artifact.title.as_str(),
-                    UiAction::from(ArtifactsAction::Open(artifact.id.clone())),
+                    UiAction::from(InspectorAction::ShowArtifact(artifact.id.clone())),
                 )
-                .icon(IconKind::FileText)
+                .icon(artifact_display_icon(artifact))
                 .build(ctx),
             ),
         );
@@ -173,7 +174,19 @@ pub fn build_reply_card(
         .filter(|model| !model.is_empty());
     let mut details = Vec::new();
     if let Some(model) = model {
-        details.push(label(model, 11.0, FontWeight::Regular, tokens.text_muted));
+        details.push(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface_hover)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(999.0)
+                .child(label(model, 11.0, FontWeight::Regular, tokens.text_secondary)),
+        );
     }
     details.extend(chips(ctx, reply));
     details.extend(copy_button(ctx, reply));
@@ -227,7 +240,7 @@ pub fn build_reply_card(
     );
     let actions = footer(
         vec![label(
-            "Reply in-card or spin up a thread",
+            "Select text to Quote · Reply in-card or spin up a thread",
             11.0,
             FontWeight::Regular,
             tokens.text_muted,
@@ -259,14 +272,22 @@ pub fn build_reply_card(
         ],
     );
 
+    let mut reply_head = head(
+        ctx,
+        "Roger Reply",
+        tokens.warning,
+        details,
+        (active_idx, total),
+    );
+    if let Some(left) = reply_head.children.first_mut() {
+        if let Some(kind_row) = left.children.first_mut() {
+            if let Some(dot) = kind_row.children.first_mut() {
+                *dot = Element::pixel_art(PixelSpriteKind::RogerAppIcon, 16.0);
+            }
+        }
+    }
     base.with_label("Roger Reply")
-        .child(head(
-            ctx,
-            "Roger Reply",
-            tokens.warning,
-            details,
-            (active_idx, total),
-        ))
+        .child(reply_head)
         .child(divider(tokens))
         .child(turns)
         .child(divider(tokens))

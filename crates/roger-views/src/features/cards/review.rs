@@ -6,7 +6,6 @@ use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, Dif
 use crate::features::cards::{flat_composer, model_flag};
 use crate::features::composer::Composer;
 use crate::features::status_chips::{relations_strip, status_marks};
-use crate::features::widgets;
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{MdEvent, CardsAction, HoldAction, 
@@ -16,8 +15,8 @@ use roger_core::{MdEvent, CardsAction, HoldAction,
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
-    badge, button, divider, hstack, label, menu, mode_toggle, paragraph, rich::MarkdownView,
-    scroll_area, spacer, ButtonVariant, MenuItem, Tone,
+    badge, button, button_with_kbd, divider, hstack, label, menu, mode_toggle, paragraph,
+    rich::MarkdownView, scroll_area, spacer, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
@@ -732,12 +731,17 @@ impl Card<'_, '_> {
                 head = head.child(select("audit-clear", "Clear", false));
             }
         }
-        let rows = task.suggested_actions.iter();
+        let mut rows = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(divider(tokens));
+        for action in &task.suggested_actions {
+            rows = rows.child(self.suggestion(action)).child(divider(tokens));
+        }
         Some(
             section()
                 .with_label("Pick work to start")
                 .child(head)
-                .children(rows.map(|action| self.suggestion(action))),
+                .child(rows),
         )
     }
 
@@ -753,11 +757,11 @@ impl Card<'_, '_> {
         let locked = started || holder.is_some();
         let selected = !locked && self.state.is_some_and(|c| c.selected.contains(&action.id));
         let kind = if started {
-            "Started"
+            "STARTED".to_string()
         } else if holder.is_some() {
-            "Assigned"
+            "ASSIGNED".to_string()
         } else {
-            SuggestedActionKind::of(action).label()
+            SuggestedActionKind::of(action).label().to_uppercase()
         };
         let name = action.label.clone();
 
@@ -766,11 +770,13 @@ impl Card<'_, '_> {
             .child(
                 Element::row(Role::Region)
                     .with_style(LayoutStyle::row().gap(8.0).align(Align::Center))
-                    .child(
-                        paragraph(name.clone(), 12.5, tokens.text_primary, 1.35)
-                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-                    )
-                    .child(label(kind, 10.5, FontWeight::Medium, tokens.text_muted)),
+                    .child(label(
+                        name.clone(),
+                        12.5,
+                        FontWeight::SemiBold,
+                        tokens.text_strong,
+                    ))
+                    .child(label(kind, 10.0, FontWeight::Medium, tokens.text_muted)),
             );
         if let Some(holder) = holder {
             let title = strip_status_refs(&holder.title).into_owned();
@@ -786,7 +792,7 @@ impl Card<'_, '_> {
                 .child(paragraph(note, 11.5, tokens.text_muted, 1.4))
                 .child(hstack(0.0).child(open.with_label(format!("Open thread {title}"))));
         } else if let Some(text) = action.description.as_deref().filter(|d| !d.is_empty()) {
-            copy = copy.child(paragraph(text, 11.5, tokens.text_muted, 1.4));
+            copy = copy.child(paragraph(text, 11.5, tokens.text_secondary, 1.4));
         }
         let error = self.state.and_then(|c| c.start_errors.get(&action.id));
         if let Some(error) = error.filter(|_| !locked) {
@@ -796,13 +802,14 @@ impl Card<'_, '_> {
         let mut tick = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
-                    .w(15.0)
-                    .h(15.0)
+                    .w(14.0)
+                    .h(14.0)
+                    .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
                     .align(Align::Center)
                     .justify(Justify::Center)
                     .shrink(0.0),
             )
-            .with_border(Border::new(1.0, tokens.border_strong))
+            .with_border(Border::new(1.0, tokens.border_medium))
             .with_radius(4.0);
         if selected {
             tick = tick
@@ -812,26 +819,29 @@ impl Card<'_, '_> {
             tick = tick.child(Element::icon(IconKind::Check, tokens.success, 10.0));
         }
 
-        let border = if selected {
-            tokens.accent_border
-        } else {
-            tokens.border_subtle
-        };
         let role = if locked {
             Role::ListItem
         } else {
             Role::Button
         };
+        let hovered = !locked && ctx.is_hovered(&id);
         let mut row = Element::row(role)
             .with_test_id(id)
             .with_label(name)
-            .with_style(LayoutStyle::row().w_full().p(10.0).gap(10.0).shrink(0.0))
-            .with_border(Border::new(1.0, border))
-            .with_radius(tokens.radius_md)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(2.0, 10.0))
+                    .gap(10.0)
+                    .align(Align::Start)
+                    .shrink(0.0),
+            )
             .child(tick)
             .child(copy);
         if selected {
-            row = row.with_background(tokens.accent_soft);
+            row = row.with_background(tokens.accent_soft).with_radius(6.0);
+        } else if hovered {
+            row = row.with_background(tokens.bg_surface_hover).with_radius(6.0);
         }
         if locked {
             return row;
@@ -854,15 +864,31 @@ impl Card<'_, '_> {
         if !ready || activity.is_empty() {
             return None;
         }
+        let tokens = self.ctx.tokens;
         let text = strip_status_refs(activity);
-        Some(section().child(widgets::banner(
-            self.ctx,
-            "review-warning",
-            Tone::Warning,
-            "",
-            &text,
-            Vec::new(),
-        )))
+        Some(
+            section().child(
+                Element::row(Role::Alert)
+                    .with_test_id("review-warning")
+                    .with_label(text.as_ref())
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(12.0, 8.0))
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.warning.with_alpha(0.14))
+                    .with_border(Border::new(1.0, tokens.warning.with_alpha(0.36)))
+                    .with_radius(8.0)
+                    .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 13.0))
+                    .child(
+                        paragraph(text.as_ref(), 12.0, tokens.text_primary, 1.4)
+                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                    ),
+            ),
+        )
     }
 
     fn target_repo(&self) -> Option<Element> {
@@ -884,15 +910,19 @@ impl Card<'_, '_> {
             id: menu_id.to_string(),
             anchor: AnchorTo::Node(chip.to_string()),
         });
-        let trigger = self
-            .button(
-                chip,
-                name,
-                ButtonVariant::Secondary,
-                Some(IconKind::ChevronDown),
-                toggle,
-            )
-            .with_label(format!("Target repository: {name}"));
+        let trigger = button_with_kbd(
+            chip,
+            name,
+            ButtonVariant::Secondary,
+            None,
+            Some(IconKind::ChevronDown),
+            None,
+            toggle,
+            ctx.is_hovered(chip),
+            ctx.is_focused(chip),
+            tokens,
+        )
+        .with_label(format!("Target repository: {name}"));
         let item = |id: String, name: &str, project: &str| {
             let pick = ReviewAction::SetTargetProject {
                 task_id: self.id(),
@@ -913,11 +943,19 @@ impl Card<'_, '_> {
 
         let mut row = line()
             .with_test_id("audit-target-repo-row")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
             .child(label(
                 "Target repo",
-                11.5,
+                11.0,
                 FontWeight::Medium,
-                tokens.text_secondary,
+                tokens.text_muted,
             ))
             .child(disabled(trigger, self.busy));
         if self.task.project_id.is_none() && chosen.is_empty() {
@@ -929,7 +967,7 @@ impl Card<'_, '_> {
             ));
         }
         let list = menu(ctx.ui, menu_id, Placement::default(), items, tokens);
-        Some(section().child(row).children(list))
+        Some(section().child(divider(tokens)).child(row).children(list))
     }
 
     fn composer(&self) -> Element {

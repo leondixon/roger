@@ -61,11 +61,17 @@ pub(super) fn head_with_controls(
     if let Some(controls) = controls {
         head = head.child(controls);
     }
-    head.child(label(
+    head.child(Element::text(
         format!("{} / {total}", index + 1),
-        11.0,
-        FontWeight::Regular,
-        tokens.text_muted,
+        TextStyle {
+            font: FontKind::Mono,
+            size: 11.0,
+            weight: FontWeight::Regular,
+            line_height: 1.3,
+            color: tokens.text_muted,
+            align: TextAlign::Right,
+            wrap: false,
+        },
     ))
 }
 

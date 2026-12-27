@@ -1,8 +1,8 @@
 use super::super::hold_buttons;
 use super::{disabled, line, lines, Card, PAD_X};
 use roger_core::{
-    Border, Color, Edges, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction, Role,
-    UiAction,
+    Border, Color, Edges, FontKind, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction,
+    Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{button_with_kbd, divider, hstack, label, paragraph, spacer, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -108,7 +108,7 @@ impl Card<'_, '_> {
         };
         Act::new(id, text, self.merge(MergeChoice::RetryPush))
             .primary()
-            .icon(IconKind::ArrowUp)
+            .icon(IconKind::Upload)
             .tooltip(format!("Retry pushing {base} to origin/{base}"))
     }
 
@@ -135,31 +135,71 @@ fn bar(card: &Card, danger: bool, test_id: &str) -> Element {
     let tone = tone(card, danger);
     Element::column(Role::Alert)
         .with_test_id(test_id)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                .with_background(tone.with_alpha(0.35)),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(18.0, 12.0))
+                        .gap(9.0)
+                        .shrink(0.0),
+                )
+                .with_background(tone.with_alpha(0.09)),
+        )
+}
+
+fn bar_inner(mut wrapper: Element, children: Vec<Element>) -> Element {
+    if let Some(body) = wrapper.children.get_mut(1) {
+        body.children.extend(children);
+    }
+    wrapper
+}
+
+fn indented(child: Element) -> Element {
+    Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(PAD_X, 12.0))
-                .gap(8.0)
+                .padding(Edges::new(0.0, 0.0, 0.0, 22.0))
                 .shrink(0.0),
         )
-        .with_background(tone.with_alpha(0.08))
-        .with_border(Border::new(1.0, tone.with_alpha(0.35)))
+        .child(child)
 }
 
 fn heading(card: &Card, danger: bool, title: &str, detail: &str) -> Element {
     let tokens = card.ctx.tokens;
     Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
-        .child(Element::icon(
-            IconKind::AlertTriangle,
-            tone(card, danger),
-            14.0,
-        ))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Start)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(Element::icon(
+                    IconKind::AlertTriangle,
+                    tone(card, danger),
+                    14.0,
+                )),
+        )
         .child(
             Element::column(Role::Region)
-                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
-                .child(paragraph(title, 12.5, tokens.text_strong, 1.35))
-                .child(paragraph(detail, 12.0, tokens.text_secondary, 1.4)),
+                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(2.0))
+                .child(label(title, 12.0, FontWeight::SemiBold, tokens.text_strong))
+                .child(paragraph(detail, 11.5, tokens.text_secondary, 1.4)),
         )
 }
 
@@ -178,15 +218,21 @@ fn push_recovery(card: &Card) -> Vec<Element> {
     let hint = format!(
         "Your merged commits are already on local '{base}' and the worktree was cleaned up. A message starts a new worktree from '{base}'. Roger never force-pushes."
     );
-    let actions = line()
-        .child(card.act(card.retry_push("review-bar-retry-push")))
-        .child(card.act(card.dismiss_push("review-bar-dismiss-push")));
-    let bar = bar(card, false, "review-push-recovery")
-        .with_label(title.clone())
-        .with_value(error)
-        .child(heading(card, false, &title, error))
-        .child(actions)
-        .child(paragraph(hint, 11.5, tokens.text_muted, 1.4));
+    let actions = indented(
+        line()
+            .child(card.act(card.retry_push("review-bar-retry-push")))
+            .child(card.act(card.dismiss_push("review-bar-dismiss-push"))),
+    );
+    let bar = bar_inner(
+        bar(card, false, "review-push-recovery")
+            .with_label(title.clone())
+            .with_value(error),
+        vec![
+            heading(card, false, &title, error),
+            actions,
+            indented(paragraph(hint, 10.5, tokens.text_muted, 1.4)),
+        ],
+    );
     vec![
         bar,
         Element::column(Role::Region)
@@ -230,27 +276,53 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                 .with_label("Dismiss merge recovery options"),
         );
     }
-    let mut bar = bar(card, danger, "review-blocker")
-        .with_label(view.title.clone())
-        .with_value(view.detail.clone())
-        .child(top);
+    let mut body_items = vec![top];
 
     if !view.files.is_empty() {
         let all = card.state.is_some_and(|c| c.show_all_files);
         let shown = if all { view.files.len() } else { FILES_SHOWN };
         let shown = shown.min(view.files.len());
+        let status_color = tone(card, danger);
         let mut files = Vec::new();
         for file in &view.files[..shown] {
             let text = format!("{} {}", file.status, file.path);
-            files.push(
-                label(
-                    text.clone(),
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
+            let chip = Element::row(Role::Region)
+                .with_tooltip(text)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 2.0))
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
                 )
-                .with_tooltip(text),
-            );
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(6.0)
+                .child(Element::text(
+                    file.status.clone(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 10.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.35,
+                        color: status_color,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ))
+                .child(Element::text(
+                    file.path.clone(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 10.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.35,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            files.push(chip);
         }
         let extra = view.total_files.saturating_sub(shown);
         if extra > 0 {
@@ -262,23 +334,65 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                     ReviewAction::ShowAllBlockerFiles(card.id()),
                 ))
             } else {
-                label(more, 11.0, FontWeight::Regular, tokens.text_muted)
+                label(more, 10.0, FontWeight::Regular, tokens.text_muted)
             });
         }
-        bar = bar.child(lines(files, 1).with_label("Affected files"));
+        body_items.push(indented(lines(files, 4).with_label("Affected files")));
     }
 
     let worktree = card.task.worktree_path.as_deref().filter(|p| !p.is_empty());
     if let Some(path) = worktree.filter(|_| fixing) {
         let base = blocker.base_branch.as_deref().filter(|base| !base.is_empty());
         let base = base.unwrap_or(&card.facts.base_branch);
-        let steps =
-            format!("Run `git rebase {base}` in this worktree, fix the conflicts and commit.");
-        bar = bar
-            .child(paragraph(steps, 12.0, tokens.text_secondary, 1.4))
+        let cmd = format!("git rebase {base}");
+        let steps_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+            .child(label("Run", 11.5, FontWeight::Regular, tokens.text_secondary))
             .child(
-                paragraph(path, 11.5, tokens.text_muted, 1.4).with_test_id("review-worktree-path"),
-            );
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0))
+                    .with_background(tokens.bg_surface)
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(4.0)
+                    .child(Element::text(
+                        cmd,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )),
+            )
+            .child(label(
+                "in this worktree, fix the conflicts and commit.",
+                11.5,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            ));
+        body_items.push(indented(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                .child(steps_row)
+                .child(
+                    Element::text(
+                        path,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: true,
+                        },
+                    )
+                    .with_test_id("review-worktree-path"),
+                ),
+        ));
     }
 
     let mut actions = Vec::new();
@@ -303,8 +417,8 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             task_id: id.clone(),
             manual: false,
         };
-        actions.push(card.act(check.primary().icon(IconKind::Refresh).kbd("⌘1")));
-        actions.push(card.act(copy.secondary()));
+        actions.push(card.act(check.primary().icon(IconKind::RotateCw).kbd("⌘1")));
+        actions.push(card.act(copy.secondary().icon(IconKind::Copy)));
         actions.push(card.act(Act::new("review-fix-back", "Back", back)));
     } else if view.can_resolve_conflicts {
         let text = |choice, idle: &'static str| {
@@ -373,7 +487,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             "Retry",
             card.merge(MergeChoice::Default),
         )
-        .icon(IconKind::Refresh)
+        .icon(IconKind::RotateCw)
         .tooltip("Re-check primary checkout and try merging again");
         actions.push(card.act(retry));
     }
@@ -381,11 +495,16 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         let cancel = ReviewAction::DismissBlocker(id);
         actions.push(card.act(Act::new("review-cancel-blocker", "Cancel", cancel)));
     }
-    bar = bar.child(lines(actions, 5));
+    body_items.push(indented(lines(actions, 5)));
     if let Some(hint) = view.hint.filter(|_| !fixing) {
-        bar = bar.child(paragraph(hint, 11.5, tokens.text_muted, 1.4));
+        body_items.push(indented(paragraph(hint, 10.5, tokens.text_muted, 1.4)));
     }
-    Some(bar)
+    Some(bar_inner(
+        bar(card, danger, "review-blocker")
+            .with_label(view.title.clone())
+            .with_value(view.detail.clone()),
+        body_items,
+    ))
 }
 
 pub(super) fn close_confirm(card: &Card) -> Option<Element> {
@@ -532,6 +651,9 @@ fn trailing(card: &Card) -> Element {
     if facts.read_only {
         return read_only_actions(card, right);
     }
+    if card.has_conflicts() {
+        return right;
+    }
     if facts.no_diff {
         let has_input = card.ctx.state.review_has_input(&id);
         let followup = no_diff_followup_button(has_input, card.doing(ReviewBusy::Followup));
@@ -583,13 +705,14 @@ fn read_only_actions(card: &Card, right: Element) -> Element {
     let followup = ReviewAction::SendFollowup(id.clone());
     let followup = Act::new("audit-followup", sending, followup)
         .secondary()
+        .icon(IconKind::MessageSquare)
         .tooltip(tooltip);
     let followup = card.act(followup);
     let primary = card.read_only_primary();
     let start = ReviewAction::StartThreads(id);
     let start = Act::new("audit-start-thread", &primary.label, start)
         .primary()
-        .icon(IconKind::ChevronRight)
+        .icon(IconKind::ArrowRight)
         .kbd("⌘1")
         .tooltip(primary.tooltip.clone());
     let start = card.act(start);
@@ -622,7 +745,7 @@ fn merge_actions(card: &Card, mut right: Element) -> Element {
         let branch = card.task.branch.as_deref().unwrap_or_default();
         let merge = Act::new(&merge_id, &text, UiAction::MergeTask(id))
             .primary()
-            .icon(IconKind::GitBranch)
+            .icon(IconKind::GitMerge)
             .kbd("⌘1")
             .tooltip(format!("Merge {branch} into {base} and clean up worktree"));
         card.act(merge)

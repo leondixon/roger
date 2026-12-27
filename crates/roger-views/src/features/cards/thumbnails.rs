@@ -39,7 +39,13 @@ pub(crate) fn result_picture(
                 .shrink(0.0)
                 .clip(),
         )
-        .with_background(tokens.bg_chat);
+        .with_background(tokens.bg_chat)
+        .with_radii(roger_core::CornerRadii {
+            tl: 7.0,
+            tr: 7.0,
+            br: 0.0,
+            bl: 0.0,
+        });
     if show_fallback {
         picture = picture.child(Element::text(
             shown.clone(),
