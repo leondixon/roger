@@ -381,7 +381,10 @@ fn the_design_canvas_loads_the_preview_and_pins_what_was_clicked() {
         r#"[{"op":"click","test_id":"design-mobile"}]"#,
     );
     let narrow = surface(&mut harness, "artifact-design-mock").expect("a preview");
-    assert!((narrow.bounds.width - 390.0).abs() < 1.0, "{narrow:?}");
+    let shown = harness.render_frame().expect("a frame");
+    let frame = shown.ui_tree.find_by_test_id("design-frame").expect("a frame");
+    assert!((frame.bounds.width - 390.0).abs() < 1.0, "{:?}", frame.bounds);
+    assert!((narrow.bounds.width - 388.0).abs() < 1.0, "{narrow:?}");
     let view = harness.state().design_view("mock").expect("a canvas");
     assert_eq!(view.viewport, DesignViewport::Mobile);
 
