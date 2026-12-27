@@ -1,3 +1,4 @@
+use crate::coordination::orchestrator::turbo;
 use crate::db::Database;
 use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord};
 use crate::http::ws::{EventHub, ServerEvent};
@@ -12,6 +13,8 @@ struct PendingApproval {
     record: ApprovalRequestRecord,
     tx: oneshot::Sender<ApprovalDecisionReq>,
 }
+
+const TURBO_REFUSAL: &str = "This thread runs in Turbo with no one to approve it, so it cannot post to Slack, change Linear or open direct messages. Do not try again another way: carry on, and put what should be said in your summary.";
 
 #[derive(Debug, Clone)]
 pub enum ApprovalOutcome {
@@ -118,6 +121,13 @@ impl ApprovalGate {
         summary: String,
         payload: Value,
     ) -> Result<ApprovalOutcome, String> {
+        if let Some(chat_id) = chat_id.as_deref() {
+            if turbo::refuses_outside_actions(db, chat_id)? {
+                return Ok(ApprovalOutcome::Rejected {
+                    reason: Some(TURBO_REFUSAL.to_string()),
+                });
+            }
+        }
         let id = format!("appr-{}", Uuid::new_v4());
         let now = Utc::now().to_rfc3339();
         let mut record = ApprovalRequestRecord {

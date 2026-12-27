@@ -1082,7 +1082,7 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     lines.push(String::new());
     lines.push("You have the `roger-task-worker` MCP tools (`task_id` defaults to your task automatically):".to_string());
     lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
-    lines.push("- `task_publish_artifact`: Attach or revise an artifact (`spec`, `doc`, `design`, `mockup`, `mermaid`, `script`, `image`, `video`, `diff`, `review_guide`, `url`) on this task. Pass `artifact_id` to publish a new revision in-place.".to_string());
+    lines.push("- `task_publish_artifact`: Attach or revise an artifact (`spec`, `doc`, `design`, `mockup`, `mermaid`, `script`, `image`, `video`, `diff`, `review_guide`, `test_results`, `url`) on this task. Pass `artifact_id` to publish a new revision in-place.".to_string());
     lines.push(format!("- `task_complete`: {} Keep wording plain-English and crisp. For read-only Audit/Research completions, also include concrete `suggested_actions` (`{{ label, description, prompt, kind, work_key, project_id }}`): the user ticks one or more and each starts its own thread, so give every item a self-contained `prompt`, the `kind` that fits it (`run` for one simple operation such as pushing a branch, `plan` for real changes, `research` for read-only investigation), and optional `project_id` when targeting a specific repository. Use 2–3 for audit follow-ups. When asked to find work to pick up, ALWAYS finish this way instead of with a Decision Card: one item per candidate (up to 8), with `work_key` set to its Linear issue key. Do NOT call `task_complete` at the end of a read-only planning pass when waiting for Plan approval — use `task_request_decision(kind: \"plan\", ...)` instead.", domain_context::WORKER_COMPLETE_SUMMARY_DOMAIN_GUIDANCE));
     lines.push("- `task_get_source`: Read linked source research threads, their sub-threads, and full artifacts (`source_task_id`, optional `artifact_id`, `include_subthreads`) when this thread was handed off from research.".to_string());
     lines.push("- `task_block`: Put this thread on hold until other threads are settled, when it cannot continue without their work or the user asks it to wait for them. Pass their ids from **Open Threads** as `blocked_by`, then end your turn. The app hides the card and starts this thread again with their results once each one is merged, closed, cancelled or discarded. Never poll or wait for another thread yourself.".to_string());
@@ -1468,6 +1468,10 @@ fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
         context_block.push_str("\n\n");
         context_block.push_str(&domain_map);
     }
+    if super::turbo::is_unattended(&state.db, task) {
+        context_block.push_str("\n\n");
+        context_block.push_str(super::turbo::unattended_rules());
+    }
     if let Some(assignments) = build_assignments_block(&state.db, Some(&task.id)) {
         context_block.push_str("\n\n");
         context_block.push_str(&assignments);
@@ -1817,7 +1821,10 @@ async fn start_turn(
         let mut run_guard = run_guard;
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
         let history = task_messages_to_chat_history(&task, messages);
-        let settings = state.db.get_settings().unwrap_or_default();
+        let mut settings = state.db.get_settings().unwrap_or_default();
+        if super::turbo::is_unattended(&state.db, &task) {
+            settings.skip_permission_prompts();
+        }
         let project = task
             .project_id
             .as_deref()

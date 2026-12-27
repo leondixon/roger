@@ -314,6 +314,8 @@ pub struct RemoteTurnDispatch {
     pub acp_session_id: Option<String>,
     #[serde(default)]
     pub env_overrides: HashMap<String, String>,
+    #[serde(default)]
+    pub skip_permission_prompts: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

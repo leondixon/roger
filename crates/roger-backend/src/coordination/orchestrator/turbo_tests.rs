@@ -5,6 +5,7 @@ use super::runner::ensure_task_worktree;
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager::{release_next_cap_queued, release_next_compute_queued, start_new_thread};
 use super::types::{AutonomyMode, OrchTask, OrchTaskStatus};
+use crate::integrations::approval_gate::ApprovalOutcome;
 use crate::worker::protocol::{WorkerNodeStatus, WorkerPairReq};
 use crate::worker::server::spawn_worker_server_for_test;
 use serde_json::json;
@@ -403,6 +404,143 @@ async fn a_worker_lost_while_being_sent_work_keeps_the_thread_waiting() {
         assert_eq!(f.get(&slices[0].id).error, None);
         assert!(in_lead_branch(&f, &lead, "a.txt"));
         releasing.abort();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn turbo_threads_and_their_slices_never_wait_for_permission() {
+    within_deadline(async {
+        let f = fixture().await;
+        let mut settings = f.state.db.get_settings().unwrap();
+        settings.execution_mode = "Ask every time".into();
+        settings.acp_permission_mode = "default".into();
+        f.state.db.save_settings(&settings).unwrap();
+        let lead = turbo_lead(&f, 1).await;
+        let node = pair_worker(&f, "mini", 2, None).await;
+        let worker_db = crate::db::Database::open(&f.tmp.join("mini")).unwrap();
+        let mut worker = worker_db.get_settings().unwrap();
+        worker.execution_mode = "Ask every time".into();
+        worker_db.save_settings(&worker).unwrap();
+
+        let slice = |parent: Option<String>, node: Option<String>| {
+            let task = store::create_task(
+                &f.state.db,
+                store::CreateOrchTaskParams {
+                    title: "Slice".into(),
+                    goal: "Needs permission".into(),
+                    project_id: Some(f.project_id.clone()),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    parent_task_id: parent,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            f.patch(
+                &task.id,
+                UpdateOrchTaskParams {
+                    requested_node_id: Some(node),
+                    ..Default::default()
+                },
+            );
+            task.id
+        };
+        let here = slice(Some(lead.id.clone()), None);
+        let there = slice(Some(lead.id.clone()), Some(node));
+        for id in [&here, &there] {
+            ensure_task_worktree(&f.state, &f.get(id)).await.unwrap();
+            start_new_thread(&f.state, id, "permission check".into(), Vec::new())
+                .await
+                .unwrap();
+            let done = f
+                .wait_for(id, "the slice to finish without asking", |t| {
+                    !matches!(t.status, OrchTaskStatus::Running | OrchTaskStatus::Queued)
+                })
+                .await;
+            assert_eq!(done.error, None);
+            let said = format!("{:?}", store::list_task_messages(&f.state.db, id).unwrap());
+            assert!(said.contains("selected:allow_once"), "{said}");
+        }
+
+        let ordinary = slice(None, None);
+        ensure_task_worktree(&f.state, &f.get(&ordinary)).await.unwrap();
+        start_new_thread(&f.state, &ordinary, "permission check".into(), Vec::new())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !f
+                .state
+                .acp_manager
+                .list_pending_permissions()
+                .await
+                .iter()
+                .any(|asked| asked.chat_id == ordinary)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("an ordinary thread still asks");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn turbo_threads_are_refused_slack_and_linear_actions_without_asking() {
+    within_deadline(async {
+        let f = fixture().await;
+        let lead = turbo_lead(&f, 1).await;
+        let slice = store::create_task(
+            &f.state.db,
+            store::CreateOrchTaskParams {
+                title: "Slice".into(),
+                goal: "Work".into(),
+                project_id: Some(f.project_id.clone()),
+                parent_task_id: Some(lead.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (ordinary, _) = f.thread("Ordinary", None).await;
+        let ask = |chat_id: String, action: &'static str| {
+            let state = f.state.clone();
+            async move {
+                state
+                    .approval_gate
+                    .request_approval(
+                        &state.db,
+                        &state.events,
+                        Some(chat_id),
+                        "slack",
+                        action,
+                        "Say something".into(),
+                        json!({}),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        for id in [&lead.id, &slice.id] {
+            for action in ["slack.post", "linear.comment", "linear.update"] {
+                let outcome = ask(id.clone(), action).await;
+                assert!(
+                    matches!(&outcome, ApprovalOutcome::Rejected { reason: Some(why) } if why.contains("Turbo")),
+                    "{outcome:?}"
+                );
+            }
+        }
+        assert!(f.state.approval_gate.list_pending().await.is_empty());
+
+        let waiting = tokio::spawn(ask(ordinary.id.clone(), "slack.post"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while f.state.approval_gate.list_pending().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("an ordinary thread still asks");
+        waiting.abort();
     })
     .await;
 }

@@ -1919,6 +1919,7 @@ impl WorkerNodeManager {
             session_token: minted.token,
             acp_session_id,
             env_overrides: HashMap::new(),
+            skip_permission_prompts: super::turbo::is_unattended(&state.db, &task),
         };
 
         let start_req_id = Uuid::new_v4().to_string();

@@ -933,7 +933,10 @@ async fn run_remote_turn(
         }
     }
 
-    let settings = state.db.get_settings().unwrap_or_default();
+    let mut settings = state.db.get_settings().unwrap_or_default();
+    if dispatch.skip_permission_prompts {
+        settings.skip_permission_prompts();
+    }
     let now = Utc::now().to_rfc3339();
     let project = Project {
         id: dispatch.project_id.clone(),

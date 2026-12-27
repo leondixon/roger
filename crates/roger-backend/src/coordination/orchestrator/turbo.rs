@@ -25,6 +25,21 @@ pub(super) fn leads(db: &Database, task: &OrchTask) -> bool {
         .is_some_and(|parent| parent.is_turbo_lead())
 }
 
+const UNATTENDED: &str = "No one is watching this Turbo work, so nothing asks for permission and nothing goes out in the user's name. Read Slack and Linear when you need context, but never post, comment, create or update anything there, by any tool, script or MCP server. If something should be said there, put it in your summary for the user.";
+
+pub(super) fn unattended_rules() -> &'static str {
+    UNATTENDED
+}
+
+/// why: nobody is there to answer a Turbo thread, so a permission request would only time out.
+pub(super) fn is_unattended(db: &Database, task: &OrchTask) -> bool {
+    task.is_turbo_lead() || leads(db, task)
+}
+
+pub fn refuses_outside_actions(db: &Database, chat_id: &str) -> Result<bool, String> {
+    Ok(store::get_task(db, chat_id)?.is_some_and(|task| is_unattended(db, &task)))
+}
+
 /// why: The thread cap is about this machine's load, so turns running on workers do not count.
 pub(super) fn running_here(state: &AppState) -> usize {
     let elsewhere: usize = store::running_by_node(&state.db)

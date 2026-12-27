@@ -131,6 +131,14 @@ pub fn normalize_acp_permission_mode(raw: &str) -> String {
     }
 }
 
+impl AppSettings {
+    pub fn skip_permission_prompts(&mut self) {
+        self.antigravity_permission_mode = "bypass".to_string();
+        self.claude_permission_mode = "bypassPermissions".to_string();
+        self.acp_permission_mode = "bypass".to_string();
+    }
+}
+
 fn default_orchestrator_canvas_mode() -> String {
     "network".to_string()
 }
