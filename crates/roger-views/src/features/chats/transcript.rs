@@ -249,7 +249,7 @@ fn markdown(ctx: &RenderCtx<'_>, key: &str, text: &str, streaming: bool) -> Elem
         statuses: Some(&marks),
         events: Some(&events),
         state: Some(&view),
-        size: ctx.tokens.size_sm,
+        size: 13.5,
         line_height: 1.58,
         ..MarkdownView::new(key)
     };
@@ -264,7 +264,7 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
     let tokens = ctx.tokens;
     let style = TextStyle {
         font: FontKind::Sans,
-        size: tokens.size_sm,
+        size: 13.5,
         weight: FontWeight::Regular,
         line_height: 1.48,
         color: tokens.text_strong,
@@ -339,11 +339,11 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
         .with_style(
             LayoutStyle::column()
                 .min_w(0.0)
-                .padding(Edges::xy(13.0, 9.0)),
+                .padding(Edges::xy(12.0, 7.0)),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.bg_composer)
         .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_md)
+        .with_radius(12.0)
         .child(words)
 }
 

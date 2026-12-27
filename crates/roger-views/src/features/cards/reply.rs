@@ -1,5 +1,6 @@
+use super::note::box_composer;
 use super::shell::{body, footer, head, markdown, prose, row, CardButton};
-use crate::features::composer::{composer, Composer};
+use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, CardsAction, DocumentsAction, FontWeight, IconKind, InspectorTab, MdEvent,
@@ -210,7 +211,7 @@ pub fn build_reply_card(
     }
 
     let send = UiAction::from(CardsAction::SendReply(reply.id.clone()));
-    let input = composer(
+    let input = box_composer(
         ctx,
         &Composer {
             field: &field,

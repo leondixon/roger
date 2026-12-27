@@ -124,9 +124,20 @@ pub(super) fn request_head(
                 parts.push(title.ellipsis());
             }
             if let Some(key) = assigned_issue_key(task) {
-                parts.push(label(key, 11.0, FontWeight::SemiBold, tokens.accent_text));
+                parts.push(label(key, 11.0, FontWeight::SemiBold, tokens.text_primary));
             } else if let Some(id) = internal_id(ctx, task) {
-                parts.push(meta(ctx, id));
+                parts.push(Element::text(
+                    id,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
             }
             if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
                 parts.push(meta(ctx, project));
@@ -146,6 +157,11 @@ pub(super) fn request_head(
         }
     }
 
+    let (tone, kind_color) = if kind == "Approval" {
+        (Tone::Warning, tokens.warning)
+    } else {
+        (Tone::Danger, tokens.danger)
+    };
     let mut left = hstack(8.0)
         .with_style(
             LayoutStyle::row()
@@ -156,9 +172,9 @@ pub(super) fn request_head(
                 .clip(),
         )
         .child(
-            hstack(5.0)
-                .child(status_dot(Tone::Danger, 6.0, tokens))
-                .child(label(kind, 11.0, FontWeight::SemiBold, tokens.danger)),
+            hstack(6.0)
+                .child(status_dot(tone, 6.0, tokens))
+                .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
         );
     for part in parts {
         left = left.child(meta(ctx, "·")).child(part);

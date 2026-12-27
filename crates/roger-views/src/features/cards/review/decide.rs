@@ -1,5 +1,5 @@
 use super::super::hold_buttons;
-use super::{disabled, line, lines, section, Card, PAD_X};
+use super::{disabled, line, lines, Card, PAD_X};
 use roger_core::{
     Border, Color, Edges, FontWeight, IconKind, InspectorTab, MergeChoice, ReviewAction, Role,
     UiAction,

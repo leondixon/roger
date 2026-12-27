@@ -1,10 +1,11 @@
 use super::{transcript, Entry, Kind, Transcript};
-use crate::features::composer::{composer, Composer, Stop};
+use crate::features::cards::box_composer;
+use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ArtifactsAction, ChatsAction, Edges, FontWeight, IconKind, InspectorTab, Role,
-    ScrollAxis, UiAction, UiCommand,
+    AnchorTo, ArtifactsAction, Border, ChatsAction, Color, CursorKind, Edges, FontWeight,
+    IconKind, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
@@ -30,6 +31,8 @@ pub fn passage_region(chat_id: &str) -> String {
 
 pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
     base.style.height = Dim::Px((ctx.viewport.height * 0.66).clamp(420.0, 680.0));
+    base.style.max_height = Dim::Percent(100.0);
+    base.style.flex_shrink = 1.0;
     let base = base
         .with_label("Standalone chat")
         .on_escape(ChatsAction::SetStandaloneOpen(false).into());
@@ -48,6 +51,7 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
         .child(divider(ctx.tokens))
         .children(context_strip(ctx, chat))
         .child(messages(ctx, chat, &target))
+        .child(divider(ctx.tokens))
         .child(input(ctx, chat, &target, replying))
         .child(divider(ctx.tokens))
         .child(footer(ctx, chat, replying))
@@ -73,52 +77,100 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .with_label("Standalone chats")
         .with_style(
             LayoutStyle::row()
+                .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0)
-                .gap(4.0)
-                .padding(Edges::xy(0.0, 7.0))
-                .align(Align::Center)
+                .gap(10.0)
+                .align(Align::Stretch)
                 .clip(),
         )
         .arrow_navigation(true);
+    if let Some(scroll) = tabs.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
     for tab in ctx.state.open_standalone_chats() {
         let selected = tab.id == chat.id;
         let title = strip_status_refs(&tab.title).into_owned();
         let streaming = StreamTarget::StandaloneChat {
             chat_id: tab.id.clone(),
         };
-        let mut button = small_button(
-            ctx,
-            &standalone_tab(&tab.id),
-            title.clone(),
-            if selected {
-                ButtonVariant::Secondary
+        let test_id = standalone_tab(&tab.id);
+        let hovered = ctx.is_hovered(&test_id);
+        let fg = if selected {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let weight = if selected {
+            FontWeight::SemiBold
+        } else {
+            FontWeight::Medium
+        };
+        let mut label_row = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .shrink(1.0)
+                    .clip(),
+            );
+        if ctx.state.features.chats.live_reply(&streaming).is_some() {
+            label_row = label_row.child(Element::icon(IconKind::Refresh, tokens.accent_text, 10.0));
+        }
+        label_row = label_row.child(label(title.clone(), 11.0, weight, fg).ellipsis());
+        let underline = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
+            .with_background(if selected {
+                tokens.accent_color
             } else {
-                ButtonVariant::Ghost
-            },
-            ctx.state
-                .features
-                .chats
-                .live_reply(&streaming)
-                .map(|_| IconKind::Refresh),
-            UiAction::SelectStandaloneChat(tab.id.clone()),
-        )
-        .with_role(Role::Tab)
-        .with_selected(selected)
-        .with_tooltip(title);
-        button.style.max_width = Dim::Px(156.0);
-        let mut button = shortened(button);
-        button.style.flex_shrink = 0.0;
-        tabs = tabs.child(button);
+                Color::TRANSPARENT
+            });
+        let mut tab_el = Element::column(Role::Tab)
+            .with_test_id(&test_id)
+            .with_label(title.clone())
+            .with_tooltip(title)
+            .with_selected(selected)
+            .with_action(UiAction::SelectStandaloneChat(tab.id.clone()))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::column()
+                    .padding(Edges::new(10.0, 2.0, 0.0, 2.0))
+                    .gap(8.0)
+                    .align(Align::Stretch)
+                    .shrink(0.0)
+                    .clip(),
+            )
+            .child(label_row)
+            .child(underline);
+        tab_el.style.max_width = Dim::Px(156.0);
+        tabs = tabs.child(tab_el);
     }
-    let mut bar = row(40.0).child(tabs).child(icon_button(
-        ctx,
-        "standalone-new-tab",
-        "New chat tab",
-        IconKind::Plus,
-        ChatsAction::NewStandaloneTab.into(),
-    ));
-    bar = bar.child(spacer());
+    tabs = tabs.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+            .child(icon_button(
+                ctx,
+                "standalone-new-tab",
+                "New chat tab",
+                IconKind::Plus,
+                ChatsAction::NewStandaloneTab.into(),
+            )),
+    );
+    let mut bar = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_h(40.0)
+                .shrink(0.0)
+                .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
+                .gap(10.0)
+                .align(Align::Center),
+        )
+        .child(tabs);
 
     let archived = ctx.state.archived_standalone_chats();
     if !archived.is_empty() {
@@ -280,21 +332,32 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
         .as_deref()
         .and_then(|id| state.projects.iter().find(|project| project.id == id));
     if let Some(project) = project {
+        let lead = (!project.color.is_empty())
+            .then(|| Color::parse_css(&project.color).ok())
+            .flatten()
+            .map(|color| {
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                    .with_background(color)
+                    .with_radius(3.0)
+            })
+            .unwrap_or_else(|| Element::icon(IconKind::Folder, tokens.text_muted, 10.0));
         pills.push(
             Element::row(Role::Badge)
                 .with_test_id("standalone-project")
                 .with_label(format!("Project: {}", project.name))
                 .with_style(
                     LayoutStyle::row()
-                        .h(24.0)
+                        .h(22.0)
                         .px(8.0)
                         .gap(5.0)
                         .align(Align::Center)
                         .shrink(0.0),
                 )
                 .with_background(tokens.bg_elevated)
-                .with_radius(tokens.radius_pill)
-                .child(Element::icon(IconKind::Folder, tokens.text_muted, 11.0))
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(999.0)
+                .child(lead)
                 .child(label(
                     project.name.clone(),
                     tokens.size_xs,
@@ -348,11 +411,16 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
             .gap(6.0)
             .align(Align::Center)
             .clip();
-        Element::row(Role::Region)
+        let row = Element::row(Role::Region)
             .with_test_id("standalone-context")
             .with_label("Chat context")
             .with_style(style)
-            .children(pills)
+            .with_background(tokens.text_primary.with_alpha(0.02))
+            .children(pills);
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(row)
+            .child(divider(tokens))
     })
 }
 
@@ -385,7 +453,66 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
 
 fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
     let tokens = ctx.tokens;
-    let mut intro = Element::column(Role::Region)
+    let tint = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.03),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.03),
+    };
+    let mut starters = Element::column(Role::Region).with_style(
+        LayoutStyle::column()
+            .align(Align::Start)
+            .gap(5.0)
+            .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+            .shrink(0.0),
+    );
+    for (index, prompt) in STANDALONE_CHAT_STARTERS.into_iter().enumerate() {
+        let id = format!("standalone-starter-{index}");
+        let hovered = ctx.is_hovered(&id);
+        starters = starters.child(
+            Element::row(Role::Button)
+                .with_test_id(&id)
+                .with_label(prompt)
+                .with_action(
+                    ChatsAction::SendStandalone {
+                        chat_id: chat.id.clone(),
+                        starter: Some(prompt.to_string()),
+                    }
+                    .into(),
+                )
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(10.0, 5.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tint
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(8.0)
+                .child(label(
+                    prompt,
+                    11.0,
+                    FontWeight::Medium,
+                    if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                )),
+        );
+    }
+    Element::column(Role::Region)
         .with_test_id("standalone-empty")
         .with_style(
             LayoutStyle::column()
@@ -396,31 +523,17 @@ fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
         )
         .child(label(
             "Ask Roger anything",
-            tokens.size_base,
+            13.0,
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
         .child(wrapped(
             "Read-only chat for quick questions, repo exploration, and thinking through ideas \
              before starting a thread.",
-            tokens.size_xs,
+            11.0,
             tokens.text_secondary,
-        ));
-    for (index, prompt) in STANDALONE_CHAT_STARTERS.into_iter().enumerate() {
-        intro = intro.child(small_button(
-            ctx,
-            &format!("standalone-starter-{index}"),
-            prompt,
-            ButtonVariant::Secondary,
-            None,
-            ChatsAction::SendStandalone {
-                chat_id: chat.id.clone(),
-                starter: Some(prompt.to_string()),
-            }
-            .into(),
-        ));
-    }
-    intro
+        ))
+        .child(starters)
 }
 
 fn input(
@@ -442,7 +555,7 @@ fn input(
         label: "Stop reply",
         action: UiAction::StopStream(target.clone()),
     });
-    let pill = composer(
+    let pill = box_composer(
         ctx,
         &Composer {
             field: &field,
@@ -466,7 +579,7 @@ fn input(
             LayoutStyle::column()
                 .w_full()
                 .shrink(0.0)
-                .padding(roger_core::Edges::new(10.0, 18.0, 8.0, 18.0))
+                .padding(Edges::new(10.0, 18.0, 8.0, 18.0))
                 .gap(6.0),
         )
         .child(pill)
@@ -497,24 +610,49 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
     let fast = settings.map_or("", |settings| settings.orchestration_sub_model.trim());
     let task_label = named(configured, "Default");
     let fast_label = named(fast, "Fast");
+    let tokens = ctx.tokens;
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
-    let text = match &display.tag {
-        Some(tag) => format!("{} · {tag}", display.label),
-        None => display.label.clone(),
-    };
-    let mut button = small_button(
-        ctx,
-        MODEL_BUTTON,
-        text,
-        ButtonVariant::Ghost,
-        Some(IconKind::Cpu),
-        UiAction::Ui(UiCommand::TogglePopover {
+    let hovered = !replying && ctx.is_hovered(MODEL_BUTTON);
+    let mut button = Element::row(Role::Button)
+        .with_test_id(MODEL_BUTTON)
+        .with_label(format!("Model: {}", display.label))
+        .with_tooltip(display.title)
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: MODEL_MENU.into(),
             anchor: AnchorTo::Node(MODEL_BUTTON.into()),
-        }),
-    )
-    .with_label(format!("Model: {}", display.label))
-    .with_tooltip(display.title);
+        }))
+        .with_focusable(true)
+        .with_cursor(if replying {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 3.0))
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::Cpu, tokens.text_muted, 11.0))
+        .child(label(
+            display.label,
+            11.0,
+            FontWeight::Medium,
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+        ));
+    if let Some(tag) = display.tag {
+        button = button.child(label(tag, 11.0, FontWeight::Regular, tokens.text_muted));
+    }
+    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+    if hovered {
+        button = button.with_background(tokens.bg_surface_hover);
+    }
     if replying {
         button = button.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }

@@ -7,7 +7,7 @@ use roger_core::{
     TextStyle,
 };
 use roger_kit::{divider, scroll_area, spacer, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::DeckCard;
 
@@ -85,17 +85,16 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
             Vec::new(),
         )
     });
-    let mut body_wrap = Element::column(Role::Region)
+    let body_wrap = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .min_h(120.0)
+                .h(280.0)
                 .shrink(0.0)
                 .clip(),
         )
         .with_background(ctx.tokens.bg_chat)
         .child(body);
-    body_wrap.style.max_height = Dim::Px(460.0);
     let column = Element::column(Role::Region)
         .with_test_id("plan-editor")
         .with_label("Plan editor")
