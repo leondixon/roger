@@ -1588,13 +1588,19 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
 
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
+    let padding = if deck_is_over_orbit(ctx) {
+        Edges::new(18.0, anim_right, 20.0, anim_left)
+    } else {
+        // why: the original pads the bottom by the left inset here, which sets the card's height.
+        Edges::new(18.0, anim_right, anim_left, anim_right)
+    };
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .padding(Edges::new(18.0, anim_right, 20.0, anim_left))
+                .padding(padding)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .clip(),
@@ -1746,6 +1752,13 @@ fn build_deck_tab_pill(
     el
 }
 
+fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
+    matches!(
+        ctx.state.canvas_style,
+        CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
+    ) && !ctx.state.prefs.plain_view
+}
+
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
     let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
@@ -1788,10 +1801,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
         );
     }
 
-    let orbit_backdrop = matches!(
-        ctx.state.canvas_style,
-        CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
-    ) && !ctx.state.prefs.plain_view;
+    let orbit_backdrop = deck_is_over_orbit(ctx);
     let mut header = Element::row(Role::Region)
         .with_test_id("deck-header")
         .with_label("Deck header")
