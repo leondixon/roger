@@ -4,7 +4,7 @@ use super::blocked::build_blocked_card;
 use super::catch_up::catch_up_head_button;
 use super::decision::build_decision_card;
 use super::failed::build_failed_card;
-use super::head::{measure_head_text, model_flag, wrap_head_items, HeadItem};
+use super::head::{head_text_style, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use super::hold::hold_bar;
 use super::mcp::build_mcp_setup_card;
 use super::permission::build_permission_card;
@@ -569,45 +569,35 @@ pub(super) fn build_card_head(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(dot_el(dot_color, 6.0))
-            .child(label(kind_label, 11.0, FontWeight::SemiBold, dot_color).with_letter_spacing_em(0.02)),
+            .child(
+                Element::text(
+                    kind_label,
+                    head_text_style(FontKind::Sans, FontWeight::SemiBold, dot_color),
+                )
+                .with_letter_spacing_em(0.02),
+            ),
         12.0 + measure_head_text(kind_label, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
     if !ticket.is_empty() {
         let is_issue_key = task.and_then(assigned_issue_key).is_some();
         let width = if is_issue_key {
-            measure_head_text(&ticket, FontKind::Sans, 11.0, FontWeight::SemiBold)
+            measure_head_text(&ticket, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold)
         } else {
-            measure_head_text(&ticket, FontKind::Mono, 11.0, FontWeight::Medium)
+            measure_head_text(&ticket, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
         };
         let ticket_el = if is_issue_key {
             crate::features::status_chips::issue_linked_text(
                 ctx,
                 &ticket,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
+                head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_primary),
                 false,
             )
             .with_style(LayoutStyle::default().shrink(0.0))
         } else {
             Element::text(
                 ticket,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
+                head_text_style(FontKind::Mono, FontWeight::Medium, tokens.text_muted),
             )
             .with_style(LayoutStyle::default().shrink(0.0))
         };
@@ -628,22 +618,15 @@ pub(super) fn build_card_head(
             let mut title_el = crate::features::status_chips::issue_linked_text(
                 ctx,
                 t.title.as_str(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.3,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
+                head_text_style(FontKind::Sans, FontWeight::Medium, tokens.text_primary),
                 false,
             )
             .ellipsis();
             title_el.style.max_width = Dim::Px(260.0);
             title_el.style.flex_shrink = 0.0;
             let width =
-                measure_head_text(&t.title, FontKind::Sans, 11.0, FontWeight::Medium).min(260.0);
+                measure_head_text(&t.title, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
+                    .min(260.0);
             items.push(HeadItem::new(
                 title_el.with_tooltip(t.title.clone()),
                 width,
@@ -652,10 +635,13 @@ pub(super) fn build_card_head(
     }
 
     if let Some(proj) = project.as_deref() {
-        let width = measure_head_text(proj, FontKind::Sans, 11.0, FontWeight::Regular);
+        let width = measure_head_text(proj, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
-            label(proj, 11.0, FontWeight::Regular, tokens.text_muted)
-                .with_style(LayoutStyle::default().shrink(0.0)),
+            Element::text(
+                proj,
+                head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
             width,
         ));
     }
@@ -664,22 +650,15 @@ pub(super) fn build_card_head(
         .and_then(|t| t.branch.as_deref())
         .filter(|s| !s.is_empty())
     {
-        let width = 15.0 + measure_head_text(branch, FontKind::Mono, 11.0, FontWeight::Regular);
+        let width =
+            15.0 + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
             hstack(4.0)
                 .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                 .child(Element::text(
                     branch,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
+                    head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
                 )),
             width,
         ));
@@ -689,13 +668,17 @@ pub(super) fn build_card_head(
         .and_then(|t| t.node_name.as_deref())
         .filter(|s| !s.is_empty())
     {
-        let width = 15.0 + measure_head_text(node, FontKind::Sans, 11.0, FontWeight::Regular);
+        let width =
+            15.0 + measure_head_text(node, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
         items.push(HeadItem::new(
             hstack(4.0)
                 .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                 .with_tooltip(format!("Runs on {node}"))
                 .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
-                .child(label(node, 11.0, FontWeight::Regular, tokens.text_muted)),
+                .child(Element::text(
+                    node,
+                    head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
+                )),
             width,
         ));
     }
@@ -710,7 +693,7 @@ pub(super) fn build_card_head(
                 model_text.as_str()
             };
             let width =
-                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 18.0;
+                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
             items.push(HeadItem::new(flag, width));
         }
     }
@@ -724,19 +707,11 @@ pub(super) fn build_card_head(
     {
         let suffix = if artifact.edited_by_user { " · You" } else { "" };
         let text = format!("v{}{suffix}", artifact.version);
-        let width = measure_head_text(&text, FontKind::Mono, 11.0, FontWeight::SemiBold);
+        let width = measure_head_text(&text, FontKind::Mono.normal(), 11.0, FontWeight::SemiBold);
         items.push(HeadItem::new(
             Element::text(
                 text,
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: tokens.accent_text,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
+                head_text_style(FontKind::Mono, FontWeight::SemiBold, tokens.accent_text),
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
             width,
@@ -762,13 +737,8 @@ pub(super) fn build_card_head(
     let pos_el = Element::text(
         pos_text.clone(),
         TextStyle {
-            font: FontKind::Mono,
-            size: 11.0,
-            weight: FontWeight::Regular,
-            line_height: 1.3,
-            color: pos_color,
             align: TextAlign::Right,
-            wrap: false,
+            ..head_text_style(FontKind::Mono, FontWeight::Regular, pos_color)
         },
     )
     .with_style(LayoutStyle::default().shrink(0.0));
@@ -788,7 +758,7 @@ pub(super) fn build_card_head(
         ))
         .child(pos_el);
 
-    let right_w = measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
+    let right_w = measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular)
         + 134.0
         + catch_up_w;
     let (wide, compare_wide) = card_widths(ctx, card);
@@ -799,6 +769,7 @@ pub(super) fn build_card_head(
     );
 
     Element::row(Role::Region)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()

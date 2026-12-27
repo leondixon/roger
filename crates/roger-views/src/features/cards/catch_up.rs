@@ -1,4 +1,4 @@
-use super::head::meta_sep;
+use super::head::{head_text_style, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
@@ -127,6 +127,7 @@ fn build_strip(
     let loading = entry.is_none_or(|e| e.loading || e.content.is_none());
 
     let mut header = Element::row(Role::Region)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -135,14 +136,20 @@ fn build_strip(
                 .shrink(0.0),
         )
         .child(
-            label("Catch up", 11.0, FontWeight::SemiBold, tokens.text_secondary)
-                .with_letter_spacing_em(0.02),
+            Element::text(
+                "Catch up",
+                head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_secondary),
+            )
+            .with_letter_spacing_em(0.02),
         );
 
     if let Some(last_seen_text) = last_seen {
         header = header.child(meta_sep(tokens)).child(
-            label(last_seen_text, 11.0, FontWeight::Regular, tokens.text_muted)
-                .with_test_id("catch-up-last-seen"),
+            Element::text(
+                last_seen_text,
+                head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
+            )
+            .with_test_id("catch-up-last-seen"),
         );
     }
 
@@ -151,8 +158,11 @@ fn build_strip(
     if updated_since {
         header = header
             .child(
-                label("Updated since", 11.0, FontWeight::Medium, tokens.warning)
-                    .with_test_id("catch-up-updated"),
+                Element::text(
+                    "Updated since",
+                    head_text_style(FontKind::Sans, FontWeight::Medium, tokens.warning),
+                )
+                .with_test_id("catch-up-updated"),
             )
             .child(refresh_button(ctx, &card.task_id));
     }

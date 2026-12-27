@@ -277,7 +277,12 @@ impl<'a, 'c> Card<'a, 'c> {
     fn head(&self, (index, total): (usize, usize)) -> Element {
         let ctx = self.ctx;
         let (tokens, task, facts) = (ctx.tokens, self.task, &self.facts);
-        let meta = |text: String| label(text, 11.0, FontWeight::Regular, tokens.text_muted);
+        let meta = |text: String| {
+            Element::text(
+                text,
+                super::head::head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
+            )
+        };
         let (kind, color) = if facts.push_failed {
             ("Push failed", tokens.warning)
         } else if facts.read_only {
@@ -292,16 +297,24 @@ impl<'a, 'c> Card<'a, 'c> {
                 .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
                 .child(dot(color))
                 .child(
-                    label(kind, 11.0, FontWeight::SemiBold, color)
-                        .with_letter_spacing_em(0.02)
-                        .with_test_id("review-kind"),
+                    Element::text(
+                        kind,
+                        super::head::head_text_style(FontKind::Sans, FontWeight::SemiBold, color),
+                    )
+                    .with_letter_spacing_em(0.02)
+                    .with_test_id("review-kind"),
                 ),
             12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
         )];
         if facts.read_only && !facts.push_failed {
             items.push(HeadItem::new(
                 meta("Read-only".to_string()).with_style(LayoutStyle::default().shrink(0.0)),
-                measure_head_text("Read-only", FontKind::Sans, 11.0, FontWeight::Regular),
+                measure_head_text(
+                    "Read-only",
+                    FontKind::Sans.normal(),
+                    11.0,
+                    FontWeight::Regular,
+                ),
             ));
         }
         if is_auto_fix_task(task) {
@@ -328,20 +341,16 @@ impl<'a, 'c> Card<'a, 'c> {
             ));
         }
         if let Some(key) = assigned_issue_key(task) {
-            let width = measure_head_text(key, FontKind::Sans, 11.0, FontWeight::SemiBold);
+            let width = measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
             items.push(HeadItem::new(
                 crate::features::status_chips::issue_linked_text(
                     ctx,
                     key,
-                    TextStyle {
-                        font: FontKind::Sans,
-                        size: 11.0,
-                        weight: FontWeight::SemiBold,
-                        line_height: 1.3,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
+                    super::head::head_text_style(
+                        FontKind::Sans,
+                        FontWeight::SemiBold,
+                        tokens.text_primary,
+                    ),
                     false,
                 )
                 .with_style(LayoutStyle::default().shrink(0.0))
@@ -356,19 +365,16 @@ impl<'a, 'c> Card<'a, 'c> {
                 .map(|p| (p.id.clone(), p.ticket_prefix.clone()))
                 .collect();
             if let Some(id) = internal_ticket_id(task, &prefixes) {
-                let width = measure_head_text(&id, FontKind::Mono, 11.0, FontWeight::Medium);
+                let width =
+                    measure_head_text(&id, FontKind::Mono.normal(), 11.0, FontWeight::Medium);
                 items.push(HeadItem::new(
                     Element::text(
                         id,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Medium,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
+                        super::head::head_text_style(
+                            FontKind::Mono,
+                            FontWeight::Medium,
+                            tokens.text_muted,
+                        ),
                     )
                     .with_style(LayoutStyle::default().shrink(0.0))
                     .with_tooltip("Internal ticket"),
@@ -380,7 +386,8 @@ impl<'a, 'c> Card<'a, 'c> {
             let name = ctx.state.format_source_thread_ref(source);
             let label_str = format!("From {name}");
             let width =
-                measure_head_text(&label_str, FontKind::Mono, 11.0, FontWeight::Medium) + 14.0;
+                measure_head_text(&label_str, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
+                    + 14.0;
             let chip = self.button(
                 &format!("card-source-chip-{source}"),
                 label_str,
@@ -397,31 +404,31 @@ impl<'a, 'c> Card<'a, 'c> {
         let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
         match branch.filter(|_| !facts.no_diff && !facts.read_only) {
             Some(branch) => {
-                let width =
-                    15.0 + measure_head_text(branch, FontKind::Mono, 11.0, FontWeight::Regular);
+                let width = 15.0
+                    + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     hstack(4.0)
                         .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                         .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                         .child(Element::text(
                             branch,
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 11.0,
-                                weight: FontWeight::Regular,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Left,
-                                wrap: false,
-                            },
+                            super::head::head_text_style(
+                                FontKind::Mono,
+                                FontWeight::Regular,
+                                tokens.text_muted,
+                            ),
                         )),
                     width,
                 ));
             }
             None => {
                 if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                    let width =
-                        measure_head_text(&project, FontKind::Sans, 11.0, FontWeight::Regular);
+                    let width = measure_head_text(
+                        &project,
+                        FontKind::Sans.normal(),
+                        11.0,
+                        FontWeight::Regular,
+                    );
                     items.push(HeadItem::new(
                         meta(project).with_style(LayoutStyle::default().shrink(0.0)),
                         width,
@@ -430,7 +437,8 @@ impl<'a, 'c> Card<'a, 'c> {
             }
         }
         if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
-            let width = 15.0 + measure_head_text(node, FontKind::Sans, 11.0, FontWeight::Regular);
+            let width =
+                15.0 + measure_head_text(node, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
             items.push(HeadItem::new(
                 hstack(4.0)
                     .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
@@ -452,7 +460,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 model_text.as_str()
             };
             let width =
-                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 18.0;
+                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
             items.push(HeadItem::new(model, width));
         }
 
@@ -477,20 +485,19 @@ impl<'a, 'c> Card<'a, 'c> {
             Element::text(
                 pos_text.clone(),
                 TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Regular,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
                     align: TextAlign::Right,
-                    wrap: false,
+                    ..super::head::head_text_style(
+                        FontKind::Mono,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )
                 },
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
         );
 
         let right_w =
-            measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
+            measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular)
                 + catch_up_w
                 + 22.0
                 + if settled { 12.0 } else { 110.0 };
@@ -501,6 +508,7 @@ impl<'a, 'c> Card<'a, 'c> {
         );
 
         Element::row(Role::Region)
+            .with_normal_tracking()
             .with_style(
                 LayoutStyle::row()
                     .w_full()

@@ -4,7 +4,7 @@ use roger_core::{
     Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
     ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{button, hstack, label, status_dot, ButtonVariant, Tone};
+use roger_kit::{button, hstack, status_dot, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::OrchTask;
 use roger_state::logic::integrations::models::format_task_model_label;
@@ -41,18 +41,28 @@ pub(crate) fn measure_head_text(
         .width
 }
 
+pub(crate) const HEAD_LINE_HEIGHT: f32 = 1.45;
+
+pub(crate) fn head_text_style(font: FontKind, weight: FontWeight, color: Color) -> TextStyle {
+    TextStyle {
+        font: font.normal(),
+        size: 11.0,
+        weight,
+        line_height: HEAD_LINE_HEIGHT,
+        color,
+        align: TextAlign::Left,
+        wrap: false,
+    }
+}
+
 pub(crate) fn meta_sep(tokens: &ResolvedTokens) -> Element {
     Element::text(
         "·",
-        TextStyle {
-            font: FontKind::Sans,
-            size: 11.0,
-            weight: FontWeight::Regular,
-            line_height: 1.3,
-            color: tokens.border_medium,
-            align: TextAlign::Left,
-            wrap: false,
-        },
+        head_text_style(
+            FontKind::Sans,
+            FontWeight::Regular,
+            tokens.text_muted.with_alpha(0.55),
+        ),
     )
     .with_style(LayoutStyle::default().margin(Edges::xy(-1.5, 0.0)).shrink(0.0))
 }
@@ -88,7 +98,8 @@ pub(crate) fn wrap_head_items(
 ) -> Element {
     let limit = max_width.max(160.0);
     let dot_sep_w =
-        (measure_head_text("·", FontKind::Sans, 11.0, FontWeight::Regular) - 3.0).max(1.0) + 14.0;
+        (measure_head_text("·", FontKind::Sans.normal(), 11.0, FontWeight::Regular) - 3.0).max(1.0)
+            + 14.0;
     let mut rows: Vec<Vec<Element>> = Vec::new();
     let mut current: Vec<Element> = Vec::new();
     let mut used = 0.0_f32;
@@ -122,10 +133,11 @@ pub(crate) fn wrap_head_items(
 
     let make_row = |children: Vec<Element>| {
         Element::row(Role::Region)
+            .with_normal_tracking()
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .min_h(15.95)
+                    .min_h(11.0 * HEAD_LINE_HEIGHT)
                     .gap(7.0)
                     .align(Align::Center)
                     .min_w(0.0)
@@ -153,7 +165,10 @@ pub(crate) fn wrap_head_items(
 }
 
 fn meta(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
-    label(text, 11.0, FontWeight::Regular, ctx.tokens.text_muted)
+    Element::text(
+        text,
+        head_text_style(FontKind::Sans, FontWeight::Regular, ctx.tokens.text_muted),
+    )
 }
 
 fn internal_id(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<String> {
@@ -221,8 +236,8 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             .with_cursor(CursorKind::Pointer)
             .with_style(
                 LayoutStyle::row()
-                    .padding(Edges::xy(6.0, 1.0))
-                    .margin(Edges::xy(-4.0, -1.0))
+                    .padding(Edges::xy(5.0, 1.0))
+                    .margin(Edges::xy(-6.0, -1.0))
                     .gap(4.0)
                     .align(Align::Center)
                     .shrink(0.0),
@@ -236,15 +251,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             .with_radius(5.0)
             .child(Element::text(
                 name,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Regular,
-                    line_height: 1.45,
-                    color: fg,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
+                head_text_style(FontKind::Sans, FontWeight::Regular, fg),
             ))
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
@@ -269,7 +276,10 @@ pub(super) fn request_head(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(status_dot(tone, 6.0, tokens))
-            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color).with_letter_spacing_em(0.02)),
+            .child(
+                Element::text(kind, head_text_style(FontKind::Sans, FontWeight::SemiBold, kind_color))
+                    .with_letter_spacing_em(0.02),
+            ),
         12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
@@ -277,7 +287,8 @@ pub(super) fn request_head(
         None => {
             let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
             let origin = request_origin_label(chat_id, launcher);
-            let width = measure_head_text(origin, FontKind::Sans, 11.0, FontWeight::Regular);
+            let width =
+                measure_head_text(origin, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
             items.push(HeadItem::new(
                 meta(ctx, origin).with_style(LayoutStyle::default().shrink(0.0)),
                 width,
@@ -288,43 +299,32 @@ pub(super) fn request_head(
                 let mut title = crate::features::status_chips::issue_linked_text(
                     ctx,
                     task.title.as_str(),
-                    TextStyle {
-                        font: FontKind::Sans,
-                        size: 11.0,
-                        weight: FontWeight::Medium,
-                        line_height: 1.3,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
+                    head_text_style(FontKind::Sans, FontWeight::Medium, tokens.text_primary),
                     false,
                 )
                 .ellipsis();
                 title.style.max_width = Dim::Px(262.0);
                 title.style.flex_shrink = 0.0;
-                let width =
-                    measure_head_text(&task.title, FontKind::Sans, 11.0, FontWeight::Medium)
-                        .min(262.0);
+                let width = measure_head_text(
+                    &task.title,
+                    FontKind::Sans.normal(),
+                    11.0,
+                    FontWeight::Medium,
+                )
+                .min(262.0);
                 items.push(HeadItem::new(
                     title.with_tooltip(task.title.clone()),
                     width,
                 ));
             }
             if let Some(key) = assigned_issue_key(task) {
-                let width = measure_head_text(key, FontKind::Sans, 11.0, FontWeight::SemiBold);
+                let width =
+                    measure_head_text(key, FontKind::Sans.normal(), 11.0, FontWeight::SemiBold);
                 items.push(HeadItem::new(
                     crate::features::status_chips::issue_linked_text(
                         ctx,
                         key,
-                        TextStyle {
-                            font: FontKind::Sans,
-                            size: 11.0,
-                            weight: FontWeight::SemiBold,
-                            line_height: 1.3,
-                            color: tokens.text_primary,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
+                        head_text_style(FontKind::Sans, FontWeight::SemiBold, tokens.text_primary),
                         false,
                     )
                     .with_tooltip(format!("This thread is assigned {key}"))
@@ -332,19 +332,12 @@ pub(super) fn request_head(
                     width,
                 ));
             } else if let Some(id) = internal_id(ctx, task) {
-                let width = measure_head_text(&id, FontKind::Mono, 11.0, FontWeight::Medium);
+                let width =
+                    measure_head_text(&id, FontKind::Mono.normal(), 11.0, FontWeight::Medium);
                 items.push(HeadItem::new(
                     Element::text(
                         id,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Medium,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
+                        head_text_style(FontKind::Mono, FontWeight::Medium, tokens.text_muted),
                     )
                     .with_tooltip("Internal ticket")
                     .with_style(LayoutStyle::default().shrink(0.0)),
@@ -352,29 +345,26 @@ pub(super) fn request_head(
                 ));
             }
             if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                let width = measure_head_text(&project, FontKind::Sans, 11.0, FontWeight::Regular);
+                let width = measure_head_text(
+                    &project,
+                    FontKind::Sans.normal(),
+                    11.0,
+                    FontWeight::Regular,
+                );
                 items.push(HeadItem::new(
                     meta(ctx, project).with_style(LayoutStyle::default().shrink(0.0)),
                     width,
                 ));
             }
             if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
-                let width =
-                    15.0 + measure_head_text(branch, FontKind::Mono, 11.0, FontWeight::Regular);
+                let width = 15.0
+                    + measure_head_text(branch, FontKind::Mono.normal(), 11.0, FontWeight::Regular);
                 let name = hstack(4.0)
                     .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                     .child(Element::text(
                         branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
+                        head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted),
                     ));
                 items.push(HeadItem::new(name, width));
             }
@@ -400,7 +390,7 @@ pub(super) fn request_head(
 
     let pos_text = format!("{} / {total}", index + 1);
     let right_w =
-        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 12.0;
+        measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular) + 12.0;
     let left = wrap_head_items(
         items,
         deck_card_inner_width(ctx, false, false) - right_w,
@@ -408,6 +398,7 @@ pub(super) fn request_head(
     );
 
     Element::row(roger_core::Role::Region)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -422,13 +413,8 @@ pub(super) fn request_head(
             Element::text(
                 pos_text,
                 TextStyle {
-                    font: FontKind::Mono,
-                    size: 11.0,
-                    weight: FontWeight::Regular,
-                    line_height: 1.3,
-                    color: tokens.text_muted,
                     align: TextAlign::Right,
-                    wrap: false,
+                    ..head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted)
                 },
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
