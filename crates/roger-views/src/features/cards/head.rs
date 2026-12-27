@@ -1,7 +1,7 @@
 use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
     Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
-    ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, UiAction,
+    ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{button, hstack, label, status_dot, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -432,6 +432,213 @@ pub(super) fn request_head(
             )
             .with_style(LayoutStyle::default().shrink(0.0)),
         )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestButtonTone {
+    Primary,
+    Secondary,
+    QuietDanger,
+    Danger,
+    Ghost,
+}
+
+pub(super) fn danger_soft(tokens: &ResolvedTokens) -> Color {
+    match tokens.theme {
+        ThemeMode::Dark => Color::rgba(229.0 / 255.0, 72.0 / 255.0, 77.0 / 255.0, 0.14),
+        ThemeMode::Light => Color::rgba(196.0 / 255.0, 38.0 / 255.0, 43.0 / 255.0, 0.09),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn request_action_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: impl Into<String>,
+    tone: RequestButtonTone,
+    icon: Option<(IconKind, f32)>,
+    kbd: Option<&str>,
+    pill_badge: Option<&str>,
+    action: UiAction,
+    disabled: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = !disabled && ctx.is_hovered(test_id);
+    let focused = !disabled && ctx.is_focused(test_id);
+    let (bg, fg) = match tone {
+        RequestButtonTone::Primary => (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            tokens.text_on_accent,
+        ),
+        RequestButtonTone::Secondary => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ),
+        RequestButtonTone::QuietDanger => (
+            if hovered {
+                danger_soft(tokens)
+            } else {
+                Color::TRANSPARENT
+            },
+            if hovered {
+                tokens.danger
+            } else {
+                tokens.text_secondary
+            },
+        ),
+        RequestButtonTone::Danger => (
+            if hovered {
+                tokens.danger_fill_hover
+            } else {
+                tokens.danger_fill
+            },
+            Color::WHITE,
+        ),
+        RequestButtonTone::Ghost => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+        ),
+    };
+    let text = text.into();
+    let mut el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(30.0)
+                .padding(Edges::xy(12.0, 0.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.focus_ring
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
+        .with_radius(tokens.radius_md)
+        .with_action(action)
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        });
+    if bg.a > 0.0 {
+        el = el.with_background(bg);
+    }
+    if let Some((icon_kind, size)) = icon {
+        el = el.child(Element::icon(icon_kind, fg, size));
+    }
+    if !text.is_empty() {
+        el = el.child(Element::text(
+            text,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 12.5,
+                weight: FontWeight::Medium,
+                line_height: 16.0 / 12.5,
+                color: fg,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    if let Some(badge_text) = pill_badge {
+        el = el.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(16.0)
+                        .px(5.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface_hover)
+                .with_radius(999.0)
+                .child(Element::text(
+                    badge_text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 10.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.6,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+        );
+    }
+    if let Some(key) = kbd {
+        el = el.child(Element::text(
+            key,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 16.0 / 11.0,
+                color: fg.with_alpha(0.7),
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
+    }
+    if disabled {
+        el.with_effects(0.5, 0.0, 0.0)
+    } else {
+        el
+    }
+}
+
+pub(super) fn request_mono_pill(tokens: &ResolvedTokens, text: impl Into<String>) -> Element {
+    Element::row(Role::Badge)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 1.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface_hover)
+        .with_radius(999.0)
+        .child(Element::text(
+            text,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 10.5,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
 }
 
 pub(super) fn artifacts_footer(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {

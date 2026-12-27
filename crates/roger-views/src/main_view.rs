@@ -1623,7 +1623,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     };
     let active_card = cards.get(active_idx);
     let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
-    let (left_inset, right_inset, _) = deck_insets(ctx, compare_wide);
+    let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let target_width = deck_max_width(ctx, wide, compare_wide);
     let animated_width = ctx.ui.motion.value("deck-shell-width", target_width);
     let mut deck_shell_style = LayoutStyle::column()
@@ -1648,7 +1648,12 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
     let padding = if deck_is_over_orbit(ctx) {
-        Edges::new(18.0, anim_right, 20.0, anim_left)
+        let lift = if compute_threads_dock_layout(canvas_w).lift_pill_above_launcher {
+            40.0
+        } else {
+            0.0
+        };
+        Edges::new(18.0, anim_right, 20.0 + lift, anim_left)
     } else {
         // why: the original pads the bottom by the left inset here, which sets the card's height.
         Edges::new(18.0, anim_right, anim_left, anim_right)
@@ -1673,8 +1678,8 @@ fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     let canvas_w = (ctx.viewport.width - 12.0).max(320.0);
     let dock_open = is_dock_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
-    let right_dock_w = if dock_open {
-        if elevated_dock || crate::features::slack::is_open(ctx) {
+    let dock_w: f32 = if dock_open {
+        if elevated_dock {
             308.0
         } else {
             264.0
@@ -1682,6 +1687,12 @@ fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     } else {
         0.0
     };
+    let slack_w = if crate::features::slack::is_inline_open(ctx) {
+        roger_state::logic::threads::threads_hud::SLACK_PANEL_WIDTH
+    } else {
+        0.0
+    };
+    let right_dock_w = dock_w.max(slack_w);
     let left_dock_w = if crate::features::linear::pane_inline(ctx) {
         264.0
     } else {

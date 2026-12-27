@@ -1,16 +1,19 @@
-use super::head::{artifacts_footer, request_head};
+use super::head::{
+    artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
+};
 use super::note::note_composer;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
-    IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
+    IconKind, ResolvedTokens, RichText, Role, Shadow, SubmitKey, TextAlign, TextSpan, TextStyle,
+    ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button_with_kbd, divider, hstack, label, menu, mono_line, paragraph, popover, scroll_area,
+    button_with_kbd, divider, hstack, label, menu, paragraph, popover, scroll_area,
     slack_text_field, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
 };
-use roger_layout::{Align, Element, LayoutStyle, Placement};
+use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement};
 use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand};
 use roger_state::features::cards::approval::{
     approval_reject_draft, approval_revise_draft, APPROVAL_REASON, APPROVAL_REVISION,
@@ -48,10 +51,21 @@ struct Field<'a> {
     placeholder: &'a str,
     lines: RangeInclusive<usize>,
     submit: Option<UiAction>,
+    edited: bool,
 }
 
 fn disabled(element: Element) -> Element {
     element.with_disabled(true).with_effects(0.5, 0.0, 0.0)
+}
+
+fn edited_tint(tokens: &ResolvedTokens) -> Color {
+    let a = tokens.accent_soft.a * 0.5;
+    Color::rgba(
+        tokens.bg_elevated.r * (1.0 - a) + tokens.accent_soft.r * a,
+        tokens.bg_elevated.g * (1.0 - a) + tokens.accent_soft.g * a,
+        tokens.bg_elevated.b * (1.0 - a) + tokens.accent_soft.b * a,
+        1.0,
+    )
 }
 
 impl Card<'_> {
@@ -76,8 +90,8 @@ impl Card<'_> {
             None,
             kbd,
             action,
-            self.ctx.is_hovered(test_id),
-            self.ctx.is_focused(test_id),
+            !self.busy && self.ctx.is_hovered(test_id),
+            !self.busy && self.ctx.is_focused(test_id),
             self.ctx.tokens,
         );
         if self.busy {
@@ -87,24 +101,87 @@ impl Card<'_> {
         }
     }
 
+    fn action_button(
+        &self,
+        test_id: &str,
+        text: impl Into<String>,
+        tone: RequestButtonTone,
+        icon: Option<(IconKind, f32)>,
+        kbd: Option<&str>,
+        action: UiAction,
+    ) -> Element {
+        request_action_button(
+            self.ctx,
+            test_id,
+            text,
+            tone,
+            icon,
+            kbd,
+            None,
+            action,
+            self.busy,
+        )
+    }
+
     fn dropdown(
         &self,
         test_id: &str,
         text: impl Into<String>,
+        edited: bool,
         action: UiAction,
     ) -> Element {
-        let button = button_with_kbd(
-            test_id,
-            text,
-            ButtonVariant::Secondary,
-            None,
-            Some(IconKind::ChevronDown),
-            None,
-            action,
-            self.ctx.is_hovered(test_id),
-            self.ctx.is_focused(test_id),
-            self.ctx.tokens,
-        );
+        let tokens = self.ctx.tokens;
+        let focused = !self.busy && self.ctx.is_focused(test_id);
+        let bg = if edited {
+            edited_tint(tokens)
+        } else {
+            tokens.bg_elevated
+        };
+        let label_text = text.into();
+        let button = Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(label_text.clone())
+            .with_action(action)
+            .with_disabled(self.busy)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(if self.busy {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(8.0, 5.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_border(Border::new(
+                1.0,
+                if focused {
+                    tokens.focus_ring
+                } else {
+                    Color::TRANSPARENT
+                },
+            ))
+            .with_radius(7.0)
+            .child(Element::text(
+                label_text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(spacer())
+            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0));
         if self.busy {
             disabled(button)
         } else {
@@ -116,8 +193,38 @@ impl Card<'_> {
         paragraph(text, size, self.ctx.tokens.text_muted, 1.45)
     }
 
-    fn body_text(&self, text: impl Into<String>) -> Element {
-        paragraph(text, 13.0, self.ctx.tokens.text_primary, 1.45)
+    fn dm_access_lines(&self) -> Element {
+        let tokens = self.ctx.tokens;
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: 12.5,
+            weight: FontWeight::Regular,
+            line_height: 1.45,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let bold = TextStyle {
+            weight: FontWeight::SemiBold,
+            ..base
+        };
+        let second = Element::rich_text(RichText::new(
+            &base,
+            vec![
+                TextSpan::new("Allowing lets this agent read ", &base),
+                TextSpan::new("all your DMs and group DMs", &bold),
+                TextSpan::new(" from now on. Other agents still have to ask.", &base),
+            ],
+        ));
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0))
+            .child(paragraph(
+                describe_dm_access(&self.approval.payload),
+                12.5,
+                tokens.text_primary,
+                1.45,
+            ))
+            .child(second)
     }
 
     fn field(&self, field: Field<'_>) -> Element {
@@ -129,13 +236,13 @@ impl Card<'_> {
         } else {
             SubmitKey::CmdEnter
         };
-        let editor = text_field(
+        let mut editor = text_field(
             self.ctx.ui,
             &id,
             FieldProps {
                 value: Some(field.value),
                 placeholder: field.placeholder,
-                size: 13.0,
+                size: if multiline { 14.0 } else { 12.5 },
                 lines: field.lines,
                 submit_key,
                 on_submit: field.submit,
@@ -143,66 +250,143 @@ impl Card<'_> {
             },
             tokens,
         )
+        .with_disabled(self.busy)
         .with_label(field.label);
-        let border = if self.ctx.ui.is_focused(&id) {
-            tokens.accent_border
+        if multiline {
+            if let ElementKind::Editor(spec) = &mut editor.kind {
+                spec.style.line_height = 1.55;
+            }
+        }
+        let border = if !self.busy && self.ctx.ui.is_focused(&id) {
+            tokens.focus_ring
         } else {
             Color::TRANSPARENT
         };
+        let bg = if field.edited {
+            edited_tint(tokens)
+        } else {
+            tokens.bg_elevated
+        };
         let mut style = LayoutStyle::row()
             .w_full()
-            .px(if multiline { 14.0 } else { 9.0 })
-            .py(if multiline { 12.0 } else { 6.0 })
+            .px(if multiline { 13.0 } else { 8.0 })
+            .py(if multiline { 11.0 } else { 5.0 })
             .shrink(0.0);
         if multiline {
             style = style.min_h(180.0);
         }
-        Element::row(Role::Region)
+        let box_el = Element::row(Role::Region)
             .with_style(style)
-            .with_background(tokens.bg_elevated)
+            .with_background(bg)
             .with_border(Border::new(1.0, border))
             .with_radius(7.0)
-            .child(editor)
+            .child(editor);
+        if self.busy {
+            box_el.with_effects(0.5, 0.0, 0.0)
+        } else {
+            box_el
+        }
     }
 
     fn revert_chip(&self, field: ApprovalField, what: &str) -> Option<Element> {
         if !self.form.edited.contains(&field) {
             return None;
         }
+        let tokens = self.ctx.tokens;
         let test_id = format!("appr-revert-{}", what.replace(' ', "-"));
-        let revert = self
-            .button(
-                &test_id,
-                "Revert",
-                ButtonVariant::Ghost,
-                Some(IconKind::RotateCcw),
-                None,
+        let hovered = !self.busy && self.ctx.is_hovered(&test_id);
+        let focused = !self.busy && self.ctx.is_focused(&test_id);
+        let chip_style = TextStyle {
+            font: FontKind::Sans,
+            size: 10.5,
+            weight: FontWeight::Medium,
+            line_height: 18.0 / 10.5,
+            color: tokens.accent_text,
+            align: TextAlign::Left,
+            wrap: false,
+        };
+        let mut revert_span = TextSpan::new("Revert", &chip_style);
+        revert_span.underline = true;
+        let mut revert = Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(format!("Revert {what} to the agent's original"))
+            .with_action(
                 CardsAction::RevertApprovalField {
                     approval_id: self.id(),
                     field,
                 }
                 .into(),
             )
-            .with_label(format!("Revert {what} to the agent's original"));
+            .with_disabled(self.busy)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(if self.busy {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
+            .with_style(
+                LayoutStyle::row()
+                    .h(18.0)
+                    .px(6.0)
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(999.0)
+            .child(Element::icon(IconKind::RotateCcw, tokens.accent_text, 10.0))
+            .child(Element::rich_text(RichText::new(
+                &chip_style,
+                vec![revert_span],
+            )));
+        if hovered {
+            revert = revert.with_background(tokens.bg_surface_hover);
+        }
+        if focused {
+            revert = revert.with_border(Border::new(1.0, tokens.focus_ring));
+        }
+        if self.busy {
+            revert = revert.with_effects(0.5, 0.0, 0.0);
+        }
         Some(
-            hstack(4.0)
-                .child(label(
-                    "Edited ·",
-                    11.0,
-                    FontWeight::Medium,
-                    self.ctx.tokens.accent_text,
-                ))
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(18.0)
+                        .padding(Edges::new(0.0, 2.0, 0.0, 7.0))
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.accent_soft)
+                .with_radius(999.0)
+                .child(Element::text("Edited", chip_style.clone()))
+                .child(Element::text("·", chip_style))
                 .child(revert),
         )
     }
 
     fn label_row(&self, text: &str, field: ApprovalField, what: &str) -> Element {
-        let row = hstack(8.0).child(label(
-            text,
-            11.5,
-            FontWeight::Medium,
-            self.ctx.tokens.text_muted,
-        ));
+        let row = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .min_h(18.0)
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::text(
+                text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: self.ctx.tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
         match self.revert_chip(field, what) {
             Some(chip) => row.child(chip),
             None => row,
@@ -226,37 +410,28 @@ impl Card<'_> {
         let source_pill = Element::row(Role::Badge)
             .with_style(
                 LayoutStyle::row()
-                    .h(20.0)
-                    .px(7.0)
-                    .gap(4.0)
+                    .padding(Edges::xy(7.0, 1.0))
+                    .gap(3.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
             .with_background(tokens.bg_surface_hover)
             .with_radius(999.0)
             .child(Element::icon(source_icon, tokens.text_secondary, 11.0))
-            .child(label(
+            .child(Element::text(
                 source_text,
-                11.0,
-                FontWeight::Medium,
-                tokens.text_secondary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             ));
-        let action_pill = Element::row(Role::Badge)
-            .with_style(
-                LayoutStyle::row()
-                    .h(20.0)
-                    .px(7.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            )
-            .with_background(tokens.bg_surface_hover)
-            .with_radius(999.0)
-            .child(mono_line(
-                self.approval.action.as_str(),
-                10.5,
-                tokens.text_secondary,
-            ));
-        let row = hstack(6.0)
+        let action_pill = request_mono_pill(tokens, self.approval.action.as_str());
+        let row = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
@@ -273,11 +448,13 @@ impl Card<'_> {
         let tab = |test_id: &str, text: &str, source: bool| {
             let active = shown == source;
             let hovered = self.ctx.is_hovered(test_id);
-            Element::row(Role::Tab)
+            let focused = self.ctx.is_focused(test_id);
+            let mut el = Element::row(Role::Tab)
                 .with_test_id(test_id)
                 .with_label(text)
                 .with_selected(active)
                 .with_focusable(true)
+                .with_focused(focused)
                 .with_cursor(CursorKind::Pointer)
                 .with_action(
                     CardsAction::ShowSlackSource {
@@ -289,32 +466,52 @@ impl Card<'_> {
                 .with_style(
                     LayoutStyle::row()
                         .h(22.0)
-                        .px(9.0)
+                        .px(7.0)
                         .align(Align::Center)
                         .shrink(0.0),
                 )
                 .with_background(if active {
-                    tokens.bg_elevated
-                } else if hovered {
-                    tokens.bg_surface_hover
+                    tokens.bg_track_active
                 } else {
                     Color::TRANSPARENT
                 })
-                .with_radius(4.0)
-                .child(label(
-                    text,
-                    11.0,
-                    if active {
-                        FontWeight::Medium
+                .with_border(Border::new(
+                    1.0,
+                    if focused {
+                        tokens.focus_ring
                     } else {
-                        FontWeight::Regular
-                    },
-                    if active {
-                        tokens.text_strong
-                    } else {
-                        tokens.text_muted
+                        Color::TRANSPARENT
                     },
                 ))
+                .with_radius(5.0)
+                .child(Element::text(
+                    text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: if active {
+                            tokens.text_strong
+                        } else if hovered {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_secondary
+                        },
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            if active && tokens.theme == ThemeMode::Light {
+                el = el.with_shadow(Shadow {
+                    offset_x: 0.0,
+                    offset_y: 1.0,
+                    blur: 2.0,
+                    spread: 0.0,
+                    color: Color::rgba(0.0, 0.0, 0.0, 0.08),
+                });
+            }
+            el
         };
         row.child(spacer()).child(
             Element::row(Role::TabList)
@@ -326,8 +523,8 @@ impl Card<'_> {
                         .align(Align::Center)
                         .shrink(0.0),
                 )
-                .with_background(tokens.bg_surface)
-                .with_radius(6.0)
+                .with_background(tokens.bg_track)
+                .with_radius(7.0)
                 .arrow_navigation(true)
                 .child(tab("appr-view-formatted", "Formatted", false))
                 .child(tab("appr-view-raw", "Raw", true)),
@@ -351,7 +548,7 @@ impl Card<'_> {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .min_h(34.0)
+                    .min_h(33.0)
                     .gap(10.0)
                     .align(Align::Center)
                     .shrink(0.0),
@@ -380,6 +577,7 @@ impl Card<'_> {
         let hovered = !self.busy
             && (self.ctx.is_hovered("appr-destination")
                 || self.ctx.ui.popovers.is_open(DESTINATIONS));
+        let focused = !self.busy && self.ctx.is_focused("appr-destination");
         let mut trigger = Element::row(Role::Button)
             .with_test_id("appr-destination")
             .with_label(format!("Change destination, currently {to}"))
@@ -393,6 +591,7 @@ impl Card<'_> {
             )
             .with_disabled(self.busy)
             .with_focusable(!self.busy)
+            .with_focused(focused)
             .with_cursor(if self.busy {
                 CursorKind::Default
             } else {
@@ -400,8 +599,8 @@ impl Card<'_> {
             })
             .with_style(
                 LayoutStyle::row()
-                    .px(6.0)
-                    .py(3.0)
+                    .px(5.0)
+                    .py(2.0)
                     .margin(Edges::new(0.0, 0.0, 0.0, -6.0))
                     .gap(5.0)
                     .align(Align::Center)
@@ -412,9 +611,17 @@ impl Card<'_> {
             } else {
                 Color::TRANSPARENT
             })
+            .with_border(Border::new(
+                1.0,
+                if focused {
+                    tokens.focus_ring
+                } else {
+                    Color::TRANSPARENT
+                },
+            ))
             .with_radius(tokens.radius_sm)
             .child(label(to, 13.0, FontWeight::Regular, tokens.text_primary))
-            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+            .child(Element::icon(IconKind::ChevronDown, tokens.text_primary, 13.0));
         if self.busy {
             trigger = trigger.with_effects(0.5, 0.0, 0.0);
         }
@@ -453,22 +660,60 @@ impl Card<'_> {
     }
 
     fn message(&self) -> Element {
-        if self.shows_source() {
-            return Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().p(10.0).shrink(0.0))
-                .child(self.field(Field {
-                    name: "text",
-                    value: self.form.text,
-                    label: "Message text",
-                    placeholder: "Message text",
-                    lines: 3..=10,
-                    submit: None,
-                }));
-        }
+        let tokens = self.ctx.tokens;
         let id = approval_field(&self.approval.id, "text");
-        let people = read_people(&self.approval.payload["mentions"]);
         let max_h = (self.ctx.viewport.height - 500.0).clamp(180.0, self.ctx.viewport.height * 0.6);
         let max_lines = (((max_h - 24.0) / (14.0 * 1.55)).floor() as usize).max(8);
+        if self.shows_source() {
+            let mut editor = text_field(
+                self.ctx.ui,
+                &id,
+                FieldProps {
+                    value: Some(self.form.text),
+                    placeholder: "Message text",
+                    size: 14.0,
+                    lines: 7..=max_lines,
+                    submit_key: SubmitKey::CmdEnter,
+                    on_submit: None,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_disabled(self.busy)
+            .with_label("Message text");
+            if let ElementKind::Editor(spec) = &mut editor.kind {
+                spec.style.line_height = 1.55;
+            }
+            let focused = !self.busy && self.ctx.ui.is_focused(&id);
+            let mut box_el = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_h(180.0)
+                        .padding(Edges::xy(12.5, 10.5))
+                        .shrink(0.0),
+                )
+                .with_border(Border::new(
+                    1.5,
+                    if focused {
+                        tokens.focus_ring
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                ))
+                .with_radii(roger_core::CornerRadii {
+                    tl: 0.0,
+                    tr: 0.0,
+                    br: tokens.radius_lg,
+                    bl: tokens.radius_lg,
+                })
+                .child(editor);
+            if self.busy {
+                box_el = box_el.with_effects(0.5, 0.0, 0.0);
+            }
+            return box_el;
+        }
+        let people = read_people(&self.approval.payload["mentions"]);
         let editor = slack_text_field(
             self.ctx.ui,
             &id,
@@ -477,11 +722,10 @@ impl Card<'_> {
             "Message text",
             7..=max_lines,
             self.busy,
-            self.ctx.tokens,
+            tokens,
         )
         .with_label("Message text");
         let focused = !self.busy && self.ctx.ui.is_focused(&id);
-        let tokens = self.ctx.tokens;
         let mut box_el = Element::row(Role::Region)
             .with_test_id("appr-formatted-box")
             .with_style(
@@ -554,13 +798,7 @@ impl Card<'_> {
         let revert = self.revert_chip(ApprovalField::Text, "message text");
         let text_edited = self.form.edited.contains(&ApprovalField::Text);
         let bg = if text_edited {
-            let a = tokens.accent_soft.a * 0.5;
-            Color::rgba(
-                tokens.bg_elevated.r * (1.0 - a) + tokens.accent_soft.r * a,
-                tokens.bg_elevated.g * (1.0 - a) + tokens.accent_soft.g * a,
-                tokens.bg_elevated.b * (1.0 - a) + tokens.accent_soft.b * a,
-                1.0,
-            )
+            edited_tint(tokens)
         } else {
             tokens.bg_elevated
         };
@@ -620,6 +858,7 @@ impl Card<'_> {
             .dropdown(
                 &button_id,
                 shown,
+                self.form.edited.contains(&field),
                 UiAction::Ui(UiCommand::TogglePopover {
                     id: menu_id.clone(),
                     anchor: AnchorTo::Node(button_id.clone()),
@@ -651,9 +890,16 @@ impl Card<'_> {
             })
             .collect();
         let column = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().gap(4.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w(0.0)
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .gap(4.0),
+            )
             .child(self.label_row(what, field, &name))
-            .child(hstack(0.0).child(trigger));
+            .child(trigger);
         let list = menu(
             self.ctx.ui,
             &menu_id,
@@ -677,27 +923,42 @@ impl Card<'_> {
                         .with_label(issue)
                         .with_style(
                             LayoutStyle::row()
-                                .padding(Edges::xy(6.0, 2.0))
+                                .padding(Edges::xy(6.0, 1.0))
                                 .align(Align::Center)
                                 .shrink(0.0),
                         )
                         .with_background(self.ctx.tokens.bg_surface_hover)
-                        .with_radius(4.0)
-                        .child(mono_line(issue, 11.5, self.ctx.tokens.text_primary)),
+                        .with_radius(5.0)
+                        .child(Element::text(
+                            issue,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.5,
+                                weight: FontWeight::Regular,
+                                line_height: 1.45,
+                                color: self.ctx.tokens.text_primary,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )),
                 ),
             );
         }
         if self.form.is_comment {
-            body = body
-                .child(self.label_row("Comment body", ApprovalField::Body, "comment body"))
-                .child(self.field(Field {
-                    name: "body",
-                    value: self.form.body,
-                    label: "Comment body",
-                    placeholder: "Comment body",
-                    lines: 3..=10,
-                    submit: None,
-                }));
+            body = body.child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                    .child(self.label_row("Comment body", ApprovalField::Body, "comment body"))
+                    .child(self.field(Field {
+                        name: "body",
+                        value: self.form.body,
+                        label: "Comment body",
+                        placeholder: "Comment body",
+                        lines: 7..=12,
+                        submit: None,
+                        edited: self.form.edited.contains(&ApprovalField::Body),
+                    })),
+            );
         }
         if !self.form.is_update {
             return body;
@@ -715,8 +976,8 @@ impl Card<'_> {
             &PRIORITIES,
         );
         body = body.child(
-            hstack(16.0)
-                .with_style(LayoutStyle::row().gap(16.0).shrink(0.0))
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
                 .child(status)
                 .child(priority),
         );
@@ -724,16 +985,20 @@ impl Card<'_> {
             body = body.child(list);
         }
         if payload.get("title").is_some() {
-            body = body
-                .child(self.label_row("Title", ApprovalField::Title, "title"))
-                .child(self.field(Field {
-                    name: "title",
-                    value: self.form.title,
-                    label: "Title",
-                    placeholder: "Title",
-                    lines: 1..=1,
-                    submit: None,
-                }));
+            body = body.child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                    .child(self.label_row("Title", ApprovalField::Title, "title"))
+                    .child(self.field(Field {
+                        name: "title",
+                        value: self.form.title,
+                        label: "Title",
+                        placeholder: "Title",
+                        lines: 1..=1,
+                        submit: None,
+                        edited: self.form.edited.contains(&ApprovalField::Title),
+                    })),
+            );
         }
         body
     }
@@ -809,6 +1074,7 @@ impl Card<'_> {
             placeholder: "Search channels and people",
             lines: 1..=1,
             submit: first.map(|channel| self.pick(channel)),
+            edited: false,
         });
         let mut panel = Element::column(Role::Dialog)
             .with_label("Choose where to post")
@@ -874,7 +1140,18 @@ impl Card<'_> {
         };
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
-            .child(self.muted("Rejection reason (optional)", 11.5))
+            .child(Element::text(
+                "Rejection reason (optional)",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: self.ctx.tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
             .child(note_composer(self.ctx, &props, false))
     }
 
@@ -910,7 +1187,7 @@ impl Card<'_> {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .gap(8.0)
+                    .gap(6.0)
                     .align(Align::Center)
                     .shrink(0.0),
             );
@@ -929,21 +1206,21 @@ impl Card<'_> {
                         .iter()
                         .any(|file| matches!(file.state, roger_state::features::composer::UploadState::Uploading))
                 });
-            let mut confirm = self.button(
+            let confirm = request_action_button(
+                self.ctx,
                 "appr-confirm-reject",
                 "Confirm reject",
-                ButtonVariant::Danger,
-                Some(IconKind::X),
+                RequestButtonTone::Danger,
+                Some((IconKind::X, 13.0)),
+                None,
                 None,
                 CardsAction::RejectRequest(self.id()).into(),
+                self.busy || reason_uploading,
             );
-            if reason_uploading {
-                confirm = confirm.with_disabled(true).with_effects(0.5, 0.0, 0.0);
-            }
-            row = row.child(confirm).child(self.button(
+            row = row.child(confirm).child(self.action_button(
                 "appr-cancel-reject",
                 "Cancel",
-                ButtonVariant::Ghost,
+                RequestButtonTone::Ghost,
                 None,
                 None,
                 self.rejecting_toggle(false),
@@ -957,19 +1234,19 @@ impl Card<'_> {
                 "Approve edited · once"
             };
             row = row
-                .child(self.button(
+                .child(self.action_button(
                     "appr-approve",
                     approve,
-                    ButtonVariant::Primary,
-                    Some(IconKind::Check),
-                    Some("↵"),
+                    RequestButtonTone::Primary,
+                    Some((IconKind::Check, 13.0)),
+                    Some("⏎"),
                     CardsAction::ApproveRequest(self.id()).into(),
                 ))
-                .child(self.button(
+                .child(self.action_button(
                     "appr-reject",
                     "Reject",
-                    ButtonVariant::Secondary,
-                    Some(IconKind::X),
+                    RequestButtonTone::QuietDanger,
+                    Some((IconKind::X, 13.0)),
                     Some("⎋"),
                     self.rejecting_toggle(true),
                 ));
@@ -986,11 +1263,17 @@ impl Card<'_> {
             "Runs this one action. Nothing is saved for next time.".to_string()
         };
         row.child(
-            label(
+            Element::text(
                 hint.clone(),
-                11.0,
-                FontWeight::Regular,
-                self.ctx.tokens.text_muted,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: self.ctx.tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             )
             .with_test_id("appr-hint")
             .with_label(hint),
@@ -1004,47 +1287,87 @@ impl Card<'_> {
             .state
             .approval_draft(&self.approval.id)
             .and_then(|draft| draft.payload_json.as_deref());
-        let chevron = if json.is_some() {
-            IconKind::ChevronDown
-        } else {
-            IconKind::ChevronRight
-        };
-        let toggle = button_with_kbd(
-            "appr-payload",
-            "Payload JSON",
-            ButtonVariant::Ghost,
-            Some(chevron),
-            None,
-            None,
-            CardsAction::TogglePayload(self.id()).into(),
-            self.ctx.is_hovered("appr-payload"),
-            self.ctx.is_focused("appr-payload"),
-            tokens,
-        );
-        let body = body.child(hstack(0.0).child(toggle));
-        let Some(json) = json else {
-            return body;
-        };
-        body.child(
-            Element::column(Role::Region)
+        let focused = self.ctx.is_focused("appr-payload");
+        let marker = if json.is_some() { "▾" } else { "▸" };
+        let mut toggle = Element::row(Role::Button)
+            .with_test_id("appr-payload")
+            .with_label("Payload JSON")
+            .with_action(CardsAction::TogglePayload(self.id()).into())
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::text(
+                marker,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 18.0,
+                    weight: FontWeight::Regular,
+                    line_height: 16.68 / 18.0,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(Element::text(
+                "Payload JSON",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
+        if focused {
+            toggle = toggle
+                .with_border(Border::new(1.0, tokens.focus_ring))
+                .with_radius(4.0);
+        }
+        let mut raw = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+            .child(toggle);
+        if let Some(json) = json {
+            let content = scroll_area(self.ctx.ui, "appr-payload-scroll", tokens)
                 .with_test_id("appr-payload-json")
                 .with_value(json.to_string())
-                .with_style(LayoutStyle::column().w_full().p(10.0).shrink(0.0).clip())
-                .with_background(tokens.bg_surface_hover)
-                .with_radius(8.0)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .max_h(160.0)
+                        .py(8.0)
+                        .shrink(0.0)
+                        .clip(),
+                )
                 .child(Element::text(
                     json,
                     TextStyle {
                         font: FontKind::Mono,
-                        size: 11.5,
+                        size: 11.0,
                         weight: FontWeight::Regular,
                         line_height: 1.45,
                         color: tokens.text_primary,
                         align: TextAlign::Left,
                         wrap: true,
                     },
-                )),
-        )
+                ));
+            raw = raw.child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                    .child(divider(tokens))
+                    .child(content)
+                    .child(divider(tokens)),
+            );
+        }
+        body.child(raw)
     }
 }
 
@@ -1083,34 +1406,52 @@ pub fn build_approval_card<'a>(
                 .shrink(1.0)
                 .min_h(0.0)
                 .px(22.0)
-                .py(18.0)
+                .py(20.0)
                 .gap(12.0)
                 .clip(),
         )
         .child(card.header());
     if !card.form.is_post {
         body = body.child(
-            paragraph(approval.summary.as_str(), 15.0, tokens.text_strong, 1.4)
-                .with_test_id("appr-summary")
-                .with_label(approval.summary.as_str()),
+            Element::text(
+                approval.summary.as_str(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 15.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_test_id("appr-summary")
+            .with_label(approval.summary.as_str()),
         );
     }
-    if card.form.is_dm_access {
-        body = body
-            .child(card.body_text(describe_dm_access(&approval.payload)))
-            .child(card.body_text(
-                "Allowing lets this agent read all your DMs and group DMs from now on. Other agents still have to ask.",
-            ));
+    let has_fields = card.form.is_dm_access
+        || card.form.is_post
+        || card.form.is_comment
+        || card.form.is_update
+        || rejecting;
+    if has_fields {
+        let mut fields = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        if card.form.is_dm_access {
+            fields = fields.child(card.dm_access_lines());
+        }
+        if card.form.is_post {
+            fields = card.slack_post(fields);
+        }
+        if card.form.is_comment || card.form.is_update {
+            fields = card.linear(fields);
+        }
+        if rejecting {
+            fields = fields.child(card.reason());
+        }
+        body = body.child(fields);
     }
-    if card.form.is_post {
-        body = card.slack_post(body);
-    }
-    if card.form.is_comment || card.form.is_update {
-        body = card.linear(body);
-    }
-    if rejecting {
-        body = body.child(card.reason());
-    } else if card.form.is_post {
+    if !rejecting && card.form.is_post {
         body = body.child(card.revision());
     }
     body = body.child(card.actions(rejecting));
