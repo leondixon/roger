@@ -1279,7 +1279,7 @@ fn build_orbit_interactive_layer(
         || ctx.state.action_in_repo_menu_open
         || ctx.state.audit_target_repo_menu_open
         || ctx.state.perf_popover_open
-        || !ctx.ui.popovers.open.is_empty();
+        || ctx.ui.popovers.has_open();
     let show_hover_tip = !ctx
         .hovered_test_id
         .is_some_and(|tid| tid.starts_with("orbit-card-"));
