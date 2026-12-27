@@ -1,10 +1,10 @@
-use super::plan_replies::markdown;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
-    TextAlign, TextStyle, UiAction,
+    Border, CardsAction, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    NativeAction, Role, TextAlign, TextStyle, UiAction,
 };
+use roger_kit::rich::MarkdownView;
 use roger_kit::{label, paragraph, spacer};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::logic::threads::ticket_status::{linear_ticket_status, ticket_status_label};
@@ -144,6 +144,27 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                 .with_style(LayoutStyle::row().padding(Edges::new(0.0, 10.0, 8.0, 30.0)))
                 .child(paragraph("No description", 12.0, tokens.text_muted, 1.45))
         } else {
+            let doc_key = format!("plan-ticket:{key}");
+            let view = ctx.state.features.documents.view(&doc_key);
+            let document = doc_key.clone();
+            let events = move |event| {
+                Some(
+                    DocumentsAction::Event {
+                        document: document.clone(),
+                        task_id: None,
+                        event,
+                    }
+                    .into(),
+                )
+            };
+            let no_status = |_: &str, _: &str| None;
+            let mut rendered = MarkdownView::new(&doc_key);
+            rendered.size = 12.0;
+            rendered.line_height = 1.45;
+            rendered.gap = 4.0;
+            rendered.statuses = Some(&no_status);
+            rendered.events = Some(&events);
+            rendered.state = Some(&view);
             let mut area = roger_kit::scroll_area(ctx.ui, &format!("plan-ticket-scroll:{key}"), tokens)
                 .with_style(
                     LayoutStyle::column()
@@ -151,7 +172,7 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                         .padding(Edges::new(0.0, 10.0, 8.0, 30.0))
                         .clip(),
                 )
-                .child(markdown(ctx, format!("plan-ticket:{key}"), "", description));
+                .child(rendered.view(description, tokens));
             area.style.max_height = roger_layout::Dim::Px(110.0);
             area
         };
