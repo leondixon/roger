@@ -7,7 +7,7 @@ use roger_core::{
 use roger_kit::rich::reference_hover;
 use roger_kit::{label, paragraph, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::{Attachment, ToolCallRecord};
+use roger_protocol::{format_tool_activity, Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
 use roger_state::logic::plan::decision_chat::streaming_body;
 use roger_state::logic::integrations::linear_mentions::{
@@ -486,14 +486,16 @@ fn lookups(ctx: &RenderCtx<'_>, count: usize) -> Element {
 
 fn working(ctx: &RenderCtx<'_>, reply: &LiveReply) -> Element {
     let tokens = ctx.tokens;
-    let tool = reply.tool_calls.last().map(|call| call.title.trim());
+    let tool = reply.tool_calls.last().map(format_tool_activity);
     let thought = reply.thoughts.last().map(|thought| thought.trim());
     let text = tool
         .filter(|title| !title.is_empty())
-        .or(thought.filter(|thought| !thought.is_empty()))
-        .map_or("Thinking…".to_string(), |text| {
-            text.chars().take(100).collect()
-        });
+        .or_else(|| {
+            thought
+                .filter(|thought| !thought.is_empty())
+                .map(|text| text.chars().take(100).collect())
+        })
+        .unwrap_or_else(|| "Thinking…".to_string());
     let icon_top = ((tokens.size_xs * 1.45 - 12.0) * 0.5).max(0.0);
     Element::row(Role::Region)
         .with_test_id("chat-working")

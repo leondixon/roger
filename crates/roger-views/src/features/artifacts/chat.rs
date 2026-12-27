@@ -15,8 +15,8 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{
-    OrchArtifact, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchSideChatQuote, OrchTask,
-    StreamTarget,
+    format_tool_activity, OrchArtifact, OrchArtifactSideChat, OrchArtifactSideChatEdit,
+    OrchSideChatQuote, OrchTask, StreamTarget,
 };
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
@@ -733,15 +733,16 @@ fn messages(
             notice.style.flex_shrink = 0.0;
             list = list.child(notice);
         } else {
-            let tool = live.tool_calls.last().map(|call| call.title.trim());
+            let tool = live.tool_calls.last().map(format_tool_activity);
             let thought = live.thoughts.last().map(|thought| thought.trim());
             let status = tool
                 .filter(|title| !title.is_empty())
-                .or_else(|| thought.filter(|thought| !thought.is_empty()))
-                .map_or_else(
-                    || "Thinking…".to_string(),
-                    |text| text.chars().take(100).collect(),
-                );
+                .or_else(|| {
+                    thought
+                        .filter(|thought| !thought.is_empty())
+                        .map(|text| text.chars().take(100).collect())
+                })
+                .unwrap_or_else(|| "Thinking…".to_string());
             list = list.child(
                 wrapped(status, tokens.size_xs, tokens.text_muted)
                     .with_style(LayoutStyle::default().w_full().min_w(0.0).shrink(0.0))
