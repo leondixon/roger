@@ -448,21 +448,22 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
             );
         }
         let edit = ShellAction::OpenProjectEditor(Some(repo.id.clone()));
+        let edit_btn = icon_button(
+            ctx,
+            &edit_id,
+            &format!("Edit {} settings", repo.name),
+            IconKind::Edit,
+            22.0,
+            edit.into(),
+        )
+        .with_effects(if row_active { 1.0 } else { 0.0 }, 0.0, 0.0);
         let mut wrap = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(2.0).align(Align::Center))
             .with_radius(tokens.radius_sm)
-            .child(row);
+            .child(row)
+            .child(edit_btn);
         if row_active {
-            wrap = wrap.with_background(tokens.bg_surface_hover).child(
-                icon_button(
-                    ctx,
-                    &edit_id,
-                    &format!("Edit {} settings", repo.name),
-                    IconKind::Edit,
-                    22.0,
-                    edit.into(),
-                ),
-            );
+            wrap = wrap.with_background(tokens.bg_surface_hover);
         }
         list = list.child(wrap);
     }
