@@ -744,17 +744,18 @@ impl AppState {
     }
 
     pub fn crew_identities(&self, threads: &DockThreads<'_>) -> CrewIdentities {
+        let mut seen = std::collections::HashSet::new();
         let mut ids: Vec<&str> = Vec::new();
         for task in self
             .every_task()
             .filter(|t| t.status == OrchTaskStatus::Running)
         {
-            if !ids.contains(&task.id.as_str()) {
+            if seen.insert(task.id.as_str()) {
                 ids.push(&task.id);
             }
         }
         for task in &threads.selection.all.attention {
-            if !ids.contains(&task.id.as_str()) {
+            if seen.insert(task.id.as_str()) {
                 ids.push(&task.id);
             }
         }

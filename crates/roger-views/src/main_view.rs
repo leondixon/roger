@@ -42,9 +42,19 @@ pub struct RenderCtx<'a> {
     pub focused_test_id: Option<&'a str>,
     pub hovered_test_id: Option<&'a str>,
     pub hot_reload_generation: u64,
+    pub(crate) precomputed_dock: Option<&'a roger_state::features::dock::DockThreads<'a>>,
+    pub(crate) cached_deck_cards: std::cell::OnceCell<Vec<DeckCard>>,
 }
 
 impl<'a> RenderCtx<'a> {
+    pub fn deck_cards(&self) -> &[DeckCard] {
+        if let Some(threads) = self.precomputed_dock {
+            return &threads.cards;
+        }
+        self.cached_deck_cards
+            .get_or_init(|| self.state.deck_cards())
+            .as_slice()
+    }
     pub fn is_focused(&self, test_id: &str) -> bool {
         self.focused_test_id == Some(test_id)
     }
@@ -111,10 +121,23 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         });
 
     if !inspector_opaque {
+        let dock_threads = ctx.state.dock_threads();
+        let ws_ctx = RenderCtx {
+            state: ctx.state,
+            tokens: ctx.tokens,
+            viewport: ctx.viewport,
+            time_sec: ctx.time_sec,
+            ui: ctx.ui,
+            focused_test_id: ctx.focused_test_id,
+            hovered_test_id: ctx.hovered_test_id,
+            hot_reload_generation: ctx.hot_reload_generation,
+            precomputed_dock: Some(&dock_threads),
+            cached_deck_cards: std::cell::OnceCell::new(),
+        };
         root = root
-            .child(build_titlebar(ctx))
-            .children(crate::features::shell::connection_banners(ctx))
-            .child(build_workspace_frame(ctx));
+            .child(build_titlebar(&ws_ctx))
+            .children(crate::features::shell::connection_banners(&ws_ctx))
+            .child(build_workspace_frame(&ws_ctx));
     }
 
     if let Some(shown) = inspector_shown {
@@ -202,7 +225,10 @@ fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
 }
 
 fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
-    let has_recent = ctx.state.dock_threads().selection.visible_count > 0;
+    let has_recent = match ctx.precomputed_dock {
+        Some(threads) => threads.selection.visible_count > 0,
+        None => ctx.state.dock_threads().selection.visible_count > 0,
+    };
     let expanded = if is_quiet_light_orbit(ctx) {
         !ctx.state.threads_dock_expanded || ctx.state.threads_dock_view != ThreadsDockView::Recent
     } else {
@@ -777,7 +803,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     if cards.is_empty() {
         return None;
     }
@@ -884,7 +910,7 @@ fn build_orbit_scene_data(
     is_card_open: bool,
     is_quiet_light: bool,
 ) -> OrbitSceneData {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     let world = ctx.state.orbit_world();
     let events = &ctx.state.features.canvas.orbit_events;
     let is_still = ctx.ui.motion.reduced;
@@ -1432,7 +1458,7 @@ fn build_orbit_interactive_layer(
         }
     }
 
-    if let Some(index) = reply_card(&ctx.state.deck_cards()).filter(|_| params.has_reply) {
+    if let Some(index) = reply_card(ctx.deck_cards()).filter(|_| params.has_reply) {
         let size = (84.0 * scene.stage.unit).max(28.0);
         let (x, y) = (scene.stage.center_x, scene.stage.center_y);
         let roger = Element::container(Role::Button)
@@ -1588,7 +1614,7 @@ fn build_orbit_interactive_layer(
 }
 
 fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
-    let cards = ctx.state.deck_cards();
+    let cards = ctx.deck_cards();
     let active_idx = if cards.is_empty() {
         0
     } else {

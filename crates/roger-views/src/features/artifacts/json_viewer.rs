@@ -314,6 +314,8 @@ mod tests {
             focused_test_id: None,
             hovered_test_id: None,
             hot_reload_generation: 0,
+            precomputed_dock: None,
+            cached_deck_cards: std::cell::OnceCell::new(),
         }
     }
 

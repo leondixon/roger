@@ -302,8 +302,15 @@ impl ScrollState {
             let top_row = self.rows.row_at(region.offset.y);
             let into = region.offset.y - self.rows.top(top_row);
             let mut changed = false;
+            let mut top_changed = false;
             for (i, &h) in window.heights.iter().enumerate() {
-                changed |= self.rows.set(window.first + i, h);
+                let row = window.first + i;
+                if self.rows.set(row, h) {
+                    changed = true;
+                    if row < top_row || self.is_pinned() {
+                        top_changed = true;
+                    }
+                }
             }
             self.offset = region.offset;
             if changed {
@@ -317,7 +324,7 @@ impl ScrollState {
             }
             let laid_out = window.first..window.first + window.heights.len();
             let needed = self.window_exact(window.count);
-            return again || changed || needed.start < laid_out.start || needed.end > laid_out.end;
+            return again || top_changed || needed.start < laid_out.start || needed.end > laid_out.end;
         }
         self.offset = region.offset;
         again

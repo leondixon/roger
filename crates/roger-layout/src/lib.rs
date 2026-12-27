@@ -1367,34 +1367,53 @@ fn walk_and_emit<'a>(
     }
     if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
         let opacity = effects.opacity.max(0.0);
-        let mut draws = 0usize;
-        let mut all_fadeable = true;
-        for cmd in &ctx.paint_list.commands[first_command..] {
-            if matches!(
-                cmd,
-                PaintCommand::PushClip { .. }
-                    | PaintCommand::PopClip
-                    | PaintCommand::PushTransform(_)
-                    | PaintCommand::PopTransform
-                    | PaintCommand::PushOpacity(_)
-                    | PaintCommand::PopOpacity
-            ) {
-                continue;
+        if opacity <= 0.0 {
+            ctx.paint_list.commands.truncate(first_command);
+        } else {
+            let mut draws = 0usize;
+            let mut all_fadeable = true;
+            let mut has_transform = false;
+            let mut rects: [Rect; 16] = [Rect::default(); 16];
+            for cmd in &ctx.paint_list.commands[first_command..] {
+                if matches!(
+                    cmd,
+                    PaintCommand::PushTransform(_) | PaintCommand::PopTransform
+                ) {
+                    has_transform = true;
+                    continue;
+                }
+                if matches!(
+                    cmd,
+                    PaintCommand::PushClip { .. }
+                        | PaintCommand::PopClip
+                        | PaintCommand::PushOpacity(_)
+                        | PaintCommand::PopOpacity
+                ) {
+                    continue;
+                }
+                if let Some(b) = fadeable_bounds(cmd) {
+                    if draws < rects.len() {
+                        rects[draws] = b;
+                    }
+                } else {
+                    all_fadeable = false;
+                }
+                draws += 1;
             }
-            draws += 1;
-            if !can_fade(cmd) {
-                all_fadeable = false;
+            let non_overlapping = all_fadeable
+                && !has_transform
+                && draws <= rects.len()
+                && !rects_overlap(&rects[..draws]);
+            if all_fadeable && (draws <= 1 || non_overlapping) {
+                for command in &mut ctx.paint_list.commands[first_command..] {
+                    fade(command, opacity);
+                }
+            } else if draws > 0 {
+                ctx.paint_list
+                    .commands
+                    .insert(first_command, PaintCommand::PushOpacity(opacity));
+                ctx.paint_list.push(PaintCommand::PopOpacity);
             }
-        }
-        if all_fadeable && (opacity <= 0.0 || draws <= 1) {
-            for command in &mut ctx.paint_list.commands[first_command..] {
-                fade(command, opacity);
-            }
-        } else if draws > 0 {
-            ctx.paint_list
-                .commands
-                .insert(first_command, PaintCommand::PushOpacity(opacity));
-            ctx.paint_list.push(PaintCommand::PopOpacity);
         }
     }
 
@@ -1539,14 +1558,47 @@ fn place_thumbs(region: &mut ScrollRegion) {
     }
 }
 
-fn can_fade(command: &PaintCommand) -> bool {
-    matches!(
-        command,
-        PaintCommand::Rect { .. }
-            | PaintCommand::Text { .. }
-            | PaintCommand::Icon { .. }
-            | PaintCommand::RadialGlow { .. }
-    )
+fn fadeable_bounds(command: &PaintCommand) -> Option<Rect> {
+    match command {
+        PaintCommand::Rect {
+            bounds,
+            shadow: None,
+            ..
+        }
+        | PaintCommand::Text { bounds, .. }
+        | PaintCommand::Icon { bounds, .. }
+        | PaintCommand::RadialGlow { bounds, .. } => Some(*bounds),
+        PaintCommand::Rect {
+            bounds,
+            shadow: Some(sh),
+            ..
+        } => {
+            let pad = sh.offset_x.abs().max(sh.offset_y.abs()) + sh.spread.max(0.0) + sh.blur * 2.0;
+            Some(Rect::new(
+                bounds.x - pad,
+                bounds.y - pad,
+                bounds.width + pad * 2.0,
+                bounds.height + pad * 2.0,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn rects_overlap(rects: &[Rect]) -> bool {
+    for i in 0..rects.len() {
+        let a = rects[i];
+        for b in &rects[i + 1..] {
+            if a.x < b.x + b.width
+                && a.x + a.width > b.x
+                && a.y < b.y + b.height
+                && a.y + a.height > b.y
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn fade(command: &mut PaintCommand, opacity: f32) {

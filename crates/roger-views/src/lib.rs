@@ -78,6 +78,8 @@ pub fn render_view_with(
             .filter(|_| ui.shows_text_focus()),
         hovered_test_id: ui.focus.hovered_test_id.as_deref(),
         hot_reload_generation,
+        precomputed_dock: None,
+        cached_deck_cards: std::cell::OnceCell::new(),
     };
 
     let root = match mode {

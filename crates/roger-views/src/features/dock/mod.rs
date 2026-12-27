@@ -29,7 +29,7 @@ const ABOVE_LAUNCHER: f32 = 88.0;
 
 struct Dock<'a, 's> {
     ctx: &'a RenderCtx<'s>,
-    threads: DockThreads<'a>,
+    threads: &'a DockThreads<'s>,
     crew: CrewIdentities,
     prefixes: TicketPrefixes,
     width: f32,
@@ -655,8 +655,15 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     let width = ctx.ui.motion.value("dock:width", target_width);
     let target_bottom = if lifted { ABOVE_LAUNCHER } else { EDGE };
     let bottom = ctx.ui.motion.value("dock:bottom", target_bottom);
-    let threads = ctx.state.dock_threads();
-    let crew = ctx.state.crew_identities(&threads);
+    let owned_threads;
+    let threads = match ctx.precomputed_dock {
+        Some(threads) => threads,
+        None => {
+            owned_threads = ctx.state.dock_threads();
+            &owned_threads
+        }
+    };
+    let crew = ctx.state.crew_identities(threads);
     let active = elevated
         || ctx.hovered_test_id.is_some_and(is_dock_id)
         || ctx.focused_test_id.is_some_and(is_dock_id)
@@ -772,8 +779,15 @@ enum PillMark {
 
 pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let threads = ctx.state.dock_threads();
-    let crew = ctx.state.crew_identities(&threads);
+    let owned_threads;
+    let threads = match ctx.precomputed_dock {
+        Some(threads) => threads,
+        None => {
+            owned_threads = ctx.state.dock_threads();
+            &owned_threads
+        }
+    };
+    let crew = ctx.state.crew_identities(threads);
     let strip_task = ctx
         .hovered_test_id
         .and_then(|id| id.strip_prefix("orbit-card-"))

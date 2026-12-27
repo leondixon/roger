@@ -249,9 +249,11 @@ impl AppState {
     }
 
     pub fn diff_all_expanded(&self, task_id: &str, doc: &DiffDoc, scope: &[usize]) -> bool {
+        let len = scope.len();
         scope
             .iter()
-            .all(|&index| self.expanded_in(task_id, doc, scope, index))
+            .enumerate()
+            .all(|(pos, &index)| self.expanded_at(task_id, doc, len, pos, index))
     }
 
     fn expanded_at(

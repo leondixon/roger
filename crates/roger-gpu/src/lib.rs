@@ -875,7 +875,7 @@ impl UiRenderer {
         self.clip_stack.clear();
         self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
 
-        let mut group_stack: Vec<(usize, f32, bool)> = Vec::new();
+        let mut group_stack: Vec<(usize, f32, bool, [f32; 4])> = Vec::new();
         let mut main_cleared = false;
         let mut seg_start = 0u32;
 
@@ -1108,7 +1108,8 @@ impl UiRenderer {
                                 });
                                 main_cleared = true;
                             }
-                            Some((depth, _, cleared)) => {
+                            Some((depth, _, cleared, bbox)) => {
+                                extend_group_bbox(bbox, &self.instances[seg_start as usize..end as usize]);
                                 self.pass_segments.push(PassSegment {
                                     target: Some(*depth),
                                     clear: !*cleared,
@@ -1121,14 +1122,20 @@ impl UiRenderer {
                     }
                     let depth = group_stack.len();
                     self.max_group_depth = self.max_group_depth.max(depth + 1);
-                    group_stack.push((depth, opacity.clamp(0.0, 1.0), false));
+                    group_stack.push((
+                        depth,
+                        opacity.clamp(0.0, 1.0),
+                        false,
+                        [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+                    ));
                     seg_start = end;
                 }
                 PaintCommand::PopOpacity => {
-                    if let Some((depth, opacity, cleared)) = group_stack.pop() {
+                    if let Some((depth, opacity, cleared, mut bbox)) = group_stack.pop() {
                         let end = self.instances.len() as u32;
                         let drew = cleared || end > seg_start;
                         if end > seg_start {
+                            extend_group_bbox(&mut bbox, &self.instances[seg_start as usize..end as usize]);
                             self.pass_segments.push(PassSegment {
                                 target: Some(depth),
                                 clear: !cleared,
@@ -1137,20 +1144,26 @@ impl UiRenderer {
                             });
                         }
                         seg_start = end;
-                        if drew && opacity > 0.0 {
-                            let blit_idx = self.instances.len() as u32;
-                            self.image_batches.push((blit_idx, BatchBind::Group(depth)));
-                            self.instances.push(QuadInstance {
-                                bounds: [0.0, 0.0, phys_w, phys_h],
-                                clip_rect: current_clip,
-                                corner_radii: [0.0; 4],
-                                bg_color: [1.0, 1.0, 1.0, opacity],
-                                border_color: [0.0; 4],
-                                params: [0.0, 1.0, 7.0, 0.0],
-                                uv_rect: [0.0, 0.0, 1.0, 1.0],
-                            });
-                            self.image_batches
-                                .push((self.instances.len() as u32, BatchBind::Blank));
+                        if drew && opacity > 0.0 && bbox[0] < bbox[2] && bbox[1] < bbox[3] {
+                            let bx0 = (bbox[0] - 2.0).floor().clamp(0.0, phys_w);
+                            let by0 = (bbox[1] - 2.0).floor().clamp(0.0, phys_h);
+                            let bx1 = (bbox[2] + 2.0).ceil().clamp(0.0, phys_w);
+                            let by1 = (bbox[3] + 2.0).ceil().clamp(0.0, phys_h);
+                            if bx1 > bx0 && by1 > by0 {
+                                let blit_idx = self.instances.len() as u32;
+                                self.image_batches.push((blit_idx, BatchBind::Group(depth)));
+                                self.instances.push(QuadInstance {
+                                    bounds: [bx0, by0, bx1 - bx0, by1 - by0],
+                                    clip_rect: current_clip,
+                                    corner_radii: [0.0; 4],
+                                    bg_color: [1.0, 1.0, 1.0, opacity],
+                                    border_color: [0.0; 4],
+                                    params: [0.0, 1.0, 7.0, 0.0],
+                                    uv_rect: [bx0 / phys_w, by0 / phys_h, bx1 / phys_w, by1 / phys_h],
+                                });
+                                self.image_batches
+                                    .push((self.instances.len() as u32, BatchBind::Blank));
+                            }
                         }
                     }
                 }
@@ -1397,6 +1410,22 @@ fn emit_dashed_border(
             dash: Some((dash, dash)),
         }),
     );
+}
+
+fn extend_group_bbox(bbox: &mut [f32; 4], quads: &[QuadInstance]) {
+    for q in quads {
+        let blur = if q.params[2] == 1.0 { q.params[1] * 3.0 } else { 0.0 };
+        let qx0 = (q.bounds[0] - blur).max(q.clip_rect[0]);
+        let qy0 = (q.bounds[1] - blur).max(q.clip_rect[1]);
+        let qx1 = (q.bounds[0] + q.bounds[2] + blur).min(q.clip_rect[0] + q.clip_rect[2]);
+        let qy1 = (q.bounds[1] + q.bounds[3] + blur).min(q.clip_rect[1] + q.clip_rect[3]);
+        if qx1 > qx0 && qy1 > qy0 {
+            bbox[0] = bbox[0].min(qx0);
+            bbox[1] = bbox[1].min(qy0);
+            bbox[2] = bbox[2].max(qx1);
+            bbox[3] = bbox[3].max(qy1);
+        }
+    }
 }
 
 fn intersects_clip(bounds: Rect, pad: f32, scale: f32, clip: [f32; 4]) -> bool {
