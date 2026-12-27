@@ -116,6 +116,68 @@ impl AppState {
             .collect()
     }
 
+    pub fn plan_side_chat_section_id(
+        &self,
+        decision_id: &str,
+        view: &PlanDocumentView,
+    ) -> Option<String> {
+        let chats = &self.features.chats;
+        let shown = chats.active_plan_side_chat.get(decision_id)?;
+        let chat = chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| chat.id == *shown)?;
+        if let Some(heading) = chat
+            .section_heading
+            .as_deref()
+            .map(str::trim)
+            .filter(|heading| !heading.is_empty())
+        {
+            if let Some(section) = find_display_section_by_heading(&view.sections, heading) {
+                return Some(section.id.clone());
+            }
+        }
+        let snippet: String = chat
+            .highlight_text
+            .trim()
+            .to_lowercase()
+            .chars()
+            .take(64)
+            .collect();
+        if !snippet.is_empty() {
+            if let Some(section) = view.sections.iter().find(|section| {
+                section.status != PlanSectionStatus::Removed
+                    && format!("{}\n{}", section.heading, section.body)
+                        .to_lowercase()
+                        .contains(&snippet)
+            }) {
+                return Some(section.id.clone());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn jump_to_side_chat_section(&mut self, decision_id: &str) {
+        let Some(view) = self.features.cards.plan_view.clone() else {
+            return;
+        };
+        let Some(section_id) = self.plan_side_chat_section_id(decision_id, &view) else {
+            return;
+        };
+        let status = view
+            .sections
+            .iter()
+            .find(|section| section.id == section_id)
+            .map(|section| section.status);
+        let reading = self.plan_reading_mut(decision_id);
+        reading.summary_open = false;
+        if status == Some(PlanSectionStatus::Unchanged) {
+            reading.changes_only = Some(false);
+        }
+        reading.section = Some(section_id);
+        reading.all_sections = false;
+    }
+
     pub fn plan_open_section(&self, decision_id: &str, view: &PlanDocumentView) -> Option<String> {
         let visible: Vec<PlanDisplaySection> = self
             .plan_visible_sections(decision_id, view)
@@ -125,6 +187,10 @@ impl AppState {
         let chosen = self.plan_reading(decision_id).section;
         chosen
             .filter(|id| visible.iter().any(|section| section.id == *id))
+            .or_else(|| {
+                self.plan_side_chat_section_id(decision_id, view)
+                    .filter(|id| visible.iter().any(|section| section.id == *id))
+            })
             .or_else(|| {
                 let revised = view.previous_version.is_some();
                 pick_default_plan_section_id(&visible, revised).map(str::to_string)
