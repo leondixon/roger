@@ -99,7 +99,8 @@ pub fn init_tables(conn: &Connection) -> Result<(), String> {
             seen_json TEXT NOT NULL DEFAULT 'null', shown_json TEXT, created_at TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_request_results(
             id TEXT PRIMARY KEY, home_machine_id TEXT, task_id TEXT NOT NULL,
-            state TEXT NOT NULL, status INTEGER, body_json TEXT, finished_at TEXT NOT NULL);
+            state TEXT NOT NULL, status INTEGER, body_json TEXT, finished_at TEXT NOT NULL,
+            told INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS sync_clashes(
             decision_id TEXT PRIMARY KEY REFERENCES orch_decisions(id) ON DELETE CASCADE,
             request_json TEXT NOT NULL, kind TEXT NOT NULL,

@@ -67,6 +67,15 @@ pub async fn away_middleware(
     if requests::target_of(method.as_str(), &path).is_some() {
         return act_away(&state, &home, &task_id, &method, &path, request).await;
     }
+    if path.ends_with("/run-terminal") {
+        return refuse(
+            StatusCode::CONFLICT,
+            format!(
+                "This would run in a terminal on {}. Open Roger there to do that.",
+                home.name
+            ),
+        );
+    }
     let link = state
         .sync
         .link()
@@ -90,23 +99,46 @@ pub async fn away_tool(
     args: &Value,
 ) -> Option<Result<Value, String>> {
     state.sync.journal().ok()?;
+    if matches!(tool, "task_get" | "status_get" | "task_list") {
+        return None;
+    }
     let named = |key: &str| args[key].as_str().filter(|id| !id.is_empty());
-    let (subject, id) = match named("task_id").or_else(|| named("id")) {
-        Some(id) if id.starts_with("otask_") => (Subject::Task, id),
-        _ => (Subject::Decision, named("decision_id")?),
-    };
+    let one = [
+        "task_id",
+        "id",
+        "parent_task_id",
+        "decision_id",
+        "artifact_id",
+    ];
+    let ids: Vec<&str> = one
+        .into_iter()
+        .filter_map(named)
+        .chain(
+            args["task_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .collect();
     let found = state.db.with_conn(|conn| {
-        let Some(task_id) = subject.task_id(conn, id)? else {
-            return Ok(None);
-        };
-        Ok(away_home(conn, &task_id)?.map(|home| (home, task_id)))
+        for id in ids {
+            for subject in [Subject::Task, Subject::Decision, Subject::Artifact] {
+                let Some(task_id) = subject.task_id(conn, id)? else {
+                    continue;
+                };
+                if let Some(home) = away_home(conn, &task_id)? {
+                    return Ok(Some((home, task_id)));
+                }
+            }
+        }
+        Ok(None)
     });
     let (home, task_id) = match found {
         Ok(found) => found?,
         Err(e) => return Some(Err(e)),
     };
     match tool {
-        "task_get" | "status_get" | "task_list" => None,
         "task_send" => {
             let content = named("content").or_else(|| named("prompt"))?;
             Some(send_from_tool(state, &home, &task_id, content).await)
@@ -406,7 +438,7 @@ fn without_tokens(path: &str, query: Option<&str>) -> String {
         .split('&')
         .filter(|pair| {
             let key = pair.split('=').next().unwrap_or_default();
-            !key.is_empty() && !key.to_ascii_lowercase().contains("token")
+            !key.is_empty() && key != "pt" && !key.to_ascii_lowercase().contains("token")
         })
         .collect();
     if kept.is_empty() {

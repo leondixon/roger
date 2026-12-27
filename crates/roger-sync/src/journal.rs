@@ -1,5 +1,6 @@
 use crate::catalog::{Catalog, Home, Table};
 use crate::change::{Change, Page};
+use crate::marks::Mark;
 use crate::{rows, Result, SyncError};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -47,6 +48,9 @@ impl Journal {
                  CREATE TABLE IF NOT EXISTS sync_shared(
                     tbl TEXT NOT NULL, row_id TEXT NOT NULL, base_json TEXT NOT NULL,
                     PRIMARY KEY(tbl, row_id)) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS sync_marks(
+                    n INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL,
+                    kind TEXT NOT NULL, mark TEXT NOT NULL UNIQUE);
                  INSERT OR IGNORE INTO sync_state VALUES
                     ('seq',0),('muted',0),('pulled',0),('pushed',0);",
             )?;
@@ -85,8 +89,8 @@ impl Journal {
                 }
             }
             conn.execute_batch(
-                "DELETE FROM sync_rows; DELETE FROM sync_shared;
-                 DELETE FROM sync_state WHERE key='hub';
+                "DELETE FROM sync_rows; DELETE FROM sync_shared; DELETE FROM sync_marks;
+                 DELETE FROM sync_state WHERE key IN ('hub','pull_mark','push_mark');
                  UPDATE sync_state SET value=0 WHERE key IN ('muted','pulled','pushed');",
             )?;
         }
@@ -330,6 +334,8 @@ impl Journal {
             conn.execute("INSERT OR REPLACE INTO sync_state VALUES('hub',?1)", [hub])?;
             set_state(conn, "pulled", 0)?;
             set_state(conn, "pushed", 0)?;
+            self.keep_mark(conn, Mark::Pull, "")?;
+            self.keep_mark(conn, Mark::Push, "")?;
             conn.execute("DELETE FROM sync_shared", [])?;
             conn.execute(
                 "UPDATE sync_rows SET source='' WHERE home IN ('',?1)",
@@ -359,6 +365,34 @@ impl Journal {
             )?;
             self.stamp_tree(conn, table, id, Some(&self.machine))
         })
+    }
+
+    /// why: another Mac kept this thread first, so its version replaces the one here.
+    pub fn give_up(&self, conn: &Connection, table: &str, id: &str) -> Result<()> {
+        let spec = self.catalog.table(table)?;
+        self.without_recording(conn, || {
+            self.forget_tree(conn, table, id)?;
+            rows::delete(conn, spec, id)?;
+            self.keep_mark(conn, Mark::Pull, "")?;
+            set_state(conn, "pulled", 0)
+        })
+    }
+
+    fn forget_tree(&self, conn: &Connection, table: &str, id: &str) -> Result<()> {
+        for (child, _) in self.catalog.children(table) {
+            let ids = conn
+                .prepare_cached("SELECT row_id FROM sync_rows WHERE tbl=?1 AND parent_id=?2")?
+                .query_map([child.name, id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for child_id in ids {
+                self.forget_tree(conn, child.name, &child_id)?;
+            }
+        }
+        conn.execute(
+            "DELETE FROM sync_rows WHERE tbl=?1 AND row_id=?2",
+            [table, id],
+        )?;
+        Ok(())
     }
 
     fn stamp_tree(
@@ -394,7 +428,14 @@ impl Journal {
 
     /// why: a machine that was away longer than this cannot learn what was deleted, so it starts over.
     pub fn forget_deleted_before(&self, conn: &Connection, when: &str) -> Result<usize> {
-        let old = "deleted=1 AND changed_at<>'' AND changed_at<?1";
+        // why: a deletion made while away must still reach the hub, however long that took.
+        let unsent = match text_state(conn, "hub")? {
+            Some(_) => {
+                " AND NOT (source='' AND seq>(SELECT value FROM sync_state WHERE key='pushed'))"
+            }
+            None => "",
+        };
+        let old = format!("deleted=1 AND changed_at<>'' AND changed_at<?1{unsent}");
         self.in_transaction(conn, || {
             let newest: Option<i64> = conn.query_row(
                 &format!("SELECT max(seq) FROM sync_rows WHERE {old}"),
@@ -512,7 +553,7 @@ pub(crate) fn int_state(conn: &Connection, key: &str) -> Result<i64> {
         .unwrap_or(0))
 }
 
-fn text_state(conn: &Connection, key: &str) -> Result<Option<String>> {
+pub(crate) fn text_state(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM sync_state WHERE key=?1", [key], |row| {
             row.get(0)
@@ -523,5 +564,13 @@ fn text_state(conn: &Connection, key: &str) -> Result<Option<String>> {
 pub(crate) fn set_state(conn: &Connection, key: &str, value: i64) -> Result<()> {
     conn.prepare_cached("INSERT OR REPLACE INTO sync_state VALUES(?1,?2)")?
         .execute(params![key, value])?;
+    Ok(())
+}
+
+pub(crate) fn set_text_state(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_state VALUES(?1,?2)",
+        [key, value],
+    )?;
     Ok(())
 }

@@ -1,9 +1,10 @@
 use super::arrivals::{finish_joining, give_way, Arrivals};
 use super::link::{Link, LinkError};
-use super::wire::{PullAsk, SyncState};
+use super::wire::{Marks, PullAsk, SyncState};
 use super::{arrived, caller, files, hold, take_asks};
 use crate::app::AppState;
-use roger_sync::{Applied, Audience};
+use roger_sync::{Applied, Audience, Journal, Mark};
+use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,21 +55,67 @@ fn internal(error: String) -> LinkError {
     LinkError::Refused(error)
 }
 
+fn marks(journal: &Journal, conn: &Connection) -> roger_sync::Result<Marks> {
+    Ok(Marks {
+        pull: journal.mark(conn, Mark::Pull)?,
+        push: journal.mark(conn, Mark::Push)?,
+    })
+}
+
+/// why: everything is sent and fetched again, because nobody knows what the hub has lost.
+fn start_over(state: &AppState, journal: &Journal) -> Result<(), LinkError> {
+    state.sync.forget_shared_files();
+    state
+        .db
+        .with_conn(|conn| {
+            journal
+                .follow_hub(conn, "")
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .map_err(internal)
+}
+
 /// why: the wait happens outside the lock, so changes made here still go out during it.
 async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, LinkError> {
     let journal = state.sync.journal().map_err(internal)?;
+    let (since, marks) = state
+        .db
+        .with_conn(|conn| {
+            let read = || Ok((journal.pulled(conn)?, marks(&journal, conn)?));
+            read().map_err(|e: roger_sync::SyncError| e.to_string())
+        })
+        .map_err(internal)?;
     let ask = PullAsk {
         caller: caller(state, &journal).map_err(internal)?,
-        since: state
-            .db
-            .with_conn(|conn| journal.pulled(conn).map_err(|e| e.to_string()))
-            .map_err(internal)?,
+        since,
+        marks: marks.clone(),
         asks_seen: hold(&state.sync.asks).mark(),
         wait,
     };
     let reply = link.pull(&ask).await?;
 
     let _step = state.sync.exchanging.lock().await;
+    if reply.lost_track {
+        let now = state
+            .db
+            .with_conn(|conn| self::marks(&journal, conn).map_err(|e| e.to_string()))
+            .map_err(internal)?;
+        // why: a push during the wait can make the marks sent with this question out of date.
+        if now == ask.marks {
+            start_over(state, &journal)?;
+        }
+        return Ok(true);
+    }
+    // why: a push during the wait can send this Mac back to the start, and then the page is stale.
+    if state
+        .db
+        .with_conn(|conn| journal.pulled(conn).map_err(|e| e.to_string()))
+        .map_err(internal)?
+        != ask.since
+    {
+        return Ok(true);
+    }
     hold(&state.sync.status).hub_name = Some(reply.hub_name.clone());
     *hold(&state.sync.hub_id) = Some(reply.hub.clone());
     *hold(&state.sync.seen) = reply
@@ -83,18 +130,15 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
         .db
         .with_conn(|conn| {
             journal
-                .in_transaction(conn, || {
-                    // why: a hub restored from a backup has lost changes this Mac sent since then.
-                    if reply.page.upto < ask.since && !reply.page.restart {
-                        journal.follow_hub(conn, "")?;
-                    }
-                    journal.follow_hub(conn, &reply.hub)
-                })
+                .follow_hub(conn, &reply.hub)
                 .map_err(|e| e.to_string())
         })
         .map_err(internal)?;
-    if is_new_hub && ask.since != 0 {
-        return Ok(true);
+    if is_new_hub {
+        state.sync.forget_shared_files();
+        if ask.since != 0 {
+            return Ok(true);
+        }
     }
     // why: files first, so nothing on screen or in a prompt points at one that is missing.
     if let Err(error) =
@@ -112,6 +156,7 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
                 .in_transaction(conn, || {
                     let applied =
                         journal.apply_from_hub(conn, &reply.hub, &reply.page, &Arrivals)?;
+                    journal.keep_mark(conn, Mark::Pull, &reply.mark)?;
                     finish_joining(conn)?;
                     Ok(applied)
                 })
@@ -155,7 +200,7 @@ async fn keep_pushing(state: AppState, link: Link, caught_up: Arc<AtomicBool>) {
 async fn push_once(state: &AppState, link: &Link) -> Result<bool, LinkError> {
     let journal = state.sync.journal().map_err(internal)?;
     let _step = state.sync.exchanging.lock().await;
-    let (page, pulled) = state
+    let (page, pulled, marks) = state
         .db
         .with_conn(|conn| {
             let read = || -> roger_sync::Result<_> {
@@ -165,7 +210,7 @@ async fn push_once(state: &AppState, link: &Link) -> Result<bool, LinkError> {
                 let after = journal.pushed(conn)?;
                 let page =
                     journal.changes_since(conn, Audience::Hub, after, PAGE_ROWS, PAGE_BYTES)?;
-                Ok(Some((page, journal.pulled(conn)?)))
+                Ok(Some((page, journal.pulled(conn)?, marks(&journal, conn)?)))
             };
             read().map_err(|e| e.to_string())
         })
@@ -179,16 +224,24 @@ async fn push_once(state: &AppState, link: &Link) -> Result<bool, LinkError> {
         .push(
             caller(state, &journal).map_err(internal)?,
             pulled,
+            marks,
             page.changes.clone(),
         )
         .await?;
+    if reply.lost_track {
+        start_over(state, &journal)?;
+        return Err(LinkError::Unreachable(
+            "The hub was restored from a backup.".to_string(),
+        ));
+    }
     state
         .db
         .with_conn(|conn| {
             journal
                 .in_transaction(conn, || {
                     journal.sent(conn, &page, &reply.refusals)?;
-                    give_way(conn, &reply.refusals)
+                    journal.keep_mark(conn, Mark::Push, &reply.mark)?;
+                    give_way(&journal, conn, &reply.refusals)
                 })
                 .map_err(|e| e.to_string())
         })

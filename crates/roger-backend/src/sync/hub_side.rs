@@ -1,9 +1,9 @@
-use super::arrivals::finish_joining;
+use super::arrivals::{finish_joining, Arrivals};
 use super::catalog::CATALOG;
 use super::member::{PAGE_BYTES, PAGE_ROWS};
 use super::wire::{
-    Asks, Caller, MachineSeen, PullAsk, PullReply, PushAsk, PushReply, RunAsk, FILES_ROUTE,
-    PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
+    Asks, Caller, MachineSeen, Marks, OutcomeState, PullAsk, PullReply, PushAsk, PushReply, RunAsk,
+    FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
 };
 use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests};
 use crate::app::{AppState, AuthContext};
@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::Utc;
-use roger_sync::{Applied, Audience, Journal};
+use roger_sync::{Accepted, Applied, Audience, Journal, Mark, Page};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -85,6 +85,27 @@ async fn asks_here(state: &AppState) -> Asks {
     }
 }
 
+/// why: a Mac that heard something this database has no record of has outlived a restore.
+fn keeps_up(
+    state: &AppState,
+    journal: &Journal,
+    caller: &Caller,
+    marks: &Marks,
+    since: i64,
+) -> Result<bool, String> {
+    state.db.with_conn(|conn| {
+        let known = |kind, mark: &str, needed: bool| {
+            if mark.is_empty() {
+                return Ok(!needed);
+            }
+            journal
+                .knows_mark(conn, &caller.machine, kind, mark)
+                .map_err(|e| e.to_string())
+        };
+        Ok(known(Mark::Pull, &marks.pull, since > 0)? && known(Mark::Push, &marks.push, false)?)
+    })
+}
+
 async fn pull(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -94,17 +115,31 @@ async fn pull(
         Ok(journal) => journal,
         Err(refused) => return refused,
     };
+    match keeps_up(&state, &journal, &ask.caller, &ask.marks, ask.since) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Json(PullReply {
+                lost_track: true,
+                mark: String::new(),
+                hub: journal.machine().to_string(),
+                hub_name: state.hub_identity.name.clone(),
+                page: Page::default(),
+                asks: Asks::default(),
+                asks_mark: String::new(),
+                machines: Vec::new(),
+            })
+            .into_response()
+        }
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
     let until = Instant::now() + LONG_POLL;
     let (page, asks) = loop {
         let page = state.db.with_conn(|conn| {
-            let latest = journal.latest(conn).map_err(|e| e.to_string())?;
-            // why: a position ahead of ours means this hub was restored from an older backup.
-            let since = if ask.since > latest { 0 } else { ask.since };
             journal
                 .changes_since(
                     conn,
                     Audience::Machine(&ask.caller.machine),
-                    since,
+                    ask.since,
                     PAGE_ROWS,
                     PAGE_BYTES,
                 )
@@ -117,10 +152,18 @@ async fn pull(
         let asks = asks_here(&state).await;
         let news =
             !page.changes.is_empty() || page.more || page.restart || asks.mark() != ask.asks_seen;
-        if news || !ask.wait || Instant::now() >= until {
+        if news || !ask.wait || state.sync.is_closing() || Instant::now() >= until {
             break (page, asks);
         }
         tokio::time::sleep(LOOK_EVERY).await;
+    };
+    let mark = match state.db.with_conn(|conn| {
+        journal
+            .issue_mark(conn, &ask.caller.machine, Mark::Pull)
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(mark) => mark,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let mut machines: Vec<MachineSeen> = hold(&state.sync.seen).values().cloned().collect();
     machines.push(MachineSeen {
@@ -130,6 +173,8 @@ async fn pull(
         this: false,
     });
     Json(PullReply {
+        lost_track: false,
+        mark,
         hub: journal.machine().to_string(),
         hub_name: state.hub_identity.name.clone(),
         page,
@@ -150,27 +195,47 @@ async fn push(
         Err(refused) => return refused,
     };
     let _step = state.sync.exchanging.lock().await;
+    match keeps_up(&state, &journal, &ask.caller, &ask.marks, ask.pulled) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Json(PushReply {
+                lost_track: true,
+                ..PushReply::default()
+            })
+            .into_response()
+        }
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
     let accepted = state.db.with_conn(|conn| {
         journal
             .in_transaction(conn, || {
-                let refusals =
-                    journal.accept(conn, &ask.caller.machine, ask.pulled, &ask.changes)?;
+                let accepted = journal.accept(
+                    conn,
+                    &ask.caller.machine,
+                    ask.pulled,
+                    &ask.changes,
+                    &Arrivals,
+                )?;
+                let mark = journal.issue_mark(conn, &ask.caller.machine, Mark::Push)?;
                 finish_joining(conn)?;
-                Ok(refusals)
+                Ok((accepted, mark))
             })
             .map_err(|e| e.to_string())
     });
-    let refusals = match accepted {
-        Ok(refusals) => refusals,
+    let (Accepted { refusals, kept }, mark) = match accepted {
+        Ok(accepted) => accepted,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let applied = Applied {
         changes: ask
             .changes
             .into_iter()
-            .filter(|c| !refusals.iter().any(|r| r.table == c.table && r.id == c.id))
+            .filter(|c| {
+                !refusals.iter().any(|r| r.table == c.table && r.id == c.id)
+                    && !kept.iter().any(|k| k.table == c.table && k.id == c.id)
+            })
             .collect(),
-        kept: Vec::new(),
+        kept,
     };
     let after = state.clone();
     tokio::spawn(async move {
@@ -178,7 +243,12 @@ async fn push(
             eprintln!("[sync] could not finish changes from another Mac: {e}");
         }
     });
-    Json(PushReply { refusals }).into_response()
+    Json(PushReply {
+        lost_track: false,
+        mark,
+        refusals,
+    })
+    .into_response()
 }
 
 /// why: finished even if the caller goes away, so its answer is there when it asks again.
@@ -198,9 +268,20 @@ async fn run(
             "That can't be done from another Mac.",
         );
     }
+    let later = state.clone();
     let work = tokio::spawn(async move { requests::run_checked(&state, &ask.request).await });
     match work.await {
-        Ok(Ok(outcome)) => Json(outcome).into_response(),
+        Ok(Ok(outcome)) => {
+            if outcome.state == OutcomeState::Failed {
+                tokio::spawn(async move {
+                    tokio::time::sleep(requests::ANSWER_LOST_AFTER + LOOK_EVERY).await;
+                    if let Err(e) = requests::run_waiting(&later).await {
+                        eprintln!("[sync] could not check for lost answers: {e}");
+                    }
+                });
+            }
+            Json(outcome).into_response()
+        }
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => refuse(
             StatusCode::INTERNAL_SERVER_ERROR,

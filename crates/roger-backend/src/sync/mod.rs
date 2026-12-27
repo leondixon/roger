@@ -29,6 +29,7 @@ use roger_sync::{Applied, Journal};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -47,6 +48,7 @@ pub struct SyncService {
     shared_files: Mutex<HashSet<String>>,
     routes: OnceLock<Router>,
     nudged: Notify,
+    closing: AtomicBool,
     pub(self) exchanging: tokio::sync::Mutex<()>,
     pub(self) running_requests: tokio::sync::Mutex<()>,
 }
@@ -56,6 +58,15 @@ fn hold<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl SyncService {
+    /// why: a Mac waiting for news would hold up the shutdown for as long as it waits.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
     pub fn new(machine: &str) -> Self {
         Self {
             machine: machine.to_string(),
@@ -69,6 +80,7 @@ impl SyncService {
             shared_files: Mutex::default(),
             routes: OnceLock::new(),
             nudged: Notify::new(),
+            closing: AtomicBool::new(false),
             exchanging: tokio::sync::Mutex::default(),
             running_requests: tokio::sync::Mutex::default(),
         }
@@ -109,6 +121,11 @@ impl SyncService {
 
     fn file_is_shared(&self, name: &str) -> bool {
         hold(&self.shared_files).contains(name)
+    }
+
+    /// why: another hub, or one restored from a backup, may not have them.
+    fn forget_shared_files(&self) {
+        hold(&self.shared_files).clear();
     }
 
     fn mark_file_shared(&self, name: String) {
@@ -173,12 +190,19 @@ fn was_on(state: &AppState) -> Result<bool, String> {
     })
 }
 
-/// why: called at start; a hub always syncs, and a member keeps noting changes until it reconnects.
+/// why: called before anything else runs; a hub always syncs, and a member keeps noting changes until it reconnects.
 pub fn resume(state: &AppState) -> Result<(), String> {
     if !state.hub_identity.hub && !was_on(state)? {
         return Ok(());
     }
-    turn_on(state)?;
+    turn_on(state).map(|_| ())
+}
+
+/// why: waiting changes go through the routes, so this has to come after those are ready.
+pub fn start(state: &AppState) {
+    if state.sync.journal().is_err() {
+        return;
+    }
     let started = state.clone();
     tokio::spawn(async move {
         if let Err(e) = requests::recover_interrupted(&started).await {
@@ -194,16 +218,19 @@ pub fn resume(state: &AppState) -> Result<(), String> {
             tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
         }
     });
-    Ok(())
+}
+
+fn days_ago(days: i64) -> String {
+    (Utc::now() - chrono::Duration::days(days))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 fn tidy(state: &AppState) -> Result<(), String> {
-    let before = (Utc::now() - chrono::Duration::days(30))
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string();
+    let before = days_ago(30);
     let journal = state.sync.journal()?;
     state.db.with_conn(|conn| {
-        requests::prune(conn, &before)?;
+        requests::prune(conn, &days_ago(requests::RESULTS_KEPT_DAYS))?;
         journal
             .forget_deleted_before(conn, &before)
             .map(|_| ())
@@ -355,6 +382,7 @@ async fn connect(
         state.sync.nudge();
     } else {
         stop_loops(&state.sync).await;
+        state.sync.forget_shared_files();
         *hold(&state.sync.link) = Some(link.clone());
         *hold(&state.sync.status) = SyncStatus {
             on: true,

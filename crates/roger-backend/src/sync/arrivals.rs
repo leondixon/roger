@@ -1,10 +1,12 @@
 use super::catalog::{raise_ticket_counter, Subject};
+use super::requests::remember;
+use super::wire::Request;
 use crate::app::AppState;
 use crate::coordination::orchestrator::types::OrchTaskStatus;
 use crate::coordination::orchestrator::{store, OrchEvent};
 use crate::events::ServerEvent;
 use crate::ticket_prefix::generate_ticket_prefix;
-use roger_sync::{Applied, Change, Hooks, Refusal, RefusalReason, SyncError};
+use roger_sync::{Applied, Change, Hooks, Journal, Refusal, RefusalReason, SyncError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
@@ -48,9 +50,15 @@ impl Hooks for Arrivals {
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
+                let is_here: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+                    [&change.id],
+                    |r| r.get(0),
+                )?;
                 match (same, name) {
+                    // why: two projects that both exist already are different, whatever their names.
                     (Some((mine, my_name)), Some(name))
-                        if my_name.trim().eq_ignore_ascii_case(name.trim()) =>
+                        if !is_here && my_name.trim().eq_ignore_ascii_case(name.trim()) =>
                     {
                         join_projects(conn, &mine, &change.id)
                     }
@@ -137,7 +145,12 @@ pub fn finish_joining(conn: &Connection) -> Step<()> {
 }
 
 /// why: the hub's row stands, so the refused one here has to give way before it is sent again.
-pub fn give_way(conn: &Connection, refusals: &[Refusal]) -> Step<()> {
+pub fn give_way(journal: &Journal, conn: &Connection, refusals: &[Refusal]) -> Step<()> {
+    for refused in refusals {
+        if refused.reason == RefusalReason::NotYours && refused.table == "orch_tasks" {
+            follow_first_keeper(journal, conn, &refused.id)?;
+        }
+    }
     for refused in refusals.iter().filter(|r| r.reason == RefusalReason::Taken) {
         match refused.table.as_str() {
             "orch_tasks" => {
@@ -166,6 +179,27 @@ pub fn give_way(conn: &Connection, refusals: &[Refusal]) -> Step<()> {
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// why: two Macs may both keep a thread that was deleted; the first to reach the hub is its home,
+/// and what was waiting on the other goes there. Once a person has decided here, theirs stays.
+fn follow_first_keeper(journal: &Journal, conn: &Connection, task_id: &str) -> Step<()> {
+    let waiting: Option<String> = conn
+        .query_row(
+            "SELECT c.request_json FROM sync_clashes c JOIN orch_decisions d ON d.id=c.decision_id
+             WHERE d.task_id=?1 AND c.kind='removed' AND d.status='pending'",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(waiting) = waiting else {
+        return Ok(());
+    };
+    journal.give_up(conn, "orch_tasks", task_id)?;
+    for request in serde_json::from_str::<Vec<Request>>(&waiting)? {
+        remember(conn, &request).map_err(domain)?;
     }
     Ok(())
 }

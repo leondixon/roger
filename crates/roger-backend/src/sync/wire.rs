@@ -22,9 +22,18 @@ pub struct PullAsk {
     pub caller: Caller,
     pub since: i64,
     #[serde(default)]
+    pub marks: Marks,
+    #[serde(default)]
     pub asks_seen: String,
     #[serde(default)]
     pub wait: bool,
+}
+
+/// why: proof that the hub's database still holds what it last told this Mac.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Marks {
+    pub pull: String,
+    pub push: String,
 }
 
 /// why: questions from running agents live in memory at home, so they travel beside the rows.
@@ -56,6 +65,9 @@ pub struct MachineSeen {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PullReply {
+    /// why: this hub was restored from a backup, so both sides have to compare everything again.
+    pub lost_track: bool,
+    pub mark: String,
     pub hub: String,
     pub hub_name: String,
     pub page: Page,
@@ -69,11 +81,15 @@ pub struct PushAsk {
     #[serde(flatten)]
     pub caller: Caller,
     pub pulled: i64,
+    #[serde(default)]
+    pub marks: Marks,
     pub changes: Vec<Change>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PushReply {
+    pub lost_track: bool,
+    pub mark: String,
     pub refusals: Vec<Refusal>,
 }
 

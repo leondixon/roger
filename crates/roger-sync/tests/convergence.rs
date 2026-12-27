@@ -1,4 +1,6 @@
-use roger_sync::{Audience, Catalog, Change, Home, Hooks, Journal, RefusalReason, Result, Table};
+use roger_sync::{
+    Audience, Catalog, Change, Home, Hooks, Journal, Mark, RefusalReason, Result, Table,
+};
 use rusqlite::{params, Connection};
 
 const CATALOG: Catalog = Catalog {
@@ -49,8 +51,8 @@ impl Hooks for Keep {
     fn make_room(&self, conn: &Connection, change: &Change) -> Result<()> {
         if let Some(number) = change.row.as_ref().and_then(|row| row.get("number")) {
             conn.execute(
-                "UPDATE threads SET number=(SELECT max(max(number),?1) FROM threads)+1 WHERE number=?1",
-                [number.as_i64()],
+                "UPDATE threads SET number=(SELECT max(max(number),?1) FROM threads)+1 WHERE number=?1 AND id<>?2",
+                params![number.as_i64(), change.id],
             )?;
         }
         Ok(())
@@ -151,8 +153,9 @@ fn push(from: &mut Machine, to: &Machine, rows: usize, answer_lost: bool) -> usi
         let pulled = from.journal.pulled(&from.conn).unwrap();
         let refusals = to
             .journal
-            .accept(&to.conn, from.name, pulled, &page.changes)
-            .unwrap();
+            .accept(&to.conn, from.name, pulled, &page.changes, &to.keep)
+            .unwrap()
+            .refusals;
         to.sound();
         if answer_lost {
             return refusals.len();
@@ -367,17 +370,43 @@ fn a_machine_cannot_change_a_thread_that_lives_elsewhere() {
     };
     let refused = hub
         .journal
-        .accept(&hub.conn, "book", 99, std::slice::from_ref(&change))
-        .unwrap();
+        .accept(
+            &hub.conn,
+            "book",
+            99,
+            std::slice::from_ref(&change),
+            &hub.keep,
+        )
+        .unwrap()
+        .refusals;
     assert_eq!(refused[0].reason, RefusalReason::NotYours);
     assert_eq!(hub.text("SELECT title FROM threads"), "plan");
     row.insert("title=1; DROP TABLE threads; --".into(), "x".into());
+    row.insert("id".into(), "new".into());
     let odd = Change {
         id: "new".into(),
-        row: Some(row),
+        row: Some(row.clone()),
         ..change
     };
-    assert!(hub.journal.accept(&hub.conn, "book", 99, &[odd]).is_err());
+    assert!(hub
+        .journal
+        .accept(&hub.conn, "book", 99, &[odd], &hub.keep)
+        .is_err());
+    row.remove("title=1; DROP TABLE threads; --");
+    row.insert("id".into(), "t".into());
+    let disguised = Change {
+        table: "threads".into(),
+        id: "new".into(),
+        home: "book".into(),
+        row: Some(row),
+    };
+    let refused = hub
+        .journal
+        .accept(&hub.conn, "book", 99, &[disguised], &hub.keep)
+        .unwrap()
+        .refusals;
+    assert_eq!(refused[0].reason, RefusalReason::NotYours);
+    assert_eq!(hub.text("SELECT title FROM threads"), "plan");
 }
 
 #[test]
@@ -467,4 +496,117 @@ fn the_hub_never_passes_on_its_own_writes_to_a_thread_that_lives_elsewhere() {
     meet(&mut tower, &hub);
     assert_eq!(tower.text("SELECT id FROM messages"), "");
     assert_eq!(hub.journal.waiting(&hub.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_deletion_made_while_away_reaches_the_hub_however_late() {
+    let hub = machine("mini");
+    let mut book = machine("book");
+    book.run("INSERT INTO threads(id,title,number) VALUES('t','plan',1)");
+    meet(&mut book, &hub);
+    book.run("DELETE FROM threads WHERE id='t'");
+    book.journal
+        .forget_deleted_before(&book.conn, "9999")
+        .unwrap();
+    meet(&mut book, &hub);
+    assert_eq!(hub.text("SELECT id FROM threads"), "");
+    book.journal
+        .forget_deleted_before(&book.conn, "9999")
+        .unwrap();
+    assert_eq!(book.text("SELECT row_id FROM sync_rows"), "");
+}
+
+#[test]
+fn starting_over_keeps_a_deleted_thread_with_waiting_changes() {
+    let hub = machine("mini");
+    let mut book = machine("book");
+    hub.run("INSERT INTO threads(id,title,number) VALUES('t','plan',1)");
+    hub.run("INSERT INTO messages VALUES('m','t','hello')");
+    meet(&mut book, &hub);
+    hub.run("DELETE FROM threads WHERE id='t'");
+    hub.run("INSERT INTO threads(id,title,number) VALUES('later','d',9)");
+    hub.journal
+        .forget_deleted_before(&hub.conn, "9999")
+        .unwrap();
+    book.keep.0.push("t".into());
+    meet(&mut book, &hub);
+    assert_eq!(hub.text("SELECT id FROM threads ORDER BY id"), "later,t");
+    assert_eq!(hub.text("SELECT body FROM messages"), "hello");
+    assert_eq!(hub.everything(), book.everything());
+}
+
+#[test]
+fn the_hub_keeps_a_thread_its_home_deleted_when_something_waits_for_it() {
+    let mut hub = machine("mini");
+    let mut book = machine("book");
+    book.run("INSERT INTO threads(id,title,number) VALUES('t','plan',1)");
+    book.run("INSERT INTO messages VALUES('m','t','hello')");
+    meet(&mut book, &hub);
+    book.run("DELETE FROM threads WHERE id='t'");
+    hub.keep.0.push("t".into());
+    push(&mut book, &hub, 9, false);
+    meet(&mut book, &hub);
+    assert_eq!(
+        hub.text("SELECT COALESCE(home,'here') FROM threads"),
+        "here"
+    );
+    assert_eq!(book.text("SELECT home FROM threads"), "mini");
+    assert_eq!(book.text("SELECT body FROM messages"), "hello");
+}
+
+#[test]
+fn the_second_mac_to_keep_a_deleted_thread_takes_the_first_ones_version() {
+    let hub = machine("mini");
+    let (mut book, mut tower) = (machine("book"), machine("tower"));
+    hub.run("INSERT INTO threads(id,title,number) VALUES('t','plan',1)");
+    hub.run("INSERT INTO messages VALUES('m','t','hello')");
+    meet(&mut book, &hub);
+    meet(&mut tower, &hub);
+    hub.run("DELETE FROM threads WHERE id='t'");
+    book.keep.0.push("t".into());
+    tower.keep.0.push("t".into());
+    pull(&hub, &mut book, 9);
+    pull(&hub, &mut tower, 9);
+    push(&mut book, &hub, 9, false);
+    let page = tower
+        .journal
+        .changes_since(&tower.conn, Audience::Hub, 0, 9, 1000)
+        .unwrap();
+    let refusals = hub
+        .journal
+        .accept(&hub.conn, "tower", 0, &page.changes, &hub.keep)
+        .unwrap()
+        .refusals;
+    assert!(refusals
+        .iter()
+        .any(|r| r.id == "t" && r.reason == RefusalReason::NotYours));
+    tower.journal.sent(&tower.conn, &page, &refusals).unwrap();
+    tower.journal.give_up(&tower.conn, "threads", "t").unwrap();
+    tower.keep.0.clear();
+    meet(&mut tower, &hub);
+    assert_eq!(tower.text("SELECT home FROM threads"), "book");
+    assert_eq!(hub.everything(), tower.everything());
+}
+
+#[test]
+fn a_restored_hub_does_not_know_what_it_handed_out_later() {
+    let hub = machine("mini");
+    let issue = |kind| hub.journal.issue_mark(&hub.conn, "book", kind).unwrap();
+    let knows = |conn: &Connection, kind, mark: &str| {
+        hub.journal.knows_mark(conn, "book", kind, mark).unwrap()
+    };
+    let (first, lost) = (issue(Mark::Pull), issue(Mark::Pull));
+    assert!(knows(&hub.conn, Mark::Pull, &first));
+    assert!(knows(&hub.conn, Mark::Pull, &lost));
+    assert!(!knows(&hub.conn, Mark::Pull, &first));
+    assert!(!knows(&hub.conn, Mark::Push, &lost));
+
+    let mut backup = Connection::open_in_memory().unwrap();
+    rusqlite::backup::Backup::new(&hub.conn, &mut backup)
+        .unwrap()
+        .run_to_completion(1000, std::time::Duration::ZERO, None)
+        .unwrap();
+    let later = issue(Mark::Pull);
+    assert!(knows(&backup, Mark::Pull, &lost));
+    assert!(!knows(&backup, Mark::Pull, &later));
 }

@@ -20,6 +20,9 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
+
 const HUB_TOKEN: &str = "hub-token-for-tests";
 
 struct Mac {
@@ -53,6 +56,7 @@ impl Mac {
         };
         mac.go_online().await;
         super::resume(&mac.state).unwrap();
+        super::start(&mac.state);
         mac
     }
 

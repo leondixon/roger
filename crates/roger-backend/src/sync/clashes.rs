@@ -1,6 +1,6 @@
 use super::catalog::Subject;
 use super::requests::{self, target_of};
-use super::wire::Request;
+use super::wire::{OutcomeState, Request};
 use crate::app::AppState;
 use crate::coordination::orchestrator::activity_summary::run_fast_summarizer;
 use crate::coordination::orchestrator::home::machine_name;
@@ -98,8 +98,12 @@ pub fn answer_text(conn: &Connection, decision_id: &str, body: &Value) -> Result
         .map_or_else(|| option.to_string(), |o| o.label))
 }
 
+pub fn is_gone(state: &AppState, request: &Request) -> Result<bool, String> {
+    Ok(store::get_task(&state.db, &request.task_id)?.is_none())
+}
+
 pub async fn check(state: &AppState, request: &Request) -> Result<Step, String> {
-    if store::get_task(&state.db, &request.task_id)?.is_none() {
+    if is_gone(state, request)? {
         return Ok(Step::Gone);
     }
     let run = || Ok(Step::Run(request.body.clone()));
@@ -401,10 +405,25 @@ pub async fn not_done(state: &AppState, request: &Request, reason: &str) -> Resu
 
 pub fn removed(state: &AppState, task_id: &str) -> Result<(), String> {
     let waiting = state.db.with_conn(|conn| {
-        let waiting = requests::made_here_for(conn, task_id)?;
+        let mut waiting = requests::made_here_for(conn, task_id)?;
         for request in &waiting {
             requests::forget(conn, &request.id)?;
+            conn.execute(
+                "DELETE FROM sync_request_results WHERE id=?1 AND state='gone'",
+                [&request.id],
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some((Subject::Decision, id)) = target_of(&request.method, &request.path) {
+                // why: only shown as answered here; it still has to be answered for real.
+                conn.execute(
+                    "UPDATE orch_decisions SET status='pending', answer=NULL, resolved_at=NULL WHERE id=?1",
+                    [id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
+        // why: a message closes the questions that are still open, so answers go first.
+        waiting.sort_by_key(|request| request.path.ends_with("/send"));
         // why: its folder and branch are on the other Mac, so this one starts from a fresh copy.
         conn.execute(
             "UPDATE orch_tasks SET worktree_path=NULL, branch=NULL, node_id=NULL,
@@ -706,7 +725,8 @@ async fn act(
             own_words.unwrap_or_default(),
             first.body["content"].as_str().unwrap_or_default()
         ))],
-        (Kind::NotDone, "retry") | (Kind::Removed, "keep") => waiting.to_vec(),
+        (Kind::NotDone, "retry") => waiting.to_vec(),
+        (Kind::Removed, "keep") => return keep(state, waiting).await,
         (Kind::NotDone | Kind::Removed, "typed") => vec![tell(own_words.unwrap_or_default())],
         (Kind::Removed, "delete") => vec![Request {
             method: "DELETE".to_string(),
@@ -729,6 +749,35 @@ async fn act(
             return Err((
                 StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),
                 body["error"]
+                    .as_str()
+                    .unwrap_or("That did not work.")
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// why: goes through the ledger, so pressing it again after a failure repeats nothing.
+async fn keep(state: &AppState, waiting: &[Request]) -> Result<(), Refused> {
+    for request in waiting {
+        state
+            .db
+            .with_conn(|conn| match requests::outcome_of(conn, &request.id)? {
+                Some(last) if last.state == OutcomeState::Failed => {
+                    requests::release_claim(&state.sync, conn, &request.id)
+                }
+                _ => Ok(()),
+            })
+            .map_err(internal)?;
+        let outcome = requests::run(state, request, true)
+            .await
+            .map_err(internal)?;
+        if outcome.state == OutcomeState::Failed {
+            let status = outcome.status.and_then(|s| StatusCode::from_u16(s).ok());
+            return Err((
+                status.unwrap_or(StatusCode::CONFLICT),
+                outcome.body["error"]
                     .as_str()
                     .unwrap_or("That did not work.")
                     .to_string(),

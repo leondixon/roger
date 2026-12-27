@@ -2,13 +2,15 @@ mod catalog;
 mod change;
 mod exchange;
 mod journal;
+mod marks;
 mod merge;
 mod rows;
 
 pub use catalog::{Catalog, Home, Table};
 pub use change::{Change, Page, Refusal, RefusalReason};
-pub use exchange::{Applied, Hooks};
+pub use exchange::{Accepted, Applied, Hooks};
 pub use journal::{Audience, Journal};
+pub use marks::Mark;
 
 pub const PROTOCOL: u32 = 1;
 

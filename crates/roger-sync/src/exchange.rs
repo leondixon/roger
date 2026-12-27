@@ -8,10 +8,16 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use std::collections::HashSet;
 
 pub trait Hooks {
-    /// why: runs before a new row is saved, to free values that must be unique, such as a number.
+    /// why: runs before a row is saved, to free values that must be unique, such as a number.
     fn make_room(&self, conn: &Connection, change: &Change) -> Result<()>;
     /// why: a thread deleted at home may have waiting changes here that must not vanish with it.
     fn keep_deleted(&self, conn: &Connection, change: &Change) -> Result<bool>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Accepted {
+    pub refusals: Vec<Refusal>,
+    pub kept: Vec<Change>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -48,7 +54,7 @@ impl Journal {
             }
             set_state(conn, "pulled", page.upto)?;
             if !page.more {
-                self.sweep_unseen(conn, &mut applied)?;
+                self.sweep_unseen(conn, hooks, &mut applied)?;
             }
             Ok(applied)
         })
@@ -83,9 +89,7 @@ impl Journal {
         {
             return Ok(false);
         }
-        if !rows::exists(conn, table, &change.id)? {
-            self.recording(conn, || hooks.make_room(conn, change))?;
-        }
+        self.recording(conn, || hooks.make_room(conn, change))?;
         if table.home != Home::Shared {
             save(conn, table, change, theirs)?;
             stamp(
@@ -193,22 +197,46 @@ impl Journal {
         Ok(known.is_some_and(|e| e.source.is_empty() && e.seq > pushed))
     }
 
-    fn sweep_unseen(&self, conn: &Connection, applied: &mut Applied) -> Result<()> {
+    fn sweep_unseen(
+        &self,
+        conn: &Connection,
+        hooks: &dyn Hooks,
+        applied: &mut Applied,
+    ) -> Result<()> {
         let from = int_state(conn, "sweep")?;
         if from == 0 {
             return Ok(());
         }
-        for table in self.catalog.tables.iter().rev() {
-            let gone = conn
+        let unseen = |table: &Table| -> Result<Vec<(String, String)>> {
+            Ok(conn
                 .prepare_cached(
                     "SELECT row_id,home FROM sync_rows
                      WHERE tbl=?1 AND seq<=?2 AND source<>'' AND deleted=0",
                 )?
                 .query_map(params![table.name, from], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    Ok((row.get(0)?, row.get(1)?))
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, home) in gone {
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        for table in self.catalog.tables {
+            if !matches!(table.home, Home::Column(_)) {
+                continue;
+            }
+            for (id, home) in unseen(table)? {
+                let root = Change {
+                    table: table.name.to_string(),
+                    id,
+                    home,
+                    row: None,
+                };
+                if hooks.keep_deleted(conn, &root)? {
+                    self.adopt(conn, table.name, &root.id)?;
+                    applied.kept.push(root);
+                }
+            }
+        }
+        for table in self.catalog.tables.iter().rev() {
+            for (id, home) in unseen(table)? {
                 rows::delete(conn, table, &id)?;
                 conn.execute(
                     "DELETE FROM sync_rows WHERE tbl=?1 AND row_id=?2",
@@ -231,28 +259,70 @@ impl Journal {
         from: &str,
         pulled: i64,
         changes: &[Change],
-    ) -> Result<Vec<Refusal>> {
+        hooks: &dyn Hooks,
+    ) -> Result<Accepted> {
         self.without_recording(conn, || {
-            let mut refusals = Vec::new();
+            let mut accepted = Accepted::default();
             let (deleted, saved) = self.in_saving_order(changes);
+            let roots: HashSet<&str> = deleted.iter().map(|change| change.id.as_str()).collect();
             for change in saved.into_iter().chain(deleted) {
                 let table = self.catalog.table(&change.table)?;
-                let outcome = self
-                    .in_transaction(conn, || self.accept_one(conn, from, pulled, table, change));
+                let outcome = self.in_transaction(conn, || {
+                    if let Some(refused) = self.not_theirs(conn, from, pulled, table, change)? {
+                        return Ok(Some(refused));
+                    }
+                    if change.row.is_none()
+                        && self.keeps(conn, table, change, &roots, hooks, &mut accepted.kept)?
+                    {
+                        return Ok(None);
+                    }
+                    self.accept_one(conn, from, table, change)?;
+                    Ok(None)
+                });
                 match outcome {
                     Ok(None) => {}
-                    Ok(Some((reason, detail))) => refusals.push(refusal(change, reason, detail)),
+                    Ok(Some((reason, detail))) => {
+                        accepted.refusals.push(refusal(change, reason, detail));
+                    }
                     Err(error) => match refusal_for(&error) {
-                        Some(reason) => refusals.push(refusal(change, reason, error.to_string())),
+                        Some(reason) => {
+                            accepted
+                                .refusals
+                                .push(refusal(change, reason, error.to_string()));
+                        }
                         None => return Err(error),
                     },
                 }
             }
-            Ok(refusals)
+            Ok(accepted)
         })
     }
 
-    fn accept_one(
+    /// why: something may be waiting here for a thread that its home has just deleted.
+    fn keeps(
+        &self,
+        conn: &Connection,
+        table: &Table,
+        change: &Change,
+        deleted: &HashSet<&str>,
+        hooks: &dyn Hooks,
+        kept: &mut Vec<Change>,
+    ) -> Result<bool> {
+        if !rows::exists(conn, table, &change.id)? {
+            return Ok(false);
+        }
+        match table.home {
+            Home::Column(_) if hooks.keep_deleted(conn, change)? => {
+                self.adopt(conn, table.name, &change.id)?;
+                kept.push(change.clone());
+                Ok(true)
+            }
+            Home::Parent { .. } => self.root_is_kept(conn, table, &change.id, deleted, hooks),
+            _ => Ok(false),
+        }
+    }
+
+    fn not_theirs(
         &self,
         conn: &Connection,
         from: &str,
@@ -260,6 +330,16 @@ impl Journal {
         table: &'static Table,
         change: &Change,
     ) -> Result<Option<(RefusalReason, String)>> {
+        if change
+            .row
+            .as_ref()
+            .is_some_and(|row| table.id_of(row).as_deref() != Some(change.id.as_str()))
+        {
+            return Ok(Some((
+                RefusalReason::NotYours,
+                "names another row".to_string(),
+            )));
+        }
         let known = entry(conn, table.name, &change.id)?;
         if table.home == Home::Shared {
             if known
@@ -285,9 +365,23 @@ impl Journal {
                     )));
                 }
             }
-            if change.row.is_none() && known.as_ref().is_some_and(|e| e.home != from) {
-                return Ok(None);
-            }
+        }
+        Ok(None)
+    }
+
+    fn accept_one(
+        &self,
+        conn: &Connection,
+        from: &str,
+        table: &'static Table,
+        change: &Change,
+    ) -> Result<()> {
+        let known = entry(conn, table.name, &change.id)?;
+        if table.home != Home::Shared
+            && change.row.is_none()
+            && known.is_some_and(|e| e.home != from)
+        {
+            return Ok(());
         }
         let home = if table.home == Home::Shared { "" } else { from };
         match &change.row {
@@ -305,7 +399,7 @@ impl Journal {
                 parent: parent_id(table, change),
             },
         )?;
-        Ok(None)
+        Ok(())
     }
 
     fn parent_home(

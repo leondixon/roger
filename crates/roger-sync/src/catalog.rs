@@ -1,3 +1,4 @@
+use crate::rows::Row;
 use crate::{Result, SyncError};
 use rusqlite::Connection;
 
@@ -83,6 +84,16 @@ impl Table {
             .into_iter()
             .filter(|column| !self.local.iter().any(|(local, _)| local == column))
             .collect())
+    }
+
+    pub(crate) fn id_of(&self, row: &Row) -> Option<String> {
+        match self.key {
+            [only] => row.get(*only)?.as_str().map(str::to_string),
+            many => {
+                let parts: Option<Vec<_>> = many.iter().map(|column| row.get(*column)).collect();
+                serde_json::to_string(&parts?).ok()
+            }
+        }
     }
 
     pub(crate) fn id_sql(&self, row: &str) -> String {

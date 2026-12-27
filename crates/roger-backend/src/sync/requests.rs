@@ -8,8 +8,16 @@ use axum::http::{header, Request as HttpRequest};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+/// why: longer than a request may wait unasked, so nothing is ever run a second time.
+pub const RESULTS_KEPT_DAYS: i64 = 60;
+const ASK_AFTER_DAYS: i64 = 30;
+/// why: the other Mac gives up on an answer well before this, and then says it is still waiting.
+pub const ANSWER_LOST_AFTER: Duration = Duration::from_secs(60);
+const HELD_FOR_CALLER: &str = "\"live\"";
 
 const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
 
@@ -153,7 +161,7 @@ pub fn clear_answered(sync: &SyncService, conn: &Connection) -> Result<Vec<Strin
             "SELECT q.id, q.task_id, q.shown_json FROM sync_requests q
              JOIN sync_request_results r ON r.id=q.id
              WHERE q.home_machine_id IS NULL AND r.home_machine_id IS NOT NULL
-               AND r.state IN ('done','failed','clash')",
+               AND (r.state IN ('done','clash') OR (r.state='failed' AND r.told=1))",
         )
         .and_then(|mut stmt| {
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -218,10 +226,51 @@ fn waiting_for_us(conn: &Connection, is_hub: bool) -> Result<Vec<Request>, Strin
 pub async fn run_waiting(state: &AppState) -> Result<(), String> {
     let _one = state.sync.running_requests.lock().await;
     let is_hub = state.hub_identity.hub;
-    for request in state.db.with_conn(|conn| waiting_for_us(conn, is_hub))? {
-        run(state, &request, false).await?;
+    let (waiting, untold) = state
+        .db
+        .with_conn(|conn| Ok((waiting_for_us(conn, is_hub)?, untold_refusals(conn)?)))?;
+    // why: one that cannot be done must not hold up the rest.
+    for request in waiting {
+        if let Err(e) = run(state, &request, false).await {
+            eprintln!("[sync] could not do {}: {e}", request.id);
+        }
+    }
+    for (request, reason) in untold {
+        clashes::not_done(state, &request, &reason).await?;
+        state.db.with_conn(|conn| tell(conn, &request.id))?;
     }
     Ok(())
+}
+
+/// why: refused while the person waited, but that answer was lost, so only a card can say so now.
+fn untold_refusals(conn: &Connection) -> Result<Vec<(Request, String)>, String> {
+    let lost_before = (Utc::now() - ANSWER_LOST_AFTER).to_rfc3339();
+    conn.prepare(
+        "SELECT q.id,q.home_machine_id,q.task_id,q.method,q.path,q.body_json,q.seen_json,q.created_at,
+                r.body_json
+         FROM sync_requests q JOIN sync_request_results r ON r.id=q.id
+         JOIN orch_tasks t ON t.id=q.task_id AND t.home_machine_id IS NULL
+         WHERE r.home_machine_id IS NULL AND r.state='failed' AND r.told=0
+           AND r.finished_at<?1",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_map([lost_before], |r| {
+            let body: Option<String> = r.get(8)?;
+            let body: Value = body
+                .and_then(|b| serde_json::from_str(&b).ok())
+                .unwrap_or_default();
+            let reason = body["error"].as_str().unwrap_or("It was refused.");
+            Ok((row_to_request(r)?, reason.to_string()))
+        })?
+        .collect()
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn tell(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("UPDATE sync_request_results SET told=1 WHERE id=?1", [id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub fn outcome_of(conn: &Connection, id: &str) -> Result<Option<Outcome>, String> {
@@ -251,14 +300,64 @@ pub fn outcome_of(conn: &Connection, id: &str) -> Result<Option<Outcome>, String
 }
 
 /// why: written before anything happens, so a repeated or interrupted request never runs twice.
-fn claim(conn: &Connection, request: &Request) -> Result<bool, String> {
+/// The request is kept beside it, so after a crash there is something to ask the person about.
+pub fn claim(sync: &SyncService, conn: &Connection, request: &Request) -> Result<bool, String> {
+    let journal = sync.journal()?;
+    journal
+        .in_transaction(conn, || {
+            let added = conn.execute(
+                "INSERT OR IGNORE INTO sync_request_results(id,task_id,state,finished_at)
+                 VALUES(?1,?2,'running',?3)",
+                params![request.id, request.task_id, Utc::now().to_rfc3339()],
+            )?;
+            if added == 1 && request.from != sync.machine() {
+                journal.without_recording(conn, || {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO sync_requests(id,home_machine_id,task_id,method,path,
+                            body_json,seen_json,shown_json,created_at)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                        params![
+                            request.id,
+                            request.from,
+                            request.task_id,
+                            request.method,
+                            request.path,
+                            request.body.to_string(),
+                            request.seen.to_string(),
+                            HELD_FOR_CALLER,
+                            request.created_at
+                        ],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            Ok(added == 1)
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn drop_held(sync: &SyncService, conn: &Connection, id: &str) -> Result<(), String> {
+    sync.journal()?
+        .without_recording(conn, || {
+            conn.execute(
+                "DELETE FROM sync_requests WHERE id=?1 AND shown_json=?2 AND NOT EXISTS(
+                    SELECT 1 FROM sync_rows WHERE tbl='sync_requests' AND row_id=?1 AND deleted=0)",
+                [id, HELD_FOR_CALLER],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// why: nothing happened yet, so it is safe and necessary to be able to try again.
+pub fn release_claim(sync: &SyncService, conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute(
-        "INSERT OR IGNORE INTO sync_request_results(id,task_id,state,finished_at)
-         VALUES(?1,?2,'running',?3)",
-        params![request.id, request.task_id, Utc::now().to_rfc3339()],
+        "DELETE FROM sync_request_results WHERE id=?1 AND home_machine_id IS NULL
+            AND state IN ('running','failed')",
+        [id],
     )
-    .map(|added| added == 1)
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    drop_held(sync, conn, id)
 }
 
 pub fn finish(conn: &Connection, request: &Request, outcome: &Outcome) -> Result<(), String> {
@@ -287,7 +386,10 @@ pub fn finish(conn: &Connection, request: &Request, outcome: &Outcome) -> Result
 
 /// why: `live` means the person is waiting for this answer, so a plain refusal needs no card.
 pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outcome, String> {
-    if !state.db.with_conn(|conn| claim(conn, request))? {
+    if !state
+        .db
+        .with_conn(|conn| claim(&state.sync, conn, request))?
+    {
         return Ok(state
             .db
             .with_conn(|conn| outcome_of(conn, &request.id))?
@@ -297,7 +399,51 @@ pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outc
                 body: Value::Null,
             }));
     }
-    let outcome = match clashes::check(state, request).await? {
+    let outcome = match carry_out(state, request, live).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            state
+                .db
+                .with_conn(|conn| release_claim(&state.sync, conn, &request.id))?;
+            return Err(e);
+        }
+    };
+    state.db.with_conn(|conn| {
+        let journal = state.sync.journal()?;
+        journal
+            .in_transaction(conn, || {
+                let domain = roger_sync::SyncError::Domain;
+                finish(conn, request, &outcome).map_err(domain)?;
+                if !live && outcome.state == OutcomeState::Failed {
+                    tell(conn, &request.id).map_err(domain)?;
+                }
+                drop_held(&state.sync, conn, &request.id).map_err(domain)?;
+                // why: sent again even when unchanged here, to replace what the other Mac shows meanwhile.
+                match target_of(&request.method, &request.path) {
+                    Some((Subject::Task, _)) | None => Ok(()),
+                    Some((subject, id)) => journal.republish(conn, subject.table(), &id),
+                }
+            })
+            .map_err(|e| e.to_string())
+    })?;
+    state.sync.nudge();
+    Ok(outcome)
+}
+
+/// why: an error from here means nothing was done; anything the routes answered is an outcome.
+async fn carry_out(state: &AppState, request: &Request, live: bool) -> Result<Outcome, String> {
+    let gone = clashes::is_gone(state, request)?;
+    if !live && !gone && is_old(request) {
+        let reason =
+            format!("It was written more than {ASK_AFTER_DAYS} days ago, so check it first.");
+        clashes::not_done(state, request, &reason).await?;
+        return Ok(Outcome {
+            state: OutcomeState::Failed,
+            status: Some(409),
+            body: json!({ "error": reason }),
+        });
+    }
+    Ok(match clashes::check(state, request).await? {
         Step::Gone => Outcome {
             state: OutcomeState::Gone,
             status: Some(404),
@@ -336,22 +482,14 @@ pub async fn run(state: &AppState, request: &Request, live: bool) -> Result<Outc
                 body: json!({ "error": "This changed on another Mac too. Pick a version on the card." }),
             }
         }
-    };
-    state.db.with_conn(|conn| {
-        let journal = state.sync.journal()?;
-        journal
-            .in_transaction(conn, || {
-                finish(conn, request, &outcome).map_err(roger_sync::SyncError::Domain)?;
-                // why: sent again even when unchanged here, to replace what the other Mac shows meanwhile.
-                match target_of(&request.method, &request.path) {
-                    Some((Subject::Task, _)) | None => Ok(()),
-                    Some((subject, id)) => journal.republish(conn, subject.table(), &id),
-                }
-            })
-            .map_err(|e| e.to_string())
-    })?;
-    state.sync.nudge();
-    Ok(outcome)
+    })
+}
+
+/// why: after this long the record of an earlier try may be gone, so running it could repeat it.
+fn is_old(request: &Request) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&request.created_at).is_ok_and(|at| {
+        Utc::now() - at.with_timezone(&Utc) > chrono::Duration::days(ASK_AFTER_DAYS)
+    })
 }
 
 /// why: goes through the same routes as the window, so a synced action follows every normal rule.
@@ -374,10 +512,12 @@ pub async fn dispatch(
         Err(never) => match never {},
     };
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), MAX_ANSWER_BYTES)
-        .await
-        .map_err(|e| format!("read the answer: {e}"))?;
-    Ok((status, serde_json::from_slice(&bytes).unwrap_or_default()))
+    // why: it has already been done by now, so an answer that cannot be read is not a failure.
+    let answer = match to_bytes(response.into_body(), MAX_ANSWER_BYTES).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(_) => Value::Null,
+    };
+    Ok((status, answer))
 }
 
 /// why: Roger stopped part way, so nobody knows whether it happened; asking beats doing it twice.
@@ -403,9 +543,11 @@ pub async fn recover_interrupted(state: &AppState) -> Result<(), String> {
             status: None,
             body: json!({ "error": "Roger stopped while doing this." }),
         };
-        state
-            .db
-            .with_conn(|conn| finish(conn, &request, &outcome))?;
+        state.db.with_conn(|conn| {
+            finish(conn, &request, &outcome)?;
+            tell(conn, &request.id)?;
+            drop_held(&state.sync, conn, &request.id)
+        })?;
     }
     Ok(())
 }

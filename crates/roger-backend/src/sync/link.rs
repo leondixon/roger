@@ -1,5 +1,5 @@
 use super::wire::{
-    Caller, Outcome, PullAsk, PullReply, PushAsk, PushReply, Request, RunAsk, FILES_ROUTE,
+    Caller, Marks, Outcome, PullAsk, PullReply, PushAsk, PushReply, Request, RunAsk, FILES_ROUTE,
     PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
 };
 use roger_sync::Change;
@@ -107,11 +107,13 @@ impl Link {
         &self,
         caller: Caller,
         pulled: i64,
+        marks: Marks,
         changes: Vec<Change>,
     ) -> Result<PushReply, LinkError> {
         let ask = PushAsk {
             caller,
             pulled,
+            marks,
             changes,
         };
         self.post(PUSH_ROUTE, &ask, Duration::from_secs(120)).await

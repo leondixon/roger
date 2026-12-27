@@ -178,6 +178,7 @@ async fn wait_for_shutdown(shutdown_state: AppState, exit_with_launcher: bool) {
     } else {
         shutdown_signal().await;
     }
+    shutdown_state.sync.close();
     shutdown_state
         .test_runner
         .stop_all(&shutdown_state.terminals)
@@ -249,6 +250,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     let startup_state = state.clone();
     let shutdown_state = state.clone();
     let app = build_app(state, auth_token);
+    sync::start(&startup_state);
 
     let addr = SocketAddr::from((bind_ip, port));
     println!("roger-backend listening on http://{addr}");

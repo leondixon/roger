@@ -445,6 +445,10 @@ fn run_release<'a>(
         let Some(task) = store::get_task(&state.db, task_id)? else {
             return Ok(());
         };
+        // why: its own Mac releases it too, and only that one may start it.
+        if super::home::must_run_here(&state.db, task_id).is_err() {
+            return Ok(());
+        }
         // A turn that was running when the thread was blocked carries on and leaves its own card.
         if task.blocked_by.is_empty()
             || task.is_blocked()
