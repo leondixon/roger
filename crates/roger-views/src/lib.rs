@@ -1537,4 +1537,78 @@ mod tests {
             assert_in_viewport(close.bounds, viewport, "inspector-close");
         }
     }
+
+    #[test]
+    fn orbit_card_strip_stays_clear_of_right_dock_and_slack_at_1100x760() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+
+        let wide = Size::new(1440.0, 900.0);
+        let wide_frame =
+            render_view(&state, &tokens, wide, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let wide_strip = wide_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("wide strip")
+            .bounds;
+        let wide_slack = wide_frame
+            .ui_tree
+            .find_by_test_id("slack-panel")
+            .expect("wide slack")
+            .bounds;
+        assert!(
+            wide_strip.right() <= wide_slack.x,
+            "1440x900 strip right {} overlaps slack x {}",
+            wide_strip.right(),
+            wide_slack.x
+        );
+        assert!(
+            ((wide_strip.x + wide_strip.right()) * 0.5 - wide.width * 0.5).abs() < 1.0,
+            "1440x900 strip should stay centered, got {}..{}",
+            wide_strip.x,
+            wide_strip.right()
+        );
+
+        let narrow = Size::new(1100.0, 760.0);
+        let collapsed_frame =
+            render_view(&state, &tokens, narrow, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let strip = collapsed_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("narrow strip")
+            .bounds;
+        let dock = collapsed_frame
+            .ui_tree
+            .find_by_test_id("threads-sidebar")
+            .expect("narrow dock")
+            .bounds;
+        assert!(
+            strip.right() <= dock.x,
+            "1100x760 strip right {} overlaps threads-sidebar x {}",
+            strip.right(),
+            dock.x
+        );
+
+        state.apply_action(UiAction::ToggleSlackPanel);
+        let slack_frame =
+            render_view(&state, &tokens, narrow, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let strip = slack_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("narrow strip with slack")
+            .bounds;
+        let slack = slack_frame
+            .ui_tree
+            .find_by_test_id("slack-panel")
+            .expect("narrow slack panel")
+            .bounds;
+        assert!(
+            strip.right() <= slack.x,
+            "1100x760 strip right {} overlaps slack-panel x {}",
+            strip.right(),
+            slack.x
+        );
+    }
 }

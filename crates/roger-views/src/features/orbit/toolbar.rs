@@ -437,6 +437,34 @@ pub(super) fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     }
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let strip_top = if stage_w < 1480.0 { 54.0 } else { 12.0 };
+    let (left_inset, right_inset) = if strip_top >= 54.0 {
+        let layout =
+            roger_state::logic::threads::threads_hud::compute_threads_dock_layout(stage_w);
+        let dock_w = if crate::features::dock::is_expanded(ctx) {
+            if ctx.state.threads_dock_view != roger_core::ThreadsDockView::Recent {
+                layout.expanded_dock_width
+            } else {
+                layout.dock_width
+            }
+        } else {
+            0.0
+        };
+        let slack_w = if crate::features::slack::is_open(ctx) {
+            roger_state::logic::threads::threads_hud::SLACK_PANEL_WIDTH
+        } else {
+            0.0
+        };
+        let right_dock = dock_w.max(slack_w);
+        let right = if right_dock > 0.0 {
+            right_dock + 28.0
+        } else {
+            16.0
+        };
+        let left = 16.0_f32.max((stage_w - 640.0 - right).min(right));
+        (left, right)
+    } else {
+        (16.0, 16.0)
+    };
     let strip = build_card_strip(ctx, cards, is_quiet_light(ctx));
     Some(
         Element::row(Role::Region)
@@ -444,9 +472,9 @@ pub(super) fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
                 LayoutStyle::row()
                     .pos_absolute(AbsoluteInset::new(
                         Some(strip_top),
-                        Some(16.0),
+                        Some(right_inset),
                         None,
-                        Some(16.0),
+                        Some(left_inset),
                     ))
                     .align(Align::Center)
                     .justify(Justify::Center),
