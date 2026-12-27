@@ -15,8 +15,8 @@ pub mod selection;
 pub mod script;
 pub mod table_viewer;
 
-use crate::features::inspector::header::{compact_badge, pill_chip};
-use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
+use crate::features::inspector::header::{compact_badge, pill_chip, xs_icon_button};
+use crate::features::widgets::{empty_state, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
@@ -90,12 +90,12 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
                 .unwrap_or("")
                 .to_string();
             actions.push(
-                small_button(
+                export::xs_button(
                     ctx,
                     "artifact-copy-link",
                     "Copy",
-                    ButtonVariant::Ghost,
-                    Some(IconKind::Copy),
+                    IconKind::Copy,
+                    false,
                     UiAction::Native(NativeAction::CopyText(link_text)),
                 )
                 .with_label("Copy link")
@@ -178,11 +178,12 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         ))
         .child(compact_badge(groups.len().to_string(), Tone::Neutral, tokens))
         .child(roger_kit::spacer())
-        .child(icon_button(
+        .child(xs_icon_button(
             ctx,
             "artifact-rail-close",
             "Collapse all artifacts list",
             IconKind::PanelLeftClose,
+            13.0,
             ArtifactsAction::SetRail(false).into(),
         ));
     let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 62.0, tokens, |index| {

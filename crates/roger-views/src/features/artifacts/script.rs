@@ -28,16 +28,16 @@ pub fn header_actions(
     if content.is_some() {
         let copied = state.is_copied(&format!("script-content:{}", artifact.id));
         actions.push(
-            small_button(
+            super::export::xs_button(
                 ctx,
                 "script-copy-content",
                 if copied { "Copied" } else { "Copy" },
-                ButtonVariant::Ghost,
-                Some(if copied {
+                if copied {
                     IconKind::Check
                 } else {
                     IconKind::Copy
-                }),
+                },
+                false,
                 ScriptsAction::CopyContent(artifact.id.clone()).into(),
             )
             .with_label("Copy script content")

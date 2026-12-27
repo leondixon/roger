@@ -1,5 +1,5 @@
 use super::editing::action;
-use crate::features::widgets::icon_button;
+use crate::features::inspector::header::xs_icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DocumentAction, FontWeight, IconKind, NativeAction, Role, UiAction,
@@ -25,7 +25,7 @@ pub fn copy_content(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     .with_tooltip("Copy")
 }
 
-fn xs_button(
+pub(super) fn xs_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: &str,
@@ -109,43 +109,37 @@ pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
     if let Some(path) = ctx.state.artifact_disk_path(id) {
         if can_open_artifact_file(path) {
-            actions.push(
-                icon_button(
-                    ctx,
-                    "artifact-open-file",
-                    "Open externally",
-                    IconKind::ExternalLink,
-                    action(DocumentAction::OpenExternally(id.clone())),
-                )
-                .with_tooltip("Open externally"),
-            );
+            actions.push(xs_icon_button(
+                ctx,
+                "artifact-open-file",
+                "Open externally",
+                IconKind::ExternalLink,
+                12.0,
+                action(DocumentAction::OpenExternally(id.clone())),
+            ));
         }
         let reveal = if cfg!(target_os = "macos") {
             "Reveal in Finder"
         } else {
             "Show in folder"
         };
-        actions.push(
-            icon_button(
-                ctx,
-                "artifact-reveal",
-                reveal,
-                IconKind::FolderOpen,
-                action(DocumentAction::Reveal(id.clone())),
-            )
-            .with_tooltip(reveal),
-        );
+        actions.push(xs_icon_button(
+            ctx,
+            "artifact-reveal",
+            reveal,
+            IconKind::FolderOpen,
+            12.0,
+            action(DocumentAction::Reveal(id.clone())),
+        ));
     } else if let Some(url) = remote {
-        actions.push(
-            icon_button(
-                ctx,
-                "artifact-open-url",
-                "Open in browser",
-                IconKind::ExternalLink,
-                UiAction::Native(NativeAction::OpenExternal(url.to_string())),
-            )
-            .with_tooltip("Open in browser"),
-        );
+        actions.push(xs_icon_button(
+            ctx,
+            "artifact-open-url",
+            "Open in browser",
+            IconKind::ExternalLink,
+            12.0,
+            UiAction::Native(NativeAction::OpenExternal(url.to_string())),
+        ));
     }
     if artifact_save_source(artifact).is_some() {
         actions.push(
