@@ -482,8 +482,10 @@ fn cli_theme_override_wins_over_saved_settings_until_user_changes_theme() {
     let mut state = live();
     state.theme = ThemeMode::Light;
     state.theme_override = Some(ThemeMode::Light);
-    let mut settings = roger_protocol::AppSettings::default();
-    settings.theme = "dark".into();
+    let settings = roger_protocol::AppSettings {
+        theme: "dark".into(),
+        ..Default::default()
+    };
     state.apply_app_settings(settings);
     assert_eq!(state.theme, ThemeMode::Light);
 

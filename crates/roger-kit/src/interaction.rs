@@ -563,13 +563,21 @@ impl Interaction {
 
         again |= self.sync_layers(frame);
         if let Some(id) = self.fresh_popover.take() {
-            let first = frame.ui_tree.find_by_test_id(&id).and_then(|panel| {
-                let last = last_descendant(frame, panel.id);
-                f.stops
-                    .iter()
-                    .find(|s| s.node.0 >= panel.id.0 && s.node.0 <= last)
-            });
-            if let Some(stop) = first.filter(|s| !self.has_focus(&s.id)) {
+            let target = f
+                .layers
+                .iter()
+                .find(|l| l.id == id)
+                .and_then(|l| l.autofocus.as_deref())
+                .and_then(|name| f.stop(name))
+                .or_else(|| {
+                    frame.ui_tree.find_by_test_id(&id).and_then(|panel| {
+                        let last = last_descendant(frame, panel.id);
+                        f.stops
+                            .iter()
+                            .find(|s| s.node.0 >= panel.id.0 && s.node.0 <= last)
+                    })
+                });
+            if let Some(stop) = target.filter(|s| !self.has_focus(&s.id)) {
                 self.set_focus(frame, &stop.id);
                 again = true;
             }
