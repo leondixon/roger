@@ -1,6 +1,6 @@
 use super::{
-    now_rfc3339, opt_trimmed, ARTIFACT_SIDE_CHAT_ID_PREFIX, MAX_ARTIFACT_CONTENT_CHARS,
-    PLAN_SIDE_CHAT_ID_PREFIX, STANDALONE_CHAT_ID_PREFIX,
+    list_thread_proposals_for_chat, now_rfc3339, opt_trimmed, ARTIFACT_SIDE_CHAT_ID_PREFIX,
+    MAX_ARTIFACT_CONTENT_CHARS, PLAN_SIDE_CHAT_ID_PREFIX, STANDALONE_CHAT_ID_PREFIX,
 };
 use super::super::types::{
     cap_text, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchArtifactSideChatMessage,
@@ -434,6 +434,7 @@ fn row_to_artifact_side_chat_message(
         quotes: serde_json::from_str(&quotes_json).unwrap_or_default(),
         thoughts: serde_json::from_str(&thoughts_json).unwrap_or_default(),
         tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
+        thread_proposals: Vec::new(),
         created_at: r.get(8)?,
     })
 }
@@ -489,6 +490,7 @@ pub fn add_artifact_side_chat_message(
         quotes: quotes.to_vec(),
         thoughts: thoughts.to_vec(),
         tool_calls: tool_calls.to_vec(),
+        thread_proposals: Vec::new(),
         created_at: now,
     })
 }
@@ -498,7 +500,7 @@ pub fn list_artifact_side_chat_messages(
     db: &Database,
     chat_id: &str,
 ) -> Result<Vec<OrchArtifactSideChatMessage>, String> {
-    db.with_conn(|conn| {
+    let mut messages = db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT id, chat_id, role, content, attachments_json, quotes_json, thoughts_json, tool_calls_json, created_at
@@ -513,7 +515,26 @@ pub fn list_artifact_side_chat_messages(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string());
         rows
-    })
+    })?;
+    if !messages.is_empty() {
+        let proposals = list_thread_proposals_for_chat(db, "artifact_side", chat_id)?;
+        if !proposals.is_empty() {
+            let mut by_msg: std::collections::HashMap<String, Vec<_>> =
+                std::collections::HashMap::new();
+            for proposal in proposals {
+                by_msg
+                    .entry(proposal.message_id.clone())
+                    .or_default()
+                    .push(proposal);
+            }
+            for msg in &mut messages {
+                if let Some(list) = by_msg.remove(&msg.id) {
+                    msg.thread_proposals = list;
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 
 
@@ -685,6 +706,7 @@ fn row_to_standalone_chat_message(r: &Row<'_>) -> rusqlite::Result<OrchStandalon
         thoughts: serde_json::from_str(&thoughts_json).unwrap_or_default(),
         tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
         artifact_ids: serde_json::from_str(&artifact_ids_json).unwrap_or_default(),
+        thread_proposals: Vec::new(),
         created_at: r.get(8)?,
     })
 }
@@ -740,6 +762,7 @@ pub fn add_standalone_chat_message(
         thoughts: thoughts.to_vec(),
         tool_calls: tool_calls.to_vec(),
         artifact_ids: artifact_ids.to_vec(),
+        thread_proposals: Vec::new(),
         created_at: now,
     })
 }
@@ -749,7 +772,7 @@ pub fn list_standalone_chat_messages(
     db: &Database,
     chat_id: &str,
 ) -> Result<Vec<OrchStandaloneChatMessage>, String> {
-    db.with_conn(|conn| {
+    let mut messages = db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT id, chat_id, role, content, attachments_json, thoughts_json, tool_calls_json, artifact_ids_json, created_at
@@ -764,6 +787,25 @@ pub fn list_standalone_chat_messages(
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string());
         rows
-    })
+    })?;
+    if !messages.is_empty() {
+        let proposals = list_thread_proposals_for_chat(db, "standalone", chat_id)?;
+        if !proposals.is_empty() {
+            let mut by_msg: std::collections::HashMap<String, Vec<_>> =
+                std::collections::HashMap::new();
+            for proposal in proposals {
+                by_msg
+                    .entry(proposal.message_id.clone())
+                    .or_default()
+                    .push(proposal);
+            }
+            for msg in &mut messages {
+                if let Some(list) = by_msg.remove(&msg.id) {
+                    msg.thread_proposals = list;
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 

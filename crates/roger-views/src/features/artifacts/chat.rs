@@ -1,7 +1,9 @@
 use super::attachments::attachment_strip;
 use super::editing::action;
 use super::markdown;
-use crate::features::chats::{brand_logo, interrupted, side_chat_effort_controls};
+use crate::features::chats::{
+    brand_logo, interrupted, side_chat_effort_controls, thread_proposal_list,
+};
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::inspector::header::xs_icon_button;
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
@@ -754,6 +756,9 @@ fn messages(
         {
             reply = reply.child(receipt(ctx, artifact, chat, edit));
         }
+        if let Some(proposals) = thread_proposal_list(ctx, &message.thread_proposals) {
+            reply = reply.child(proposals);
+        }
         list = list.child(reply);
     }
     if let Some(live) = live {
@@ -763,6 +768,11 @@ fn messages(
         if !live.text.is_empty() {
             let key = format!("artifact-chat-live:{}", chat.id);
             list = list.child(markdown(ctx, task, key, &live.text));
+        }
+        if let Some(live_proposals) = ctx.state.features.chats.live_proposals.get(&target.key()) {
+            if let Some(proposals) = thread_proposal_list(ctx, live_proposals) {
+                list = list.child(proposals);
+            }
         }
         if live.interrupted {
             let mut notice = interrupted(ctx);

@@ -1,6 +1,8 @@
+mod proposals;
 mod quoting;
 mod standalone;
 
+pub use proposals::ThreadProposalEditDraft;
 pub use standalone::ARCHIVED_CHATS_POPOVER;
 
 use crate::client::ApiError;
@@ -11,8 +13,8 @@ use roger_core::{ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
     ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat, OrchStandaloneChat,
-    OrchStandaloneChatStatus, PlanCommand, PlanEntry, SkillInfo, StreamCommand, StreamEvent,
-    StreamSideChatBody, StreamTarget, ToolCallRecord,
+    OrchStandaloneChatStatus, OrchThreadProposal, PlanCommand, PlanEntry, SkillInfo, StreamCommand,
+    StreamEvent, StreamSideChatBody, StreamTarget, ToolCallRecord,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -76,6 +78,10 @@ pub struct ChatsState {
     pub(crate) opening_reply: Option<String>,
     pub skills: Vec<SkillInfo>,
     pub screenshots: Vec<BrowserScreenshot>,
+    pub editing_proposal: Option<ThreadProposalEditDraft>,
+    pub starting_proposals: HashSet<String>,
+    pub proposal_errors: HashMap<String, String>,
+    pub live_proposals: HashMap<String, Vec<OrchThreadProposal>>,
     #[serde(skip)]
     pub quote_sources: HashMap<String, QuoteSource>,
     #[serde(skip)]
@@ -257,6 +263,28 @@ impl AppState {
                 return self.request(ArtifactCommand::ListSideChats { artifact_id });
             }
             ChatsAction::RetryStream { target } => return self.retry_stream(target),
+            ChatsAction::EditThreadProposal { proposal_id } => {
+                return self.edit_thread_proposal(proposal_id);
+            }
+            ChatsAction::CancelThreadProposalEdit => self.cancel_thread_proposal_edit(),
+            ChatsAction::SetThreadProposalProject {
+                proposal_id,
+                project_id,
+            } => self.set_thread_proposal_project(proposal_id, project_id),
+            ChatsAction::SetThreadProposalWorkType {
+                proposal_id,
+                work_type,
+            } => self.set_thread_proposal_work_type(proposal_id, work_type),
+            ChatsAction::SaveThreadProposal { proposal_id, start } => {
+                return self.save_thread_proposal(proposal_id, start);
+            }
+            ChatsAction::StartThreadProposal { proposal_id } => {
+                return self.start_thread_proposal(proposal_id);
+            }
+            ChatsAction::DismissThreadProposal {
+                proposal_id,
+                dismissed,
+            } => return self.dismiss_thread_proposal(proposal_id, dismissed),
         }
         None
     }
@@ -435,11 +463,16 @@ impl AppState {
                 self.store_message(target, message, true);
             }
             StreamEvent::Done { message, side_chat } => {
+                self.features.chats.live_proposals.remove(&key);
                 if let Some(side_chat) = side_chat {
                     self.store_side_chat(target, side_chat);
                 } else if let Some(message) = message {
                     self.store_message(target, message, false);
                 }
+            }
+            StreamEvent::ThreadProposal(proposal) => {
+                let list = self.features.chats.live_proposals.entry(key).or_default();
+                upsert_by_id(list, *proposal, |p| &p.id);
             }
             StreamEvent::LiveEdit { side_chat } => self.store_side_chat(target, side_chat),
             StreamEvent::ChatUpdated(chat) => self.receive_chat(*chat),
@@ -468,6 +501,7 @@ impl AppState {
 
     pub fn apply_stream_end(&mut self, target: &StreamTarget, result: Result<(), ApiError>) {
         self.bump_rev();
+        self.features.chats.live_proposals.remove(&target.key());
         let Some(mut reply) = self.features.chats.live.remove(&target.key()) else {
             return;
         };

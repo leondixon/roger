@@ -1,5 +1,5 @@
 use super::brand::{brand_logo, side_chat_effort_controls, side_chat_model_popover};
-use super::{transcript, Entry, Kind, Transcript};
+use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, text_line, wrapped};
@@ -545,6 +545,17 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
         }
         .into()
     });
+    let below = |at: usize| {
+        chat.messages
+            .get(at)
+            .and_then(|message| thread_proposal_list(ctx, &message.thread_proposals))
+    };
+    let live_proposals = chats
+        .live_proposals
+        .get(&target.key())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let live_below = || thread_proposal_list(ctx, live_proposals);
     transcript(
         ctx,
         Transcript {
@@ -557,7 +568,8 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
             error: chats.reply_error(target),
             retry,
             empty: intro(ctx, chat),
-            below: None,
+            below: Some(&below),
+            live_below: (!live_proposals.is_empty()).then_some(&live_below),
         },
     )
 }

@@ -555,6 +555,24 @@ impl AppState {
             ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
                 self.upsert_standalone_chat(reply.side_chat);
             }
+            ChatReply::PatchThreadProposal(reply) => {
+                self.upsert_thread_proposal(reply.proposal);
+            }
+            ChatReply::StartThreadProposal(reply) => {
+                self.features
+                    .chats
+                    .starting_proposals
+                    .remove(&reply.proposal.id);
+                self.features
+                    .chats
+                    .proposal_errors
+                    .remove(&reply.proposal.id);
+                self.upsert_thread_proposal(reply.proposal);
+                self.receive_task(reply.task);
+            }
+            ChatReply::DismissThreadProposal(reply) => {
+                self.upsert_thread_proposal(reply.proposal);
+            }
             ChatReply::Skills(reply) => self.features.chats.skills = reply.skills,
         }
     }
@@ -1001,6 +1019,18 @@ impl AppState {
                     self.set_error_toast_no_autofix("Could not open standalone chat");
                 }
                 opening
+            }
+            ApiCommand::Chat(
+                ChatCommand::StartThreadProposal { proposal_id, .. }
+                | ChatCommand::PatchThreadProposal { proposal_id, .. }
+                | ChatCommand::DismissThreadProposal { proposal_id, .. },
+            ) => {
+                self.features.chats.starting_proposals.remove(proposal_id);
+                self.features
+                    .chats
+                    .proposal_errors
+                    .insert(proposal_id.clone(), error.message.clone());
+                true
             }
             ApiCommand::Mcp(command) => self.trust_failed(command, error),
             ApiCommand::Project(ProjectCommand::Delete { .. }) => {

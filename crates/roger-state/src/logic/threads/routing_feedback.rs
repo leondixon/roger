@@ -2,8 +2,8 @@ use super::text::non_empty;
 use crate::logic::integrations::engine_setup::TierId;
 use crate::logic::integrations::models::format_compact_task_model_label;
 use roger_protocol::{
-    builtin_preset_binding, format_routing_badge, AppSettings, IntegrationsModelsResponse,
-    OrchTask, OrchTaskStatus, RoutingSlot,
+    builtin_preset_binding, format_routing_badge, lookup_work_type, AppSettings,
+    IntegrationsModelsResponse, OrchTask, OrchTaskStatus, RoutingSlot, WorkTypeIndexOverrides,
 };
 
 pub fn slot_description(slot: RoutingSlot) -> &'static str {
@@ -172,6 +172,46 @@ pub struct RoutingTierOption {
     pub model_id: String,
     pub compact_model_label: String,
     pub full_model_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkTypeRoutingPreview {
+    pub work_type: String,
+    pub slot: RoutingSlot,
+    pub slot_label: String,
+    pub model_label: String,
+}
+
+pub fn preview_work_type_routing(
+    work_type: &str,
+    settings: Option<&AppSettings>,
+    provider_models: Option<&IntegrationsModelsResponse>,
+) -> WorkTypeRoutingPreview {
+    let default_overrides = WorkTypeIndexOverrides::default();
+    let overrides = settings.map_or(&default_overrides, |s| &s.work_type_index_overrides);
+    let entry = lookup_work_type(work_type, overrides);
+    let resolved_work_type = entry
+        .as_ref()
+        .map_or_else(|| work_type.trim().to_string(), |e| e.slug.clone());
+    let slot = entry.map_or(RoutingSlot::Medium, |e| e.slot);
+    let default_settings = AppSettings::default();
+    let active_settings = settings.unwrap_or(&default_settings);
+    let options = resolve_configured_tier_options(active_settings, provider_models);
+    let model_label = options
+        .into_iter()
+        .find(|opt| opt.slot == slot)
+        .map(|opt| opt.compact_model_label)
+        .unwrap_or_else(|| {
+            let (_, model) = slot_configured(slot, active_settings);
+            format_compact_task_model_label(model, provider_models)
+                .map_or_else(|| model.to_string(), |d| d.label)
+        });
+    WorkTypeRoutingPreview {
+        work_type: resolved_work_type,
+        slot,
+        slot_label: slot.as_str().to_string(),
+        model_label,
+    }
 }
 
 pub fn resolve_configured_tier_options(

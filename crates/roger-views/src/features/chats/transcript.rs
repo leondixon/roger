@@ -46,6 +46,7 @@ pub struct Transcript<'a> {
     pub retry: Option<UiAction>,
     pub empty: Element,
     pub below: Option<&'a dyn Fn(usize) -> Option<Element>>,
+    pub live_below: Option<&'a dyn Fn() -> Option<Element>>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +54,7 @@ enum Row<'a> {
     Entry(usize),
     Prompt(&'a str),
     Streaming(&'a LiveReply),
+    LiveBelow,
     Working(&'a LiveReply),
     Interrupted,
     Error(&'a str),
@@ -74,11 +76,16 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
         if !text.is_empty() {
             tail.push(Row::Streaming(reply));
         }
+        if props.live_below.is_some() {
+            tail.push(Row::LiveBelow);
+        }
         if reply.interrupted {
             tail.push(Row::Interrupted);
         } else if text.is_empty() || props.kind == Kind::Chat {
             tail.push(Row::Working(reply));
         }
+    } else if props.live_below.is_some() {
+        tail.push(Row::LiveBelow);
     }
     let is_empty = entry_count == 0 && tail.is_empty();
     let error = props
@@ -141,6 +148,14 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
             }
             Row::Prompt(text) => (true, prompt(ctx, &props, text)),
             Row::Streaming(reply) => (false, streaming(ctx, &props, reply, &marks)),
+            Row::LiveBelow => {
+                let content = props
+                    .live_below
+                    .and_then(|render| render())
+                    .map(|el| reply_column("Proposed threads").child(el))
+                    .unwrap_or_else(roger_kit::spacer);
+                (false, content)
+            }
             Row::Working(reply) => (false, working(ctx, reply)),
             Row::Interrupted => (false, interrupted(ctx)),
             Row::Error(error) => (false, error_row(ctx, error, props.retry.clone())),

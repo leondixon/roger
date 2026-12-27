@@ -1,0 +1,285 @@
+use super::{now_rfc3339, opt_trimmed, THREAD_PROPOSAL_ID_PREFIX};
+use super::super::types::{cap_text, OrchThreadProposal, ThreadProposalStatus};
+use crate::db::Database;
+use rusqlite::{params, OptionalExtension, Row};
+use uuid::Uuid;
+
+const MAX_PROPOSAL_TITLE_CHARS: usize = 120;
+const MAX_PROPOSAL_PROMPT_CHARS: usize = 8_000;
+
+const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at";
+
+fn parse_status(raw: &str) -> ThreadProposalStatus {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "started" => ThreadProposalStatus::Started,
+        "dismissed" => ThreadProposalStatus::Dismissed,
+        _ => ThreadProposalStatus::Pending,
+    }
+}
+
+fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
+    let status_raw: String = r.get(9)?;
+    Ok(OrchThreadProposal {
+        id: r.get(0)?,
+        chat_kind: r.get(1)?,
+        chat_id: r.get(2)?,
+        message_id: r.get(3)?,
+        title: r.get(4)?,
+        prompt: r.get(5)?,
+        project_id: r.get(6)?,
+        work_type: r.get(7)?,
+        work_key: r.get(8)?,
+        status: parse_status(&status_raw),
+        spawned_task_id: r.get(10)?,
+        position: r.get(11)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
+pub struct CreateThreadProposalParams<'a> {
+    pub chat_kind: &'a str,
+    pub chat_id: &'a str,
+    pub message_id: &'a str,
+    pub title: &'a str,
+    pub prompt: &'a str,
+    pub project_id: Option<&'a str>,
+    pub work_type: &'a str,
+    pub work_key: Option<&'a str>,
+    pub position: Option<i64>,
+}
+
+pub fn create_thread_proposal(
+    db: &Database,
+    p: CreateThreadProposalParams<'_>,
+) -> Result<OrchThreadProposal, String> {
+    let id = format!("{THREAD_PROPOSAL_ID_PREFIX}{}", Uuid::new_v4());
+    let now = now_rfc3339();
+    let title = cap_text(p.title, MAX_PROPOSAL_TITLE_CHARS);
+    let prompt = cap_text(p.prompt, MAX_PROPOSAL_PROMPT_CHARS);
+    let project_id = opt_trimmed(p.project_id);
+    let work_type = opt_trimmed(Some(p.work_type)).unwrap_or_else(|| "bounded_feature".to_string());
+    let work_key = opt_trimmed(p.work_key);
+    db.with_conn(|conn| {
+        if let Some(pos) = p.position {
+            conn.execute(
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL, ?10, ?11, ?11)",
+                params![
+                    id,
+                    p.chat_kind,
+                    p.chat_id,
+                    p.message_id,
+                    title,
+                    prompt,
+                    project_id,
+                    work_type,
+                    work_key,
+                    pos,
+                    now
+                ],
+            )
+            .map_err(|e| format!("insert thread proposal: {e}"))?;
+        } else {
+            conn.execute(
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL,
+                         (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_thread_proposals WHERE chat_kind = ?2 AND chat_id = ?3 AND message_id = ?4),
+                         ?10, ?10)",
+                params![
+                    id,
+                    p.chat_kind,
+                    p.chat_id,
+                    p.message_id,
+                    title,
+                    prompt,
+                    project_id,
+                    work_type,
+                    work_key,
+                    now
+                ],
+            )
+            .map_err(|e| format!("insert thread proposal: {e}"))?;
+        }
+        Ok(())
+    })?;
+    get_thread_proposal(db, &id)?.ok_or_else(|| "Failed to load created thread proposal".to_string())
+}
+
+pub fn get_thread_proposal(db: &Database, id: &str) -> Result<Option<OrchThreadProposal>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            &format!("SELECT {THREAD_PROPOSAL_COLS} FROM orch_thread_proposals WHERE id = ?1"),
+            params![id],
+            row_to_thread_proposal,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    })
+}
+
+pub fn list_thread_proposals_for_chat(
+    db: &Database,
+    chat_kind: &str,
+    chat_id: &str,
+) -> Result<Vec<OrchThreadProposal>, String> {
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {THREAD_PROPOSAL_COLS} FROM orch_thread_proposals
+                 WHERE chat_kind = ?1 AND chat_id = ?2
+                 ORDER BY position ASC, created_at ASC, rowid ASC"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_kind, chat_id], row_to_thread_proposal)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
+pub fn update_thread_proposal(
+    db: &Database,
+    id: &str,
+    title: Option<&str>,
+    prompt: Option<&str>,
+    project_id: Option<Option<&str>>,
+    work_type: Option<&str>,
+    work_key: Option<Option<&str>>,
+) -> Result<Option<OrchThreadProposal>, String> {
+    let Some(existing) = get_thread_proposal(db, id)? else {
+        return Ok(None);
+    };
+    let next_title = match title.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => cap_text(t, MAX_PROPOSAL_TITLE_CHARS),
+        None => existing.title,
+    };
+    let next_prompt = match prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => cap_text(p, MAX_PROPOSAL_PROMPT_CHARS),
+        None => existing.prompt,
+    };
+    let next_project_id = match project_id {
+        Some(p) => opt_trimmed(p),
+        None => existing.project_id,
+    };
+    let next_work_type = match work_type.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(w) => w.to_string(),
+        None => existing.work_type,
+    };
+    let next_work_key = match work_key {
+        Some(k) => opt_trimmed(k),
+        None => existing.work_key,
+    };
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_thread_proposals
+             SET title = ?2, prompt = ?3, project_id = ?4, work_type = ?5, work_key = ?6, updated_at = ?7
+             WHERE id = ?1",
+            params![
+                id,
+                next_title,
+                next_prompt,
+                next_project_id,
+                next_work_type,
+                next_work_key,
+                now_rfc3339()
+            ],
+        )
+        .map_err(|e| format!("update thread proposal: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_thread_proposal(db, id)
+}
+
+pub fn claim_thread_proposal_for_start(
+    db: &Database,
+    id: &str,
+) -> Result<Option<OrchThreadProposal>, String> {
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_thread_proposals
+             SET status = 'started', updated_at = ?2
+             WHERE id = ?1 AND status = 'pending'",
+            params![id, now_rfc3339()],
+        )
+        .map_err(|e| format!("claim thread proposal for start: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_thread_proposal(db, id)
+}
+
+pub fn complete_thread_proposal_start(
+    db: &Database,
+    id: &str,
+    spawned_task_id: &str,
+) -> Result<Option<OrchThreadProposal>, String> {
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_thread_proposals
+             SET status = 'started', spawned_task_id = ?2, updated_at = ?3
+             WHERE id = ?1",
+            params![id, spawned_task_id, now_rfc3339()],
+        )
+        .map_err(|e| format!("complete thread proposal start: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_thread_proposal(db, id)
+}
+
+pub fn release_thread_proposal_start_claim(db: &Database, id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_thread_proposals
+             SET status = 'pending', spawned_task_id = NULL, updated_at = ?2
+             WHERE id = ?1 AND status = 'started' AND spawned_task_id IS NULL",
+            params![id, now_rfc3339()],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("release thread proposal start claim: {e}"))
+    })
+}
+
+pub enum DismissProposalError {
+    NotFound,
+    AlreadyStarted,
+    Storage(String),
+}
+
+pub fn set_thread_proposal_dismissed(
+    db: &Database,
+    id: &str,
+    dismissed: bool,
+) -> Result<OrchThreadProposal, DismissProposalError> {
+    let existing = get_thread_proposal(db, id)
+        .map_err(DismissProposalError::Storage)?
+        .ok_or(DismissProposalError::NotFound)?;
+    if existing.status == ThreadProposalStatus::Started {
+        return Err(DismissProposalError::AlreadyStarted);
+    }
+    let next_status = if dismissed { "dismissed" } else { "pending" };
+    let updated = db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE orch_thread_proposals
+                 SET status = ?2, updated_at = ?3
+                 WHERE id = ?1 AND status != 'started'",
+                params![id, next_status, now_rfc3339()],
+            )
+            .map_err(|e| format!("set thread proposal dismissed: {e}"))
+        })
+        .map_err(DismissProposalError::Storage)?;
+    if updated == 0 {
+        return Err(DismissProposalError::AlreadyStarted);
+    }
+    get_thread_proposal(db, id)
+        .map_err(DismissProposalError::Storage)?
+        .ok_or(DismissProposalError::NotFound)
+}

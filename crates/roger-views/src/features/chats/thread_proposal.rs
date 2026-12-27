@@ -1,0 +1,739 @@
+use crate::main_view::RenderCtx;
+use roger_core::{
+    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
+    InspectorTab, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
+};
+use roger_kit::{
+    button, divider, label, menu, mono_line, paragraph, text_field, ButtonVariant, FieldProps,
+    MenuItem,
+};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
+use roger_protocol::{OrchThreadProposal, ThreadProposalStatus, NO_REPO_PROJECT_ID};
+use roger_state::features::chats::ThreadProposalEditDraft;
+use roger_state::fields::{proposal_prompt_field, proposal_title_field};
+
+const PROMPT_PREVIEW_CHARS: usize = 220;
+
+pub fn thread_proposal_list(
+    ctx: &RenderCtx<'_>,
+    proposals: &[OrchThreadProposal],
+) -> Option<Element> {
+    if proposals.is_empty() {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let mut list = Element::column(Role::Region)
+        .with_label("Proposed threads")
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(divider(tokens));
+    for proposal in proposals {
+        list = list.child(proposal_row(ctx, proposal)).child(divider(tokens));
+    }
+    Some(list)
+}
+
+fn proposal_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    if let Some(draft) = ctx
+        .state
+        .features
+        .chats
+        .editing_proposal
+        .as_ref()
+        .filter(|draft| draft.proposal_id == proposal.id)
+    {
+        return edit_row(ctx, proposal, draft);
+    }
+    match proposal.status {
+        ThreadProposalStatus::Pending => pending_row(ctx, proposal),
+        ThreadProposalStatus::Started => started_row(ctx, proposal),
+        ThreadProposalStatus::Dismissed => dismissed_row(ctx, proposal),
+    }
+}
+
+fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    let chats = &ctx.state.features.chats;
+    let starting = chats.starting_proposals.contains(&proposal.id);
+    let routing = ctx.state.preview_work_type_routing(&proposal.work_type);
+    let (project_name, project_color) = resolve_project(ctx, proposal.project_id.as_deref());
+    let work_type = if proposal.work_type.trim().is_empty() {
+        routing.work_type.as_str()
+    } else {
+        proposal.work_type.trim()
+    };
+
+    let mut meta = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .clip(),
+        )
+        .child(color_dot(project_color))
+        .child(label(project_name, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
+        .child(dot_sep(ctx))
+        .child(mono_line(work_type, 10.5, tokens.text_muted))
+        .child(dot_sep(ctx))
+        .child(
+            mono_line(
+                format!("{} → {}", routing.slot_label, routing.model_label),
+                10.5,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
+    if let Some(work_key) = proposal
+        .work_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        meta = meta
+            .child(dot_sep(ctx))
+            .child(mono_line(work_key, 10.5, tokens.text_muted));
+    }
+
+    let mut start_btn = compact_button(
+        ctx,
+        &format!("proposal-start-{}", proposal.id),
+        if starting {
+            "Starting…"
+        } else {
+            "Start thread"
+        },
+        ButtonVariant::Secondary,
+        Some(if starting {
+            IconKind::Loader2
+        } else {
+            IconKind::ArrowUpRight
+        }),
+        ChatsAction::StartThreadProposal {
+            proposal_id: proposal.id.clone(),
+        }
+        .into(),
+    );
+    let mut edit_btn = compact_button(
+        ctx,
+        &format!("proposal-edit-{}", proposal.id),
+        "Edit",
+        ButtonVariant::Ghost,
+        None,
+        ChatsAction::EditThreadProposal {
+            proposal_id: proposal.id.clone(),
+        }
+        .into(),
+    );
+    let mut dismiss_btn = compact_button(
+        ctx,
+        &format!("proposal-dismiss-{}", proposal.id),
+        "Dismiss",
+        ButtonVariant::Ghost,
+        None,
+        ChatsAction::DismissThreadProposal {
+            proposal_id: proposal.id.clone(),
+            dismissed: true,
+        }
+        .into(),
+    );
+    if starting {
+        start_btn = start_btn.with_disabled(true).with_effects(0.6, 0.0, 0.0);
+        edit_btn = edit_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+        dismiss_btn = dismiss_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
+
+    let actions = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(start_btn)
+        .child(edit_btn)
+        .child(dismiss_btn);
+
+    let mut row = Element::column(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(proposal.title.clone())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .py(10.0)
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::text(
+                proposal.title.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.5,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        )
+        .child(meta);
+
+    if let Some(preview) = truncate_preview(&proposal.prompt) {
+        row = row.child(
+            paragraph(preview, 12.0, tokens.text_secondary, 1.45)
+                .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        );
+    }
+
+    if let Some(err) = chats.proposal_errors.get(&proposal.id) {
+        row = row.child(error_line(ctx, &proposal.id, err));
+    }
+
+    row.child(actions)
+}
+
+fn edit_row(
+    ctx: &RenderCtx<'_>,
+    proposal: &OrchThreadProposal,
+    draft: &ThreadProposalEditDraft,
+) -> Element {
+    let tokens = ctx.tokens;
+    let chats = &ctx.state.features.chats;
+    let title_id = proposal_title_field(&proposal.id);
+    let prompt_id = proposal_prompt_field(&proposal.id);
+    let title_value = ctx.state.field_text(&title_id);
+    let prompt_value = ctx.state.field_text(&prompt_id);
+    let routing = ctx.state.preview_work_type_routing(&draft.work_type);
+
+    let title_input = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(8.0, 5.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(6.0)
+        .child(
+            text_field(
+                ctx.ui,
+                &title_id,
+                FieldProps {
+                    value: Some(title_value),
+                    placeholder: "Thread title",
+                    size: 12.5,
+                    lines: 1..=1,
+                    submit_key: SubmitKey::Enter,
+                    on_submit: Some(
+                        ChatsAction::SaveThreadProposal {
+                            proposal_id: proposal.id.clone(),
+                            start: false,
+                        }
+                        .into(),
+                    ),
+                    spellcheck: true,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_label("Thread title")
+            .with_style(LayoutStyle::default().w_full()),
+        );
+
+    let repo_btn_id = format!("proposal-repo-btn-{}", proposal.id);
+    let repo_menu_id = format!("proposal-repo-menu-{}", proposal.id);
+    let (repo_name, repo_color) = resolve_project(ctx, draft.project_id.as_deref());
+    let repo_open = ctx.ui.popovers.anchor(&repo_menu_id).is_some();
+    let repo_hovered = ctx.is_hovered(&repo_btn_id);
+    let repo_btn = selector_trigger(
+        ctx,
+        &repo_btn_id,
+        &repo_menu_id,
+        format!("Target repository: {repo_name}"),
+        repo_open || repo_hovered,
+    )
+    .child(color_dot(repo_color))
+    .child(
+        label(
+            repo_name,
+            11.0,
+            FontWeight::Medium,
+            if repo_open || repo_hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+        )
+        .ellipsis(),
+    )
+    .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+
+    let wt_btn_id = format!("proposal-work-type-btn-{}", proposal.id);
+    let wt_menu_id = format!("proposal-work-type-menu-{}", proposal.id);
+    let wt_display = if draft.work_type.trim().is_empty() {
+        routing.work_type.as_str()
+    } else {
+        draft.work_type.trim()
+    };
+    let wt_open = ctx.ui.popovers.anchor(&wt_menu_id).is_some();
+    let wt_hovered = ctx.is_hovered(&wt_btn_id);
+    let wt_btn = selector_trigger(
+        ctx,
+        &wt_btn_id,
+        &wt_menu_id,
+        format!("Work type: {wt_display}"),
+        wt_open || wt_hovered,
+    )
+    .child(mono_line(
+        wt_display,
+        10.5,
+        if wt_open || wt_hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_secondary
+        },
+    ))
+    .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+
+    let placement = Placement {
+        side: Side::Bottom,
+        align: Align::Start,
+        offset: 4.0,
+    };
+    let repo_popover = repo_open.then(|| {
+        let mut items = Vec::new();
+        items.push(
+            MenuItem::new(
+                format!("proposal-repo-opt-{}-none", proposal.id),
+                "No repo (Research)",
+                ChatsAction::SetThreadProposalProject {
+                    proposal_id: proposal.id.clone(),
+                    project_id: None,
+                }
+                .into(),
+            )
+            .checked(draft.project_id.is_none()),
+        );
+        for (id, name, _color) in ctx.state.available_target_projects() {
+            items.push(
+                MenuItem::new(
+                    format!("proposal-repo-opt-{}-{id}", proposal.id),
+                    name,
+                    ChatsAction::SetThreadProposalProject {
+                        proposal_id: proposal.id.clone(),
+                        project_id: Some(id.clone()),
+                    }
+                    .into(),
+                )
+                .checked(draft.project_id.as_deref() == Some(id.as_str())),
+            );
+        }
+        menu(ctx.ui, &repo_menu_id, placement, items, tokens)
+    });
+    let wt_popover = wt_open.then(|| {
+        let items = ctx
+            .state
+            .available_work_types()
+            .into_iter()
+            .map(|entry| {
+                MenuItem::new(
+                    format!("proposal-work-type-opt-{}-{}", proposal.id, entry.slug),
+                    entry.slug.clone(),
+                    ChatsAction::SetThreadProposalWorkType {
+                        proposal_id: proposal.id.clone(),
+                        work_type: entry.slug.clone(),
+                    }
+                    .into(),
+                )
+                .plain_hint(entry.slot.as_str())
+                .checked(draft.work_type == entry.slug)
+            })
+            .collect();
+        menu(ctx.ui, &wt_menu_id, placement, items, tokens)
+    });
+
+    let selectors = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .clip(),
+        )
+        .child(repo_btn)
+        .children(repo_popover.flatten())
+        .child(wt_btn)
+        .children(wt_popover.flatten())
+        .child(
+            mono_line(
+                format!("{} → {}", routing.slot_label, routing.model_label),
+                10.5,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
+
+    let prompt_input = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(6.0)
+        .child(
+            text_field(
+                ctx.ui,
+                &prompt_id,
+                FieldProps {
+                    value: Some(prompt_value),
+                    placeholder: "Prompt for the new thread…",
+                    size: 12.0,
+                    lines: 3..=6,
+                    submit_key: SubmitKey::CmdEnter,
+                    on_submit: Some(
+                        ChatsAction::SaveThreadProposal {
+                            proposal_id: proposal.id.clone(),
+                            start: true,
+                        }
+                        .into(),
+                    ),
+                    spellcheck: true,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_label("Thread prompt")
+            .with_style(LayoutStyle::default().w_full()),
+        );
+
+    let actions = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(compact_button(
+            ctx,
+            &format!("proposal-save-start-{}", proposal.id),
+            "Save & Start",
+            ButtonVariant::Secondary,
+            Some(IconKind::ArrowUpRight),
+            ChatsAction::SaveThreadProposal {
+                proposal_id: proposal.id.clone(),
+                start: true,
+            }
+            .into(),
+        ))
+        .child(compact_button(
+            ctx,
+            &format!("proposal-save-{}", proposal.id),
+            "Save",
+            ButtonVariant::Ghost,
+            None,
+            ChatsAction::SaveThreadProposal {
+                proposal_id: proposal.id.clone(),
+                start: false,
+            }
+            .into(),
+        ))
+        .child(compact_button(
+            ctx,
+            &format!("proposal-cancel-{}", proposal.id),
+            "Cancel",
+            ButtonVariant::Ghost,
+            None,
+            ChatsAction::CancelThreadProposalEdit.into(),
+        ));
+
+    let mut row = Element::column(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(format!("Edit {}", proposal.title))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .py(10.0)
+                .gap(7.0)
+                .shrink(0.0),
+        )
+        .child(title_input)
+        .child(selectors)
+        .child(prompt_input);
+
+    if let Some(err) = chats.proposal_errors.get(&proposal.id) {
+        row = row.child(error_line(ctx, &proposal.id, err));
+    }
+
+    row.child(actions)
+}
+
+fn started_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    let badge_text = started_badge_label(ctx, proposal);
+    let mut row = Element::row(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(proposal.title.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .py(8.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(color_dot(tokens.success))
+        .child(mono_line(badge_text, 10.5, tokens.text_secondary))
+        .child(
+            label(
+                proposal.title.clone(),
+                12.0,
+                FontWeight::Regular,
+                tokens.text_primary,
+            )
+            .ellipsis()
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        );
+
+    if let Some(task_id) = proposal.spawned_task_id.as_ref() {
+        row = row.child(compact_button(
+            ctx,
+            &format!("proposal-open-{}", proposal.id),
+            "Open thread",
+            ButtonVariant::Ghost,
+            Some(IconKind::ArrowUpRight),
+            UiAction::OpenInspector {
+                task_id: task_id.clone(),
+                tab: InspectorTab::Activity,
+            },
+        ));
+    }
+
+    row
+}
+
+fn dismissed_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(format!("Dismissed · {}", proposal.title))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .py(7.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            label(
+                format!("Dismissed · {}", proposal.title),
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis()
+            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        )
+        .child(compact_button(
+            ctx,
+            &format!("proposal-undo-{}", proposal.id),
+            "Undo",
+            ButtonVariant::Ghost,
+            None,
+            ChatsAction::DismissThreadProposal {
+                proposal_id: proposal.id.clone(),
+                dismissed: false,
+            }
+            .into(),
+        ))
+}
+
+fn started_badge_label(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> String {
+    if let Some(task_id) = proposal.spawned_task_id.as_deref() {
+        if let Some(task) = ctx.state.task_by_id(task_id) {
+            if let Some(key) = task
+                .work_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return key.to_string();
+            }
+            if task.ticket_number > 0 {
+                let prefix = task
+                    .project_id
+                    .as_deref()
+                    .and_then(|pid| {
+                        ctx.state
+                            .projects
+                            .iter()
+                            .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+                    })
+                    .map(|p| p.ticket_prefix.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("ROGER");
+                return format!("{prefix}-{}", task.ticket_number);
+            }
+        }
+    }
+    if let Some(key) = proposal
+        .work_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return key.to_string();
+    }
+    "Started".to_string()
+}
+
+fn resolve_project(ctx: &RenderCtx<'_>, project_id: Option<&str>) -> (String, Color) {
+    let tokens = ctx.tokens;
+    let Some(pid) = project_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != NO_REPO_PROJECT_ID)
+    else {
+        return ("No repo (Research)".to_string(), tokens.text_muted);
+    };
+    if let Some((_, name, color_hex)) = ctx
+        .state
+        .available_target_projects()
+        .into_iter()
+        .find(|(id, name, _)| id == pid || name.eq_ignore_ascii_case(pid))
+    {
+        let color = color_hex
+            .as_deref()
+            .and_then(|hex| Color::parse_css(hex).ok())
+            .unwrap_or(tokens.text_muted);
+        return (name, color);
+    }
+    (pid.to_string(), tokens.text_muted)
+}
+
+fn color_dot(color: Color) -> Element {
+    Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+        .with_background(color)
+        .with_radius(3.0)
+}
+
+fn dot_sep(ctx: &RenderCtx<'_>) -> Element {
+    label("·", 10.5, FontWeight::Regular, ctx.tokens.text_muted)
+}
+
+fn error_line(ctx: &RenderCtx<'_>, proposal_id: &str, err: &str) -> Element {
+    paragraph(err, 11.0, ctx.tokens.danger, 1.35)
+        .with_test_id(format!("proposal-error-{proposal_id}"))
+        .with_style(LayoutStyle::default().w_full().min_w(0.0))
+}
+
+fn truncate_preview(prompt: &str) -> Option<String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(PROMPT_PREVIEW_CHARS).collect();
+    if chars.next().is_none() {
+        Some(prefix)
+    } else {
+        Some(format!("{}…", prefix.trim_end()))
+    }
+}
+
+fn selector_trigger(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    menu_id: &str,
+    accessible_label: String,
+    active: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let focused = ctx.is_focused(test_id);
+    let border = if focused {
+        tokens.focus_ring
+    } else if active {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(accessible_label)
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
+            id: menu_id.to_string(),
+            anchor: AnchorTo::Node(test_id.to_string()),
+        }))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .max_w(180.0)
+                .clip(),
+        )
+        .with_background(if active {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(6.0)
+}
+
+fn compact_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: impl Into<String>,
+    variant: ButtonVariant,
+    icon: Option<IconKind>,
+    action: UiAction,
+) -> Element {
+    let mut el = button(
+        test_id,
+        text,
+        variant,
+        icon,
+        action,
+        ctx.is_hovered(test_id),
+        ctx.is_focused(test_id),
+        ctx.tokens,
+    );
+    el.style.height = Dim::Px(22.0);
+    el.style.padding = Edges::xy(8.0, 0.0);
+    el.style.gap = 4.0;
+    el = el.with_radius(6.0);
+    for child in &mut el.children {
+        match &mut child.kind {
+            ElementKind::Text { style, .. } => {
+                style.size = 11.0;
+                style.line_height = 14.0 / 11.0;
+            }
+            ElementKind::Icon { size, .. } => {
+                *size = 12.0;
+            }
+            _ => {}
+        }
+    }
+    el
+}

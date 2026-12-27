@@ -63,6 +63,7 @@ fn render_full(
                 retry: None,
                 empty: Element::text("Nothing yet", TextStyle::default()).with_test_id("empty"),
                 below: None,
+                live_below: None,
             },
         );
         let root = Element::column(Role::Window)

@@ -45,6 +45,11 @@ static ACTIVE_STREAMS: LazyLock<Mutex<ActiveStreamMap>> =
 
 use super::side_chat_common::{
     deserialize_optional_nullable, emit_sse, err_resp, internal, not_found, respond, ApiError,
+    ScannerEvent,
+};
+use super::thread_proposals::{
+    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
 };
 
 pub(super) fn standalone_chat_session_id(chat_id: &str) -> String {
@@ -308,7 +313,7 @@ async fn build_standalone_context_block(
         "## Standalone Side Chat (Strictly Read-Only)".to_string(),
         "You are in a standalone read-only Roger side chat for answering questions and exploring the codebase and active work.".to_string(),
         "STRICT RULES:".to_string(),
-        "- Stay STRICTLY read-only: NEVER edit files, create files, run destructive commands, or spawn tasks.".to_string(),
+        "- Stay STRICTLY read-only: NEVER edit files, create files, or run destructive commands. You cannot directly spawn tasks; propose them with new-thread blocks instead.".to_string(),
         "- Shell execution (run_command / Bash) is blocked in side chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in the repository and current task state.".to_string(),
     ];
@@ -342,6 +347,9 @@ async fn build_standalone_context_block(
         sections.push(String::new());
         sections.push(transcript);
     }
+
+    sections.push(String::new());
+    sections.push(build_thread_proposal_context_block(&state.db));
 
     sections.join("\n")
 }
@@ -647,6 +655,7 @@ pub(super) async fn api_stream_side_chat(
 
     let state_clone = state.clone();
     let chat_id_clone = chat_id.clone();
+    let fallback_project_id = chat.project_id.clone();
 
     tokio::spawn(async move {
         emit_sse(
@@ -676,7 +685,9 @@ pub(super) async fn api_stream_side_chat(
             tokio::spawn(async move { acp_mgr.stream_turn(turn_req, acp_tx, cancel_rx).await });
 
         let mut client_cancelled = false;
-        let mut accumulated = String::new();
+        let mut proposal_scanner = ThreadProposalScanner::default();
+        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
+        let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
         let mut stream_err: Option<String> = None;
@@ -697,8 +708,19 @@ pub(super) async fn api_stream_side_chat(
                     let Some(ev) = maybe_ev else { break; };
                     match ev {
                         AcpStreamEvent::Delta(chunk) => {
-                            accumulated.push_str(&chunk);
-                            emit_sse(&sse_tx, "delta", json!({ "text": chunk }).to_string()).await;
+                            raw_accumulated.push_str(&chunk);
+                            for scan_ev in proposal_scanner.push(&chunk) {
+                                match scan_ev {
+                                    ScannerEvent::Text(text) => {
+                                        emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
+                                    }
+                                    ScannerEvent::EditBlock(raw_block) => {
+                                        if let Some(parsed) = parse_thread_proposal_block(&raw_block) {
+                                            pending_proposals.push(parsed);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         AcpStreamEvent::Thought(text) => {
                             thoughts.push(text.clone());
@@ -725,8 +747,11 @@ pub(super) async fn api_stream_side_chat(
         }
 
         let join_res = turn_handle.await;
-        if client_cancelled {
-            accumulated = cut_off(&accumulated);
+
+        for scan_ev in proposal_scanner.finish() {
+            if let ScannerEvent::Text(text) = scan_ev {
+                emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
+            }
         }
 
         if stream_err.is_none() {
@@ -737,19 +762,42 @@ pub(super) async fn api_stream_side_chat(
             }
         }
 
-        let trimmed = accumulated.trim().to_string();
-        if !trimmed.is_empty() {
+        let mut cleaned = strip_thread_proposals(&raw_accumulated);
+        if client_cancelled {
+            cleaned = cut_off(&cleaned);
+        }
+        let should_save = !cleaned.is_empty() || !pending_proposals.is_empty();
+        if should_save {
             match store::add_standalone_chat_message(
                 &state_clone.db,
                 &chat_id_clone,
                 "assistant",
-                &trimmed,
+                &cleaned,
                 &[],
                 &thoughts,
                 &tool_calls,
                 &[],
             ) {
-                Ok(saved_msg) => {
+                Ok(mut saved_msg) => {
+                    if !pending_proposals.is_empty() {
+                        let persisted = persist_parsed_proposals(
+                            &state_clone,
+                            "standalone",
+                            &chat_id_clone,
+                            &saved_msg.id,
+                            fallback_project_id.as_deref(),
+                            pending_proposals,
+                        );
+                        for proposal in &persisted {
+                            emit_sse(
+                                &sse_tx,
+                                "thread_proposal",
+                                json!({ "proposal": proposal }).to_string(),
+                            )
+                            .await;
+                        }
+                        saved_msg.thread_proposals = persisted;
+                    }
                     let updated_chat = load_chat(&state_clone.db, &chat_id_clone).ok();
                     if let Some(ref updated) = updated_chat {
                         state_clone.orchestrator.publish_event(

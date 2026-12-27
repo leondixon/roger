@@ -9,10 +9,11 @@ use roger_protocol::{
     builtin_preset_binding, AppSettings, AutonomyMode, CatchUpPoint, CatchUpSource, Chat,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse, LinearAssignedIssue,
     LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact, OrchDecision,
-    OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTask, OrchTaskBlocker,
-    OrchTaskStatus, PermissionOption, PermissionRequestEvent, Project, ProjectRepoIndex,
+    OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage,
+    OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus,
+    OrchThreadProposal, PermissionOption, PermissionRequestEvent, Project, ProjectRepoIndex,
     RepoDomainNode, RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, ThreadCatchUp,
+    SlackThreadMessage, ThreadCatchUp, ThreadProposalStatus,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -882,9 +883,83 @@ pub fn build_demo_state() -> AppState {
             ..UiPrefs::default()
         },
         pending_permissions: vec![demo_permission()],
+        standalone_chats: demo_standalone_chats(),
+        active_standalone_chat_id: Some("schat_demo_fruit_shop".to_string()),
         settings: Some(demo_settings()),
         ..AppState::default()
     }
+}
+
+fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
+    let chat_id = "schat_demo_fruit_shop".to_string();
+    let assistant_msg_id = "smsg_demo_assistant_1".to_string();
+    vec![OrchStandaloneChat {
+        id: chat_id.clone(),
+        scope: "standalone".to_string(),
+        project_id: Some(PROJECT_NAME.to_string()),
+        title: "Basket follow-ups".to_string(),
+        status: OrchStandaloneChatStatus::Open,
+        position: 0,
+        created_at: "2026-12-25T14:00:00Z".to_string(),
+        updated_at: "2026-12-25T14:04:00Z".to_string(),
+        messages: vec![
+            OrchStandaloneChatMessage {
+                id: "smsg_demo_user_1".to_string(),
+                chat_id: chat_id.clone(),
+                role: "user".to_string(),
+                content: "What quick follow-ups should we spin up after the discount code changes?"
+                    .to_string(),
+                created_at: "2026-12-25T14:00:00Z".to_string(),
+                ..Default::default()
+            },
+            OrchStandaloneChatMessage {
+                id: assistant_msg_id.clone(),
+                chat_id: chat_id.clone(),
+                role: "assistant".to_string(),
+                content: "Two clean follow-ups make sense right now: tighten the checkout skill prompt with the new promo rules, and add edge-case tests for free delivery right below £15."
+                    .to_string(),
+                thread_proposals: vec![
+                    OrchThreadProposal {
+                        id: "tprop_demo_1".to_string(),
+                        chat_kind: "standalone".to_string(),
+                        chat_id: chat_id.clone(),
+                        message_id: assistant_msg_id.clone(),
+                        title: "Tighten checkout skill prompt".to_string(),
+                        prompt: "Update the checkout skill instructions to document PIXEL10 and FRUITY25 promo code normalization and the post-discount free delivery rule."
+                            .to_string(),
+                        project_id: Some(PROJECT_NAME.to_string()),
+                        work_type: "skill_or_prompt_edit".to_string(),
+                        work_key: None,
+                        status: ThreadProposalStatus::Pending,
+                        spawned_task_id: None,
+                        position: 0,
+                        created_at: "2026-12-25T14:04:00Z".to_string(),
+                        updated_at: "2026-12-25T14:04:00Z".to_string(),
+                    },
+                    OrchThreadProposal {
+                        id: "tprop_demo_2".to_string(),
+                        chat_kind: "standalone".to_string(),
+                        chat_id: chat_id.clone(),
+                        message_id: assistant_msg_id,
+                        title: "Add basket delivery edge-case tests".to_string(),
+                        prompt: "Add unit tests in cart.test.js covering empty baskets and discounted subtotals right below the £15 free delivery threshold."
+                            .to_string(),
+                        project_id: Some(PROJECT_NAME.to_string()),
+                        work_type: "tests_and_qa".to_string(),
+                        work_key: None,
+                        status: ThreadProposalStatus::Pending,
+                        spawned_task_id: None,
+                        position: 1,
+                        created_at: "2026-12-25T14:04:00Z".to_string(),
+                        updated_at: "2026-12-25T14:04:00Z".to_string(),
+                    },
+                ],
+                created_at: "2026-12-25T14:04:00Z".to_string(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }]
 }
 
 fn demo_settings() -> AppSettings {

@@ -83,6 +83,29 @@ pub enum ChatsAction {
     RetryStream {
         target: StreamTarget,
     },
+    EditThreadProposal {
+        proposal_id: String,
+    },
+    CancelThreadProposalEdit,
+    SetThreadProposalProject {
+        proposal_id: String,
+        project_id: Option<String>,
+    },
+    SetThreadProposalWorkType {
+        proposal_id: String,
+        work_type: String,
+    },
+    SaveThreadProposal {
+        proposal_id: String,
+        start: bool,
+    },
+    StartThreadProposal {
+        proposal_id: String,
+    },
+    DismissThreadProposal {
+        proposal_id: String,
+        dismissed: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

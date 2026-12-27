@@ -1,4 +1,4 @@
-use super::{transcript, Entry, Kind, Transcript};
+use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{loading, small_button, text_line, wrapped};
@@ -456,9 +456,29 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
     });
     let below = |index: usize| {
         let message = saved.get(index)?;
-        let reply = chats.proposals.get(&message.id)?;
-        proposal(ctx, pane, &message.id, reply)
+        let outcome = chats
+            .proposals
+            .get(&message.id)
+            .and_then(|reply| proposal(ctx, pane, &message.id, reply));
+        let threads = thread_proposal_list(ctx, &message.thread_proposals);
+        match (outcome, threads) {
+            (Some(outcome), Some(threads)) => Some(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+                    .child(outcome)
+                    .child(threads),
+            ),
+            (Some(outcome), None) => Some(outcome),
+            (None, Some(threads)) => Some(threads),
+            (None, None) => None,
+        }
     };
+    let live_proposals = chats
+        .live_proposals
+        .get(&pane.target.key())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let live_below = || thread_proposal_list(ctx, live_proposals);
     let empty = if loaded {
         invitation(ctx, pane)
     } else {
@@ -486,6 +506,7 @@ fn messages(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             retry,
             empty,
             below: Some(&below),
+            live_below: (!live_proposals.is_empty()).then_some(&live_below),
         },
     )
 }

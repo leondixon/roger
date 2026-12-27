@@ -1,8 +1,8 @@
 use super::note::box_composer;
 use super::plan_replies::{edit_blocks, markdown};
 use crate::features::chats::{
-    brand_logo, side_chat_effort_controls, side_chat_model_popover, transcript, Entry, Kind,
-    Transcript,
+    brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
+    transcript, Entry, Kind, Transcript,
 };
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
@@ -378,7 +378,24 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         })
         .collect();
     let count = entries.len();
-    let below = |at: usize| (at + 1 == count).then(|| after_messages(ctx, chat));
+    let below = |at: usize| {
+        let proposals = chat
+            .messages
+            .get(at)
+            .and_then(|message| thread_proposal_list(ctx, &message.thread_proposals));
+        let trailing = (at + 1 == count).then(|| after_messages(ctx, chat));
+        match (proposals, trailing) {
+            (Some(proposals), Some(trailing)) => Some(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+                    .child(proposals)
+                    .child(trailing),
+            ),
+            (Some(proposals), None) => Some(proposals),
+            (None, Some(trailing)) => Some(trailing),
+            (None, None) => None,
+        }
+    };
     let empty = if count == 0 {
         let mut intro = Element::column(Role::Region)
             .with_test_id("plan-side-empty")
@@ -593,6 +610,12 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         }
         .into()
     });
+    let live_proposals = chats
+        .live_proposals
+        .get(&target.key())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let live_below = || thread_proposal_list(ctx, live_proposals);
     body.child(transcript(
         ctx,
         Transcript {
@@ -606,6 +629,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             retry,
             empty,
             below: Some(&below),
+            live_below: (!live_proposals.is_empty()).then_some(&live_below),
         },
     ))
 }

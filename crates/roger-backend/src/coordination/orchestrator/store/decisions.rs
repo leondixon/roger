@@ -1,5 +1,6 @@
 use super::{
-    now_rfc3339, opt_trimmed, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, PLAN_REPLY_ID_PREFIX,
+    list_thread_proposals_for_chat, now_rfc3339, opt_trimmed, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS,
+    PLAN_REPLY_ID_PREFIX, PLAN_SIDE_CHAT_ID_PREFIX,
 };
 use super::super::types::{
     cap_text, normalize_decision_kind, OrchDecision, OrchDecisionChatMessage, OrchDecisionOption,
@@ -343,6 +344,7 @@ fn row_to_decision_chat_message(r: &Row<'_>) -> rusqlite::Result<OrchDecisionCha
         attachments: serde_json::from_str(&attachments_json).unwrap_or_default(),
         thoughts: serde_json::from_str(&thoughts_json).unwrap_or_default(),
         tool_calls: serde_json::from_str(&tool_calls_json).unwrap_or_default(),
+        thread_proposals: Vec::new(),
         created_at: r.get(8)?,
     })
 }
@@ -397,6 +399,7 @@ pub fn add_decision_chat_message(
         attachments,
         thoughts,
         tool_calls,
+        thread_proposals: Vec::new(),
         created_at: now,
     })
 }
@@ -407,7 +410,7 @@ pub fn list_decision_chat_messages(
     decision_id: &str,
     question_id: Option<&str>,
 ) -> Result<Vec<OrchDecisionChatMessage>, String> {
-    db.with_conn(|conn| {
+    let mut messages = db.with_conn(|conn| {
         if let Some(raw_qid) = question_id {
             let qid = normalize_decision_chat_question_id(Some(raw_qid));
             let mut stmt = conn
@@ -443,7 +446,32 @@ pub fn list_decision_chat_messages(
                 .map_err(|e| e.to_string());
             rows
         }
-    })
+    })?;
+    if !messages.is_empty() {
+        let normalized_qid = question_id.map(|raw| normalize_decision_chat_question_id(Some(raw)));
+        let proposals = match normalized_qid.as_deref() {
+            Some(qid) if qid.starts_with(PLAN_SIDE_CHAT_ID_PREFIX) => {
+                list_thread_proposals_for_chat(db, "plan_side", qid)?
+            }
+            _ => list_thread_proposals_for_chat(db, "decision", decision_id)?,
+        };
+        if !proposals.is_empty() {
+            let mut by_msg: std::collections::HashMap<String, Vec<_>> =
+                std::collections::HashMap::new();
+            for proposal in proposals {
+                by_msg
+                    .entry(proposal.message_id.clone())
+                    .or_default()
+                    .push(proposal);
+            }
+            for msg in &mut messages {
+                if let Some(list) = by_msg.remove(&msg.id) {
+                    msg.thread_proposals = list;
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 
 

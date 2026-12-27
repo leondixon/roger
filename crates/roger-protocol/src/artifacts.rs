@@ -154,6 +154,8 @@ pub struct OrchArtifactSideChatMessage {
     #[serde(default)]
     pub tool_calls: Vec<ToolCallRecord>,
     #[serde(default)]
+    pub thread_proposals: Vec<crate::OrchThreadProposal>,
+    #[serde(default)]
     pub created_at: String,
 }
 
