@@ -2,7 +2,8 @@ use super::Dock;
 use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, DockAction, FontWeight, IconKind, InspectorTab, Role, SubmitKey, UiAction,
+    Border, CursorKind, DockAction, FontWeight, IconKind, InspectorTab, Role, SubmitKey, Transform,
+    UiAction,
 };
 use roger_kit::{
     button, label, menu, paragraph, popover, spacer, text_field, ButtonVariant, FieldProps,
@@ -141,7 +142,16 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
         items,
         ctx.tokens,
     )
-    .map(|menu| menu.with_label(format!("Actions for {}", task.title)))
+    .map(|menu| {
+        let shown = ctx
+            .ui
+            .motion
+            .value(&format!("popover:{DOCK_MENU}"), 0.0)
+            .clamp(0.0, 1.0);
+        menu.with_label(format!("Actions for {}", task.title))
+            .with_effects(shown, 0.0, 0.0)
+            .with_transform(Transform::new(0.0, 0.0, 0.98 + 0.02 * shown))
+    })
 }
 
 fn check_row(

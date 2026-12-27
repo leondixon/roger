@@ -1053,6 +1053,25 @@ fn file_header(
     }
     meta_row = meta_row.child(copy_btn);
 
+    let row_id = format!("diff-file-row-{index}");
+    let title_id = format!("diff-file-{index}");
+    let reviewed_id = format!("diff-reviewed-{index}");
+    let card_active = ctx.is_hovered(&row_id)
+        || ctx.is_hovered(&title_id)
+        || ctx.is_hovered(&copy_id)
+        || ctx.is_hovered(&reviewed_id)
+        || ctx.is_focused(&title_id)
+        || ctx.is_focused(&copy_id)
+        || ctx.is_focused(&reviewed_id);
+    let tier = doc.meta(index).map(|m| m.tier);
+    let target_opacity = match tier {
+        Some(ReviewTier::LowPriority) if !expanded && !card_active => 0.66,
+        Some(ReviewTier::Skim) if !card_active => 0.86,
+        _ => 1.0,
+    };
+    let op_key = format!("diff-card-op:{index}");
+    let opacity = ctx.ui.motion.value(&op_key, target_opacity);
+
     let radii = CornerRadii {
         tl: 8.0,
         tr: 8.0,
@@ -1060,7 +1079,7 @@ fn file_header(
         bl: if expanded { 0.0 } else { 8.0 },
     };
     let mut header = Element::row(Role::ListItem)
-        .with_test_id(format!("diff-file-row-{index}"))
+        .with_test_id(row_id)
         .with_label(file.display_path.clone())
         .with_style(
             LayoutStyle::row()
@@ -1073,6 +1092,8 @@ fn file_header(
         )
         .with_background(header_bg)
         .with_radii(radii)
+        .with_motion(op_key, target_opacity, target_opacity, 140, Ease::Out)
+        .with_effects(opacity, 0.0, 0.0)
         .child(title)
         .child(meta_row);
     if focused {

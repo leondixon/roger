@@ -976,7 +976,7 @@ fn build_orbit_scene_data(
         let moving = events.moved.iter().find(|e| e.task_id == b.task_id);
         let effect = if let Some(ev) = arriving.filter(|_| b.pose == OrbitPose::Orbit) {
             let p = orbit_progress(ctx, ev.seq);
-            if p < 1000 {
+            if p < 1000 && !is_still {
                 OrbitBotEffect::Arriving(p)
             } else {
                 OrbitBotEffect::None
@@ -3623,21 +3623,28 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     if let Some(dev_update) =
         derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))
     {
-        row = row.child(build_dev_backend_pill(
-            &dev_update,
-            ctx.is_hovered("dev-backend-pill"),
-            tokens,
-        ));
+        row = row.child(build_dev_backend_pill(ctx, &dev_update, tokens));
     }
 
     row
 }
 
 fn build_dev_backend_pill(
+    ctx: &RenderCtx<'_>,
     display: &DevBackendUpdateDisplay,
-    hovered: bool,
     tokens: &ResolvedTokens,
 ) -> Element {
+    let hovered = ctx.is_hovered("dev-backend-pill");
+    let focused = ctx.is_focused("dev-backend-pill");
+    let target_opacity = if hovered || focused || display.busy || display.is_error {
+        1.0
+    } else {
+        0.78
+    };
+    let opacity = ctx
+        .ui
+        .motion
+        .value("dev-backend-pill:opacity", target_opacity);
     let (bg, border_color, lead_icon, lead_color, tail_icon, tail_color) = if display.is_error {
         (
             if hovered {
@@ -3694,6 +3701,14 @@ fn build_dev_backend_pill(
         .with_background(bg)
         .with_border(Border::new(1.0, border_color))
         .with_radius(999.0)
+        .with_motion(
+            "dev-backend-pill:opacity",
+            target_opacity,
+            target_opacity,
+            100,
+            Ease::Out,
+        )
+        .with_effects(opacity, 0.0, 0.0)
         .child(Element::icon(lead_icon, lead_color, 13.0))
         .child(label(
             &display.label,

@@ -237,6 +237,9 @@ impl AppState {
     }
 
     pub fn canvas_tracks_thread(&self, task_id: &str) -> bool {
+        if self.prefs.plain_view {
+            return false;
+        }
         if self.canvas_mode == CanvasMode::Orbit25 {
             let world = self.orbit_world();
             return world.bots.iter().any(|bot| bot.task_id == task_id);
