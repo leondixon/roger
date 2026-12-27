@@ -44,6 +44,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowAttributes, WindowId};
 
+// why: a pulse needs the whole view laid out again, which is too costly at the display's rate.
+const PULSE_INTERVAL: Duration = Duration::from_millis(33);
 const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -150,6 +152,7 @@ struct RogerAppHandler {
     orbit_parallax: [f32; 2],
     last_anim_tick: Instant,
     next_anim_frame: Instant,
+    next_pulse_frame: Instant,
     window_focused: bool,
     window_occluded: bool,
     frame_interval: Duration,
@@ -224,6 +227,7 @@ impl RogerAppHandler {
             orbit_parallax: [0.0, 0.0],
             last_anim_tick: Instant::now(),
             next_anim_frame: Instant::now(),
+            next_pulse_frame: Instant::now(),
             window_focused: true,
             window_occluded: false,
             frame_interval: frame_interval_for_refresh(opts.fps_override, None),
@@ -306,7 +310,7 @@ impl RogerAppHandler {
     }
 
     fn is_animating(&self) -> bool {
-        self.orbit_is_animating() || self.spinner_is_animating() || self.pulse_is_animating()
+        self.orbit_is_animating() || self.spinner_is_animating()
     }
 
     fn advance_spinners_in_place(&mut self) {
@@ -1471,13 +1475,18 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         let pulsing = self.pulse_is_animating();
         if (self.is_animating() || gliding) && now >= self.next_anim_frame {
             self.redraw_needed = true;
-            self.layout_dirty |= gliding || pulsing;
+            self.layout_dirty |= gliding;
             let next = self.next_anim_frame + self.frame_interval;
             self.next_anim_frame = if next <= now {
                 now + self.frame_interval
             } else {
                 next
             };
+        }
+        if pulsing && now >= self.next_pulse_frame {
+            self.redraw_needed = true;
+            self.layout_dirty = true;
+            self.next_pulse_frame = now + PULSE_INTERVAL;
         }
         let tooltip = self.input.ui.next_tooltip(&self.last_frame);
         let blink = self.input.ui.next_blink(&self.last_frame);
@@ -1491,6 +1500,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         }
 
         let animation = (self.is_animating() || gliding).then_some(self.next_anim_frame);
+        let pulse = pulsing.then_some(self.next_pulse_frame);
         let hot_reload = self
             .views
             .is_dylib_loaded()
@@ -1504,6 +1514,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             .flatten()
             .map(|at| self.input.instant(at))
             .chain(animation)
+            .chain(pulse)
             .chain(hot_reload)
             .chain(file_poll)
             .chain(self.next_tick_in().map(|wait| now + wait))
