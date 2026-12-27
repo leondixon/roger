@@ -90,6 +90,8 @@ pub async fn probe_hub(
     // why: disable redirects so an Authorization bearer token can never be forwarded to another host.
     let Ok(client) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // why: a system proxy would see the token on plain HTTP.
+        .no_proxy()
         .connect_timeout(timeout)
         .timeout(timeout)
         .build()
