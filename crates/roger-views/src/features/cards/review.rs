@@ -271,15 +271,15 @@ impl Card<'_, '_> {
             hstack(6.0)
                 .child(dot(color))
                 .child(label(kind, 11.0, FontWeight::SemiBold, color).with_test_id("review-kind")),
-            12.0 + kind.chars().count() as f32 * 6.5,
+            12.0 + kind.chars().count() as f32 * 5.6,
         )];
         if facts.read_only && !facts.push_failed {
-            items.push(HeadItem::new(meta("Read-only".to_string()), 56.0));
+            items.push(HeadItem::new(meta("Read-only".to_string()), 50.0));
         }
         if is_auto_fix_task(task) {
             items.push(HeadItem::without_sep(
                 badge("Auto-fix", Tone::Accent, tokens),
-                56.0,
+                52.0,
             ));
         }
         if let Some(loop_badge) = describe_task_loop_badge(task) {
@@ -290,7 +290,7 @@ impl Card<'_, '_> {
                 LoopBadgeTone::Danger => Tone::Danger,
                 LoopBadgeTone::Neutral => Tone::Neutral,
             };
-            let width = loop_badge.label.chars().count() as f32 * 6.5 + 14.0;
+            let width = loop_badge.label.chars().count() as f32 * 5.8 + 14.0;
             let chip = badge(loop_badge.label, tone, tokens);
             items.push(HeadItem::without_sep(
                 chip.with_tooltip(loop_badge.detail),
@@ -298,7 +298,7 @@ impl Card<'_, '_> {
             ));
         }
         if let Some(key) = assigned_issue_key(task) {
-            let width = key.chars().count() as f32 * 6.5;
+            let width = key.chars().count() as f32 * 5.8;
             items.push(HeadItem::new(
                 label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
                     .with_tooltip(format!("This thread is assigned {key}")),
@@ -312,7 +312,7 @@ impl Card<'_, '_> {
                 .map(|p| (p.id.clone(), p.ticket_prefix.clone()))
                 .collect();
             if let Some(id) = internal_ticket_id(task, &prefixes) {
-                let width = id.chars().count() as f32 * 6.8;
+                let width = id.chars().count() as f32 * 6.2;
                 items.push(HeadItem::new(
                     Element::text(
                         id,
@@ -334,7 +334,7 @@ impl Card<'_, '_> {
         }
         for source in &task.source_task_ids {
             let name = ctx.state.format_source_thread_ref(source);
-            let width = (name.chars().count() + 5) as f32 * 6.8 + 14.0;
+            let width = (name.chars().count() + 5) as f32 * 6.2 + 12.0;
             let chip = self.button(
                 &format!("card-source-chip-{source}"),
                 format!("From {name}"),
@@ -351,7 +351,7 @@ impl Card<'_, '_> {
         let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
         match branch.filter(|_| !facts.no_diff && !facts.read_only) {
             Some(branch) => {
-                let width = 15.0 + branch.chars().count() as f32 * 6.8;
+                let width = 15.0 + branch.chars().count() as f32 * 6.2;
                 items.push(HeadItem::new(
                     hstack(4.0)
                         .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
@@ -372,13 +372,13 @@ impl Card<'_, '_> {
             }
             None => {
                 if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                    let width = project.chars().count() as f32 * 6.0;
+                    let width = project.chars().count() as f32 * 5.3;
                     items.push(HeadItem::new(meta(project), width));
                 }
             }
         }
         if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
-            let width = 15.0 + node.chars().count() as f32 * 6.0;
+            let width = 15.0 + node.chars().count() as f32 * 5.3;
             items.push(HeadItem::new(
                 hstack(4.0)
                     .with_tooltip(format!("Runs on {node}"))
@@ -398,7 +398,7 @@ impl Card<'_, '_> {
             } else {
                 model_text.as_str()
             };
-            let width = shown.chars().count() as f32 * 6.0 + 18.0;
+            let width = shown.chars().count() as f32 * 5.3 + 16.0;
             items.push(HeadItem::new(model, width));
         }
 
@@ -433,7 +433,7 @@ impl Card<'_, '_> {
             .with_style(LayoutStyle::default().shrink(0.0)),
         );
 
-        let right_w = pos_text.chars().count() as f32 * 7.0 + if settled { 16.0 } else { 96.0 };
+        let right_w = pos_text.chars().count() as f32 * 6.4 + if settled { 12.0 } else { 88.0 };
         let left = wrap_head_items(
             items,
             crate::main_view::deck_card_inner_width(ctx, false, false) - right_w,
