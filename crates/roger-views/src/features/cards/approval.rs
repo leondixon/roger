@@ -87,6 +87,31 @@ impl Card<'_> {
         }
     }
 
+    fn dropdown(
+        &self,
+        test_id: &str,
+        text: impl Into<String>,
+        action: UiAction,
+    ) -> Element {
+        let button = button_with_kbd(
+            test_id,
+            text,
+            ButtonVariant::Secondary,
+            None,
+            Some(IconKind::ChevronDown),
+            None,
+            action,
+            self.ctx.is_hovered(test_id),
+            self.ctx.is_focused(test_id),
+            self.ctx.tokens,
+        );
+        if self.busy {
+            disabled(button)
+        } else {
+            button
+        }
+    }
+
     fn muted(&self, text: impl Into<String>, size: f32) -> Element {
         paragraph(text, size, self.ctx.tokens.text_muted, 1.45)
     }
@@ -274,12 +299,9 @@ impl Card<'_> {
         }
         let to = self.destination_label();
         let trigger = self
-            .button(
+            .dropdown(
                 "appr-destination",
                 to.clone(),
-                ButtonVariant::Secondary,
-                Some(IconKind::ChevronDown),
-                None,
                 CardsAction::OpenDestinations {
                     approval_id: self.id(),
                     popover: DESTINATIONS.to_string(),
@@ -436,12 +458,9 @@ impl Card<'_> {
             value
         };
         let trigger = self
-            .button(
+            .dropdown(
                 &button_id,
                 shown,
-                ButtonVariant::Secondary,
-                Some(IconKind::ChevronDown),
-                None,
                 UiAction::Ui(UiCommand::TogglePopover {
                     id: menu_id.clone(),
                     anchor: AnchorTo::Node(button_id.clone()),

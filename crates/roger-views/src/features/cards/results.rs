@@ -113,7 +113,7 @@ impl<'a> Results<'a> {
                         .shrink(if inline { 1.0 } else { 0.0 })
                         .clip(),
                 )
-                .child(Element::icon(artifact_display_icon(&artifact), fg, 12.0))
+                .child(Element::icon(artifact_display_icon(artifact), fg, 12.0))
                 .child(label(artifact.title.as_str(), 11.0, FontWeight::Regular, fg).ellipsis());
             if hovered {
                 item = item.with_background(tokens.bg_selected);
