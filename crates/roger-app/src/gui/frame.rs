@@ -608,4 +608,88 @@ mod tests {
         let d_fallback = frame_interval_for_refresh(None, None);
         assert!((d_fallback.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
     }
+
+    #[test]
+    fn markdown_callouts_are_not_reported_as_inline_errors() {
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.projects = vec![roger_protocol::Project {
+            id: "p1".into(),
+            name: "Orchard".into(),
+            ticket_prefix: "ORC".into(),
+            ..Default::default()
+        }];
+        state.tasks = vec![roger_protocol::OrchTask {
+            id: "otask_1".into(),
+            ticket_number: 1,
+            title: "Verify callouts".into(),
+            status: roger_protocol::OrchTaskStatus::NeedsDecision,
+            project_id: Some("p1".into()),
+            work_stage: "plan".into(),
+            ..Default::default()
+        }];
+        state.decisions = vec![roger_protocol::OrchDecision {
+            id: "odec_1".into(),
+            task_id: "otask_1".into(),
+            kind: "decision".into(),
+            title: "Verify callouts".into(),
+            summary: concat!(
+                "> [!NOTE]\n> Worktree has no node_modules.\n\n",
+                "> [!TIP]\n> Run headless tests.\n\n",
+                "> [!IMPORTANT]\n> Keep roles semantic.\n\n",
+                "> [!WARNING]\n> Check accessibility.\n\n",
+                "> [!CAUTION]\n> Avoid live alert roles for static prose."
+            )
+            .into(),
+            status: "pending".into(),
+            ..Default::default()
+        }];
+        state.apply_action(roger_core::UiAction::SetCanvasMode(CanvasMode::Cards));
+
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let frame = roger_views::render_view_with(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &fonts,
+        );
+
+        let labels: Vec<&str> = frame
+            .ui_tree
+            .nodes
+            .iter()
+            .map(|node| node.label.as_str())
+            .collect();
+        for prefix in ["Note:", "Tip:", "Important:", "Warning:", "Caution:"] {
+            assert!(
+                labels.iter().any(|label| label.starts_with(prefix)),
+                "expected rendered callout starting with {prefix} in {labels:?}"
+            );
+        }
+        assert_eq!(inline_errors(&frame.ui_tree), Vec::<String>::new());
+
+        state.connection = roger_state::ConnectionStatus::Offline("Backend unreachable".into());
+        let error_frame = roger_views::render_view_with(
+            &state,
+            &tokens,
+            Size::new(1280.0, 820.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &fonts,
+        );
+        let errors = inline_errors(&error_frame.ui_tree);
+        assert!(
+            errors.iter().any(|msg| msg.contains("Backend unreachable")),
+            "expected real alert banner to be reported, got {errors:?}"
+        );
+    }
 }
