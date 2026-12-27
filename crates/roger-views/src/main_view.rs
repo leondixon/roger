@@ -3182,6 +3182,9 @@ fn build_decision_card(
         ))
         .child(discuss_btn);
 
+    let title_text = decision
+        .map(|d| d.title.as_str())
+        .filter(|s| !s.trim().is_empty());
     let mut top_body = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -3190,8 +3193,38 @@ fn build_decision_card(
                 .gap(10.0)
                 .shrink(0.0),
         )
-        .child(eyebrow_row)
-        .child(
+        .child(eyebrow_row);
+    if let Some(title) = title_text.filter(|t| t.trim() != question_text.trim()) {
+        top_body = top_body
+            .child(
+                Element::text(
+                    title,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 17.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.32,
+                        color: tokens.text_strong,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                )
+                .with_role(Role::Heading),
+            )
+            .child(Element::text(
+                question_text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            ));
+    } else {
+        top_body = top_body.child(
             Element::text(
                 question_text,
                 TextStyle {
@@ -3206,12 +3239,13 @@ fn build_decision_card(
             )
             .with_role(Role::Heading),
         );
+    }
 
     let summary_src = decision
         .map(|d| d.summary.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s.trim() != question_text.trim())
         .unwrap_or(card.summary.as_str());
-    if !summary_src.trim().is_empty() {
+    if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
@@ -3264,7 +3298,13 @@ fn build_decision_card(
         .child(radio_list)
         .child(dec_note);
 
-    let footer = Element::row(Role::Region)
+    let artifact_count = ctx
+        .state
+        .artifacts
+        .iter()
+        .filter(|a| a.task_id == card.task_id)
+        .count();
+    let mut footer = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -3284,8 +3324,25 @@ fn build_decision_card(
             ctx.is_hovered("deck-dismiss"),
             ctx.is_focused("deck-dismiss"),
             tokens,
-        ))
-        .child(spacer());
+        ));
+    if artifact_count > 0 {
+        footer = footer.child(button_with_kbd(
+            "decision-artifacts",
+            format!("Artifacts ({artifact_count})"),
+            ButtonVariant::Ghost,
+            Some(IconKind::Layers),
+            None,
+            None,
+            UiAction::OpenInspector {
+                task_id: card.task_id.clone(),
+                tab: InspectorTab::Artifacts,
+            },
+            ctx.is_hovered("decision-artifacts"),
+            ctx.is_focused("decision-artifacts"),
+            tokens,
+        ));
+    }
+    let footer = footer.child(spacer());
     let send = UiAction::ApproveDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };

@@ -12,7 +12,7 @@ use roger_state::logic::review::review_card::{
 };
 use roger_state::logic::threads::design_canvas::artifact_kind_label;
 
-const TITLE_CHARS: usize = 28;
+const TITLE_CHARS: usize = 42;
 
 #[derive(Default)]
 pub struct ArtifactStage<'a> {
@@ -252,6 +252,7 @@ fn pill(
 
 fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32) {
     let icon = match artifact.kind.as_str() {
+        "image" => IconKind::Image,
         "design" => IconKind::Grid,
         "video" => IconKind::Play,
         "script" => IconKind::Terminal,
@@ -318,15 +319,24 @@ fn explainer_pill(
             Some((button.with_tooltip(title), width))
         }
         _ if can_generate => {
-            let (button, width) = pill(
+            let tokens = ctx.tokens;
+            let hovered = ctx.is_hovered("explainer-generate");
+            let fg = if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            };
+            let button = stage_pill_shell(
                 ctx,
                 "explainer-generate",
                 "Generate video",
-                Some(IconKind::Play),
                 explain?,
-            );
-            let title = "Generate a narrated visual showcase video";
-            Some((button.with_tooltip(title), width))
+                false,
+            )
+            .child(Element::icon(IconKind::Film, tokens.text_secondary, 12.0))
+            .child(label("Generate video", 11.5, FontWeight::Medium, fg))
+            .with_tooltip("Generate a narrated visual showcase video");
+            Some((button, 134.0))
         }
         _ => None,
     }
