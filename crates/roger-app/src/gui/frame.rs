@@ -793,6 +793,83 @@ mod tests {
     }
 
     #[test]
+    fn non_danger_inspector_banners_are_not_reported_as_inline_errors() {
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.projects = vec![roger_protocol::Project {
+            id: "p1".into(),
+            name: "Orchard".into(),
+            ticket_prefix: "ORC".into(),
+            ..Default::default()
+        }];
+        state.tasks = vec![roger_protocol::OrchTask {
+            id: "otask_1".into(),
+            ticket_number: 1,
+            title: "Resumed task".into(),
+            status: roger_protocol::OrchTaskStatus::Running,
+            project_id: Some("p1".into()),
+            auto_resumed_at: Some("2026-12-27T19:45:00Z".into()),
+            ..Default::default()
+        }];
+        state.apply_action(roger_core::UiAction::OpenInspector {
+            task_id: "otask_1".into(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+
+        let resumed_frame = render(&state);
+        let resumed_banner = resumed_frame
+            .ui_tree
+            .find_by_test_id("inspector-merge")
+            .unwrap();
+        assert_eq!(resumed_banner.label, "Resumed after restart");
+        assert_eq!(resumed_banner.role, Role::Status);
+        assert_eq!(inline_errors(&resumed_frame.ui_tree), Vec::<String>::new());
+
+        state.tasks[0].status = roger_protocol::OrchTaskStatus::Paused;
+        let paused_frame = render(&state);
+        let paused_banner = paused_frame
+            .ui_tree
+            .find_by_test_id("inspector-merge")
+            .unwrap();
+        assert_eq!(paused_banner.label, "Thread paused");
+        assert_eq!(paused_banner.role, Role::Status);
+        assert_eq!(inline_errors(&paused_frame.ui_tree), Vec::<String>::new());
+
+        state.tasks[0].status = roger_protocol::OrchTaskStatus::Failed;
+        state.tasks[0].error = Some("Worker crashed unexpectedly".into());
+        let failed_frame = render(&state);
+        let failure_banner = failed_frame
+            .ui_tree
+            .find_by_test_id("inspector-failure")
+            .unwrap();
+        assert_eq!(failure_banner.role, Role::Alert);
+        let errors = inline_errors(&failed_frame.ui_tree);
+        assert!(
+            errors
+                .iter()
+                .any(|msg| msg.contains("Worker crashed unexpectedly")),
+            "expected danger banner to be reported as an inline error, got {errors:?}"
+        );
+    }
+
+    #[test]
     fn inline_errors_skip_non_error_alerts_and_button_labels() {
         let mut tree = UiTree::default();
         let alert = |tree: &mut UiTree, test_id: Option<&str>, label: &str| {
