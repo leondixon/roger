@@ -421,18 +421,6 @@ impl AppState {
                 self.say_merge_blocked(&task_id, label, &error, blocker.as_ref());
             }
             OrchEvent::TaskActivitySummaryUpdated { summary } => {
-                let text = summary
-                    .current_focus
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|focus| !focus.is_empty())
-                    .unwrap_or_else(|| summary.headline.trim())
-                    .to_string();
-                if !text.is_empty() {
-                    self.live_activity
-                        .insert(summary.task_id.clone(), text.clone());
-                    self.edit_task(&summary.task_id, |task| task.current_activity = Some(text));
-                }
                 let summaries = &mut self.features.inspector.summaries;
                 summaries.insert(summary.task_id.clone(), summary);
             }

@@ -1272,3 +1272,63 @@ fn the_model_on_a_review_card_opens_the_wrong_model_dialog_for_that_thread() {
     let flag = app.state().features.dock.flag.as_ref().unwrap();
     assert_eq!(flag.task_id, "t1");
 }
+
+#[test]
+fn activity_summary_updates_do_not_turn_into_review_card_warnings() {
+    let mut ready = task();
+    ready.status = OrchTaskStatus::ReadyToShip;
+    ready.current_activity = None;
+    let mut state = showing(ready, changes());
+    state.apply_orch_event(OrchEvent::TaskActivitySummaryUpdated {
+        summary: OrchActivitySummary {
+            task_id: "t1".into(),
+            headline: "Unified Decision card header baselines, tracking, and wrapped-row alignment, with tests and lints passing.".into(),
+            current_focus: None,
+            ..Default::default()
+        },
+    });
+    assert_eq!(
+        state
+            .features
+            .inspector
+            .summaries
+            .get("t1")
+            .map(|summary| summary.headline.as_str()),
+        Some("Unified Decision card header baselines, tracking, and wrapped-row alignment, with tests and lints passing.")
+    );
+    assert_eq!(state.task_by_id("t1").unwrap().current_activity, None);
+    assert!(!state.live_activity.contains_key("t1"));
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "assert_absent", "test_id": "review-warning" }]),
+    );
+
+    let mut interrupted = task();
+    interrupted.status = OrchTaskStatus::ReadyToShip;
+    interrupted.current_activity = Some(
+        "Final checks were interrupted by a restart. Click Merge to ship anyway.".into(),
+    );
+    let mut state = showing(interrupted, changes());
+    state.apply_orch_event(OrchEvent::TaskActivitySummaryUpdated {
+        summary: OrchActivitySummary {
+            task_id: "t1".into(),
+            headline: "Updated till rounding.".into(),
+            current_focus: Some("Updated till rounding.".into()),
+            ..Default::default()
+        },
+    });
+    assert_eq!(
+        state.task_by_id("t1").unwrap().current_activity.as_deref(),
+        Some("Final checks were interrupted by a restart. Click Merge to ship anyway.")
+    );
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{
+            "op": "assert_node",
+            "test_id": "review-warning",
+            "label_contains": "Final checks were interrupted by a restart"
+        }]),
+    );
+}
