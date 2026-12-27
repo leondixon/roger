@@ -392,7 +392,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .h(28.0)
-                    .padding(Edges::new(0.0, 14.0, 0.0, 8.0))
+                    .padding(Edges::new(0.0, 22.0, 0.0, 8.0))
                     .gap(0.0)
                     .align(Align::Center)
                     .shrink(1.0)
@@ -417,8 +417,8 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .child(
                 Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0).with_style(
                     LayoutStyle::default().pos_absolute(AbsoluteInset::new(
-                        Some(7.0),
-                        Some(3.0),
+                        Some(8.0),
+                        Some(6.0),
                         None,
                         None,
                     )),

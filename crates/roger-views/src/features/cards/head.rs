@@ -124,6 +124,7 @@ pub(crate) fn wrap_head_items(
             .with_style(
                 LayoutStyle::row()
                     .w_full()
+                    .min_h(15.95)
                     .gap(7.0)
                     .align(Align::Center)
                     .min_w(0.0)
@@ -232,7 +233,18 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             })
             .with_border(Border::new(1.0, border))
             .with_radius(5.0)
-            .child(label(name, 11.0, FontWeight::Regular, fg))
+            .child(Element::text(
+                name,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: fg,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
 }

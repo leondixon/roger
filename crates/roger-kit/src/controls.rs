@@ -454,6 +454,7 @@ pub fn mode_toggle(
     let mut el = Element::row(Role::Switch)
         .with_test_id(test_id)
         .with_label(name)
+        .with_body_tracking()
         .with_tooltip(tooltip)
         .with_style(
             LayoutStyle::row()
@@ -569,14 +570,19 @@ pub fn button_with_kbd(
     if bg.a > 0.0 {
         el = el.with_background(bg);
     }
+    let icon_size = if variant == ButtonVariant::Primary {
+        13.0
+    } else {
+        12.0
+    };
     if let Some(icon_kind) = icon {
-        el = el.child(Element::icon(icon_kind, fg, 13.0));
+        el = el.child(Element::icon(icon_kind, fg, icon_size));
     }
     if !text.is_empty() {
         el = el.child(label(text, 12.0, FontWeight::Medium, fg));
     }
     if let Some(trailing) = trailing_icon {
-        el = el.child(Element::icon(trailing, fg, 13.0));
+        el = el.child(Element::icon(trailing, fg, icon_size));
     }
     if let Some(k) = kbd {
         let kbd_bg = if variant == ButtonVariant::Primary {

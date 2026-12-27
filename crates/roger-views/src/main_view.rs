@@ -2643,7 +2643,7 @@ fn plan_step_tab(
         .with_style(
             LayoutStyle::column()
                 .padding(Edges::new(9.0, 6.0, 0.0, 6.0))
-                .gap(9.0)
+                .gap(7.5)
                 .align(Align::Center)
                 .shrink(0.0),
         )

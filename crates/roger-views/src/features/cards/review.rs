@@ -556,17 +556,29 @@ impl Card<'_, '_> {
                 self.pill(&id, &domain.label, action)
                     .with_tooltip(domain.tooltip.clone())
                     .child(dot(color))
-                    .child(label(
+                    .child(Element::text(
                         domain.label.clone(),
-                        11.5,
-                        FontWeight::Medium,
-                        tokens.text_primary,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.4,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
                     ))
-                    .child(label(
+                    .child(Element::text(
                         domain.paths.len().to_string(),
-                        11.0,
-                        FontWeight::Regular,
-                        tokens.text_muted,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 10.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.4,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
                     )),
             );
         }
@@ -581,19 +593,43 @@ impl Card<'_, '_> {
                 "View all {} touched domains in Change Impact",
                 touched.len()
             );
-            pills.push(more.with_tooltip(tooltip).child(label(
+            pills.push(more.with_tooltip(tooltip).child(Element::text(
                 format!("+{hidden}"),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_muted,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.4,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             )));
         }
-        Some(lines(pills, 3).with_label("Touched domains"))
+        let mut strip = Element::column(Role::Region)
+            .with_label("Touched domains")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .margin(Edges::xy(0.0, 2.0))
+                    .gap(5.0)
+                    .shrink(0.0),
+            );
+        let mut iter = pills.into_iter().peekable();
+        while iter.peek().is_some() {
+            strip = strip.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                    .children(iter.by_ref().take(3)),
+            );
+        }
+        Some(strip)
     }
 
     fn pill(&self, id: &str, name: &str, action: UiAction) -> Element {
         let tokens = self.ctx.tokens;
-        let pill = Element::row(Role::Button)
+        let lit = self.ctx.is_hovered(id) || self.ctx.is_focused(id);
+        Element::row(Role::Button)
             .with_test_id(id)
             .with_label(name)
             .with_action(action)
@@ -601,18 +637,25 @@ impl Card<'_, '_> {
             .with_cursor(CursorKind::Pointer)
             .with_style(
                 LayoutStyle::row()
-                    .padding(Edges::xy(8.0, 3.0))
+                    .padding(Edges::xy(8.0, 2.0))
                     .gap(5.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(10.0);
-        if self.ctx.is_hovered(id) || self.ctx.is_focused(id) {
-            pill.with_background(tokens.bg_surface_hover)
-        } else {
-            pill
-        }
+            .with_background(if lit {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            })
+            .with_border(Border::new(
+                1.0,
+                if lit {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(999.0)
     }
 
     fn outcome_block(&self, index: usize, block: &OutcomeBlock) -> Element {

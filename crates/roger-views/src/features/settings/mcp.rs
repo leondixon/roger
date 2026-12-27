@@ -368,13 +368,14 @@ fn card_setup(view: &View<'_>) -> Element {
             SettingsAction::SetUpWithCard,
         )
     };
-    column(8.0)
+    column(10.0)
         .with_test_id("settings-mcp-card")
-        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
-        .child(label(
+        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+        .child(view.text_lh(
             name,
             12.0,
             FontWeight::Medium,
+            1.45,
             view.tokens.text_secondary,
         ))
         .child(

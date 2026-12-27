@@ -6,8 +6,8 @@ use roger_core::{
 };
 use roger_kit::rich::highlight_text;
 use roger_kit::{
-    button, button_with_kbd, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis,
-    spacer, ButtonVariant,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer,
+    ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
@@ -382,22 +382,65 @@ fn pager(
             |section| format!("{lead}{}", section_name(section)),
         );
         let action = select(decision_id, to.copied().unwrap_or(sections[at]));
-        let button = button_with_kbd(
-            test_id,
-            &text,
-            ButtonVariant::Ghost,
-            icon_left,
-            icon_right,
-            None,
-            action,
-            ctx.is_hovered(test_id),
-            ctx.is_focused(test_id),
-            ctx.tokens,
+        let enabled = to.is_some();
+        let hovered = enabled && ctx.is_hovered(test_id);
+        let focused = enabled && ctx.is_focused(test_id);
+        let tokens = ctx.tokens;
+        let fg = if hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_secondary
+        };
+        let mut button = Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(text.clone())
+            .with_action(action)
+            .with_disabled(!enabled)
+            .with_focusable(enabled)
+            .with_focused(focused)
+            .with_cursor(if enabled {
+                CursorKind::Pointer
+            } else {
+                CursorKind::Default
+            })
+            .with_radius(tokens.radius_sm)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(8.0, 4.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .shrink(1.0)
+                    .clip(),
+            );
+        if hovered {
+            button = button.with_background(tokens.bg_surface_hover);
+        }
+        if let Some(icon) = icon_left {
+            button = button.child(Element::icon(icon, fg, 13.0));
+        }
+        button = button.child(
+            Element::text(
+                text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: fg,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
         );
-        if to.is_some() {
+        if let Some(icon) = icon_right {
+            button = button.child(Element::icon(icon, fg, 13.0));
+        }
+        if enabled {
             button
         } else {
-            button.with_disabled(true).with_effects(0.5, 0.0, 0.0)
+            button.with_effects(0.4, 0.0, 0.0)
         }
     };
     let before = at.checked_sub(1).and_then(|at| sections.get(at));
