@@ -1,5 +1,6 @@
 pub mod content;
 pub mod document;
+pub mod image_diff;
 pub mod interaction;
 pub mod features;
 pub mod native;
@@ -12,6 +13,7 @@ pub use content::{
     RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
 };
 pub use document::{MdEvent, MdViewState};
+pub use image_diff::{decode_image_diff_source, encode_image_diff_source, IMAGE_DIFF_PREFIX};
 pub use interaction::{
     Anchor, AnchorTo, DragEvent, DragPhase, Ease, EditorLine, EditorRegion, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,

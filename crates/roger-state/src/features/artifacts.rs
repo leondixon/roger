@@ -1,5 +1,6 @@
 pub mod design;
 pub mod documents;
+pub mod image_compare;
 pub mod sandbox;
 
 use crate::logic::threads::artifacts::sort_artifacts_newest_first;
@@ -28,6 +29,7 @@ pub struct ArtifactsState {
     pub sandbox: sandbox::SandboxHost,
     pub failed_videos: HashSet<String>,
     pub documents: documents::DocumentState,
+    pub image_compare: Option<image_compare::ImageCompareState>,
 }
 
 const VIDEO_SURFACE: &str = "artifact-video-";
@@ -76,6 +78,10 @@ impl AppState {
             }
             ArtifactsAction::Sandbox(step) => {
                 self.step_sandbox(step);
+                None
+            }
+            ArtifactsAction::ImageCompare(action) => {
+                self.apply_image_compare(action);
                 None
             }
             canvas => self.apply_design(canvas),

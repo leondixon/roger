@@ -19,6 +19,25 @@ pub enum SandboxStep {
     Dismiss,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageCompareMode {
+    #[default]
+    SideBySide,
+    Slider,
+    Difference,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ImageCompareAction {
+    Toggle {
+        before_id: String,
+        after_id: String,
+    },
+    SetMode(ImageCompareMode),
+    SetSplit(f32),
+    Close,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArtifactsAction {
     Open(String),
@@ -35,4 +54,5 @@ pub enum ArtifactsAction {
     CancelPin,
     Sandbox(SandboxStep),
     Document(DocumentAction),
+    ImageCompare(ImageCompareAction),
 }
