@@ -343,6 +343,7 @@ impl Pane<'_, '_> {
         let age = self.age();
         if can_filter || !age.is_empty() {
             let mut sub = Element::row(Role::Region)
+                .with_test_id("linear-filter-row")
                 .with_style(LayoutStyle::row().w_full().gap(4.0).align(Align::Center));
             if can_filter {
                 let ready = self
@@ -361,12 +362,47 @@ impl Pane<'_, '_> {
                 } else {
                     "Filter Linear issues".to_string()
                 };
-                let mut filter = self
-                    .pill_button("linear-filter-btn", name, "Filter", count > 0 || open)
+                let filter_on = count > 0 || open;
+                let filter_ink = if filter_on {
+                    tokens.accent_text
+                } else if self.ctx.is_hovered("linear-filter-btn") {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                };
+                let mut filter = Element::row(Role::Button)
+                    .with_test_id("linear-filter-btn")
+                    .with_label(name)
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_radius(999.0)
+                    .with_border(Border::new(
+                        1.0,
+                        if filter_on {
+                            tokens.accent_border
+                        } else {
+                            tokens.border_subtle
+                        },
+                    ))
+                    .with_background(if filter_on {
+                        tokens.accent_soft
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .with_style(
+                        LayoutStyle::row()
+                            .h(18.0)
+                            .px(7.0)
+                            .gap(4.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
                     .with_action(UiAction::Ui(UiCommand::TogglePopover {
                         id: LINEAR_FILTER_MENU.into(),
-                        anchor: AnchorTo::Node("linear-filter-btn".into()),
-                    }));
+                        anchor: AnchorTo::Node("linear-filter-row".into()),
+                    }))
+                    .child(Element::icon(IconKind::Filter, filter_ink, 9.0))
+                    .child(label("Filter", 9.5, FontWeight::Medium, filter_ink));
                 if count > 0 {
                     filter = filter.child(label(
                         count.to_string(),
@@ -696,6 +732,7 @@ impl Pane<'_, '_> {
             Some(name) => format!("{}\nLinear status: {name}", issue.title),
             None => issue.title.clone(),
         };
+        let (meta_line, overflow_line) = self.meta_lines(issue, &links);
         let mut text = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -713,8 +750,8 @@ impl Pane<'_, '_> {
                 )
                 .ellipsis(),
             )
-            .child(self.meta(issue));
-        if let Some(extra) = self.holders(issue, &links) {
+            .child(meta_line);
+        if let Some(extra) = overflow_line {
             text = text.child(extra);
         }
 
@@ -824,9 +861,13 @@ impl Pane<'_, '_> {
         row
     }
 
-    fn meta(&self, issue: &LinearAssignedIssue) -> Element {
+    fn meta_lines(
+        &self,
+        issue: &LinearAssignedIssue,
+        links: &[LinearThreadLink<'_>],
+    ) -> (Element, Option<Element>) {
         let tokens = self.ctx.tokens;
-        let mut meta = Element::row(Role::Region)
+        let mut line1 = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
             .child(mono_line(&issue.identifier, 9.5, tokens.text_muted));
         let priority = linear_priority_label(issue);
@@ -836,9 +877,10 @@ impl Pane<'_, '_> {
                 2 => tokens.warning,
                 _ => tokens.text_muted,
             };
-            meta = meta.child(label(priority, 9.5, FontWeight::Medium, ink));
+            line1 = line1.child(label(priority, 9.5, FontWeight::Medium, ink));
         }
         let summary = summarize_issue_dependencies(issue);
+        let has_blocked_by = !summary.blocked_by_keys.is_empty();
         if let Some(first) = summary.blocked_by_keys.first() {
             let more = summary.blocked_by_keys.len() - 1;
             let text = if more > 0 {
@@ -846,64 +888,77 @@ impl Pane<'_, '_> {
             } else {
                 format!("blocked by {first}")
             };
-            meta = meta.child(tag(text, tokens.warning, tokens.warning.with_alpha(0.14)));
+            line1 = line1.child(tag(text, tokens.warning, tokens.warning.with_alpha(0.14)));
         }
+        let mut overflow: Vec<Element> = Vec::new();
         if summary.blocks_count > 0 {
-            meta = meta.child(tag(
+            let el = tag(
                 format!("blocks {}", summary.blocks_count),
                 tokens.success,
                 tokens.success.with_alpha(0.14),
-            ));
+            );
+            if has_blocked_by {
+                overflow.push(el);
+            } else {
+                line1 = line1.child(el);
+            }
         }
         if !summary.related_keys.is_empty() {
-            meta = meta.child(
-                tag("related", tokens.accent_text, tokens.accent_soft)
-                    .with_label(format!("Related: {}", summary.related_keys.join(", "))),
-            );
+            let el = tag("related", tokens.accent_text, tokens.accent_soft)
+                .with_label(format!("Related: {}", summary.related_keys.join(", ")));
+            if has_blocked_by {
+                overflow.push(el);
+            } else {
+                line1 = line1.child(el);
+            }
         }
-        meta
-    }
-
-    fn holders(
-        &self,
-        issue: &LinearAssignedIssue,
-        links: &[LinearThreadLink<'_>],
-    ) -> Option<Element> {
-        let tokens = self.ctx.tokens;
         let assignee = (self.ctx.state.linear_scope() == LinearIssueScope::All).then(|| {
             let assignee = issue.assignee.as_ref();
             assignee.map_or("Unassigned", |assignee| assignee.name.as_str())
         });
-        if assignee.is_none() && links.is_empty() {
-            return None;
+        let holder_items = |target: &mut Vec<Element>| {
+            if let Some(assignee) = assignee {
+                let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted);
+                target.push(name.ellipsis());
+            }
+            if let Some(link) = links.first() {
+                let ink = if link.state == ThreadHudGroup::Attention {
+                    tokens.warning
+                } else {
+                    tokens.accent_text
+                };
+                let text = if links.len() > 1 {
+                    format!("{} threads", links.len())
+                } else {
+                    link.label.to_string()
+                };
+                target.push(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                        .child(
+                            Element::container(Role::Region)
+                                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                                .with_background(ink)
+                                .with_radius(3.0),
+                        )
+                        .child(label(text, 9.5, FontWeight::Medium, ink)),
+                );
+            }
+        };
+        let keep_inline = !has_blocked_by && summary.blocks_count == 0 && assignee.is_none();
+        if keep_inline {
+            let mut inline = Vec::new();
+            holder_items(&mut inline);
+            line1 = line1.children(inline);
+        } else {
+            holder_items(&mut overflow);
         }
-        let mut line = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip());
-        if let Some(assignee) = assignee {
-            let name = label(assignee, 9.5, FontWeight::Medium, tokens.text_muted);
-            line = line.child(name.ellipsis());
-        }
-        if let Some(link) = links.first() {
-            let ink = if link.state == ThreadHudGroup::Attention {
-                tokens.warning
-            } else {
-                tokens.accent_text
-            };
-            let text = if links.len() > 1 {
-                format!("{} threads", links.len())
-            } else {
-                link.label.to_string()
-            };
-            line = line
-                .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                        .with_background(ink)
-                        .with_radius(3.0),
-                )
-                .child(label(text, 9.5, FontWeight::Medium, ink));
-        }
-        Some(line)
+        let line2 = (!overflow.is_empty()).then(|| {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip())
+                .children(overflow)
+        });
+        (line1, line2)
     }
 
     fn footer(&self) -> Element {

@@ -11,9 +11,9 @@ use roger_state::logic::integrations::linear_pane::{
 };
 
 const PLACEMENT: Placement = Placement {
-    side: Side::Bottom,
+    side: Side::Right,
     align: Align::Start,
-    offset: 4.0,
+    offset: 8.0,
 };
 
 struct Entry<'a> {
