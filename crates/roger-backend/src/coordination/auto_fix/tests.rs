@@ -4,7 +4,7 @@ use super::AutoFix;
 use crate::coordination::orchestrator::store::{
     self, CreateOrchArtifactParams, CreateOrchTaskParams, UpdateOrchTaskParams,
 };
-use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus};
+use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
 use crate::app::AppState;
 use crate::models::{AppSettings, CreateProjectReq};
@@ -233,12 +233,12 @@ async fn fixture(setup: Setup) -> Fixture {
     let mut state = AppState::new_with_data_dir(db, agents, data, 0);
     let mut settings = state.db.get_settings().unwrap();
     settings.execution_mode = "Off".into();
-    settings.orchestration_main_agent = "mock".into();
-    settings.orchestration_main_model = "mock-default".into();
-    settings.orchestration_sub_agent = "mock".into();
-    settings.orchestration_sub_model = "mock-default".into();
-    settings.orchestration_dispatcher_agent = "mock".into();
-    settings.orchestration_dispatcher_model = "mock-default".into();
+    settings.orchestration_hard_agent = "mock".into();
+    settings.orchestration_hard_model = "mock-default".into();
+    settings.orchestration_easy_agent = "mock".into();
+    settings.orchestration_easy_model = "mock-default".into();
+    settings.orchestration_dispatch_agent = "mock".into();
+    settings.orchestration_dispatch_model = "mock-default".into();
     state.db.save_settings(&settings).unwrap();
     if setup != Setup::NoProject {
         state
@@ -352,8 +352,8 @@ async fn starts_one_thread_in_a_worktree_then_counts_repeats() {
         task.work_key.as_deref(),
         Some(format!("autofix/{}", first["signature"].as_str().unwrap()).as_str())
     );
-    assert_eq!(task.task_class.as_deref(), Some("complex_fix"));
-    assert_eq!(task.model_tier.as_deref(), Some("main"));
+    assert_eq!(task.work_type.as_deref(), Some("stateful_bug"));
+    assert_eq!(task.routing_slot, Some(RoutingSlot::Hard));
     let worktree = Path::new(task.worktree_path.as_deref().expect("forced worktree"));
     assert_ne!(worktree, f.repo);
     let prompt = f.prompt(&task.id);

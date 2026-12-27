@@ -1,18 +1,17 @@
 use super::widgets::{column, fill, mix, row, tone_soft_bg, BtnSize, Field, View};
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, SettingsAction,
-    SetupStep, TextAlign, TextStyle, TierPick, UiAction, UiCommand,
+    SetupStep, TierPick, UiAction, UiCommand,
 };
 use roger_kit::{divider, label, popover, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::TierChoices;
 use roger_state::features::settings::field;
 use roger_state::logic::integrations::engine_setup::{
-    build_tier_picker, build_writer_picker, missing_agent, TierCatalog, TierId, TierPicker,
+    build_tier_picker, missing_agent, TierCatalog, TierId, TierPicker,
 };
 use roger_state::logic::integrations::model_presets::{find_matching_preset, ResolvedPreset};
 use roger_state::logic::integrations::models::EffortLevel;
-use roger_state::logic::threads::build_copy::describe_build;
 
 struct Copy {
     label: &'static str,
@@ -23,41 +22,47 @@ struct Copy {
 
 fn settings_copy(tier: TierId) -> Copy {
     let (label, description, effort_label, effort_description) = match tier {
-        TierId::Dispatcher => (
-            "Dispatcher (Roger)",
-            "Fast model for the launcher pill — classifies prompts, dispatches threads, and answers direct questions.",
-            "Dispatcher effort",
-            "Reasoning depth for Roger’s launcher dispatcher.",
+        TierId::Dispatch => (
+            "Dispatch",
+            "Classifies prompts in the launcher, routes to the right work type, and answers quick replies.",
+            "Dispatch effort",
+            "Reasoning depth for launcher classification and routing.",
         ),
-        TierId::Main => (
-            "Specs & complex work (main)",
-            "Deep reasoning tier for Stage-1 specs/plans, architecture, and complex or stateful bug fixes.",
-            "Specs & complex effort",
-            "Reasoning depth for specs, architecture, and complex bug threads.",
+        TierId::Easy => (
+            "Easy",
+            "Lookups, status checks, mechanical edits, small fixes, docs, and ticket admin.",
+            "Easy effort",
+            "Reasoning depth for easy tasks.",
         ),
-        TierId::Build => (
-            "Build lead",
-            "Implementation tier for direct builds and Plan Card Stage-2 execution.",
-            "Build lead effort",
-            "Reasoning depth for the model that leads a build.",
+        TierId::Medium => (
+            "Medium",
+            "Bounded features, contained bugs, tests, local refactors, UI tweaks, and research.",
+            "Medium effort",
+            "Reasoning depth for medium tasks.",
         ),
-        TierId::Sub => (
-            "Fast & queries (sub)",
-            "Fast worker tier for Linear lookups, status checks, read-only audits, scouting, and simple ops.",
-            "Fast & queries effort",
-            "Reasoning depth for fast query, lookup, and scouting threads.",
+        TierId::Hard => (
+            "Hard",
+            "Specs, stateful bugs, multi-file refactors, high-risk reviews, UI/UX, and security.",
+            "Hard effort",
+            "Reasoning depth for hard tasks.",
         ),
-        TierId::Chat => (
-            "Chat model",
-            "Answers Slack questions and writes messages and announcements for people to read. Launcher replies use the dispatcher.",
-            "Chat effort",
-            "Reasoning depth for Slack questions and writing.",
+        TierId::Hardest => (
+            "Hardest",
+            "Repo rearchitecture, core engines, schema overhauls, and deep root causes.",
+            "Hardest effort",
+            "Reasoning depth for the hardest tasks.",
         ),
-        TierId::Modeling3d => (
-            "3D modeling",
-            "3D assets, meshes, geometry, Blender, CAD and procedural 3D scenes.",
-            "3D modeling effort",
-            "Reasoning depth for 3D modeling threads.",
+        TierId::Build3d => (
+            "3D Build",
+            "3D meshes, UVs, materials, and script execution within an agreed rig and style spec.",
+            "3D Build effort",
+            "Reasoning depth for 3D build tasks.",
+        ),
+        TierId::Design3d => (
+            "3D Design",
+            "3D rig hierarchy, biomechanics, topology budget, and export pipeline design.",
+            "3D Design effort",
+            "Reasoning depth for 3D design tasks.",
         ),
     };
     Copy {
@@ -79,8 +84,6 @@ pub(crate) struct Tiers<'a> {
 enum Part {
     Model,
     Effort,
-    WriterModel,
-    WriterEffort,
 }
 
 impl Tiers<'_> {
@@ -96,11 +99,9 @@ impl Tiers<'_> {
         let suffix = match part {
             Part::Model => "model",
             Part::Effort => "effort",
-            Part::WriterModel => "writer-model",
-            Part::WriterEffort => "writer-effort",
         };
         let id = format!("{}-{}-{suffix}", self.prefix, tier.as_str());
-        let by_effort = matches!(part, Part::Effort | Part::WriterEffort);
+        let by_effort = matches!(part, Part::Effort);
         let shown = if by_effort {
             picker.effort.map_or("", EffortLevel::label)
         } else {
@@ -118,8 +119,6 @@ impl Tiers<'_> {
                     tier,
                     effort: value,
                 },
-                Part::WriterModel => TierPick::WriterModel(value),
-                Part::WriterEffort => TierPick::WriterEffort(value),
             })
         };
         let item = |value: &str, text: &str, chosen: bool| {
@@ -188,15 +187,9 @@ impl Tiers<'_> {
             let choice = tier.choice(self.choices);
             let picker = build_tier_picker(tier, choice, self.catalog);
             let copy = settings_copy(tier);
-            let description = if tier == TierId::Build {
-                let models = view.state.features.settings.models.as_ref();
-                describe_build(&choice.model, models).settings
-            } else {
-                copy.description.to_string()
-            };
             let main_row = view.setting_custom(
                 copy.label,
-                &description,
+                copy.description,
                 self.menu(view, tier, Part::Model, copy.label, &picker, 240.0),
                 true,
             );
@@ -218,40 +211,6 @@ impl Tiers<'_> {
                     true,
                 ));
             }
-            if tier != TierId::Build {
-                continue;
-            }
-            let Some(writer) = build_writer_picker(choice, self.catalog) else {
-                continue;
-            };
-            rows.push(view.setting_custom(
-                "Build writer",
-                "Writes the code for the lead; research stays up to the lead.",
-                self.menu(
-                    view,
-                    tier,
-                    Part::WriterModel,
-                    "Build writer",
-                    &writer,
-                    240.0,
-                ),
-                true,
-            ));
-            if !writer.efforts.is_empty() {
-                rows.push(view.setting_custom(
-                    "Build writer effort",
-                    "Reasoning depth for the model that writes the code.",
-                    self.menu(
-                        view,
-                        tier,
-                        Part::WriterEffort,
-                        "Build writer effort",
-                        &writer,
-                        240.0,
-                    ),
-                    true,
-                ));
-            }
         }
         rows
     }
@@ -259,74 +218,30 @@ impl Tiers<'_> {
     pub fn picks(&self, view: &View<'_>, tier: TierId, name: &str) -> Element {
         let choice = tier.choice(self.choices);
         let picker = build_tier_picker(tier, choice, self.catalog);
-        let pair = |who: &str,
-                    model: Part,
-                    effort: Part,
-                    picker: &TierPicker,
-                    keep_effort_space: bool| {
-            let mut pair = row(6.0).child(self.menu(
+        let mut pair = row(6.0).child(self.menu(
+            view,
+            tier,
+            Part::Model,
+            &format!("{name} model"),
+            &picker,
+            178.0,
+        ));
+        if !picker.efforts.is_empty() {
+            pair = pair.child(self.menu(
                 view,
                 tier,
-                model,
-                &format!("{who} model"),
-                picker,
-                178.0,
+                Part::Effort,
+                &format!("{name} effort"),
+                &picker,
+                104.0,
             ));
-            if !picker.efforts.is_empty() {
-                let name = format!("{who} effort");
-                pair = pair.child(self.menu(view, tier, effort, &name, picker, 104.0));
-            } else if keep_effort_space {
-                pair = pair.child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(104.0).h(1.0).shrink(0.0)),
-                );
-            }
-            pair
-        };
-        if tier != TierId::Build {
-            return pair(name, Part::Model, Part::Effort, &picker, false);
+        } else {
+            pair = pair.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(104.0).h(1.0).shrink(0.0)),
+            );
         }
-        let role = |role_name: &str, pair: Element| {
-            row(6.0)
-                .child(
-                    Element::text(
-                        role_name,
-                        TextStyle {
-                            font: roger_core::FontKind::Sans,
-                            size: 12.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.35,
-                            color: view.tokens.text_secondary,
-                            align: TextAlign::Right,
-                            wrap: false,
-                        },
-                    )
-                    .with_style(
-                        LayoutStyle::default()
-                            .w(42.0)
-                            .margin(Edges::new(0.0, 4.0, 0.0, 0.0))
-                            .shrink(0.0),
-                    ),
-                )
-                .child(pair)
-        };
-        let mut picks = column(6.0).child(role(
-            "Lead",
-            pair("Build lead", Part::Model, Part::Effort, &picker, true),
-        ));
-        if let Some(writer) = build_writer_picker(choice, self.catalog) {
-            picks = picks.child(role(
-                "Writer",
-                pair(
-                    "Build writer",
-                    Part::WriterModel,
-                    Part::WriterEffort,
-                    &writer,
-                    true,
-                ),
-            ));
-        }
-        picks
+        pair
     }
 }
 

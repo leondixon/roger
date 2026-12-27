@@ -8,6 +8,7 @@ pub use roger_protocol::{
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
+    RoutingSlot, WorkTypeEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -279,9 +280,17 @@ pub struct OrchTask {
     #[serde(default)]
     pub preferred_model: Option<String>,
     #[serde(default)]
-    pub task_class: Option<String>,
+    pub work_type: Option<String>,
     #[serde(default)]
-    pub model_tier: Option<String>,
+    pub routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub base_routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub slot_escalation_reason: Option<String>,
+    #[serde(default)]
+    pub verification_failures_on_slot: u32,
+    #[serde(default)]
+    pub is_writer: bool,
     /// Work item this thread holds: a Linear key (`ABC-123`) or `<source task>/<action id>`.
     #[serde(default)]
     pub work_key: Option<String>,

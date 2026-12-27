@@ -44,6 +44,7 @@ pub mod turbo;
 pub mod types;
 pub mod waits;
 pub mod wakeups;
+pub mod work_types;
 pub(crate) mod workspace_files;
 pub mod worktree_gc;
 

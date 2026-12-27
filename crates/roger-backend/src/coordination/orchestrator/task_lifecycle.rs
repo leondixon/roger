@@ -1,10 +1,6 @@
 use super::artifact_side_chat;
 use super::blockers;
-use super::bus::{
-    has_remaining_pending_gates, normalize_routing_tier, resolve_agent_for_model_switch,
-    resolve_model_for_tier, resolve_orchestrator_agent_and_model,
-    resolve_orchestrator_sub_agent_and_model,
-};
+use super::bus::has_remaining_pending_gates;
 use super::decisions::end_dismissed_task;
 use super::handoff;
 use super::linear_blockers;
@@ -61,7 +57,9 @@ pub(super) struct SpawnFollowupTaskBody {
     #[serde(default)]
     pub start_in_plan_mode: Option<bool>,
     #[serde(default)]
-    pub model_tier: Option<String>,
+    pub work_type: Option<String>,
+    #[serde(default)]
+    pub routing_slot: Option<super::types::RoutingSlot>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -419,11 +417,11 @@ impl FollowupKind {
         }
     }
 
-    fn task_class(self) -> &'static str {
+    fn default_work_type(self) -> &'static str {
         match self {
-            Self::Plan => "spec",
-            Self::Research => "audit",
-            Self::Run => "run",
+            Self::Plan => "feature_spec",
+            Self::Research => "codebase_research",
+            Self::Run => "mechanical_edit",
         }
     }
 }
@@ -915,52 +913,18 @@ pub(super) async fn spawn_followup_task(
         seeded_prompt.push_str(&note);
     }
 
-    // Smart follow-up routing:
-    // - Explicit `model_tier` overrides the default tier.
-    // - Research follow-ups route to the Sub-agent model (`orchestration_sub_model`).
-    // - Plan follow-ups route to the Main model (`orchestration_main_model`),
-    //   even when spawned from an audit thread that ran on the Sub-agent model.
-    // - Run follow-ups also use the Main model: permission modes are set per provider, so the
-    //   Sub-agent provider could push without the prompts the same work gets from a plan thread.
-    let (tier_agent, tier_model) = if let Some(raw_tier) = body
-        .model_tier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        match resolve_model_for_tier(&state.db, Some(raw_tier)) {
-            Ok(pair) => pair,
-            Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
-        }
-    } else if kind != FollowupKind::Research {
-        resolve_orchestrator_agent_and_model(&state.db)
-    } else {
-        resolve_orchestrator_sub_agent_and_model(&state.db)
-    };
-    let explicit_model = body
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let model = explicit_model.clone().unwrap_or(tier_model);
-    let agent_id = if explicit_model.is_some() {
-        resolve_agent_for_model_switch(&tier_agent, None, &model)
-    } else {
-        tier_agent
-    };
-
-    let resolved_tier_name = if let Some(raw_tier) = body
-        .model_tier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        normalize_routing_tier(Some(raw_tier)).ok().flatten()
-    } else if kind != FollowupKind::Research {
-        Some("main".to_string())
-    } else {
-        Some("sub".to_string())
+    let resolved = match super::work_types::resolve_work_type_routing(
+        &state.db,
+        body.work_type.as_deref(),
+        false,
+        None,
+        body.routing_slot,
+        None,
+        body.model.as_deref(),
+        kind.default_work_type(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
     };
     let work_key = matched_action.map(|a| a.assignment_key(&source.id));
     if let Some(ref key) = work_key {
@@ -998,14 +962,13 @@ pub(super) async fn spawn_followup_task(
             branch,
             base_branch,
             worktree_path: None,
-            agent_id,
-            model,
-            task_class: Some(kind.task_class().to_string()),
-            model_tier: if explicit_model.is_some() && body.model_tier.is_none() {
-                None
-            } else {
-                resolved_tier_name
-            },
+            agent_id: resolved.agent_id,
+            model: resolved.model,
+            work_type: Some(resolved.work_type),
+            routing_slot: Some(resolved.slot),
+            base_routing_slot: Some(resolved.base_slot),
+            slot_escalation_reason: resolved.escalation_reason,
+            is_writer: false,
             work_key,
             allow_duplicate_work_key: false,
             parent_task_id: None,

@@ -680,13 +680,13 @@ pub(super) fn resolve_side_chat_target(
     if let Some(raw) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
         if raw.eq_ignore_ascii_case("fast") {
             let choices = fallback::effective_choices(db);
-            let sub_same = choices.sub.agent == task.agent_id && choices.sub.model == task.model;
-            let chat_diff =
-                choices.chat.agent != task.agent_id || choices.chat.model != task.model;
-            let chosen = if sub_same && chat_diff {
-                choices.chat
+            let easy_same = choices.easy.agent == task.agent_id && choices.easy.model == task.model;
+            let dispatch_diff =
+                choices.dispatch.agent != task.agent_id || choices.dispatch.model != task.model;
+            let chosen = if easy_same && dispatch_diff {
+                choices.dispatch
             } else {
-                choices.sub
+                choices.easy
             };
             return (chosen.agent, chosen.model);
         }
@@ -2208,8 +2208,12 @@ mod tests {
             model: "gemini-4-neon-high".into(),
             preferred_agent_id: None,
             preferred_model: None,
-            task_class: None,
-            model_tier: None,
+            work_type: None,
+            routing_slot: None,
+            base_routing_slot: None,
+            slot_escalation_reason: None,
+            verification_failures_on_slot: 0,
+            is_writer: false,
             work_key: None,
             latest_summary: String::new(),
             current_activity: None,

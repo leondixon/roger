@@ -1,6 +1,6 @@
 use crate::common::default_true;
+use crate::routing::WorkTypeIndexOverrides;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -32,17 +32,19 @@ pub struct TierChoice {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TierFallbackProfile {
     #[serde(default)]
-    pub dispatcher: Option<TierChoice>,
+    pub dispatch: Option<TierChoice>,
     #[serde(default)]
-    pub main: Option<TierChoice>,
+    pub easy: Option<TierChoice>,
     #[serde(default)]
-    pub build: Option<TierChoice>,
+    pub medium: Option<TierChoice>,
     #[serde(default)]
-    pub sub: Option<TierChoice>,
+    pub hard: Option<TierChoice>,
     #[serde(default)]
-    pub chat: Option<TierChoice>,
-    #[serde(default)]
-    pub modeling_3d: Option<TierChoice>,
+    pub hardest: Option<TierChoice>,
+    #[serde(default, rename = "3d_build")]
+    pub build_3d: Option<TierChoice>,
+    #[serde(default, rename = "3d_design")]
+    pub design_3d: Option<TierChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -51,17 +53,19 @@ pub struct ModelPreset {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub dispatcher: TierChoice,
+    pub dispatch: TierChoice,
     #[serde(default)]
-    pub main: TierChoice,
+    pub easy: TierChoice,
     #[serde(default)]
-    pub build: TierChoice,
+    pub medium: TierChoice,
     #[serde(default)]
-    pub sub: TierChoice,
+    pub hard: TierChoice,
     #[serde(default)]
-    pub chat: Option<TierChoice>,
-    #[serde(default)]
-    pub modeling_3d: Option<TierChoice>,
+    pub hardest: TierChoice,
+    #[serde(default, rename = "3d_build")]
+    pub build_3d: TierChoice,
+    #[serde(default, rename = "3d_design")]
+    pub design_3d: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -105,31 +109,35 @@ pub struct AppSettings {
     #[serde(default)]
     pub slack_user_token: String,
     #[serde(default)]
-    pub orchestration_dispatcher_agent: String,
+    pub orchestration_dispatch_agent: String,
     #[serde(default)]
-    pub orchestration_dispatcher_model: String,
+    pub orchestration_dispatch_model: String,
     #[serde(default)]
-    pub orchestration_main_agent: String,
+    pub orchestration_easy_agent: String,
     #[serde(default)]
-    pub orchestration_main_model: String,
+    pub orchestration_easy_model: String,
     #[serde(default)]
-    pub orchestration_build_agent: String,
+    pub orchestration_medium_agent: String,
     #[serde(default)]
-    pub orchestration_build_model: String,
+    pub orchestration_medium_model: String,
     #[serde(default)]
-    pub orchestration_build_writers: BTreeMap<String, String>,
+    pub orchestration_hard_agent: String,
     #[serde(default)]
-    pub orchestration_sub_agent: String,
+    pub orchestration_hard_model: String,
     #[serde(default)]
-    pub orchestration_sub_model: String,
+    pub orchestration_hardest_agent: String,
     #[serde(default)]
-    pub orchestration_chat_agent: String,
+    pub orchestration_hardest_model: String,
     #[serde(default)]
-    pub orchestration_chat_model: String,
+    pub orchestration_3d_build_agent: String,
     #[serde(default)]
-    pub orchestration_modeling_3d_agent: String,
+    pub orchestration_3d_build_model: String,
     #[serde(default)]
-    pub orchestration_modeling_3d_model: String,
+    pub orchestration_3d_design_agent: String,
+    #[serde(default)]
+    pub orchestration_3d_design_model: String,
+    #[serde(default)]
+    pub work_type_index_overrides: WorkTypeIndexOverrides,
     #[serde(default)]
     pub orchestrator_canvas_mode: String,
     #[serde(default = "default_true")]

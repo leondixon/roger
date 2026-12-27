@@ -237,7 +237,7 @@ pub fn build_reply_card(
         .state
         .settings
         .as_ref()
-        .map(|s| s.orchestration_dispatcher_model.trim())
+        .map(|s| s.orchestration_dispatch_model.trim())
         .filter(|s| !s.is_empty());
     let model = reply
         .model

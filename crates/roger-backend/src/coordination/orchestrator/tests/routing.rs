@@ -4,6 +4,7 @@ use super::super::store::{self, CreateOrchTaskParams};
 use super::super::types::*;
 use crate::models::PatchSettingsReq;
 use axum::http::StatusCode;
+use roger_protocol::{builtin_work_types, lookup_work_type, WorkTypeIndexOverrides};
 use serde_json::{json, Value};
 
 #[tokio::test]
@@ -12,7 +13,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     let (base, state, tmp) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
-    // 1. Create a read-only Stage-1 Plan task on Neon High
     let task_a = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -43,7 +43,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     )
     .unwrap();
 
-    // Revising a Plan must NEVER switch the model even if `model` is sent
     let rev_resp = client
         .post(format!(
             "{base}/api/orchestrator/decisions/{}/resolve",
@@ -62,7 +61,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     let after_revise = store::get_task(&state.db, &task_a.id).unwrap().unwrap();
     assert_eq!(after_revise.model, "gemini-4-neon-high");
 
-    // Approving a Plan WITHOUT opting in keeps the Stage-1 model by default
     let dec_default = store::create_decision(
         &state.db,
         store::CreateOrchDecisionParams {
@@ -93,7 +91,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     let after_default_approve = store::get_task(&state.db, &task_a.id).unwrap().unwrap();
     assert_eq!(after_default_approve.model, "gemini-4-neon-high");
 
-    // 2. Opting into Orchestrator (Neon) on Plan approval switches & persists across follow-up turns
     let task_b = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -144,7 +141,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     assert_eq!(after_optin.model, "gemini-pro-orchestrator-neon");
     assert_eq!(after_optin.agent_id, "agy");
 
-    // Confirm TaskUpdated event carried the switched model
     let mut saw_model_update = false;
     while let Ok(ev) = bus_rx.try_recv() {
         if let super::super::types::OrchEvent::TaskUpdated { task } = ev {
@@ -155,7 +151,6 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
     }
     assert!(saw_model_update, "expected TaskUpdated with switched model");
 
-    // Follow-up turn on the same thread keeps the persisted Orchestrator (Neon) model
     let send_resp = client
         .post(format!("{base}/api/orchestrator/tasks/{}/send", task_b.id))
         .json(&json!({ "content": "Also add edge-case handling." }))
@@ -172,22 +167,25 @@ async fn per_stage_model_routing_plan_approval_switches_and_persists_while_revis
 }
 
 #[tokio::test]
-async fn smart_followup_routing_uses_sub_model_for_research_and_main_model_for_plan() {
+async fn smart_followup_routing_uses_work_type_slots_and_validates_overrides() {
     let (base, state, tmp) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
     state
         .db
-        .patch_settings(crate::models::PatchSettingsReq {
-            orchestration_main_agent: Some("agy".into()),
-            orchestration_main_model: Some("gemini-4-neon-high".into()),
-            orchestration_sub_agent: Some("agy".into()),
-            orchestration_sub_model: Some("gemini-4-helium-xhigh".into()),
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("gemini-4-neon-medium".into()),
+            orchestration_hard_agent: Some("agy".into()),
+            orchestration_hard_model: Some("gemini-4-neon-high".into()),
+            orchestration_hardest_agent: Some("claude".into()),
+            orchestration_hardest_model: Some("opus-high".into()),
             ..Default::default()
         })
         .unwrap();
 
-    // Source audit thread ran on the Sub-agent model (Helium XHigh)
     let audit_task = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -198,7 +196,10 @@ async fn smart_followup_routing_uses_sub_model_for_research_and_main_model_for_p
             base_branch: Some("main".into()),
             worktree_path: None,
             agent_id: "agy".into(),
-            model: "gemini-4-helium-xhigh".into(),
+            model: "gemini-4-neon-medium".into(),
+            work_type: Some("codebase_research".into()),
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
             ..Default::default()
         },
     )
@@ -233,7 +234,6 @@ async fn smart_followup_routing_uses_sub_model_for_research_and_main_model_for_p
     )
     .unwrap();
 
-    // 1. "plan" follow-up upgrades from sub-agent audit back to Main model (Neon High)
     let plan_resp = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/spawn-followup",
@@ -245,11 +245,12 @@ async fn smart_followup_routing_uses_sub_model_for_research_and_main_model_for_p
         .unwrap();
     assert_eq!(plan_resp.status(), StatusCode::OK);
     let plan_task: OrchTask = plan_resp.json().await.unwrap();
+    assert_eq!(plan_task.work_type.as_deref(), Some("feature_spec"));
+    assert_eq!(plan_task.routing_slot, Some(RoutingSlot::Hard));
     assert_eq!(plan_task.model, "gemini-4-neon-high");
     assert_eq!(plan_task.agent_id, "agy");
     state.orchestrator.stop_active_task(&plan_task.id).await;
 
-    // 2. "research" follow-up routes to Sub-agent model (Helium XHigh)
     let research_resp = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/spawn-followup",
@@ -261,86 +262,107 @@ async fn smart_followup_routing_uses_sub_model_for_research_and_main_model_for_p
         .unwrap();
     assert_eq!(research_resp.status(), StatusCode::OK);
     let research_task: OrchTask = research_resp.json().await.unwrap();
-    assert_eq!(research_task.model, "gemini-4-helium-xhigh");
+    assert_eq!(research_task.work_type.as_deref(), Some("codebase_research"));
+    assert_eq!(research_task.routing_slot, Some(RoutingSlot::Medium));
+    assert_eq!(research_task.model, "gemini-4-neon-medium");
     assert_eq!(research_task.agent_id, "agy");
     state.orchestrator.stop_active_task(&research_task.id).await;
 
-    // 3. Explicit model_tier override works & invalid model_tier returns 400
-    let tier_resp = client
+    let slot_resp = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/spawn-followup",
             audit_task.id
         ))
         .json(&json!({
-            "prompt": "Direct build",
-            "model_tier": "orchestrator_neon"
+            "prompt": "Deep root cause",
+            "routing_slot": "hardest"
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(tier_resp.status(), StatusCode::OK);
-    let tier_task: OrchTask = tier_resp.json().await.unwrap();
-    assert_eq!(tier_task.agent_id, "claude");
-    assert_eq!(tier_task.model, "sonnet-high");
-    state.orchestrator.stop_active_task(&tier_task.id).await;
+    assert_eq!(slot_resp.status(), StatusCode::OK);
+    let slot_task: OrchTask = slot_resp.json().await.unwrap();
+    assert_eq!(slot_task.agent_id, "claude");
+    assert_eq!(slot_task.model, "opus-high");
+    assert_eq!(slot_task.routing_slot, Some(RoutingSlot::Hardest));
+    state.orchestrator.stop_active_task(&slot_task.id).await;
 
-    let bad_tier = client
+    let bad_slot = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/spawn-followup",
             audit_task.id
         ))
         .json(&json!({
-            "prompt": "Bad tier",
-            "model_tier": "bogus"
+            "prompt": "Bad slot",
+            "routing_slot": "bogus"
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_tier.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bad_slot.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    // 4. Context block surfaces configured model tiers, dispatcher model, and live task models
+    let bad_wt = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/spawn-followup",
+            audit_task.id
+        ))
+        .json(&json!({
+            "prompt": "Bad work type",
+            "work_type": "no_such_slug"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_wt.status(), StatusCode::BAD_REQUEST);
+
     let ctx = super::super::bus::build_orchestrator_context_block(&state).await;
-    assert!(ctx.contains("task_class"));
-    assert!(ctx.contains("model_tier"));
-    assert!(ctx.contains("sonnet-low"));
+    assert!(ctx.contains("work_type"));
+    assert!(ctx.contains("one_way_door"));
+    assert!(ctx.contains("Active Model Routing Slots"));
+    assert!(ctx.contains("haiku"));
+    assert!(ctx.contains("gemini-helium-medium"));
+    assert!(ctx.contains("gemini-4-neon-medium"));
     assert!(ctx.contains("gemini-4-neon-high"));
-    assert!(ctx.contains("gemini-4-helium-xhigh"));
-    assert!(ctx.contains("sonnet-high"));
-    assert!(ctx.contains("model: `gemini-4-helium-xhigh`"));
+    assert!(ctx.contains("opus-high"));
+    assert!(ctx.contains("slot: `medium`"));
+    assert!(ctx.contains("work_type: `codebase_research`"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[tokio::test]
-async fn dispatcher_model_defaults_to_sonnet_low_and_syncs_live_on_settings_patch() {
+async fn dispatcher_model_defaults_to_seven_slot_claude_and_syncs_live_on_settings_patch() {
     let (base, state, tmp) = spawn_test_server().await;
     let client = reqwest::Client::new();
 
-    // Default settings use Claude 5.6 across dispatcher, main, build, and sub
     let s0 = state.db.get_settings().unwrap();
-    assert_eq!(s0.orchestration_dispatcher_agent, "claude");
-    assert_eq!(s0.orchestration_dispatcher_model, "sonnet-low");
-    assert_eq!(s0.orchestration_sub_agent, "claude");
-    assert_eq!(s0.orchestration_sub_model, "sonnet-medium");
-    assert_eq!(s0.orchestration_build_agent, "claude");
-    assert_eq!(s0.orchestration_build_model, "opus-orchestrator-high");
-    // Direct builds skip the Opus lead; planned builds keep the Build tier when recognised later.
+    assert_eq!(s0.orchestration_dispatch_agent, "claude");
+    assert_eq!(s0.orchestration_dispatch_model, "haiku");
+    assert_eq!(s0.orchestration_easy_agent, "claude");
+    assert_eq!(s0.orchestration_easy_model, "sonnet-low");
+    assert_eq!(s0.orchestration_medium_agent, "claude");
+    assert_eq!(s0.orchestration_medium_model, "sonnet-medium");
+    assert_eq!(s0.orchestration_hard_agent, "claude");
+    assert_eq!(s0.orchestration_hard_model, "opus-medium");
+    assert_eq!(s0.orchestration_hardest_agent, "claude");
+    assert_eq!(s0.orchestration_hardest_model, "opus-high");
+    assert_eq!(s0.orchestration_3d_build_agent, "claude");
+    assert_eq!(s0.orchestration_3d_build_model, "opus-medium");
+    assert_eq!(s0.orchestration_3d_design_agent, "claude");
+    assert_eq!(s0.orchestration_3d_design_model, "opus-high");
+
     assert_eq!(
-        super::super::bus::resolve_model_for_tier(&state.db, Some("build")).unwrap(),
-        ("claude".to_string(), "sonnet-high".to_string())
+        super::super::bus::resolve_model_for_slot(&state.db, RoutingSlot::Medium),
+        ("claude".to_string(), "sonnet-medium".to_string())
     );
     assert_eq!(
-        super::super::bus::infer_model_tier_for_task(&state.db, "opus-orchestrator-high", None),
-        Some("orchestrator_neon".to_string())
+        super::super::bus::infer_slot_for_task(&state.db, "opus-high", None),
+        Some(RoutingSlot::Hardest)
     );
     assert_eq!(
         super::super::bus::resolve_agent_for_model_switch("agy", None, "opus-orchestrator-high"),
         "claude"
     );
-    assert_eq!(s0.orchestration_main_agent, "claude");
-    assert_eq!(s0.orchestration_main_model, "opus-high");
-
-    // Cross-provider switching resolves the matching agent explicitly
     assert_eq!(
         super::super::bus::resolve_agent_for_model_switch("claude", None, "gemini-pro-orchestrator-neon"),
         "agy"
@@ -362,7 +384,6 @@ async fn dispatcher_model_defaults_to_sonnet_low_and_syncs_live_on_settings_patc
         "claude"
     );
 
-    // Initial orchestrator chat picks up the fast dispatcher model, not Opus High
     let r1: Value = client
         .get(format!("{base}/api/orchestrator"))
         .send()
@@ -373,14 +394,13 @@ async fn dispatcher_model_defaults_to_sonnet_low_and_syncs_live_on_settings_patc
         .unwrap();
     let orch_id = r1["chat"]["id"].as_str().unwrap().to_string();
     assert_eq!(r1["chat"]["agent_id"], "claude");
-    assert_eq!(r1["chat"]["model"], "sonnet-low");
+    assert_eq!(r1["chat"]["model"], "haiku");
 
-    // Patching dispatcher settings via HTTP immediately updates the live orchestrator chat
     let patched: Value = client
         .patch(format!("{base}/api/settings"))
         .json(&json!({
-            "orchestration_dispatcher_agent": "agy",
-            "orchestration_dispatcher_model": "gemini-4-helium-low"
+            "orchestration_dispatch_agent": "agy",
+            "orchestration_dispatch_model": "gemini-helium-low"
         }))
         .send()
         .await
@@ -388,12 +408,11 @@ async fn dispatcher_model_defaults_to_sonnet_low_and_syncs_live_on_settings_patc
         .json()
         .await
         .unwrap();
-    assert_eq!(patched["orchestration_dispatcher_model"], "gemini-4-helium-low");
+    assert_eq!(patched["orchestration_dispatch_model"], "gemini-helium-low");
 
     let synced = state.db.get_chat(&orch_id).unwrap().unwrap();
-    assert_eq!(synced.model, "gemini-4-helium-low");
+    assert_eq!(synced.model, "gemini-helium-low");
 
-    // Resetting the orchestrator chat also uses the configured dispatcher model
     let reset: Value = client
         .post(format!("{base}/api/orchestrator/reset"))
         .send()
@@ -402,7 +421,7 @@ async fn dispatcher_model_defaults_to_sonnet_low_and_syncs_live_on_settings_patc
         .json()
         .await
         .unwrap();
-    assert_eq!(reset["chat"]["model"], "gemini-4-helium-low");
+    assert_eq!(reset["chat"]["model"], "gemini-helium-low");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -415,10 +434,10 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     state
         .db
         .patch_settings(PatchSettingsReq {
-            orchestration_main_agent: Some("agy".to_string()),
-            orchestration_main_model: Some("gemini-4-neon-high".to_string()),
-            orchestration_sub_agent: Some("agy".to_string()),
-            orchestration_sub_model: Some("gemini-4-helium-xhigh".to_string()),
+            orchestration_easy_agent: Some("agy".to_string()),
+            orchestration_easy_model: Some("gemini-helium-medium".to_string()),
+            orchestration_hard_agent: Some("agy".to_string()),
+            orchestration_hard_model: Some("gemini-4-neon-high".to_string()),
             ..Default::default()
         })
         .unwrap();
@@ -431,12 +450,12 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             path: Some(tmp.to_string_lossy().to_string()),
             color: String::new(),
             default_use_worktree: None,
-                        auto_push_on_merge: None,
-                        linear_team_keys: None,
-                        linear_project_ids: None,
-                        ticket_prefix: None,
-                        run_commands: None,
-                        default_node_id: None,
+            auto_push_on_merge: None,
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
         })
         .unwrap();
 
@@ -448,8 +467,9 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             project_id: Some(proj.id.clone()),
             agent_id: "agy".into(),
             model: "gemini-4-neon-high".into(),
-            task_class: Some("spec".into()),
-            model_tier: Some("main".into()),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
             ..Default::default()
         },
     )
@@ -464,7 +484,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     )
     .unwrap();
 
-    // Validation: missing target & invalid tier rejected with 400
     let bad_empty = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/routing-feedback",
@@ -476,26 +495,26 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         .unwrap();
     assert_eq!(bad_empty.status(), StatusCode::BAD_REQUEST);
 
-    let bad_tier = client
+    let bad_slot = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/routing-feedback",
             t_paused.id
         ))
-        .json(&json!({ "expected_tier": "ultra_mega" }))
+        .json(&json!({ "expected_slot": "ultra_mega" }))
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_tier.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bad_slot.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    // 1. Flag with expected_tier = "sub" without switching
     let res1: Value = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/routing-feedback",
             t_paused.id
         ))
         .json(&json!({
-            "expected_tier": "sub",
-            "reason": "Simple Linear lookup — should use fast sub tier",
+            "expected_slot": "easy",
+            "expected_work_type": "lookup",
+            "reason": "Simple Linear lookup — should use easy slot",
             "switch_active_thread": false
         }))
         .send()
@@ -505,24 +524,22 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         .await
         .unwrap();
     assert_eq!(res1["switched"], false);
-    assert_eq!(res1["feedback"]["actual_tier"], "main");
-    assert_eq!(res1["feedback"]["actual_task_class"], "spec");
-    assert_eq!(res1["feedback"]["expected_tier"], "sub");
-    assert_eq!(res1["feedback"]["expected_model"], "gemini-4-helium-xhigh");
+    assert_eq!(res1["feedback"]["actual_slot"], "hard");
+    assert_eq!(res1["feedback"]["actual_work_type"], "feature_spec");
+    assert_eq!(res1["feedback"]["expected_slot"], "easy");
+    assert_eq!(res1["feedback"]["expected_work_type"], "lookup");
+    assert_eq!(res1["feedback"]["expected_model"], "gemini-helium-medium");
     assert_eq!(res1["feedback"]["project_name"], "roger");
     let fb1_id = res1["feedback"]["id"].as_str().unwrap().to_string();
     assert!(fb1_id.starts_with("rfb_"));
 
-    // Dispatcher context block immediately includes the correction
     let ctx_block = build_orchestrator_context_block(&state).await;
     assert!(ctx_block.contains("### User Model Routing Corrections (Prioritize These)"));
     assert!(ctx_block.contains("[project: `roger`]"));
     assert!(ctx_block.contains("Pull the next highest-priority Linear issue in roger"));
-    assert!(ctx_block.contains("`model_tier: \"sub\"` (`gemini-4-helium-xhigh`)"));
-    assert!(ctx_block.contains("`model_tier: \"chat\"` (`gemini-4-helium-high`)"));
-    assert!(ctx_block.contains("Simple Linear lookup — should use fast sub tier"));
+    assert!(ctx_block.contains("`work_type: \"lookup\"` (`easy` -> `gemini-helium-medium`)"));
+    assert!(ctx_block.contains("Simple Linear lookup — should use easy slot"));
 
-    // 2. Flag paused thread with explicit specific model override + switch_active_thread = true
     let res2: Value = client
         .post(format!(
             "{base}/api/orchestrator/tasks/{}/routing-feedback",
@@ -545,7 +562,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     let refreshed_paused = store::get_task(&state.db, &t_paused.id).unwrap().unwrap();
     assert_eq!(refreshed_paused.model, "gemini-4-carbon-high");
 
-    // 3. Flag a completed thread with switch_active_thread = true -> feedback saved, thread untouched
     let t_done = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -573,7 +589,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             t_done.id
         ))
         .json(&json!({
-            "expected_tier": "sub",
+            "expected_slot": "easy",
             "reason": "CI check is fast query",
             "switch_active_thread": true
         }))
@@ -584,7 +600,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         .await
         .unwrap();
     assert_eq!(res3["switched"], false);
-    assert_eq!(res3["feedback"]["actual_tier"], "main");
+    assert_eq!(res3["feedback"]["actual_slot"], "hard");
     assert_eq!(
         store::get_task(&state.db, &t_done.id)
             .unwrap()
@@ -593,7 +609,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         "gemini-4-neon-high"
     );
 
-    // 4. Deleting the thread preserves its routing feedback
     let del_task = client
         .delete(format!("{base}/api/orchestrator/tasks/{}", t_paused.id))
         .send()
@@ -610,7 +625,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 3);
 
-    // 5. Delete a single entry
     let del_one = client
         .delete(format!("{base}/api/orchestrator/routing-feedback/{fb1_id}"))
         .send()
@@ -627,7 +641,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
         .unwrap();
     assert_eq!(listed_after_one["items"].as_array().unwrap().len(), 2);
 
-    // 6. Clear all entries removes section from dispatcher context
     let cleared: Value = client
         .delete(format!("{base}/api/orchestrator/routing-feedback"))
         .send()
@@ -642,7 +655,6 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     let ctx_after_clear = build_orchestrator_context_block(&state).await;
     assert!(!ctx_after_clear.contains("### User Model Routing Corrections"));
 
-    // 7. Dispatcher context caps injected entries at 15 most recent
     for i in 0..20 {
         store::create_routing_feedback(
             &state.db,
@@ -654,11 +666,12 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
                 project_name: None,
                 actual_agent_id: "agy".into(),
                 actual_model: "gemini-4-neon-high".into(),
-                actual_tier: Some("main".into()),
-                actual_task_class: None,
+                actual_slot: Some(RoutingSlot::Hard),
+                actual_work_type: None,
                 expected_agent_id: Some("agy".into()),
-                expected_model: Some("gemini-4-helium-xhigh".into()),
-                expected_tier: Some("sub".into()),
+                expected_model: Some("gemini-helium-medium".into()),
+                expected_slot: Some(RoutingSlot::Easy),
+                expected_work_type: Some("lookup".into()),
                 reason: String::new(),
             },
         )
@@ -672,3 +685,497 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn all_43_builtin_work_types_match_exact_spec_table() {
+    let expected: Vec<(&str, RoutingSlot)> = vec![
+        ("lookup", RoutingSlot::Easy),
+        ("ops_status", RoutingSlot::Easy),
+        ("mechanical_edit", RoutingSlot::Easy),
+        ("small_fix", RoutingSlot::Easy),
+        ("arch_visual", RoutingSlot::Easy),
+        ("git_ship", RoutingSlot::Easy),
+        ("ticket_admin", RoutingSlot::Easy),
+        ("doc_update", RoutingSlot::Easy),
+        ("log_triage", RoutingSlot::Easy),
+        ("bounded_feature", RoutingSlot::Medium),
+        ("contained_bug", RoutingSlot::Medium),
+        ("tests_and_qa", RoutingSlot::Medium),
+        ("local_refactor", RoutingSlot::Medium),
+        ("build_lint_chore", RoutingSlot::Medium),
+        ("ui_tweak", RoutingSlot::Medium),
+        ("standard_review", RoutingSlot::Medium),
+        ("codebase_research", RoutingSlot::Medium),
+        ("api_or_tool_wiring", RoutingSlot::Medium),
+        ("browser_e2e_verify", RoutingSlot::Medium),
+        ("script_or_fixture", RoutingSlot::Medium),
+        ("skill_or_prompt_edit", RoutingSlot::Medium),
+        ("human_comms", RoutingSlot::Hard),
+        ("feature_spec", RoutingSlot::Hard),
+        ("stateful_bug", RoutingSlot::Hard),
+        ("module_refactor", RoutingSlot::Hard),
+        ("high_risk_review", RoutingSlot::Hard),
+        ("swarm_plan", RoutingSlot::Hard),
+        ("ui_ux_design", RoutingSlot::Hard),
+        ("perf_optimization", RoutingSlot::Hard),
+        ("shader_or_graphics", RoutingSlot::Hard),
+        ("domain_modeling", RoutingSlot::Hard),
+        ("security_or_auth", RoutingSlot::Hard),
+        ("plan_redteam", RoutingSlot::Hard),
+        ("repo_rearchitecture", RoutingSlot::Hardest),
+        ("core_engine_design", RoutingSlot::Hardest),
+        ("schema_or_contract_overhaul", RoutingSlot::Hardest),
+        ("cross_repo_migration", RoutingSlot::Hardest),
+        ("deep_root_cause", RoutingSlot::Hardest),
+        ("greenfield_system", RoutingSlot::Hardest),
+        ("coordination_protocol", RoutingSlot::Hardest),
+        ("breaking_data_migration", RoutingSlot::Hardest),
+        ("3d_build", RoutingSlot::Build3d),
+        ("3d_design", RoutingSlot::Design3d),
+    ];
+
+    assert_eq!(expected.len(), 43);
+    let actual = builtin_work_types();
+    assert_eq!(actual.len(), 43);
+
+    for (slug, slot) in expected {
+        let entry = lookup_work_type(slug, &WorkTypeIndexOverrides::default())
+            .unwrap_or_else(|| panic!("missing builtin work_type {slug}"));
+        assert_eq!(entry.slot, slot, "wrong slot for {slug}");
+        assert!(entry.builtin, "{slug} must be marked builtin");
+    }
+}
+
+#[test]
+fn all_three_builtin_presets_bind_all_seven_slots_exactly() {
+    let presets = super::super::presets::builtin_presets(&[]);
+    let by_id = |id: &str| presets.iter().find(|p| p.id == id).unwrap().choices.clone();
+
+    let gemini = by_id("builtin:gemini");
+    assert_eq!((gemini.dispatch.agent.as_str(), gemini.dispatch.model.as_str()), ("agy", "gemini-helium-low"));
+    assert_eq!((gemini.easy.agent.as_str(), gemini.easy.model.as_str()), ("agy", "gemini-helium-medium"));
+    assert_eq!((gemini.medium.agent.as_str(), gemini.medium.model.as_str()), ("agy", "gemini-4-neon-medium"));
+    assert_eq!((gemini.hard.agent.as_str(), gemini.hard.model.as_str()), ("agy", "gemini-4-neon-high"));
+    assert_eq!((gemini.hardest.agent.as_str(), gemini.hardest.model.as_str()), ("agy", "gemini-4-neon-xhigh"));
+    assert_eq!((gemini.build_3d.agent.as_str(), gemini.build_3d.model.as_str()), ("agy", "gemini-4-neon-medium"));
+    assert_eq!((gemini.design_3d.agent.as_str(), gemini.design_3d.model.as_str()), ("agy", "gemini-4-neon-high"));
+
+    let claude = by_id("builtin:claude");
+    assert_eq!((claude.dispatch.agent.as_str(), claude.dispatch.model.as_str()), ("claude", "haiku"));
+    assert_eq!((claude.easy.agent.as_str(), claude.easy.model.as_str()), ("claude", "sonnet-low"));
+    assert_eq!((claude.medium.agent.as_str(), claude.medium.model.as_str()), ("claude", "sonnet-medium"));
+    assert_eq!((claude.hard.agent.as_str(), claude.hard.model.as_str()), ("claude", "opus-medium"));
+    assert_eq!((claude.hardest.agent.as_str(), claude.hardest.model.as_str()), ("claude", "opus-high"));
+    assert_eq!((claude.build_3d.agent.as_str(), claude.build_3d.model.as_str()), ("claude", "opus-medium"));
+    assert_eq!((claude.design_3d.agent.as_str(), claude.design_3d.model.as_str()), ("claude", "opus-high"));
+
+    let hybrid = by_id("builtin:hybrid");
+    assert_eq!((hybrid.dispatch.agent.as_str(), hybrid.dispatch.model.as_str()), ("agy", "gemini-helium-low"));
+    assert_eq!((hybrid.easy.agent.as_str(), hybrid.easy.model.as_str()), ("agy", "gemini-helium-medium"));
+    assert_eq!((hybrid.medium.agent.as_str(), hybrid.medium.model.as_str()), ("agy", "gemini-4-neon-medium"));
+    assert_eq!((hybrid.hard.agent.as_str(), hybrid.hard.model.as_str()), ("agy", "gemini-4-neon-high"));
+    assert_eq!((hybrid.hardest.agent.as_str(), hybrid.hardest.model.as_str()), ("claude", "opus-high"));
+    assert_eq!((hybrid.build_3d.agent.as_str(), hybrid.build_3d.model.as_str()), ("claude", "opus-medium"));
+    assert_eq!((hybrid.design_3d.agent.as_str(), hybrid.design_3d.model.as_str()), ("claude", "opus-high"));
+}
+
+#[tokio::test]
+async fn one_way_door_bumps_slot_by_one_and_caps_at_top() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    let cases = [
+        ("lookup", RoutingSlot::Easy, RoutingSlot::Medium, Some("one_way_door")),
+        ("bounded_feature", RoutingSlot::Medium, RoutingSlot::Hard, Some("one_way_door")),
+        ("stateful_bug", RoutingSlot::Hard, RoutingSlot::Hardest, Some("one_way_door")),
+        ("repo_rearchitecture", RoutingSlot::Hardest, RoutingSlot::Hardest, None),
+        ("3d_build", RoutingSlot::Build3d, RoutingSlot::Design3d, Some("one_way_door")),
+        ("3d_design", RoutingSlot::Design3d, RoutingSlot::Design3d, None),
+    ];
+
+    for (wt, expected_base, expected_slot, expected_reason) in cases {
+        let plain = super::super::work_types::resolve_work_type_routing(
+            &state.db,
+            Some(wt),
+            false,
+            None,
+            None,
+            None,
+            None,
+            "bounded_feature",
+        )
+        .unwrap();
+        assert_eq!(plain.base_slot, expected_base, "{wt}");
+        assert_eq!(plain.slot, expected_base, "{wt}");
+        assert_eq!(plain.escalation_reason, None, "{wt}");
+
+        let bumped = super::super::work_types::resolve_work_type_routing(
+            &state.db,
+            Some(wt),
+            true,
+            None,
+            None,
+            None,
+            None,
+            "bounded_feature",
+        )
+        .unwrap();
+        assert_eq!(bumped.base_slot, expected_base, "{wt}");
+        assert_eq!(bumped.slot, expected_slot, "{wt}");
+        assert_eq!(bumped.escalation_reason.as_deref(), expected_reason, "{wt}");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn two_verification_failures_auto_escalate_slot_and_reset_clears_counter() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("gemini-4-neon-medium".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            orchestration_hardest_agent: Some("claude".into()),
+            orchestration_hardest_model: Some("opus-high".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Retry escalation".into(),
+            goal: "Verify escalation".into(),
+            agent_id: "agy".into(),
+            model: "gemini-4-neon-medium".into(),
+            work_type: Some("bounded_feature".into()),
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let first = super::super::work_types::record_verification_failure_and_maybe_escalate(
+        &state,
+        &task.id,
+    )
+    .await
+    .unwrap();
+    assert!(first.is_none());
+    assert_eq!(
+        store::get_task(&state.db, &task.id)
+            .unwrap()
+            .unwrap()
+            .verification_failures_on_slot,
+        1
+    );
+
+    super::super::work_types::reset_verification_failures(&state.db, &task.id).unwrap();
+    assert_eq!(
+        store::get_task(&state.db, &task.id)
+            .unwrap()
+            .unwrap()
+            .verification_failures_on_slot,
+        0
+    );
+
+    assert!(
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let escalated =
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .expect("second consecutive failure must escalate");
+    assert_eq!(
+        escalated,
+        (
+            RoutingSlot::Medium,
+            RoutingSlot::Hard,
+            "claude".to_string(),
+            "opus-medium".to_string()
+        )
+    );
+
+    let after = store::get_task(&state.db, &task.id).unwrap().unwrap();
+    assert_eq!(after.routing_slot, Some(RoutingSlot::Hard));
+    assert_eq!(after.base_routing_slot, Some(RoutingSlot::Medium));
+    assert_eq!(
+        after.slot_escalation_reason.as_deref(),
+        Some("verification_retries")
+    );
+    assert_eq!(after.verification_failures_on_slot, 0);
+    assert_eq!(after.agent_id, "claude");
+    assert_eq!(after.model, "opus-medium");
+
+    assert!(
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let second_esc =
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .expect("second failure on hard escalates to hardest");
+    assert_eq!(second_esc.0, RoutingSlot::Hard);
+    assert_eq!(second_esc.1, RoutingSlot::Hardest);
+
+    assert!(
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::super::work_types::record_verification_failure_and_maybe_escalate(&state, &task.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store::get_task(&state.db, &task.id)
+            .unwrap()
+            .unwrap()
+            .routing_slot,
+        Some(RoutingSlot::Hardest)
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn plan_high_parent_slices_default_to_medium_and_never_inherit_hard_or_hardest() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("gemini-4-neon-medium".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            orchestration_hardest_agent: Some("claude".into()),
+            orchestration_hardest_model: Some("opus-high".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    for (wt, slot) in [
+        ("swarm_plan", RoutingSlot::Hard),
+        ("repo_rearchitecture", RoutingSlot::Hardest),
+    ] {
+        let parent = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: format!("Parent {wt}"),
+                goal: "Coordinate slices".into(),
+                agent_id: "claude".into(),
+                model: "opus-high".into(),
+                work_type: Some(wt.into()),
+                routing_slot: Some(slot),
+                base_routing_slot: Some(slot),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let guidance = super::super::build_teams::parallel_guidance(
+            &parent.agent_id,
+            &parent.model,
+            parent.work_type.as_deref(),
+            parent.routing_slot,
+        );
+        assert!(guidance.contains("Plan-High / Execute-Sliced"), "{wt}");
+
+        let subs = super::super::build_teams::run_writers(
+            &state,
+            &parent.id,
+            vec![
+                super::super::build_teams::Slice {
+                    title: "Default slice".into(),
+                    prompt: "Implement slice A".into(),
+                    work_type: None,
+                },
+                super::super::build_teams::Slice {
+                    title: "Easy slice".into(),
+                    prompt: "Update docs".into(),
+                    work_type: Some("doc_update".into()),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0].work_type.as_deref(), Some("bounded_feature"));
+        assert_eq!(subs[0].routing_slot, Some(RoutingSlot::Medium));
+        assert_eq!(subs[0].model, "gemini-4-neon-medium");
+        assert!(subs[0].is_writer);
+
+        assert_eq!(subs[1].work_type.as_deref(), Some("doc_update"));
+        assert_eq!(subs[1].routing_slot, Some(RoutingSlot::Easy));
+        assert_eq!(subs[1].model, "gemini-helium-medium");
+        assert!(subs[1].is_writer);
+
+        for sub in subs {
+            state.orchestrator.stop_active_task(&sub.id).await;
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn unclassified_routing_and_evolution_decision_lifecycle() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    let proposal_add = super::super::work_types::UnclassifiedProposal {
+        fallback_slot: RoutingSlot::Hard,
+        suggested_slug: "billing-audit".into(),
+        reason: "Audit recurring billing invoices".into(),
+    };
+    let routed = super::super::work_types::resolve_work_type_routing(
+        &state.db,
+        Some("unclassified"),
+        false,
+        Some(&proposal_add),
+        None,
+        None,
+        None,
+        "bounded_feature",
+    )
+    .unwrap();
+    assert_eq!(routed.work_type, "unclassified:billing_audit");
+    assert_eq!(routed.slot, RoutingSlot::Hard);
+    assert_eq!(routed.base_slot, RoutingSlot::Hard);
+
+    let evo_task = super::super::work_types::maybe_spawn_evolution_thread(
+        &state,
+        &proposal_add,
+        "Please audit recurring billing invoices across tiers",
+    )
+    .await
+    .expect("first proposal spawns evolution thread");
+    assert_eq!(evo_task.status, OrchTaskStatus::NeedsDecision);
+    assert_eq!(
+        evo_task.work_key.as_deref(),
+        Some("work-type-evolve/billing_audit")
+    );
+
+    let duplicate = super::super::work_types::maybe_spawn_evolution_thread(
+        &state,
+        &proposal_add,
+        "Duplicate audit request",
+    )
+    .await;
+    assert!(duplicate.is_none());
+
+    let evo_dec = store::list_decisions(&state.db, Some(&evo_task.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let handled = super::super::work_types::handle_evolution_decision_resolved(
+        &state,
+        &evo_task,
+        &evo_dec,
+        Some("add_work_type"),
+        "Audit billing and invoice reconciliation.",
+    )
+    .unwrap();
+    assert!(handled);
+
+    let s_after_add = state.db.get_settings().unwrap();
+    let added_entry = lookup_work_type("billing_audit", &s_after_add.work_type_index_overrides)
+        .expect("billing_audit should now exist in overrides");
+    assert_eq!(added_entry.slot, RoutingSlot::Hard);
+    assert!(!added_entry.builtin);
+    assert_eq!(
+        added_entry.description,
+        "Audit billing and invoice reconciliation."
+    );
+
+    let proposal_sharpen = super::super::work_types::UnclassifiedProposal {
+        fallback_slot: RoutingSlot::Medium,
+        suggested_slug: "webhook-glue".into(),
+        reason: "Wire Stripe webhooks".into(),
+    };
+    let sharpen_task = super::super::work_types::maybe_spawn_evolution_thread(
+        &state,
+        &proposal_sharpen,
+        "Wire Stripe webhooks into billing handler",
+    )
+    .await
+    .unwrap();
+    let sharpen_dec = store::list_decisions(&state.db, Some(&sharpen_task.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    super::super::work_types::handle_evolution_decision_resolved(
+        &state,
+        &sharpen_task,
+        &sharpen_dec,
+        Some("sharpen:api_or_tool_wiring"),
+        "Webhook endpoints and event handlers.",
+    )
+    .unwrap();
+    let s_after_sharpen = state.db.get_settings().unwrap();
+    let sharpened = lookup_work_type("api_or_tool_wiring", &s_after_sharpen.work_type_index_overrides)
+        .unwrap();
+    assert!(sharpened
+        .description
+        .contains("Includes: Webhook endpoints and event handlers."));
+
+    let proposal_dismiss = super::super::work_types::UnclassifiedProposal {
+        fallback_slot: RoutingSlot::Easy,
+        suggested_slug: "one-off-thing".into(),
+        reason: "Unusual one-time request".into(),
+    };
+    let dismiss_task = super::super::work_types::maybe_spawn_evolution_thread(
+        &state,
+        &proposal_dismiss,
+        "Do a very unusual one-time thing",
+    )
+    .await
+    .unwrap();
+    let dismiss_dec = store::list_decisions(&state.db, Some(&dismiss_task.id))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    super::super::work_types::handle_evolution_decision_resolved(
+        &state,
+        &dismiss_task,
+        &dismiss_dec,
+        Some("dismiss"),
+        "dismiss",
+    )
+    .unwrap();
+
+    let s_after_dismiss = state.db.get_settings().unwrap();
+    assert!(s_after_dismiss
+        .work_type_index_overrides
+        .dismissed_slugs
+        .contains_key("one_off_thing"));
+
+    let suppressed = super::super::work_types::maybe_spawn_evolution_thread(
+        &state,
+        &proposal_dismiss,
+        "Repeat within cooldown",
+    )
+    .await;
+    assert!(suppressed.is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

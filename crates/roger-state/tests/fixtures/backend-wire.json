@@ -310,37 +310,45 @@
         "dev_auto_fix_errors": true,
         "execution_mode": "Ask every time",
         "fallback_on_antigravity_limit": {
-          "build": null,
-          "chat": null,
-          "dispatcher": null,
-          "main": null,
-          "modeling_3d": null,
-          "sub": null
+          "3d_build": null,
+          "3d_design": null,
+          "dispatch": null,
+          "easy": null,
+          "hard": null,
+          "hardest": null,
+          "medium": null
         },
         "fallback_on_claude_limit": {
-          "build": null,
-          "chat": null,
-          "dispatcher": null,
-          "main": null,
-          "modeling_3d": null,
-          "sub": null
+          "3d_build": null,
+          "3d_design": null,
+          "dispatch": null,
+          "easy": null,
+          "hard": null,
+          "hardest": null,
+          "medium": null
         },
         "linear_api_key": "",
         "model_presets": [],
         "onboarding_completed_at": "",
-        "orchestration_build_agent": "claude",
-        "orchestration_build_model": "opus-orchestrator-high",
-        "orchestration_build_writers": {},
-        "orchestration_chat_agent": "agy",
-        "orchestration_chat_model": "gemini-4-helium-high",
-        "orchestration_dispatcher_agent": "claude",
-        "orchestration_dispatcher_model": "sonnet-low",
-        "orchestration_main_agent": "claude",
-        "orchestration_main_model": "opus-high",
-        "orchestration_modeling_3d_agent": "claude",
-        "orchestration_modeling_3d_model": "opus-medium",
-        "orchestration_sub_agent": "claude",
-        "orchestration_sub_model": "sonnet-medium",
+        "orchestration_3d_build_agent": "claude",
+        "orchestration_3d_build_model": "opus-medium",
+        "orchestration_3d_design_agent": "claude",
+        "orchestration_3d_design_model": "opus-high",
+        "orchestration_dispatch_agent": "claude",
+        "orchestration_dispatch_model": "haiku",
+        "orchestration_easy_agent": "claude",
+        "orchestration_easy_model": "sonnet-low",
+        "orchestration_hard_agent": "claude",
+        "orchestration_hard_model": "opus-medium",
+        "orchestration_hardest_agent": "claude",
+        "orchestration_hardest_model": "opus-high",
+        "orchestration_medium_agent": "claude",
+        "orchestration_medium_model": "sonnet-medium",
+        "work_type_index_overrides": {
+          "added": [],
+          "description_overrides": {},
+          "dismissed_slugs": {}
+        },
         "orchestrator_canvas_mode": "network",
         "performance_strip_style": "chips",
         "send_with_cmd_enter": false,
@@ -381,27 +389,31 @@
           "claude_limit": null
         },
         "effective": {
-          "build": {
-            "agent": "claude",
-            "model": "opus-orchestrator-high"
-          },
-          "chat": {
-            "agent": "agy",
-            "model": "gemini-4-helium-high"
-          },
-          "dispatcher": {
-            "agent": "claude",
-            "model": "sonnet-low"
-          },
-          "main": {
-            "agent": "claude",
-            "model": "opus-high"
-          },
-          "modeling_3d": {
+          "3d_build": {
             "agent": "claude",
             "model": "opus-medium"
           },
-          "sub": {
+          "3d_design": {
+            "agent": "claude",
+            "model": "opus-high"
+          },
+          "dispatch": {
+            "agent": "claude",
+            "model": "haiku"
+          },
+          "easy": {
+            "agent": "claude",
+            "model": "sonnet-low"
+          },
+          "hard": {
+            "agent": "claude",
+            "model": "opus-medium"
+          },
+          "hardest": {
+            "agent": "claude",
+            "model": "opus-high"
+          },
+          "medium": {
             "agent": "claude",
             "model": "sonnet-medium"
           }

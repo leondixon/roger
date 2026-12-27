@@ -19,7 +19,7 @@ use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Pla
 use roger_protocol::{OrchArtifact, OrchDecision, OrchTask};
 use roger_state::features::cards::decision_draft_key;
 use roger_state::fields::note_field;
-use roger_state::logic::integrations::models::format_task_model_label;
+use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::artifacts::list_thread_files;
 use roger_state::logic::threads::subthreads::{
     build_compare_fact_rows, button_name, continue_label, describe_result_counts,
@@ -470,8 +470,7 @@ impl<'a> Results<'a> {
                     wrap: true,
                 },
             ));
-        let model =
-            format_task_model_label(&sub.model, ctx.state.features.settings.models.as_ref());
+        let model = format_task_routing_badge(sub, ctx.state.features.settings.models.as_ref());
         if !model.is_empty() && !matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
             text = text.child(label(model, 10.0, FontWeight::Regular, tokens.text_muted));
         }
@@ -641,7 +640,7 @@ impl<'a> Results<'a> {
             CompareFactInput {
                 task: pair[0],
                 has_card: has_card(&pair[0].id),
-                model_label: format_task_model_label(&pair[0].model, models),
+                model_label: format_task_routing_badge(pair[0], models),
                 now_ms: state.now_ms,
                 diff: state.task_diffs.get(&pair[0].id),
                 run: runs[0].as_deref(),
@@ -650,7 +649,7 @@ impl<'a> Results<'a> {
             CompareFactInput {
                 task: pair[1],
                 has_card: has_card(&pair[1].id),
-                model_label: format_task_model_label(&pair[1].model, models),
+                model_label: format_task_routing_badge(pair[1], models),
                 now_ms: state.now_ms,
                 diff: state.task_diffs.get(&pair[1].id),
                 run: runs[1].as_deref(),

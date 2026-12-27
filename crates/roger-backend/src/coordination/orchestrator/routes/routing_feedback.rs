@@ -1,11 +1,10 @@
 use super::err_resp;
 use super::super::bus::{
-    infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
-    resolve_model_for_tier,
+    infer_slot_for_task, resolve_agent_for_model_switch, resolve_model_for_slot,
 };
 use super::super::runner::continue_task_turn;
 use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
-use super::super::types::{cap_text, OrchEvent, OrchTaskStatus};
+use super::super::types::{cap_text, OrchEvent, OrchTaskStatus, RoutingSlot};
 use crate::app::AppState;
 use axum::{
     extract::{Path, State},
@@ -13,13 +12,16 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use roger_protocol::{lookup_work_type, normalize_work_type_slug};
 use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateRoutingFeedbackBody {
     #[serde(default)]
-    pub expected_tier: Option<String>,
+    pub expected_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub expected_work_type: Option<String>,
     #[serde(default)]
     pub expected_model: Option<String>,
     #[serde(default)]
@@ -42,10 +44,11 @@ pub(super) async fn api_create_task_routing_feedback(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    let normalized_expected_tier = match normalize_routing_tier(body.expected_tier.as_deref()) {
-        Ok(t) => t,
-        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
-    };
+    let normalized_expected_work_type = body
+        .expected_work_type
+        .as_deref()
+        .map(normalize_work_type_slug)
+        .filter(|s| !s.is_empty());
     let explicit_model = body
         .expected_model
         .as_deref()
@@ -59,10 +62,30 @@ pub(super) async fn api_create_task_routing_feedback(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    if normalized_expected_tier.is_none() && explicit_model.is_none() {
+    let resolved_expected_slot = if body.expected_slot.is_some() {
+        body.expected_slot
+    } else if let Some(ref wt) = normalized_expected_work_type {
+        let settings = state.db.get_settings().unwrap_or_default();
+        match lookup_work_type(wt, &settings.work_type_index_overrides) {
+            Some(entry) => Some(entry.slot),
+            None => {
+                return err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!("Unknown work_type '{wt}'"),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    if resolved_expected_slot.is_none()
+        && normalized_expected_work_type.is_none()
+        && explicit_model.is_none()
+    {
         return err_resp(
             StatusCode::BAD_REQUEST,
-            "Either expected_tier or expected_model is required",
+            "One of expected_slot, expected_work_type, or expected_model is required",
         );
     }
 
@@ -71,12 +94,18 @@ pub(super) async fn api_create_task_routing_feedback(
         let agent =
             resolve_agent_for_model_switch(&task.agent_id, explicit_agent.as_deref(), model_id);
         (agent, model_id.clone())
+    } else if let Some(slot) = resolved_expected_slot {
+        let (agent, model_id) = resolve_model_for_slot(&state.db, slot);
+        (explicit_agent.unwrap_or(agent), model_id)
     } else {
-        match resolve_model_for_tier(&state.db, normalized_expected_tier.as_deref()) {
-            Ok((agent, model_id)) => (explicit_agent.unwrap_or(agent), model_id),
-            Err(e) => return err_resp(StatusCode::BAD_REQUEST, e),
-        }
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Either expected_slot, expected_work_type, or expected_model is required",
+        );
     };
+
+    let final_expected_slot = resolved_expected_slot
+        .or_else(|| infer_slot_for_task(&state.db, &resolved_expected_model, None));
 
     let project_name = task
         .project_id
@@ -100,8 +129,7 @@ pub(super) async fn api_create_task_routing_feedback(
         }
     };
 
-    let actual_tier =
-        infer_model_tier_for_task(&state.db, &task.model, task.model_tier.as_deref());
+    let actual_slot = infer_slot_for_task(&state.db, &task.model, task.routing_slot);
 
     let feedback = match store::create_routing_feedback(
         &state.db,
@@ -113,11 +141,12 @@ pub(super) async fn api_create_task_routing_feedback(
             project_name,
             actual_agent_id: task.agent_id.clone(),
             actual_model: task.model.clone(),
-            actual_tier,
-            actual_task_class: task.task_class.clone(),
+            actual_slot,
+            actual_work_type: task.work_type.clone(),
             expected_agent_id: Some(resolved_expected_agent.clone()),
             expected_model: Some(resolved_expected_model.clone()),
-            expected_tier: normalized_expected_tier.clone(),
+            expected_slot: final_expected_slot,
+            expected_work_type: normalized_expected_work_type.clone(),
             reason: body.reason,
         },
     ) {
@@ -140,21 +169,26 @@ pub(super) async fn api_create_task_routing_feedback(
     if body.switch_active_thread && can_switch {
         let was_running =
             state.orchestrator.is_task_active(&id).await || task.status == OrchTaskStatus::Running;
-        let model_or_agent_changed =
-            resolved_expected_agent != task.agent_id || resolved_expected_model != task.model;
+        let agent_changed = resolved_expected_agent != task.agent_id;
+        let model_or_agent_changed = agent_changed || resolved_expected_model != task.model;
+        let slot_changed = final_expected_slot != task.routing_slot;
+        let work_type_changed = normalized_expected_work_type
+            .as_deref()
+            .is_some_and(|wt| task.work_type.as_deref() != Some(wt));
 
         if was_running {
             state.orchestrator.stop_active_task(&id).await;
         }
 
-        if model_or_agent_changed || normalized_expected_tier != task.model_tier {
+        if model_or_agent_changed || slot_changed || work_type_changed {
             if let Ok(Some(next)) = store::update_task(
                 &state.db,
                 &id,
                 UpdateOrchTaskParams {
                     agent_id: Some(resolved_expected_agent),
                     model: Some(resolved_expected_model),
-                    model_tier: Some(normalized_expected_tier),
+                    routing_slot: Some(final_expected_slot),
+                    work_type: normalized_expected_work_type.map(Some),
                     status: if was_running {
                         Some(OrchTaskStatus::Queued)
                     } else {
@@ -164,7 +198,9 @@ pub(super) async fn api_create_task_routing_feedback(
                     ..Default::default()
                 },
             ) {
-                let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                if agent_changed {
+                    let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                }
                 state
                     .orchestrator
                     .publish_event(&state, OrchEvent::TaskUpdated { task: next.clone() });

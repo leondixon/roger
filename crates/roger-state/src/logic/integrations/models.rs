@@ -702,7 +702,19 @@ pub fn find_family_for_model<'a>(
     }
 
     // why: "claude-opus-5-5-high" from another provider still belongs to the listed Claude Opus.
-    CLAUDE_TIERS
+    let claude = CLAUDE_TIERS
+        .iter()
+        .filter(|tier| contains_ignore_case(&base, tier))
+        .find_map(|tier| {
+            ordered
+                .iter()
+                .find(|family| contains_ignore_case(&family.label, tier))
+        })
+        .copied();
+    if claude.is_some() {
+        return claude;
+    }
+    ["carbon", "neon", "helium", "hydrogen", "argon"]
         .iter()
         .filter(|tier| contains_ignore_case(&base, tier))
         .find_map(|tier| {

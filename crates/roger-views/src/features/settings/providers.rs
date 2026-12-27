@@ -16,7 +16,6 @@ use roger_state::logic::integrations::models::{format_compact_task_model_label, 
 use roger_state::logic::integrations::permission_modes::permission_modes_for_agent;
 use roger_state::logic::integrations::provider_limits::active_profile_banner;
 use roger_state::logic::threads::age::format_relative_time;
-use roger_state::logic::threads::routing_feedback::format_routing_tier_label;
 
 struct Provider {
     entry: &'static str,
@@ -399,12 +398,12 @@ fn profile_body(view: &View<'_>, profile: FallbackProfile) -> Element {
     if let Some(choices) = choices {
         let mut items = Vec::new();
         if profile == FallbackProfile::All {
-            let presets = state.model_presets(&choices.chat, &choices.modeling_3d);
+            let presets = state.model_presets();
             let apply = |id| SettingsAction::ApplyPreset(id).into();
             items.push(line(
                 view,
                 "Preset",
-                "Switch all six model tiers at once, or save your current setup.",
+                "Switch all seven routing slots at once, or save your current setup.",
                 presets::picker(view, "orch-preset", &choices, &presets, &apply),
             ));
         }
@@ -541,7 +540,129 @@ fn orchestration(view: &View<'_>) -> Element {
         card = card.child(view.muted("Auto-switch is off. Turn it on to use these models."));
     }
     card.child(profile_body(view, profile))
+        .child(work_type_index(view))
         .child(refinements(view))
+}
+
+fn work_type_index(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
+    let overrides = view
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.work_type_index_overrides.clone())
+        .unwrap_or_default();
+    let entries = roger_protocol::merged_work_type_index(&overrides);
+    let mut rows = column(6.0).with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+    for slot in roger_protocol::RoutingSlot::WORKER_SLOTS {
+        let slugs: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.slot == slot)
+            .map(|entry| {
+                if entry.builtin {
+                    entry.slug.clone()
+                } else {
+                    format!("{}*", entry.slug)
+                }
+            })
+            .collect();
+        let slug_text = slugs.join(", ");
+        rows = rows.child(
+            row(8.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(10.0, 7.0))
+                        .gap(8.0)
+                        .align(Align::Start)
+                        .shrink(0.0),
+                )
+                .with_background(slot_bg(tokens))
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_md)
+                .child(
+                    Element::row(Role::Badge)
+                        .with_style(
+                            LayoutStyle::row()
+                                .min_w(72.0)
+                                .padding(Edges::xy(6.0, 1.0))
+                                .align(Align::Center)
+                                .justify(Justify::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.accent_soft)
+                        .with_border(Border::new(1.0, tokens.accent_border))
+                        .with_radius(4.0)
+                        .child(label(
+                            slot.label(),
+                            10.5,
+                            FontWeight::SemiBold,
+                            tokens.accent_text,
+                        )),
+                )
+                .child(
+                    fill(0.0).child(roger_kit::paragraph(
+                        slug_text,
+                        11.0,
+                        tokens.text_secondary,
+                        1.4,
+                    )),
+                ),
+        );
+    }
+    let count_pill = Element::row(Role::Badge)
+        .with_style(
+            LayoutStyle::row()
+                .min_w(18.0)
+                .h(17.0)
+                .px(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface_hover)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .child(label(
+            entries.len().to_string(),
+            10.0,
+            FontWeight::SemiBold,
+            tokens.text_muted,
+        ));
+    let head = row(6.0)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(Element::icon(IconKind::Layers, tokens.accent_text, 13.0))
+        .child(label(
+            "Work type index",
+            12.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(count_pill);
+    let block = column(8.0)
+        .with_test_id("work-type-index")
+        .with_label("Work type index")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(12.0, 0.0, 0.0, 0.0))
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(head)
+        .child(view.muted(
+            "Active work types routed to each abstract slot. Slugs marked * are custom overrides.",
+        ))
+        .child(rows);
+    column(0.0)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(10.0, 0.0, 0.0, 0.0))
+                .shrink(0.0),
+        )
+        .child(divider(tokens))
+        .child(block)
 }
 
 fn slot_bg(tokens: &roger_core::ResolvedTokens) -> Color {
@@ -557,25 +678,22 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
     let short = |model: &str| {
         format_compact_task_model_label(model, models).map_or(model.to_string(), |d| d.label)
     };
-    let mut from = short(&item.actual_model);
-    if let Some(tier) = item.actual_tier.as_deref().filter(|t| !t.is_empty()) {
-        let tier = match tier {
-            "orchestrator_neon" => "build",
-            "modeling_3d" => "3D",
-            other => other,
-        };
-        from = format!("{from} ({tier})");
-    }
+    let from = roger_protocol::format_routing_badge(
+        item.actual_slot,
+        item.actual_work_type.as_deref(),
+        &short(&item.actual_model),
+    );
     let expected_model = item.expected_model.as_deref().filter(|m| !m.is_empty());
-    let to = match item.expected_tier.as_deref().filter(|t| !t.is_empty()) {
-        Some(tier) => {
-            let tier = format_routing_tier_label(tier);
-            match expected_model {
-                Some(model) => format!("{tier} · {}", short(model)),
-                None => tier.to_string(),
-            }
-        }
-        None => expected_model.map(short).unwrap_or_default(),
+    let to = match (item.expected_slot, expected_model) {
+        (Some(slot), Some(model)) => format!("{} · {}", slot.as_str(), short(model)),
+        (Some(slot), None) => slot.as_str().to_string(),
+        (None, Some(model)) => short(model),
+        (None, None) => item
+            .expected_work_type
+            .as_deref()
+            .filter(|w| !w.is_empty())
+            .unwrap_or_default()
+            .to_string(),
     };
     let from_tip = item.actual_model.clone();
     let to_tip = item

@@ -612,6 +612,6 @@ pub fn build_reply_card_followup_prompt(card: &ReplyCard, reply_text: &str) -> S
          {previous_prompt}\
          Your previous reply:\n{previous_reply}\n\n\
          User reply:\n{reply}\n\n\
-         If the user is asking you to take action or start/update work, call `task_spawn` (with the right `task_class` and `model_tier`) or `task_send` and confirm in 1 short sentence. Otherwise answer directly."
+         If the user is asking you to take action or start/update work, call `task_spawn` (with the right `work_type`) or `task_send` and confirm in 1 short sentence. Otherwise answer directly."
     )
 }

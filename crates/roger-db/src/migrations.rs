@@ -560,6 +560,410 @@ pub(super) fn migrate_claude_56_dispatcher_default_once(conn: &Connection) -> Re
     }
 }
 
+fn unwrap_legacy_build_model(model: &str) -> String {
+    let trimmed = model.trim();
+    if let Some(rest) = trimmed.strip_prefix("orchestrator:") {
+        return rest
+            .split_once('+')
+            .map(|(lead, _)| lead.trim().to_string())
+            .unwrap_or_else(|| trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("opus-orchestrator-") {
+        return format!("opus-{rest}");
+    }
+    if trimmed.eq_ignore_ascii_case("opus-orchestrator") {
+        return "opus-medium".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("gemini-pro-orchestrator-neon") {
+        return "gemini-4-neon-medium".to_string();
+    }
+    trimmed.to_string()
+}
+
+fn migrate_legacy_choice(
+    obj: Option<&serde_json::Value>,
+    unwrap_build: bool,
+) -> Option<serde_json::Value> {
+    let m = obj?.as_object()?;
+    let agent = m.get("agent")?.as_str()?.trim();
+    let model = m.get("model")?.as_str()?.trim();
+    if agent.is_empty() || model.is_empty() {
+        return None;
+    }
+    let clean_model = if unwrap_build {
+        unwrap_legacy_build_model(model)
+    } else {
+        model.to_string()
+    };
+    Some(serde_json::json!({ "agent": agent, "model": clean_model }))
+}
+
+fn derived_hardest_choice(hard: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    let m = hard?.as_object()?;
+    let agent = m.get("agent")?.as_str()?.trim();
+    if agent.eq_ignore_ascii_case("agy") {
+        Some(serde_json::json!({ "agent": "agy", "model": "gemini-4-neon-xhigh" }))
+    } else if agent.eq_ignore_ascii_case("claude") || agent.eq_ignore_ascii_case("claude-cli") {
+        Some(serde_json::json!({ "agent": "claude", "model": "opus-high" }))
+    } else {
+        Some(serde_json::Value::Object(m.clone()))
+    }
+}
+
+fn migrate_legacy_fallback_profile(raw: &serde_json::Value) -> serde_json::Value {
+    let Some(obj) = raw.as_object() else {
+        return serde_json::json!({});
+    };
+    if obj.contains_key("dispatch")
+        || obj.contains_key("easy")
+        || obj.contains_key("medium")
+        || obj.contains_key("hard")
+        || obj.contains_key("hardest")
+        || obj.contains_key("3d_build")
+        || obj.contains_key("3d_design")
+    {
+        return raw.clone();
+    }
+    let mut out = serde_json::Map::new();
+    if let Some(c) = migrate_legacy_choice(obj.get("dispatcher"), false) {
+        out.insert("dispatch".to_string(), c);
+    }
+    if let Some(c) = migrate_legacy_choice(obj.get("sub"), false) {
+        out.insert("easy".to_string(), c);
+    }
+    if let Some(c) = migrate_legacy_choice(obj.get("build"), true) {
+        out.insert("medium".to_string(), c);
+    }
+    if let Some(c) = migrate_legacy_choice(obj.get("main"), false) {
+        if let Some(hardest) = derived_hardest_choice(Some(&c)) {
+            out.insert("hardest".to_string(), hardest);
+        }
+        out.insert("hard".to_string(), c);
+    }
+    if let Some(c) = migrate_legacy_choice(obj.get("modeling_3d"), false) {
+        out.insert("3d_build".to_string(), c.clone());
+        out.insert("3d_design".to_string(), c);
+    }
+    serde_json::Value::Object(out)
+}
+
+fn migrate_legacy_preset(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = raw.as_object()?;
+    let id = obj.get("id")?.as_str()?.trim();
+    let name = obj.get("name")?.as_str()?.trim();
+    if id.is_empty() || name.is_empty() {
+        return None;
+    }
+    if obj.contains_key("dispatch") && obj.contains_key("easy") && obj.contains_key("hardest") {
+        return Some(raw.clone());
+    }
+    let dispatch = migrate_legacy_choice(obj.get("dispatcher"), false)
+        .unwrap_or_else(|| serde_json::json!({ "agent": "claude", "model": "haiku" }));
+    let easy = migrate_legacy_choice(obj.get("sub"), false)
+        .unwrap_or_else(|| serde_json::json!({ "agent": "claude", "model": "sonnet-low" }));
+    let medium = migrate_legacy_choice(obj.get("build"), true)
+        .unwrap_or_else(|| serde_json::json!({ "agent": "claude", "model": "sonnet-medium" }));
+    let hard = migrate_legacy_choice(obj.get("main"), false)
+        .unwrap_or_else(|| serde_json::json!({ "agent": "claude", "model": "opus-medium" }));
+    let hardest = derived_hardest_choice(Some(&hard))
+        .unwrap_or_else(|| serde_json::json!({ "agent": "claude", "model": "opus-high" }));
+    let build_3d = migrate_legacy_choice(obj.get("modeling_3d"), false)
+        .unwrap_or_else(|| hard.clone());
+    let design_3d = derived_hardest_choice(Some(&build_3d)).unwrap_or_else(|| build_3d.clone());
+    Some(serde_json::json!({
+        "id": id,
+        "name": name,
+        "dispatch": dispatch,
+        "easy": easy,
+        "medium": medium,
+        "hard": hard,
+        "hardest": hardest,
+        "3d_build": build_3d,
+        "3d_design": design_3d,
+    }))
+}
+
+fn write_preset_to_settings_map(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    preset_id: &str,
+) {
+    for slot in roger_backend_models::models::RoutingSlot::ALL {
+        let binding = roger_backend_models::models::builtin_preset_binding(preset_id, slot);
+        let key = slot.as_str();
+        map.insert(
+            format!("orchestration_{key}_agent"),
+            serde_json::Value::String(binding.agent.to_string()),
+        );
+        map.insert(
+            format!("orchestration_{key}_model"),
+            serde_json::Value::String(binding.model.to_string()),
+        );
+    }
+}
+
+pub(super) fn migrate_two_layer_routing_v1(conn: &Connection) -> Result<(), String> {
+    const MIGRATION_KEY: &str = "migration_two_layer_routing_v1";
+    let already_ran: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            params![MIGRATION_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("check migration {MIGRATION_KEY}: {e}"))?;
+    if already_ran.is_some() {
+        return Ok(());
+    }
+    conn.execute_batch("SAVEPOINT migrate_two_layer_routing_v1;")
+        .map_err(|e| format!("begin migration {MIGRATION_KEY}: {e}"))?;
+    let res = (|| -> Result<(), String> {
+        let existing_json: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = 'app'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("read app settings for {MIGRATION_KEY}: {e}"))?;
+
+        if let Some(raw) = existing_json {
+            if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&raw) {
+                let has_new_slots = map.contains_key("orchestration_dispatch_model")
+                    || map.contains_key("orchestration_easy_model")
+                    || map.contains_key("orchestration_hardest_model");
+                let has_legacy_tiers = map.contains_key("orchestration_dispatcher_model")
+                    || map.contains_key("orchestration_main_model")
+                    || map.contains_key("orchestration_build_model")
+                    || map.contains_key("orchestration_sub_model");
+
+                if !has_new_slots && has_legacy_tiers {
+                    let get_str = |k: &str| -> String {
+                        map.get(k)
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                    let disp_agent = get_str("orchestration_dispatcher_agent");
+                    let disp_model = get_str("orchestration_dispatcher_model");
+                    let main_agent = get_str("orchestration_main_agent");
+                    let main_model = get_str("orchestration_main_model");
+                    let build_agent = get_str("orchestration_build_agent");
+                    let build_model = get_str("orchestration_build_model");
+                    let sub_agent = get_str("orchestration_sub_agent");
+                    let sub_model = get_str("orchestration_sub_model");
+                    let m3d_agent = get_str("orchestration_modeling_3d_agent");
+                    let m3d_model = get_str("orchestration_modeling_3d_model");
+
+                    let is_legacy_gemini = disp_agent == "agy"
+                        && main_agent == "agy"
+                        && build_agent == "agy"
+                        && sub_agent == "agy";
+                    let is_legacy_hybrid = disp_agent == "agy"
+                        && main_agent == "claude"
+                        && build_agent == "agy"
+                        && sub_agent == "agy";
+                    let is_legacy_claude = disp_agent == "claude"
+                        && main_agent == "claude"
+                        && build_agent == "claude"
+                        && sub_agent == "claude"
+                        && matches!(
+                            disp_model.as_str(),
+                            "sonnet-low" | "haiku-medium" | "haiku"
+                        )
+                        && matches!(main_model.as_str(), "opus-medium" | "opus-high");
+
+                    if is_legacy_gemini {
+                        write_preset_to_settings_map(&mut map, "builtin:gemini");
+                    } else if is_legacy_hybrid {
+                        write_preset_to_settings_map(&mut map, "builtin:hybrid");
+                    } else if is_legacy_claude {
+                        write_preset_to_settings_map(&mut map, "builtin:claude");
+                    } else {
+                        let put = |m: &mut serde_json::Map<String, serde_json::Value>,
+                                   slot: &str,
+                                   agent: &str,
+                                   model: &str| {
+                            if !agent.is_empty() {
+                                m.insert(
+                                    format!("orchestration_{slot}_agent"),
+                                    serde_json::Value::String(agent.to_string()),
+                                );
+                            }
+                            if !model.is_empty() {
+                                m.insert(
+                                    format!("orchestration_{slot}_model"),
+                                    serde_json::Value::String(model.to_string()),
+                                );
+                            }
+                        };
+                        put(&mut map, "dispatch", &disp_agent, &disp_model);
+                        put(&mut map, "easy", &sub_agent, &sub_model);
+                        let clean_build = unwrap_legacy_build_model(&build_model);
+                        put(&mut map, "medium", &build_agent, &clean_build);
+                        put(&mut map, "hard", &main_agent, &main_model);
+                        let (hardest_agent, hardest_model) = if main_agent == "agy" {
+                            ("agy", "gemini-4-neon-xhigh")
+                        } else {
+                            ("claude", "opus-high")
+                        };
+                        put(&mut map, "hardest", hardest_agent, hardest_model);
+                        let (b3_agent, b3_model) = if !m3d_agent.is_empty() && !m3d_model.is_empty()
+                        {
+                            (m3d_agent.as_str(), m3d_model.as_str())
+                        } else {
+                            ("claude", "opus-medium")
+                        };
+                        put(&mut map, "3d_build", b3_agent, b3_model);
+                        let (d3_agent, d3_model) = if b3_agent == "agy" {
+                            ("agy", "gemini-4-neon-high")
+                        } else {
+                            ("claude", "opus-high")
+                        };
+                        put(&mut map, "3d_design", d3_agent, d3_model);
+                    }
+                }
+
+                for key in ["fallback_on_claude_limit", "fallback_on_antigravity_limit"] {
+                    if let Some(val) = map.get(key).cloned() {
+                        map.insert(key.to_string(), migrate_legacy_fallback_profile(&val));
+                    }
+                }
+                if let Some(serde_json::Value::Array(presets)) = map.get("model_presets").cloned() {
+                    let migrated: Vec<serde_json::Value> = presets
+                        .iter()
+                        .filter_map(migrate_legacy_preset)
+                        .collect();
+                    map.insert(
+                        "model_presets".to_string(),
+                        serde_json::Value::Array(migrated),
+                    );
+                }
+                for legacy_key in [
+                    "orchestration_dispatcher_agent",
+                    "orchestration_dispatcher_model",
+                    "orchestration_main_agent",
+                    "orchestration_main_model",
+                    "orchestration_build_agent",
+                    "orchestration_build_model",
+                    "orchestration_build_writers",
+                    "orchestration_sub_agent",
+                    "orchestration_sub_model",
+                    "orchestration_chat_agent",
+                    "orchestration_chat_model",
+                    "orchestration_modeling_3d_agent",
+                    "orchestration_modeling_3d_model",
+                ] {
+                    map.remove(legacy_key);
+                }
+
+                let updated = serde_json::to_string(&serde_json::Value::Object(map))
+                    .map_err(|e| format!("serialize app settings for {MIGRATION_KEY}: {e}"))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', ?1)",
+                    params![updated],
+                )
+                .map_err(|e| format!("save app settings for {MIGRATION_KEY}: {e}"))?;
+            }
+        }
+
+        let legacy_tasks: Vec<(String, Option<String>, Option<String>)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, task_class, model_tier FROM orch_tasks WHERE work_type IS NULL AND routing_slot IS NULL AND (task_class IS NOT NULL OR model_tier IS NOT NULL)",
+                )
+                .map_err(|e| format!("select legacy orch_tasks: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        for (id, task_class, model_tier) in legacy_tasks {
+            let (work_type, slot, is_writer) =
+                roger_backend_models::models::legacy_task_class_to_work_type(
+                    task_class.as_deref(),
+                    model_tier.as_deref(),
+                );
+            conn.execute(
+                "UPDATE orch_tasks SET work_type = ?1, routing_slot = ?2, is_writer = ?3 WHERE id = ?4",
+                params![
+                    work_type,
+                    slot.map(|s| s.as_str()),
+                    if is_writer { 1 } else { 0 },
+                    id
+                ],
+            )
+            .map_err(|e| format!("backfill orch_tasks {id}: {e}"))?;
+        }
+
+        struct LegacyFeedbackRow {
+            id: String,
+            actual_class: Option<String>,
+            actual_tier: Option<String>,
+            expected_tier: Option<String>,
+        }
+        let legacy_fb: Vec<LegacyFeedbackRow> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, actual_task_class, actual_tier, expected_tier FROM orch_routing_feedback WHERE actual_slot IS NULL AND actual_work_type IS NULL AND expected_slot IS NULL",
+                )
+                .map_err(|e| format!("select legacy orch_routing_feedback: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(LegacyFeedbackRow {
+                        id: r.get(0)?,
+                        actual_class: r.get(1)?,
+                        actual_tier: r.get(2)?,
+                        expected_tier: r.get(3)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        for row in legacy_fb {
+            let (actual_wt, actual_slot, _) =
+                roger_backend_models::models::legacy_task_class_to_work_type(
+                    row.actual_class.as_deref(),
+                    row.actual_tier.as_deref(),
+                );
+            let expected_slot = row
+                .expected_tier
+                .as_deref()
+                .and_then(roger_backend_models::models::RoutingSlot::parse_legacy_tier);
+            conn.execute(
+                "UPDATE orch_routing_feedback SET actual_work_type = ?1, actual_slot = ?2, expected_slot = ?3 WHERE id = ?4",
+                params![
+                    actual_wt,
+                    actual_slot.map(|s| s.as_str()),
+                    expected_slot.map(|s| s.as_str()),
+                    row.id
+                ],
+            )
+            .map_err(|e| format!("backfill orch_routing_feedback {}: {e}", row.id))?;
+        }
+
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json) VALUES (?1, 'true')",
+            params![MIGRATION_KEY],
+        )
+        .map_err(|e| format!("record migration {MIGRATION_KEY}: {e}"))?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT migrate_two_layer_routing_v1;")
+                .map_err(|e| format!("commit migration {MIGRATION_KEY}: {e}"))?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT migrate_two_layer_routing_v1; RELEASE SAVEPOINT migrate_two_layer_routing_v1;",
+            );
+            Err(err)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "migrations_tests.rs"]
 mod tests;

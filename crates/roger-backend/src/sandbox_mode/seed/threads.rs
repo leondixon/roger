@@ -8,7 +8,7 @@ use crate::coordination::orchestrator::store::{
     UpdateOrchTaskParams,
 };
 use crate::coordination::orchestrator::types::{
-    OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTaskStatus,
+    OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTaskStatus, RoutingSlot,
 };
 use crate::events::ServerEvent;
 use crate::app::AppState;
@@ -526,7 +526,8 @@ pub async fn create(state: &AppState, project_id: &str, repo_dir: &Path) -> Resu
         &research,
         UpdateOrchTaskParams {
             status: Some(OrchTaskStatus::Completed),
-            task_class: Some(Some("research".to_string())),
+            work_type: Some(Some("codebase_research".to_string())),
+            routing_slot: Some(Some(RoutingSlot::Medium)),
             latest_summary: Some(
                 "Pears are sold out and nothing warns shoppers about low stock.".to_string(),
             ),

@@ -7,8 +7,10 @@ use roger_core::{
 use roger_kit::{button, hstack, status_dot, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::OrchTask;
-use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
+use roger_state::logic::threads::routing_feedback::{
+    format_task_routing_badge, task_routing_escalation_note,
+};
 use roger_state::logic::integrations::request_origin::request_origin_label;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
@@ -185,21 +187,19 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
     const ID: &str = "card-model-flag";
     let tokens = ctx.tokens;
     let models = ctx.state.features.settings.models.as_ref();
-    let label_text = format_task_model_label(&task.model, models);
-    let name = if label_text.is_empty() {
-        task.model.clone()
-    } else {
-        label_text
-    };
+    let name = format_task_routing_badge(task, models);
     if name.is_empty() {
         return None;
     }
     let flagged = ctx.state.is_model_flagged(&task.id);
-    let title = if flagged {
+    let mut title = if flagged {
         format!("{name} — Model flagged (click to submit another note)")
     } else {
         format!("{name} — Click to flag wrong model")
     };
+    if let Some(esc) = task_routing_escalation_note(task) {
+        title = format!("{title}\n{esc}");
+    }
     let focused = ctx.is_focused(ID);
     let lit = ctx.is_hovered(ID) || focused;
     let fg = if flagged {
@@ -368,19 +368,18 @@ pub(super) fn request_head(
                     ));
                 items.push(HeadItem::new(name, width));
             }
-            let model =
-                format_task_model_label(&task.model, ctx.state.features.settings.models.as_ref());
-            let model_text = if model.is_empty() {
-                task.model.clone()
-            } else {
-                model
-            };
+            let model_text =
+                format_task_routing_badge(task, ctx.state.features.settings.models.as_ref());
             if !model_text.is_empty() {
+                let mut tip = task.model.clone();
+                if let Some(esc) = task_routing_escalation_note(task) {
+                    tip = format!("{tip}\n{esc}");
+                }
                 let width =
                     measure_head_text(&model_text, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     meta(ctx, model_text)
-                        .with_tooltip(task.model.clone())
+                        .with_tooltip(tip)
                         .with_style(LayoutStyle::default().shrink(0.0)),
                     width,
                 ));

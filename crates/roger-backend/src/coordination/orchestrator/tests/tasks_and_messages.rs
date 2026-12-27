@@ -402,8 +402,12 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         model: "gemini-4-neon-high".into(),
         preferred_agent_id: None,
         preferred_model: None,
-        task_class: None,
-        model_tier: None,
+        work_type: None,
+        routing_slot: None,
+        base_routing_slot: None,
+        slot_escalation_reason: None,
+        verification_failures_on_slot: 0,
+        is_writer: false,
         work_key: None,
         latest_summary: String::new(),
         current_activity: None,
@@ -451,27 +455,31 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
     assert!(claude_ctx.contains("`Explore` or `Plan`"));
     assert!(!claude_ctx.contains("Orchestrator (Opus) Build"));
 
-    let mut opus_led = task.clone();
-    opus_led.agent_id = "claude".into();
-    opus_led.model = "opus-orchestrator-high".into();
-    let opus_ctx = super::super::runner::build_worker_context_block(&opus_led);
-    assert!(opus_ctx.contains("### Orchestrator (Opus) Build"));
-    assert!(opus_ctx.contains("`subagent_type: \"builder\"`"));
+    let mut plan_high = task.clone();
+    plan_high.agent_id = "claude".into();
+    plan_high.model = "opus-high".into();
+    plan_high.work_type = Some("swarm_plan".into());
+    plan_high.routing_slot = Some(RoutingSlot::Hard);
+    let plan_high_ctx = super::super::runner::build_worker_context_block(&plan_high);
+    assert!(plan_high_ctx.contains("### Plan-High / Execute-Sliced"));
+    assert!(plan_high_ctx.contains("`task_run_writers`"));
 
     let mut subthread = task.clone();
     subthread.parent_task_id = Some("otask_parent".into());
     let sub_ctx = super::super::runner::build_worker_context_block(&subthread);
     assert!(!sub_ctx.contains("### Parallel Work"));
     assert!(!sub_ctx.contains("### Build Team"));
-    assert!(!sub_ctx.contains("### Orchestrator (Opus) Build"));
+    assert!(!sub_ctx.contains("### Plan-High / Execute-Sliced"));
 
     let mut writer = subthread.clone();
-    writer.task_class = Some("writer".into());
+    writer.is_writer = true;
+    writer.work_type = Some("bounded_feature".into());
+    writer.routing_slot = Some(RoutingSlot::Medium);
     writer.model = "opus-orchestrator-high".into();
     let writer_ctx = super::super::runner::build_worker_context_block(&writer);
     assert!(!writer_ctx.contains("### Parallel Work"));
     assert!(!writer_ctx.contains("### Build Team"));
-    assert!(!writer_ctx.contains("### Orchestrator (Opus) Build"));
+    assert!(!writer_ctx.contains("### Plan-High / Execute-Sliced"));
 
     assert!(ctx.contains("plain-English"));
     assert!(ctx.contains("Review Card"));

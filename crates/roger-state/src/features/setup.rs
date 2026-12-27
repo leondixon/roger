@@ -1,14 +1,12 @@
+use crate::features::settings::picked;
 use crate::logic::integrations::engine_setup::{
     decide_setup_launch, engine_catalog, initial_selections, recommended_selections,
-    remember_build_writer, saved_tier_choices, tier_choices, tier_settings_patch, BuildWriters,
-    PerTier, SetupLaunchAction, SetupLaunchInput, TierId, TierSelection, TierSelections,
+    saved_tier_choices, tier_choices, tier_settings_patch, PerTier, SetupLaunchAction,
+    SetupLaunchInput, TierSelection, TierSelections,
 };
 use crate::{AppState, BackendEffect};
-use crate::features::settings::picked;
 use roger_core::{SettingsSection, SetupAction, SetupStep, TierPick, UiAction};
-use roger_protocol::{
-    SettingsCommand, SetupEngine, SetupEngineState, SetupStatus, TierChoice, TierChoices,
-};
+use roger_protocol::{SettingsCommand, SetupEngine, SetupEngineState, SetupStatus, TierChoices};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -23,7 +21,6 @@ pub struct SetupState {
     deciding: bool,
     checked_first_run: bool,
     draft: Option<TierSelections>,
-    writers: Option<BuildWriters>,
     pub save_failed: bool,
     pub editing_models: bool,
     pub show_other_tools: Option<bool>,
@@ -88,7 +85,6 @@ impl AppState {
     pub(crate) fn open_setup_draft(&mut self) {
         let setup = &mut self.features.setup;
         setup.draft = None;
-        setup.writers = None;
         setup.save_failed = false;
         setup.editing_models = self.setup_step == SetupStep::Models;
         self.features.settings.draft.naming_preset = false;
@@ -116,23 +112,6 @@ impl AppState {
         initial_selections(&saved, self.setup_engines(), self.features.setup.draft.as_ref())
     }
 
-    pub fn setup_writers(&self) -> BuildWriters {
-        match &self.features.setup.writers {
-            Some(writers) => writers.clone(),
-            None => self
-                .settings
-                .as_ref()
-                .map(|s| s.orchestration_build_writers.clone())
-                .unwrap_or_default(),
-        }
-    }
-
-    fn remember_setup_writer(&mut self, build: &TierChoice) {
-        let catalog = engine_catalog(self.setup_engines());
-        let writers = remember_build_writer(build, &self.setup_writers(), Some(&catalog));
-        self.features.setup.writers = Some(writers);
-    }
-
     fn use_recommended(&mut self) {
         let Some(settings) = &self.settings else {
             return;
@@ -141,24 +120,16 @@ impl AppState {
         let Some(draft) = recommended_selections(&saved, self.setup_engines()) else {
             return;
         };
-        self.remember_setup_writer(&draft.get(TierId::Build).choice.clone());
         self.features.setup.draft = Some(draft);
     }
 
     fn apply_setup_preset(&mut self, id: &str) {
-        let Some(current) = self.setup_selections() else {
-            return;
-        };
-        let presets = self.model_presets(
-            &current.get(TierId::Chat).choice,
-            &current.get(TierId::Modeling3d).choice,
-        );
+        let presets = self.model_presets();
         let Some(preset) = presets.into_iter().find(|p| p.id == id) else {
             return;
         };
         let draft = &mut self.features.settings.draft;
         draft.selected_preset = (!preset.builtin).then(|| preset.id.clone());
-        self.remember_setup_writer(&preset.choices.build);
         self.features.setup.draft = Some(PerTier::new(|tier| TierSelection {
             choice: tier.choice(&preset.choices).clone(),
             changed: false,
@@ -175,14 +146,9 @@ impl AppState {
             return;
         };
         let catalog = engine_catalog(self.setup_engines());
-        let Some((picked_tier, choice, writers)) =
-            picked(pick, &choices, &catalog, &self.setup_writers(), true)
-        else {
+        let Some((picked_tier, choice)) = picked(pick, &choices, &catalog) else {
             return;
         };
-        if let Some(writers) = writers {
-            self.features.setup.writers = Some(writers);
-        }
         self.features.setup.draft = Some(PerTier::new(|tier| {
             let mut row = current.get(tier).clone();
             if tier == picked_tier {
@@ -194,16 +160,10 @@ impl AppState {
 
     fn save_setup(&mut self) -> Option<BackendEffect> {
         let selections = self.setup_selections()?;
-        let build = selections.get(TierId::Build).choice.clone();
-        self.remember_setup_writer(&build);
         let mut patch = serde_json::Map::new();
         for (tier, row) in selections.iter() {
             patch.extend(tier_settings_patch(tier, &row.choice));
         }
-        patch.insert(
-            "orchestration_build_writers".to_string(),
-            json!(self.setup_writers()),
-        );
         self.features.setup.save_failed = false;
         self.apply_setup(SetupAction::Finish(Value::Object(patch)))
     }
@@ -279,7 +239,6 @@ impl AppState {
                 .all(|engine| engine.state == SetupEngineState::Ready)
                 && status.tools.iter().any(|t| t.id == "git" && t.ready)
         });
-        // why: signing in happens in Terminal, so an open window has to look for the result.
         let every_ms = match (installing, self.setup_open && !all_ready) {
             (true, _) => INSTALLING_POLL_MS,
             (false, true) => OPEN_POLL_MS,

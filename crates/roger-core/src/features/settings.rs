@@ -92,6 +92,4 @@ pub enum FallbackProfile {
 pub enum TierPick {
     Model { tier: String, option: String },
     Effort { tier: String, effort: String },
-    WriterModel(String),
-    WriterEffort(String),
 }

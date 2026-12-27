@@ -377,7 +377,7 @@ pub(crate) fn model_picker(
     let sub_model = state
         .settings
         .as_ref()
-        .map_or("", |settings| settings.orchestration_sub_model.trim());
+        .map_or("", |settings| settings.orchestration_easy_model.trim());
     let fast_label = named(sub_model, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
     let id = format!("{prefix}-button");

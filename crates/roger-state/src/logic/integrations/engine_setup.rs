@@ -1,34 +1,30 @@
-use super::build_team::{
-    agent_for_model, encode_build_team, parse_build_team, ANTIGRAVITY_AGENT, CLAUDE_AGENT,
-};
+use super::build_team::{ANTIGRAVITY_AGENT, CLAUDE_AGENT};
 use super::models::{
     build_model_families_for_agent, find_family_for_model, format_task_model_label,
-    group_options_into_families, is_claude_family, is_orchestrator_capable_family,
-    parse_model_effort, resolve_effort_for_model, resolve_model_for_effort, EffortLevel,
-    ModelFamily, DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL,
-    STAGE2_ORCHESTRATOR_NEON_MODEL,
+    group_options_into_families, is_claude_family, parse_model_effort, resolve_effort_for_model,
+    resolve_model_for_effort, EffortLevel, ModelFamily,
 };
-use super::text::{contains_any_word, contains_between_letters, contains_word, non_empty, slugify};
+use super::text::{contains_any_word, non_empty};
 use roger_protocol::{
-    AppSettings, IntegrationsModelsResponse, ProviderModelOption, ProviderModelsGroup, SetupEngine,
-    SetupEngineState, SetupStatus, TierChoice, TierChoices, TierFallbackProfile,
+    builtin_preset_binding, AppSettings, IntegrationsModelsResponse, ProviderModelOption,
+    ProviderModelsGroup, RoutingSlot, SetupEngine, SetupEngineState, SetupStatus, TierChoice,
+    TierChoices, TierFallbackProfile,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
-
-pub type BuildWriters = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TierId {
-    Dispatcher,
-    Main,
-    Build,
-    Sub,
-    Chat,
-    #[serde(rename = "modeling_3d")]
-    Modeling3d,
+    Dispatch,
+    Easy,
+    Medium,
+    Hard,
+    Hardest,
+    #[serde(rename = "3d_build")]
+    Build3d,
+    #[serde(rename = "3d_design")]
+    Design3d,
 }
 
 struct TierDefaults {
@@ -37,95 +33,124 @@ struct TierDefaults {
     effort: EffortLevel,
 }
 
+fn effort_from_str(raw: Option<&str>) -> EffortLevel {
+    match raw {
+        Some("minimal") => EffortLevel::Minimal,
+        Some("low") => EffortLevel::Low,
+        Some("medium") => EffortLevel::Medium,
+        Some("high") => EffortLevel::High,
+        Some("xhigh") => EffortLevel::Xhigh,
+        Some("max") => EffortLevel::Max,
+        _ => EffortLevel::Medium,
+    }
+}
+
 impl TierId {
-    pub const ALL: [Self; 6] = [
-        Self::Dispatcher,
-        Self::Main,
-        Self::Build,
-        Self::Sub,
-        Self::Chat,
-        Self::Modeling3d,
+    pub const ALL: [Self; 7] = [
+        Self::Dispatch,
+        Self::Easy,
+        Self::Medium,
+        Self::Hard,
+        Self::Hardest,
+        Self::Build3d,
+        Self::Design3d,
     ];
 
     pub fn as_str(self) -> &'static str {
+        self.to_routing_slot().as_str()
+    }
+
+    pub fn label(self) -> &'static str {
+        self.to_routing_slot().label()
+    }
+
+    pub fn to_routing_slot(self) -> RoutingSlot {
         match self {
-            Self::Dispatcher => "dispatcher",
-            Self::Main => "main",
-            Self::Build => "build",
-            Self::Sub => "sub",
-            Self::Chat => "chat",
-            Self::Modeling3d => "modeling_3d",
+            Self::Dispatch => RoutingSlot::Dispatch,
+            Self::Easy => RoutingSlot::Easy,
+            Self::Medium => RoutingSlot::Medium,
+            Self::Hard => RoutingSlot::Hard,
+            Self::Hardest => RoutingSlot::Hardest,
+            Self::Build3d => RoutingSlot::Build3d,
+            Self::Design3d => RoutingSlot::Design3d,
+        }
+    }
+
+    pub fn from_routing_slot(slot: RoutingSlot) -> Self {
+        match slot {
+            RoutingSlot::Dispatch => Self::Dispatch,
+            RoutingSlot::Easy => Self::Easy,
+            RoutingSlot::Medium => Self::Medium,
+            RoutingSlot::Hard => Self::Hard,
+            RoutingSlot::Hardest => Self::Hardest,
+            RoutingSlot::Build3d => Self::Build3d,
+            RoutingSlot::Design3d => Self::Design3d,
         }
     }
 
     fn defaults(self) -> TierDefaults {
-        let (agent, model, effort) = match self {
-            Self::Dispatcher => (CLAUDE_AGENT, "sonnet-low", EffortLevel::Low),
-            Self::Main => (CLAUDE_AGENT, "opus-high", EffortLevel::High),
-            Self::Build => (
-                DEFAULT_STAGE2_BUILD_AGENT,
-                DEFAULT_STAGE2_BUILD_MODEL,
-                EffortLevel::High,
-            ),
-            Self::Sub => (CLAUDE_AGENT, "sonnet-medium", EffortLevel::Medium),
-            Self::Chat => (ANTIGRAVITY_AGENT, "gemini-4-helium-high", EffortLevel::High),
-            Self::Modeling3d => (CLAUDE_AGENT, "opus-medium", EffortLevel::Medium),
-        };
+        let binding = builtin_preset_binding("builtin:hybrid", self.to_routing_slot());
         TierDefaults {
-            agent,
-            model,
-            effort,
+            agent: binding.agent,
+            model: binding.model,
+            effort: effort_from_str(binding.effort),
         }
     }
 
     pub fn choice(self, choices: &TierChoices) -> &TierChoice {
         match self {
-            Self::Dispatcher => &choices.dispatcher,
-            Self::Main => &choices.main,
-            Self::Build => &choices.build,
-            Self::Sub => &choices.sub,
-            Self::Chat => &choices.chat,
-            Self::Modeling3d => &choices.modeling_3d,
+            Self::Dispatch => &choices.dispatch,
+            Self::Easy => &choices.easy,
+            Self::Medium => &choices.medium,
+            Self::Hard => &choices.hard,
+            Self::Hardest => &choices.hardest,
+            Self::Build3d => &choices.build_3d,
+            Self::Design3d => &choices.design_3d,
         }
     }
 
     fn fallback(self, profile: &TierFallbackProfile) -> Option<&TierChoice> {
         match self {
-            Self::Dispatcher => &profile.dispatcher,
-            Self::Main => &profile.main,
-            Self::Build => &profile.build,
-            Self::Sub => &profile.sub,
-            Self::Chat => &profile.chat,
-            Self::Modeling3d => &profile.modeling_3d,
+            Self::Dispatch => &profile.dispatch,
+            Self::Easy => &profile.easy,
+            Self::Medium => &profile.medium,
+            Self::Hard => &profile.hard,
+            Self::Hardest => &profile.hardest,
+            Self::Build3d => &profile.build_3d,
+            Self::Design3d => &profile.design_3d,
         }
         .as_ref()
     }
 
     fn saved(self, settings: &AppSettings) -> (&str, &str) {
         match self {
-            Self::Dispatcher => (
-                &settings.orchestration_dispatcher_agent,
-                &settings.orchestration_dispatcher_model,
+            Self::Dispatch => (
+                &settings.orchestration_dispatch_agent,
+                &settings.orchestration_dispatch_model,
             ),
-            Self::Main => (
-                &settings.orchestration_main_agent,
-                &settings.orchestration_main_model,
+            Self::Easy => (
+                &settings.orchestration_easy_agent,
+                &settings.orchestration_easy_model,
             ),
-            Self::Build => (
-                &settings.orchestration_build_agent,
-                &settings.orchestration_build_model,
+            Self::Medium => (
+                &settings.orchestration_medium_agent,
+                &settings.orchestration_medium_model,
             ),
-            Self::Sub => (
-                &settings.orchestration_sub_agent,
-                &settings.orchestration_sub_model,
+            Self::Hard => (
+                &settings.orchestration_hard_agent,
+                &settings.orchestration_hard_model,
             ),
-            Self::Chat => (
-                &settings.orchestration_chat_agent,
-                &settings.orchestration_chat_model,
+            Self::Hardest => (
+                &settings.orchestration_hardest_agent,
+                &settings.orchestration_hardest_model,
             ),
-            Self::Modeling3d => (
-                &settings.orchestration_modeling_3d_agent,
-                &settings.orchestration_modeling_3d_model,
+            Self::Build3d => (
+                &settings.orchestration_3d_build_agent,
+                &settings.orchestration_3d_build_model,
+            ),
+            Self::Design3d => (
+                &settings.orchestration_3d_design_agent,
+                &settings.orchestration_3d_design_model,
             ),
         }
     }
@@ -133,17 +158,18 @@ impl TierId {
 
 pub fn tier_choices(mut pick: impl FnMut(TierId) -> TierChoice) -> TierChoices {
     TierChoices {
-        dispatcher: pick(TierId::Dispatcher),
-        main: pick(TierId::Main),
-        build: pick(TierId::Build),
-        sub: pick(TierId::Sub),
-        chat: pick(TierId::Chat),
-        modeling_3d: pick(TierId::Modeling3d),
+        dispatch: pick(TierId::Dispatch),
+        easy: pick(TierId::Easy),
+        medium: pick(TierId::Medium),
+        hard: pick(TierId::Hard),
+        hardest: pick(TierId::Hardest),
+        build_3d: pick(TierId::Build3d),
+        design_3d: pick(TierId::Design3d),
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PerTier<T>([T; 6]);
+pub struct PerTier<T>([T; 7]);
 
 impl<T> PerTier<T> {
     pub fn new(pick: impl FnMut(TierId) -> T) -> Self {
@@ -174,7 +200,6 @@ fn tier_choice(agent: impl Into<String>, model: impl Into<String>) -> TierChoice
     }
 }
 
-/// why: matches the sentence that ends every engine failure the setup window can fix.
 pub fn needs_setup(error_text: &str) -> bool {
     error_text.trim().ends_with("Open setup to fix it.")
 }
@@ -218,23 +243,12 @@ fn is_ready_agent(agent: &str, engines: &[SetupEngine]) -> bool {
         .any(|engine| engine.id == agent && is_ready(engine))
 }
 
-fn team_writer(choice: &TierChoice) -> Option<String> {
-    parse_build_team(&choice.model).map(|team| team.writer)
-}
-
 pub fn missing_agent<'a>(
-    tier: TierId,
+    _tier: TierId,
     choice: &'a TierChoice,
     engines: &[SetupEngine],
 ) -> Option<&'a str> {
-    if !is_ready_agent(&choice.agent, engines) {
-        return Some(&choice.agent);
-    }
-    if tier != TierId::Build {
-        return None;
-    }
-    let agent = agent_for_model(&team_writer(choice)?);
-    (!is_ready_agent(agent, engines)).then_some(agent)
+    (!is_ready_agent(&choice.agent, engines)).then_some(&choice.agent)
 }
 
 fn engine_families(engine: &SetupEngine) -> Vec<ModelFamily> {
@@ -250,7 +264,6 @@ fn engine_families(engine: &SetupEngine) -> Vec<ModelFamily> {
             ..IntegrationsModelsResponse::default()
         };
         let mut families = build_model_families_for_agent(&engine.id, Some(&live), &[]);
-        // why: Model switching sends every Claude model to Claude Code, so Gemini's copies can't be picked.
         if engine.id == ANTIGRAVITY_AGENT {
             families.retain(|family| !is_claude_family(family));
         }
@@ -280,47 +293,9 @@ pub fn build_engine_families(engines: &[SetupEngine]) -> Vec<ModelFamily> {
         .collect()
 }
 
-const NEON_FAMILY_KEY: &str = "orchestrator-neon";
-
-fn neon_orchestrator_family(model_id: &str) -> ModelFamily {
-    ModelFamily {
-        key: NEON_FAMILY_KEY.to_string(),
-        label: "Orchestrator (Neon)".to_string(),
-        agent_id: Some(ANTIGRAVITY_AGENT.to_string()),
-        fallback_model_id: model_id.to_string(),
-        ..ModelFamily::default()
-    }
-}
-
 pub fn tier_options(engines: &[SetupEngine]) -> PerTier<Vec<ModelFamily>> {
-    let ready = ready_engines(engines);
     let all = build_engine_families(engines);
-    let added: HashSet<&str> = ready
-        .iter()
-        .filter(|engine| !engine.builtin)
-        .map(|engine| engine.id.as_str())
-        .collect();
-    let neon = ready
-        .iter()
-        .find(|engine| engine.id == ANTIGRAVITY_AGENT)
-        .and_then(|engine| engine.orchestrator_model.as_deref())
-        .and_then(non_empty);
-    PerTier::new(|tier| match tier {
-        TierId::Main => all
-            .iter()
-            .filter(|family| {
-                is_orchestrator_capable_family(family)
-                    || added.contains(family.agent_id.as_deref().unwrap_or_default())
-            })
-            .cloned()
-            .collect(),
-        TierId::Build => neon
-            .map(neon_orchestrator_family)
-            .into_iter()
-            .chain(all.iter().cloned())
-            .collect(),
-        _ => all.clone(),
-    })
+    PerTier::new(|_| all.clone())
 }
 
 pub fn default_model_for_engine(engine: &SetupEngine, effort: EffortLevel) -> String {
@@ -339,19 +314,6 @@ pub fn default_model_for_engine(engine: &SetupEngine, effort: EffortLevel) -> St
         )
 }
 
-fn recommendation(is_claude: bool, tier: TierId) -> (&'static str, EffortLevel) {
-    use EffortLevel::{High, Low, Medium};
-    match (is_claude, tier) {
-        (true, TierId::Dispatcher) => ("sonnet", Low),
-        (true, TierId::Main | TierId::Build) => ("opus", High),
-        (true, TierId::Sub | TierId::Chat) => ("sonnet", Medium),
-        (true, TierId::Modeling3d) => ("opus", Medium),
-        (false, TierId::Dispatcher) => ("helium", Medium),
-        (false, TierId::Main | TierId::Build | TierId::Modeling3d) => ("neon", High),
-        (false, TierId::Sub | TierId::Chat) => ("helium", High),
-    }
-}
-
 fn is_named(family: &ModelFamily, words: &[&str]) -> bool {
     contains_any_word(
         &format!("{} {}", family.label, family.fallback_model_id),
@@ -359,40 +321,39 @@ fn is_named(family: &ModelFamily, words: &[&str]) -> bool {
     )
 }
 
-pub fn recommended_model(tier: TierId, engine: &SetupEngine) -> String {
-    let fallback_effort = tier.defaults().effort;
-    let is_claude = engine.id == CLAUDE_AGENT;
-    if !is_claude && engine.id != ANTIGRAVITY_AGENT {
+pub fn match_live_model_for_binding(
+    preset_id: &str,
+    tier: TierId,
+    engine: &SetupEngine,
+) -> String {
+    let binding = builtin_preset_binding(preset_id, tier.to_routing_slot());
+    let fallback_effort = effort_from_str(binding.effort);
+    if engine.id != CLAUDE_AGENT && engine.id != ANTIGRAVITY_AGENT {
         return default_model_for_engine(engine, fallback_effort);
     }
-    if tier == TierId::Build {
-        if !is_claude {
-            return engine
-                .orchestrator_model
-                .as_deref()
-                .and_then(non_empty)
-                .map_or_else(
-                    || default_model_for_engine(engine, fallback_effort),
-                    str::to_string,
-                );
-        }
-        let families = engine_families(engine);
-        let Some(opus) = families.iter().find(|f| contains_word(&f.label, "opus")) else {
-            return default_model_for_engine(engine, fallback_effort);
-        };
-        let effort = parse_model_effort(&resolve_model_for_effort(opus, fallback_effort))
-            .effort
-            .unwrap_or(fallback_effort);
-        return encode_build_team(&format!("opus-{}", effort.as_str()), "sonnet-high");
-    }
-    let (word, effort) = recommendation(is_claude, tier);
-    engine_families(engine)
+    let families = engine_families(engine);
+    if let Some(family) = families
         .iter()
-        .find(|family| is_named(family, &[word]))
-        .map_or_else(
-            || default_model_for_engine(engine, effort),
-            |family| resolve_model_for_effort(family, effort),
-        )
+        .find(|family| is_named(family, &[binding.family_word]))
+    {
+        return match binding.effort {
+            Some(effort_str) => resolve_model_for_effort(family, effort_from_str(Some(effort_str))),
+            None => binding.model.to_string(),
+        };
+    }
+    if binding.effort.is_none() && engine.id == CLAUDE_AGENT {
+        return binding.model.to_string();
+    }
+    default_model_for_engine(engine, fallback_effort)
+}
+
+pub fn recommended_model(tier: TierId, engine: &SetupEngine) -> String {
+    let preset_id = if engine.id == CLAUDE_AGENT {
+        "builtin:claude"
+    } else {
+        "builtin:gemini"
+    };
+    match_live_model_for_binding(preset_id, tier, engine)
 }
 
 pub fn recommended_selections(
@@ -401,18 +362,26 @@ pub fn recommended_selections(
 ) -> Option<TierSelections> {
     let ready = ready_engines(engines);
     let preferred = *ready.first()?;
-    let writing_engine = ready
+    let claude = ready.iter().find(|engine| engine.id == CLAUDE_AGENT).copied();
+    let agy = ready
         .iter()
         .find(|engine| engine.id == ANTIGRAVITY_AGENT)
-        .copied()
-        .unwrap_or(preferred);
+        .copied();
     Some(PerTier::new(|tier| {
-        let engine = if tier == TierId::Chat {
-            writing_engine
+        let choice = if let (Some(claude), Some(agy)) = (claude, agy) {
+            let binding = builtin_preset_binding("builtin:hybrid", tier.to_routing_slot());
+            let engine = if binding.agent == CLAUDE_AGENT {
+                claude
+            } else {
+                agy
+            };
+            tier_choice(
+                engine.id.as_str(),
+                match_live_model_for_binding("builtin:hybrid", tier, engine),
+            )
         } else {
-            preferred
+            tier_choice(preferred.id.as_str(), recommended_model(tier, preferred))
         };
-        let choice = tier_choice(engine.id.as_str(), recommended_model(tier, engine));
         TierSelection {
             changed: tier.choice(saved) != &choice,
             choice,
@@ -478,16 +447,7 @@ pub fn decide_setup_launch(input: &SetupLaunchInput) -> SetupLaunchAction {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TierCatalog {
     pub options: PerTier<Vec<ModelFamily>>,
-    /// why: `None` until engine status loads; meanwhile every agent counts as ready.
     pub engines: Option<Vec<SetupEngine>>,
-}
-
-impl TierCatalog {
-    fn runs(&self, agent: &str) -> bool {
-        self.engines
-            .as_deref()
-            .is_none_or(|engines| is_ready_agent(agent, engines))
-    }
 }
 
 pub fn engine_catalog(engines: &[SetupEngine]) -> TierCatalog {
@@ -499,19 +459,7 @@ pub fn engine_catalog(engines: &[SetupEngine]) -> TierCatalog {
 
 pub fn provider_catalog(families: &[ModelFamily]) -> TierCatalog {
     TierCatalog {
-        options: PerTier::new(|tier| match tier {
-            TierId::Main => families
-                .iter()
-                .filter(|family| is_orchestrator_capable_family(family))
-                .cloned()
-                .collect(),
-            TierId::Build => families
-                .iter()
-                .cloned()
-                .chain([neon_orchestrator_family(STAGE2_ORCHESTRATOR_NEON_MODEL)])
-                .collect(),
-            _ => families.to_vec(),
-        }),
+        options: PerTier::new(|_| families.to_vec()),
         engines: None,
     }
 }
@@ -557,7 +505,6 @@ fn family_id(family: &ModelFamily) -> String {
     format!("{}:{}", family_agent(family), family.key)
 }
 
-/// why: `find_family_for_model` would show a different version under a newer label.
 fn find_exact_family<'a>(
     model: &str,
     families: impl IntoIterator<Item = &'a ModelFamily>,
@@ -592,28 +539,10 @@ fn choice_family<'a>(
     )
 }
 
-fn lead_choice(tier: TierId, choice: &TierChoice) -> TierChoice {
-    match parse_build_team(&choice.model).filter(|_| tier == TierId::Build) {
-        Some(team) => tier_choice(choice.agent.as_str(), team.lead),
-        None => choice.clone(),
-    }
-}
-
-fn with_writer(lead: TierChoice, writer: Option<&str>) -> TierChoice {
-    match writer.and_then(non_empty) {
-        Some(writer) => TierChoice {
-            model: encode_build_team(&lead.model, writer),
-            agent: lead.agent,
-        },
-        None => lead,
-    }
-}
-
 fn effort_ids(family: &ModelFamily) -> Vec<EffortLevel> {
     family.supported_efforts.iter().map(|v| v.id).collect()
 }
 
-// why: Prefixed so an unmatched model can never collide with a listed family's id.
 fn saved_option(agent: &str, model: &str) -> PickerOption {
     let label = format_task_model_label(model, None);
     PickerOption::new(
@@ -624,8 +553,7 @@ fn saved_option(agent: &str, model: &str) -> PickerOption {
 
 pub fn build_tier_picker(tier: TierId, choice: &TierChoice, catalog: &TierCatalog) -> TierPicker {
     let engines = catalog.engines.as_deref();
-    let lead = lead_choice(tier, choice);
-    let family = choice_family(tier, &lead, catalog);
+    let family = choice_family(tier, choice, catalog);
     let mut options: Vec<PickerOption> = catalog
         .options
         .get(tier)
@@ -648,11 +576,11 @@ pub fn build_tier_picker(tier: TierId, choice: &TierChoice, catalog: &TierCatalo
     let value = match family {
         Some(family) => family_id(family),
         None => {
-            options.insert(0, saved_option(&lead.agent, &lead.model));
+            options.insert(0, saved_option(&choice.agent, &choice.model));
             options[0].id.clone()
         }
     };
-    let effort = resolve_effort_for_model(&lead.model, family, tier.defaults().effort);
+    let effort = resolve_effort_for_model(&choice.model, family, tier.defaults().effort);
     TierPicker {
         options,
         value,
@@ -670,59 +598,21 @@ pub fn pick_tier_model(
     choice: &TierChoice,
     option_id: &str,
     catalog: &TierCatalog,
-    remembered: Option<&BuildWriters>,
 ) -> Option<TierChoice> {
     let family = catalog
         .options
         .get(tier)
         .iter()
         .find(|family| family_id(family) == option_id)?;
-    let lead = lead_choice(tier, choice);
-    let previous = choice_family(tier, &lead, catalog);
-    let effort = resolve_effort_for_model(&lead.model, previous, tier.defaults().effort)
+    let previous = choice_family(tier, choice, catalog);
+    let effort = resolve_effort_for_model(&choice.model, previous, tier.defaults().effort)
         .map(|variant| variant.id)
-        .or_else(|| parse_model_effort(&lead.model).effort)
+        .or_else(|| parse_model_effort(&choice.model).effort)
         .unwrap_or(tier.defaults().effort);
-    let next = tier_choice(
+    Some(tier_choice(
         family_agent(family),
         resolve_model_for_effort(family, effort),
-    );
-    let next_engine = builtin_engine(Some(&next.agent));
-    if tier != TierId::Build || next_engine.is_none() {
-        return Some(next);
-    }
-
-    let next_key = build_lead_key(&next);
-    let saved = next_key
-        .filter(|key| build_lead_key(choice).as_ref() != Some(key))
-        .and_then(|key| remembered?.get(&key))
-        .map(String::as_str);
-    let saved_writer = saved
-        .and_then(non_empty)
-        .filter(|writer| *writer != BUILTIN_WRITER && is_writer_usable(writer, catalog));
-
-    if family.key == NEON_FAMILY_KEY {
-        if saved == Some(NO_WRITER) || saved_writer.is_some() {
-            let lead = tier_choice(ANTIGRAVITY_AGENT, neon_lead_model(catalog));
-            return Some(with_writer(lead, saved_writer.filter(|w| *w != NO_WRITER)));
-        }
-        return Some(next);
-    }
-
-    let writer = team_writer(choice);
-    if previous.is_some_and(|previous| family_id(previous) == option_id) {
-        return Some(with_writer(next, writer.as_deref()));
-    }
-    if saved == Some(NO_WRITER) {
-        return Some(next);
-    }
-    if saved_writer.is_some() {
-        return Some(with_writer(next, saved_writer));
-    }
-    let writer = writer
-        .filter(|_| builtin_engine(Some(&choice.agent)) == next_engine)
-        .or_else(|| suggested_writer(family, catalog));
-    Some(with_writer(next, writer.as_deref()))
+    ))
 }
 
 pub fn pick_tier_effort(
@@ -731,239 +621,9 @@ pub fn pick_tier_effort(
     effort: EffortLevel,
     catalog: &TierCatalog,
 ) -> Option<TierChoice> {
-    let family = choice_family(tier, &lead_choice(tier, choice), catalog)?;
+    let family = choice_family(tier, choice, catalog)?;
     let variant = family.supported_efforts.iter().find(|v| v.id == effort)?;
-    let writer = team_writer(choice).filter(|_| tier == TierId::Build);
-    Some(with_writer(
-        tier_choice(family_agent(family), variant.model_id.as_str()),
-        writer.as_deref(),
-    ))
-}
-
-pub const NO_WRITER: &str = "none";
-pub const BUILTIN_WRITER: &str = "built-in";
-const WRITER_EFFORT: EffortLevel = EffortLevel::High;
-const LEAD_TIERS: [&str; 8] = [
-    "fable", "opus", "sonnet", "haiku", "carbon", "neon", "helium", "hydrogen",
-];
-
-// why: Added agents can neither lead a team nor write for one.
-fn builtin_engine(agent: Option<&str>) -> Option<&'static str> {
-    match agent {
-        Some(CLAUDE_AGENT | "claude-cli") => Some(CLAUDE_AGENT),
-        None | Some(ANTIGRAVITY_AGENT) => Some(ANTIGRAVITY_AGENT),
-        Some(_) => None,
-    }
-}
-
-fn family_engine(family: &ModelFamily) -> Option<&'static str> {
-    builtin_engine(family.agent_id.as_deref())
-}
-
-fn is_builtin_neon_choice(choice: &TierChoice, catalog: Option<&TierCatalog>) -> bool {
-    choice
-        .model
-        .trim()
-        .eq_ignore_ascii_case(STAGE2_ORCHESTRATOR_NEON_MODEL)
-        || catalog
-            .and_then(|catalog| choice_family(TierId::Build, choice, catalog))
-            .is_some_and(|family| family.key == NEON_FAMILY_KEY)
-}
-
-fn neon_orchestrator_model(catalog: &TierCatalog) -> Option<&str> {
-    catalog
-        .options
-        .get(TierId::Build)
-        .iter()
-        .find(|family| family.key == NEON_FAMILY_KEY)
-        .map(|family| family.fallback_model_id.as_str())
-}
-
-fn neon_lead_model(catalog: &TierCatalog) -> String {
-    writer_families(catalog)
-        .find(|family| {
-            family_engine(family) == Some(ANTIGRAVITY_AGENT) && is_named(family, &["neon"])
-        })
-        .map_or_else(
-            || "neon".to_string(),
-            |family| resolve_model_for_effort(family, TierId::Build.defaults().effort),
-        )
-}
-
-pub fn build_lead_key(choice: &TierChoice) -> Option<String> {
-    let engine = builtin_engine(Some(&choice.agent))?;
-    if is_builtin_neon_choice(choice, None) {
-        return Some("agy:neon".to_string());
-    }
-    let lead = lead_choice(TierId::Build, choice).model;
-    if let Some(tier) = LEAD_TIERS
-        .iter()
-        .find(|tier| contains_between_letters(&lead, tier))
-    {
-        return Some(format!("{engine}:{tier}"));
-    }
-    let slug = slugify(&parse_model_effort(&lead).base_name);
-    let name = non_empty(&slug).map_or_else(|| lead.to_lowercase(), str::to_string);
-    Some(format!("{engine}:{name}"))
-}
-
-pub fn remember_build_writer(
-    choice: &TierChoice,
-    remembered: &BuildWriters,
-    catalog: Option<&TierCatalog>,
-) -> BuildWriters {
-    let mut next = remembered.clone();
-    if let Some(key) = build_lead_key(choice) {
-        let writer = if is_builtin_neon_choice(choice, catalog) {
-            BUILTIN_WRITER.to_string()
-        } else {
-            team_writer(choice).unwrap_or_else(|| NO_WRITER.to_string())
-        };
-        next.insert(key, writer);
-    }
-    next
-}
-
-fn is_writer_usable(writer: &str, catalog: &TierCatalog) -> bool {
-    let agent = agent_for_model(writer);
-    writer_families(catalog).any(|family| family_engine(family) == Some(agent))
-        && catalog.runs(agent)
-}
-
-fn writer_families(catalog: &TierCatalog) -> impl Iterator<Item = &ModelFamily> {
-    catalog
-        .options
-        .get(TierId::Build)
-        .iter()
-        .filter(|family| family_engine(family).is_some() && family.key != NEON_FAMILY_KEY)
-}
-
-fn writer_family<'a>(writer: &str, catalog: &'a TierCatalog) -> Option<&'a ModelFamily> {
-    let agent = agent_for_model(writer);
-    let families = writer_families(catalog).filter(|family| family_engine(family) == Some(agent));
-    if catalog.engines.is_some() {
-        find_exact_family(writer, families)
-    } else {
-        find_family_for_model(writer, families, None)
-    }
-}
-
-fn suggested_writer(lead: &ModelFamily, catalog: &TierCatalog) -> Option<String> {
-    let word = if is_named(lead, &["opus", "fable"]) {
-        "sonnet"
-    } else if is_named(lead, &["neon", "carbon"]) {
-        "helium"
-    } else {
-        return None;
-    };
-    writer_families(catalog)
-        .find(|family| family_engine(family) == family_engine(lead) && is_named(family, &[word]))
-        .map(|family| resolve_model_for_effort(family, WRITER_EFFORT))
-}
-
-pub fn build_writer_picker(choice: &TierChoice, catalog: &TierCatalog) -> Option<TierPicker> {
-    let lead_engine = builtin_engine(Some(&choice.agent))?;
-    let builtin_pair = is_builtin_neon_choice(choice, Some(catalog));
-    let has_builtin_neon = builtin_pair
-        || (build_lead_key(choice).as_deref() == Some("agy:neon")
-            && neon_orchestrator_model(catalog).is_some());
-
-    let (own, other): (Vec<_>, Vec<_>) =
-        writer_families(catalog).partition(|family| family_engine(family) == Some(lead_engine));
-    let option = |family: &ModelFamily| PickerOption::new(family_id(family), family.label.as_str());
-    let mut options: Vec<PickerOption> = own.into_iter().map(option).collect();
-    options.extend(
-        other
-            .into_iter()
-            .map(|family| option(family).described("Runs in its own thread")),
-    );
-    if has_builtin_neon {
-        options.push(
-            PickerOption::new(BUILTIN_WRITER, "Helium (built in)")
-                .described("Antigravity's built-in orchestrator"),
-        );
-    }
-    options.push(PickerOption::new(NO_WRITER, "None, lead writes it"));
-
-    if builtin_pair {
-        return Some(TierPicker {
-            options,
-            value: BUILTIN_WRITER.to_string(),
-            ready: catalog.runs(ANTIGRAVITY_AGENT),
-            ..TierPicker::default()
-        });
-    }
-    let Some(writer) = team_writer(choice) else {
-        return Some(TierPicker {
-            options,
-            value: NO_WRITER.to_string(),
-            ready: true,
-            ..TierPicker::default()
-        });
-    };
-
-    let agent = agent_for_model(&writer);
-    let family = writer_family(&writer, catalog);
-    let value = match family {
-        Some(family) => family_id(family),
-        None => {
-            options.insert(0, saved_option(agent, &writer));
-            options[0].id.clone()
-        }
-    };
-    let effort = resolve_effort_for_model(&writer, family, WRITER_EFFORT);
-    Some(TierPicker {
-        options,
-        value,
-        efforts: family
-            .filter(|_| effort.is_some())
-            .map(effort_ids)
-            .unwrap_or_default(),
-        effort: effort.map(|variant| variant.id),
-        ready: catalog.runs(agent),
-    })
-}
-
-pub fn pick_writer_model(
-    choice: &TierChoice,
-    option_id: &str,
-    catalog: &TierCatalog,
-) -> Option<TierChoice> {
-    let is_builtin_pair = is_builtin_neon_choice(choice, Some(catalog));
-    if option_id == BUILTIN_WRITER {
-        return neon_orchestrator_model(catalog)
-            .or(is_builtin_pair.then_some(choice.model.as_str()))
-            .map(|model| tier_choice(ANTIGRAVITY_AGENT, model));
-    }
-    let lead = if is_builtin_pair {
-        tier_choice(ANTIGRAVITY_AGENT, neon_lead_model(catalog))
-    } else {
-        lead_choice(TierId::Build, choice)
-    };
-    if option_id == NO_WRITER {
-        return Some(lead);
-    }
-    let family = writer_families(catalog).find(|family| family_id(family) == option_id)?;
-    let effort = team_writer(choice).and_then(|writer| {
-        resolve_effort_for_model(&writer, writer_family(&writer, catalog), WRITER_EFFORT)
-            .map(|variant| variant.id)
-            .or_else(|| parse_model_effort(&writer).effort)
-    });
-    let writer = resolve_model_for_effort(family, effort.unwrap_or(WRITER_EFFORT));
-    Some(with_writer(lead, Some(&writer)))
-}
-
-pub fn pick_writer_effort(
-    choice: &TierChoice,
-    effort: EffortLevel,
-    catalog: &TierCatalog,
-) -> Option<TierChoice> {
-    let family = writer_family(&team_writer(choice)?, catalog)?;
-    let variant = family.supported_efforts.iter().find(|v| v.id == effort)?;
-    Some(with_writer(
-        lead_choice(TierId::Build, choice),
-        Some(&variant.model_id),
-    ))
+    Some(tier_choice(family_agent(family), variant.model_id.as_str()))
 }
 
 pub fn exclude_agent_from_catalog(catalog: &TierCatalog, agent_id: &str) -> TierCatalog {

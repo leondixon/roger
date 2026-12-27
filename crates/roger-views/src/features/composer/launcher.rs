@@ -2,7 +2,8 @@ use super::{composer, icon_button, Composer, Stop};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontKind, FontWeight,
-    IconKind, LayerKind, Role, Shadow, ShellAction, TextAlign, TextStyle, UiAction, UiCommand,
+    IconKind, LayerKind, Role, SettingsAction, SettingsSection, Shadow, ShellAction, TextAlign,
+    TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
     label, menu, paragraph, popover, text_field, ButtonVariant, FieldProps, MenuItem,
@@ -18,10 +19,15 @@ use roger_state::features::composer::{
     LOOP_TOGGLE,
 };
 use roger_state::features::settings::effective_worker_max_slots;
+use roger_state::logic::integrations::engine_setup::saved_tier_choices;
+use roger_state::logic::integrations::model_presets::find_matching_preset;
+use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::thread_context::first_echo_line;
 
 const NODE_MENU: &str = "launcher-node-menu";
 const NODE_CHIP: &str = "launcher-node";
+const PRESET_MENU: &str = "launcher-preset-menu";
+const PRESET_CHIP: &str = "launcher-preset";
 const AUTONOMY_MENU: &str = "launcher-autonomy-menu";
 const AUTONOMY_CHIP: &str = "launcher-autonomy";
 const LOCAL_NODE: &str = "local";
@@ -97,16 +103,42 @@ fn project<'a>(ctx: &RenderCtx<'a>, reference: &str) -> Option<&'a Project> {
 fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
     let live = ctx.state.is_roger_replying();
+    let models = ctx.state.features.settings.models.as_ref();
+    let latest_route = ctx
+        .state
+        .tasks
+        .iter()
+        .filter(|task| task.routing_slot.is_some() || task.work_type.is_some())
+        .max_by(|a, b| a.created_at.cmp(&b.created_at))
+        .map(|task| format_task_routing_badge(task, models))
+        .filter(|badge| !badge.is_empty());
     let text = if live {
         ctx.state
             .roger_status()
             .unwrap_or_else(|| "Roger is working…".to_string())
     } else if let Some(echo) = &ctx.state.features.composer.echo {
-        echo.clone()
+        if let Some(route) = &latest_route {
+            if echo.contains("->") {
+                echo.clone()
+            } else {
+                format!("{echo} · {route}")
+            }
+        } else {
+            echo.clone()
+        }
     } else {
         let mut messages = ctx.state.features.chats.messages.iter().rev();
         let reply = messages.find(|message| message.role == "assistant")?;
-        first_echo_line(&reply.content)?
+        let line = first_echo_line(&reply.content)?;
+        if let Some(route) = &latest_route {
+            if line.contains("->") {
+                line
+            } else {
+                format!("{line} · {route}")
+            }
+        } else {
+            line
+        }
     };
     let ink = if live {
         tokens.success
@@ -650,6 +682,72 @@ fn worker_status_color(status: WorkerNodeStatus, tokens: &roger_core::ResolvedTo
     }
 }
 
+fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
+    let Some(settings) = ctx.state.settings.as_ref() else {
+        return "Custom".to_string();
+    };
+    let choices = saved_tier_choices(settings);
+    let presets = ctx.state.model_presets();
+    let selected = ctx.state.features.settings.draft.selected_preset.as_deref();
+    find_matching_preset(&choices, &presets, selected)
+        .map_or_else(|| "Custom".to_string(), |preset| preset.name.clone())
+}
+
+fn preset_chip(ctx: &RenderCtx<'_>) -> Element {
+    let name = active_preset_label(ctx);
+    chip(
+        ctx,
+        Chip {
+            id: PRESET_CHIP,
+            text: name.clone(),
+            icon: Some(IconKind::Layers),
+            dot: None,
+            active: ctx.ui.popovers.is_open(PRESET_MENU),
+            action: UiAction::Ui(UiCommand::TogglePopover {
+                id: PRESET_MENU.to_string(),
+                anchor: AnchorTo::Node(PRESET_CHIP.to_string()),
+            }),
+            tooltip: "Active routing preset — click to switch",
+        },
+    )
+    .with_label(format!("Preset: {name}"))
+}
+
+fn preset_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let presets = ctx.state.model_presets();
+    let chosen = ctx.state.settings.as_ref().and_then(|settings| {
+        let choices = saved_tier_choices(settings);
+        let selected = ctx.state.features.settings.draft.selected_preset.as_deref();
+        find_matching_preset(&choices, &presets, selected).map(|p| p.id.clone())
+    });
+    let mut items: Vec<MenuItem> = presets
+        .iter()
+        .map(|preset| {
+            MenuItem::new(
+                format!("launcher-preset-{}", preset.id),
+                preset.name.clone(),
+                SettingsAction::ApplyPreset(preset.id.clone()).into(),
+            )
+            .checked(chosen.as_deref() == Some(preset.id.as_str()))
+        })
+        .collect();
+    items.push(
+        MenuItem::new(
+            "launcher-preset-settings",
+            "Configure slots in Settings…",
+            UiAction::OpenSettings(SettingsSection::Providers),
+        )
+        .icon(IconKind::Settings)
+        .separator_before(),
+    );
+    let placement = Placement {
+        side: Side::Top,
+        align: Align::Center,
+        offset: 8.0,
+    };
+    menu(ctx.ui, PRESET_MENU, placement, items, ctx.tokens)
+}
+
 fn node_chip(ctx: &RenderCtx<'_>) -> Element {
     let selected_worker = ctx
         .state
@@ -1146,7 +1244,8 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         )
         .child(autonomous_group(ctx))
         .child(loop_chip(ctx))
-        .child(repo_chip(ctx));
+        .child(repo_chip(ctx))
+        .child(preset_chip(ctx));
     if !ctx.state.workers.is_empty() {
         options = options.child(node_chip(ctx));
     }
@@ -1196,6 +1295,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     });
     stack = stack
         .children(loop_popover)
+        .children(preset_menu(ctx))
         .children(node_menu(ctx))
         .children(autonomy_menu(ctx));
     stack

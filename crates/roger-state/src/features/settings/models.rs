@@ -1,7 +1,6 @@
 use crate::logic::integrations::engine_setup::{
-    build_writer_picker, engine_catalog, exclude_agent_from_catalog, fallback_tier_choices,
-    pick_tier_effort, pick_tier_model, pick_writer_effort, pick_writer_model, provider_catalog,
-    remember_build_writer, saved_tier_choices, tier_settings_patch, BuildWriters, TierCatalog,
+    engine_catalog, exclude_agent_from_catalog, fallback_tier_choices, pick_tier_effort,
+    pick_tier_model, provider_catalog, saved_tier_choices, tier_settings_patch, TierCatalog,
     TierId,
 };
 use crate::logic::integrations::model_presets::{
@@ -68,39 +67,18 @@ pub(crate) fn picked(
     pick: &TierPick,
     choices: &TierChoices,
     catalog: &TierCatalog,
-    saved_writers: &BuildWriters,
-    remembers: bool,
-) -> Option<(TierId, TierChoice, Option<BuildWriters>)> {
-    let remember = |choice: &TierChoice, from: &BuildWriters| {
-        remember_build_writer(choice, from, Some(catalog))
-    };
+) -> Option<(TierId, TierChoice)> {
     match pick {
         TierPick::Model { tier, option } => {
             let tier = tier_named(tier)?;
-            let current = tier.choice(choices);
-            let building = tier == TierId::Build;
-            let before = (building && remembers).then(|| remember(current, saved_writers));
-            let writers = building.then(|| before.as_ref().unwrap_or(saved_writers));
-            let next = pick_tier_model(tier, current, option, catalog, writers)?;
-            let after = before.map(|before| remember(&next, &before));
-            Some((tier, next, after))
+            let next = pick_tier_model(tier, tier.choice(choices), option, catalog)?;
+            Some((tier, next))
         }
         TierPick::Effort { tier, effort } => {
             let tier = tier_named(tier)?;
             let effort = effort_named(effort)?;
             let next = pick_tier_effort(tier, tier.choice(choices), effort, catalog)?;
-            Some((tier, next, None))
-        }
-        TierPick::WriterModel(option) => {
-            let next = pick_writer_model(&choices.build, option, catalog)?;
-            let writers = remembers.then(|| remember(&next, saved_writers));
-            Some((TierId::Build, next, writers))
-        }
-        TierPick::WriterEffort(effort) => {
-            build_writer_picker(&choices.build, catalog)?;
-            let next = pick_writer_effort(&choices.build, effort_named(effort)?, catalog)?;
-            let writers = remembers.then(|| remember(&next, saved_writers));
-            Some((TierId::Build, next, writers))
+            Some((tier, next))
         }
     }
 }
@@ -147,18 +125,13 @@ impl AppState {
         saved.is_some_and(|saved| *saved != TierFallbackProfile::default())
     }
 
-    pub fn model_presets(&self, chat: &TierChoice, modeling: &TierChoice) -> Vec<ResolvedPreset> {
+    pub fn model_presets(&self) -> Vec<ResolvedPreset> {
         let engines = self.features.setup.status.as_ref();
         let engines = engines.map(|status| status.engines.as_slice());
         let models = self.features.settings.models.as_ref();
         let mut presets = builtin_model_presets(engines, models);
         if let Some(settings) = &self.settings {
-            presets.extend(custom_model_presets(
-                &settings.model_presets,
-                chat,
-                modeling,
-                models,
-            ));
+            presets.extend(custom_model_presets(&settings.model_presets, models));
         }
         presets
     }
@@ -216,17 +189,9 @@ impl AppState {
         let (catalog, choices) = self.profile_tiers(profile);
         let choices = choices?;
         let settings = self.settings.as_ref()?;
-        let remembers = profile == FallbackProfile::All;
-        let writers = &settings.orchestration_build_writers;
-        let (tier, next, writers) = picked(pick, &choices, &catalog, writers, remembers)?;
+        let (tier, next) = picked(pick, &choices, &catalog)?;
         let patch = match fallback_key(profile) {
-            None => {
-                let mut patch = tier_settings_patch(tier, &next);
-                if let Some(writers) = writers {
-                    patch.insert("orchestration_build_writers".to_string(), json!(writers));
-                }
-                patch
-            }
+            None => tier_settings_patch(tier, &next),
             Some(key) => {
                 if next == *tier.choice(&choices) {
                     return None;
@@ -246,13 +211,9 @@ impl AppState {
     }
 
     pub(super) fn apply_preset(&mut self, id: &str) -> Option<BackendEffect> {
-        let catalog = self.tier_catalog();
-        let settings = self.settings.as_ref()?;
-        let saved = saved_tier_choices(settings);
-        let presets = self.model_presets(&saved.chat, &saved.modeling_3d);
+        let presets = self.model_presets();
         let preset = presets.into_iter().find(|p| p.id == id)?;
-        let writers = &settings.orchestration_build_writers;
-        let patch = preset_settings_patch(&preset.choices, writers, Some(&catalog));
+        let patch = preset_settings_patch(&preset.choices);
         self.features.settings.draft.selected_preset = (!preset.builtin).then_some(preset.id);
         self.patch_settings(Value::Object(patch))
     }

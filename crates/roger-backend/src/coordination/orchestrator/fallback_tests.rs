@@ -1,12 +1,11 @@
 use super::bus::{
-    infer_model_tier_for_task, resolve_model_for_tier, resolve_orchestrator_agent_and_model,
-    resolve_orchestrator_build_agent_and_model, resolve_orchestrator_dispatcher_agent_and_model,
-    resolve_orchestrator_sub_agent_and_model,
+    infer_slot_for_task, resolve_model_for_slot, resolve_orchestrator_agent_and_model,
+    resolve_orchestrator_dispatcher_agent_and_model, resolve_orchestrator_sub_agent_and_model,
 };
 use super::fallback::*;
 use super::runner::spawn_task_turn;
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
-use super::types::{OrchTask, OrchTaskStatus};
+use super::types::{OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
 use crate::app::AppState;
 use crate::models::{
@@ -103,19 +102,31 @@ fn claude_limit_switches_to_gemini_smart_defaults_without_saving_settings() {
 
     assert_eq!(
         resolve_orchestrator_dispatcher_agent_and_model(&db),
+        pair("agy", "gemini-helium-low")
+    );
+    assert_eq!(
+        resolve_orchestrator_sub_agent_and_model(&db),
         pair("agy", "gemini-helium-medium")
+    );
+    assert_eq!(
+        resolve_model_for_slot(&db, RoutingSlot::Medium),
+        pair("agy", "gemini-4-neon-medium")
     );
     assert_eq!(
         resolve_orchestrator_agent_and_model(&db),
         pair("agy", "gemini-4-neon-high")
     );
     assert_eq!(
-        resolve_orchestrator_build_agent_and_model(&db),
-        pair("agy", "gemini-pro-orchestrator-neon")
+        resolve_model_for_slot(&db, RoutingSlot::Hardest),
+        pair("agy", "gemini-4-neon-xhigh")
     );
     assert_eq!(
-        resolve_orchestrator_sub_agent_and_model(&db),
-        pair("agy", "gemini-helium-high")
+        resolve_model_for_slot(&db, RoutingSlot::Build3d),
+        pair("agy", "gemini-4-neon-medium")
+    );
+    assert_eq!(
+        resolve_model_for_slot(&db, RoutingSlot::Design3d),
+        pair("agy", "gemini-4-neon-high")
     );
     assert_eq!(
         serde_json::to_value(db.get_settings().unwrap()).unwrap(),
@@ -127,50 +138,46 @@ fn claude_limit_switches_to_gemini_smart_defaults_without_saving_settings() {
     assert!(now.defaults.antigravity_limit.is_some());
 
     assert_eq!(
-        infer_model_tier_for_task(&db, "opus-high", None).as_deref(),
-        Some("main")
+        infer_slot_for_task(&db, "opus-high", None),
+        Some(RoutingSlot::Hardest)
     );
     assert_eq!(
-        infer_model_tier_for_task(&db, "gemini-4-neon-high", None).as_deref(),
-        Some("main")
+        infer_slot_for_task(&db, "gemini-4-neon-high", None),
+        Some(RoutingSlot::Hard)
     );
 }
 
 #[test]
-fn antigravity_fallback_defaults_to_claude_and_downgrades_direct_builds() {
+fn antigravity_fallback_defaults_to_claude_seven_slots() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     save_with(&db, |s| {
-        s.orchestration_main_agent = "agy".into();
-        s.orchestration_main_model = "gemini-4-neon-high".into();
+        s.orchestration_hard_agent = "agy".into();
+        s.orchestration_hard_model = "gemini-4-neon-high".into();
     });
     exhaust(&db, LimitProvider::Antigravity);
 
     let effective = status(&db).effective;
-    assert_eq!(effective.build, pick("claude", "opus-orchestrator-high"));
-    assert_eq!(effective.sub, pick("claude", "sonnet-medium"));
-    assert_eq!(
-        resolve_orchestrator_build_agent_and_model(&db),
-        pair("claude", "sonnet-high")
-    );
+    assert_eq!(effective.dispatch, pick("claude", "haiku"));
+    assert_eq!(effective.easy, pick("claude", "sonnet-low"));
+    assert_eq!(effective.medium, pick("claude", "sonnet-medium"));
+    assert_eq!(effective.hard, pick("claude", "opus-medium"));
+    assert_eq!(effective.hardest, pick("claude", "opus-high"));
+    assert_eq!(effective.build_3d, pick("claude", "opus-medium"));
+    assert_eq!(effective.design_3d, pick("claude", "opus-high"));
 }
 
 #[test]
-fn mixed_setup_switches_all_four_tiers() {
+fn mixed_setup_switches_all_seven_slots() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     save_with(&db, |s| {
-        s.orchestration_sub_agent = "agy".into();
-        s.orchestration_sub_model = "gemini-helium-high".into();
+        s.orchestration_easy_agent = "agy".into();
+        s.orchestration_easy_model = "gemini-helium-medium".into();
     });
     exhaust(&db, LimitProvider::Antigravity);
 
     let effective = status(&db).effective;
-    for tier in [
-        effective.dispatcher,
-        effective.main,
-        effective.build,
-        effective.sub,
-    ] {
-        assert_eq!(tier.agent, "claude");
+    for slot in RoutingSlot::ALL {
+        assert_eq!(effective.get(slot).agent, "claude");
     }
 }
 
@@ -179,22 +186,25 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     save_with(&db, |s| {
         s.fallback_on_claude_limit = TierFallbackProfile {
-            dispatcher: Some(pick("agy", "picked")),
-            main: Some(pick("codex", "unready")),
-            build: None,
-            sub: Some(pick("claude", "excluded")),
-            chat: Some(pick("agy", "written")),
-            modeling_3d: Some(pick("agy", "sculpted")),
+            dispatch: Some(pick("agy", "picked")),
+            easy: Some(pick("claude", "excluded")),
+            medium: None,
+            hard: Some(pick("codex", "unready")),
+            hardest: Some(pick("agy", "deep")),
+            build_3d: Some(pick("agy", "sculpted")),
+            design_3d: Some(pick("agy", "rigged")),
         };
     });
     exhaust(&db, LimitProvider::Claude);
 
     let (_, choices) = active_fallback(&db).unwrap();
-    assert_eq!(choices.dispatcher, pick("agy", "picked"));
-    assert_eq!(choices.main, pick("agy", "gemini-4-neon-high"));
-    assert_eq!(choices.sub, pick("agy", "gemini-helium-high"));
-    assert_eq!(choices.chat, pick("agy", "written"));
-    assert_eq!(choices.modeling_3d, pick("agy", "sculpted"));
+    assert_eq!(choices.dispatch, pick("agy", "picked"));
+    assert_eq!(choices.easy, pick("agy", "gemini-helium-medium"));
+    assert_eq!(choices.medium, pick("agy", "gemini-4-neon-medium"));
+    assert_eq!(choices.hard, pick("agy", "gemini-4-neon-high"));
+    assert_eq!(choices.hardest, pick("agy", "deep"));
+    assert_eq!(choices.build_3d, pick("agy", "sculpted"));
+    assert_eq!(choices.design_3d, pick("agy", "rigged"));
 }
 
 #[test]
@@ -207,7 +217,7 @@ fn toggle_off_keeps_the_saved_models() {
     assert_eq!(turn_target(&db, "claude", "opus-high", None), None);
     assert_eq!(
         resolve_orchestrator_agent_and_model(&db),
-        pair("claude", "opus-high")
+        pair("claude", "opus-medium")
     );
     let now = status(&db);
     assert!(now.claude.exhausted && !now.all_exhausted);
@@ -235,59 +245,26 @@ fn both_providers_out_needs_a_third_engine() {
 }
 
 #[test]
-fn turn_targets_follow_the_threads_tier() {
+fn turn_targets_follow_the_threads_slot() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     exhaust(&db, LimitProvider::Claude);
-    let target = |model: &str, tier: Option<&str>| turn_target(&db, "claude", model, tier).unwrap().1;
+    let target = |model: &str, slot: Option<RoutingSlot>| {
+        turn_target(&db, "claude", model, slot).unwrap().1
+    };
 
-    assert_eq!(target("opus-high", None), "gemini-4-neon-high");
-    assert_eq!(target("sonnet-medium", None), "gemini-helium-high");
+    assert_eq!(target("sonnet-low", None), "gemini-helium-medium");
+    assert_eq!(target("sonnet-medium", None), "gemini-4-neon-medium");
+    assert_eq!(target("opus-medium", None), "gemini-4-neon-high");
+    assert_eq!(target("opus-high", None), "gemini-4-neon-xhigh");
     assert_eq!(
-        target("opus-orchestrator-high", Some("orchestrator_neon")),
-        "gemini-pro-orchestrator-neon"
+        target("opus-medium", Some(RoutingSlot::Build3d)),
+        "gemini-4-neon-medium"
     );
     assert_eq!(
-        target("opus-orchestrator-high", None),
-        "gemini-pro-orchestrator-neon"
-    );
-    assert_eq!(
-        target("opus-orchestrator-high", Some("main")),
+        target("opus-high", Some(RoutingSlot::Design3d)),
         "gemini-4-neon-high"
     );
     assert_eq!(turn_target(&db, "codex", "gpt", None), None);
-}
-
-#[test]
-fn a_plain_build_thread_never_moves_to_the_opus_orchestrator() {
-    let db = ready_db(vec![claude_engine(), agy_engine()]);
-    exhaust(&db, LimitProvider::Antigravity);
-    assert_eq!(
-        turn_target(&db, "agy", "gemini-4-neon-high", Some("orchestrator_neon")),
-        Some(pair("claude", "sonnet-high"))
-    );
-    assert_eq!(
-        turn_target(&db, "agy", "gemini-pro-orchestrator-neon", None),
-        Some(pair("claude", "opus-orchestrator-high"))
-    );
-}
-
-#[test]
-fn approved_stand_in_build_model_is_stored_as_the_saved_one() {
-    let db = ready_db(vec![claude_engine(), agy_engine()]);
-    let approve = |model: &str| approved_build_choice(&db, "agy".into(), model);
-    assert_eq!(
-        approve("gemini-pro-orchestrator-neon"),
-        pair("agy", "gemini-pro-orchestrator-neon")
-    );
-    exhaust(&db, LimitProvider::Claude);
-    assert_eq!(
-        approve("gemini-pro-orchestrator-neon"),
-        pair("claude", "opus-orchestrator-high")
-    );
-    assert_eq!(
-        approve("gemini-4-neon-high"),
-        pair("agy", "gemini-4-neon-high")
-    );
 }
 
 #[test]
@@ -295,161 +272,97 @@ fn a_mixed_team_switches_when_either_engine_runs_out() {
     let team = "orchestrator:opus-high+gemini-helium-high";
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     save_with(&db, |s| {
-        s.orchestration_build_agent = "claude".into();
-        s.orchestration_build_model = team.into();
-        s.fallback_on_antigravity_limit.build = Some(pick("claude", team));
-        s.fallback_on_claude_limit.build = Some(pick("claude", team));
+        s.orchestration_medium_agent = "claude".into();
+        s.orchestration_medium_model = team.into();
+        s.fallback_on_antigravity_limit.medium = Some(pick("claude", team));
+        s.fallback_on_claude_limit.medium = Some(pick("claude", team));
     });
     assert_eq!(turn_target(&db, "claude", team, None), None);
 
     exhaust(&db, LimitProvider::Antigravity);
-    let stand_in = pick("claude", "opus-orchestrator-high");
-    assert_eq!(effective_choices(&db).build, stand_in);
+    assert_eq!(effective_choices(&db).medium, pick("claude", "sonnet-medium"));
     assert_eq!(
         turn_target(&db, "claude", team, None),
-        Some(pair("claude", "opus-orchestrator-high"))
-    );
-    assert_eq!(
-        turn_target(&db, "agy", "gemini-helium-high", Some("orchestrator_neon")),
-        Some(pair("claude", "sonnet-high"))
-    );
-    assert_eq!(
-        approved_build_choice(&db, "claude".into(), &stand_in.model),
-        pair("claude", team)
+        Some(pair("claude", "sonnet-medium"))
     );
 
     clear(&db, LimitProvider::Antigravity);
-    assert_eq!(effective_choices(&db).build, pick("claude", team));
+    assert_eq!(effective_choices(&db).medium, pick("claude", team));
     exhaust(&db, LimitProvider::Claude);
     assert_eq!(
-        effective_choices(&db).build,
-        pick("agy", "gemini-pro-orchestrator-neon")
+        effective_choices(&db).medium,
+        pick("agy", "gemini-4-neon-medium")
     );
 }
 
 #[test]
-fn a_direct_build_on_a_stand_in_team_goes_to_that_teams_writer() {
-    let db = ready_db(vec![claude_engine(), agy_engine()]);
-    let team = "orchestrator:gemini-4-neon-high+gemini-helium-high";
-    save_with(&db, |s| {
-        s.fallback_on_claude_limit.build = Some(pick("agy", team));
-    });
-    exhaust(&db, LimitProvider::Claude);
-    assert_eq!(
-        turn_target(&db, "claude", "sonnet-high", Some("orchestrator_neon")),
-        Some(pair("agy", "gemini-helium-high"))
-    );
-    assert_eq!(
-        turn_target(&db, "claude", "opus-orchestrator-high", None),
-        Some(pair("agy", team))
-    );
-}
-
-#[test]
-fn chat_threads_fall_back_to_the_chat_stand_in() {
+fn a_model_shared_by_easy_and_hard_stays_easy_without_a_stored_slot() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     save_with(&db, |s| {
-        s.fallback_on_antigravity_limit.main = Some(pick("claude", "main-stand-in"));
-        s.fallback_on_antigravity_limit.chat = Some(pick("claude", "chat-stand-in"));
+        s.orchestration_easy_agent = "agy".into();
+        s.orchestration_easy_model = "gemini-4-helium-high".into();
+        s.orchestration_hard_agent = "agy".into();
+        s.orchestration_hard_model = "gemini-4-helium-high".into();
+        s.fallback_on_antigravity_limit.easy = Some(pick("claude", "easy-stand-in"));
+        s.fallback_on_antigravity_limit.hard = Some(pick("claude", "hard-stand-in"));
     });
-    assert_eq!(
-        resolve_model_for_tier(&db, Some("chat")).unwrap(),
-        pair("agy", "gemini-4-helium-high")
-    );
-    exhaust(&db, LimitProvider::Antigravity);
-
-    assert_eq!(status(&db).active_profile, "antigravity_limit");
-    assert_eq!(
-        resolve_model_for_tier(&db, Some("chat")).unwrap(),
-        pair("claude", "chat-stand-in")
-    );
-    assert_eq!(
-        turn_target(&db, "agy", "gemini-4-helium-high", Some("chat")),
-        Some(pair("claude", "chat-stand-in"))
-    );
-    assert_eq!(
-        primary_for_new_thread(&db, "claude", "chat-stand-in", Some("chat")),
-        Some(pick("agy", "gemini-4-helium-high"))
-    );
-    assert_eq!(
-        primary_for_new_thread(&db, "claude", "chat-stand-in", None),
-        Some(pick("agy", "gemini-4-helium-high"))
-    );
-}
-
-#[test]
-fn a_model_shared_by_sub_and_chat_stays_sub_without_a_stored_tier() {
-    let db = ready_db(vec![claude_engine(), agy_engine()]);
-    save_with(&db, |s| {
-        s.orchestration_sub_agent = "agy".into();
-        s.orchestration_sub_model = "gemini-4-helium-high".into();
-        s.fallback_on_antigravity_limit.sub = Some(pick("claude", "sub-stand-in"));
-        s.fallback_on_antigravity_limit.chat = Some(pick("claude", "chat-stand-in"));
-    });
-    let tier = |stored: Option<&str>| infer_model_tier_for_task(&db, "gemini-4-helium-high", stored);
-    assert_eq!(tier(None).as_deref(), Some("sub"));
-    assert_eq!(tier(Some("chat")).as_deref(), Some("chat"));
+    let slot = |stored: Option<RoutingSlot>| {
+        infer_slot_for_task(&db, "gemini-4-helium-high", stored)
+    };
+    assert_eq!(slot(None), Some(RoutingSlot::Easy));
+    assert_eq!(slot(Some(RoutingSlot::Hard)), Some(RoutingSlot::Hard));
 
     exhaust(&db, LimitProvider::Antigravity);
-    assert_eq!(tier(None).as_deref(), Some("sub"));
+    assert_eq!(slot(None), Some(RoutingSlot::Easy));
     assert_eq!(
         turn_target(&db, "agy", "gemini-4-helium-high", None),
-        Some(pair("claude", "sub-stand-in"))
+        Some(pair("claude", "easy-stand-in"))
     );
 }
 
 #[test]
-fn a_legacy_thread_is_never_relabelled_as_chat_from_its_model() {
+fn three_d_slots_fall_back_across_providers_and_honor_overrides() {
     let db = ready_db(vec![claude_engine(), agy_engine()]);
     assert_eq!(
-        infer_model_tier_for_task(&db, "gemini-4-helium-high", None).as_deref(),
-        Some("sub")
-    );
-}
-
-#[test]
-fn modeling_3d_threads_fall_back_across_providers_and_honor_overrides() {
-    let db = ready_db(vec![claude_engine(), agy_engine()]);
-    assert_eq!(
-        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        resolve_model_for_slot(&db, RoutingSlot::Build3d),
         pair("claude", "opus-medium")
     );
     assert_eq!(
-        infer_model_tier_for_task(&db, "opus-medium", None).as_deref(),
-        Some("modeling_3d")
+        resolve_model_for_slot(&db, RoutingSlot::Design3d),
+        pair("claude", "opus-high")
     );
 
     exhaust(&db, LimitProvider::Claude);
     assert_eq!(
-        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        resolve_model_for_slot(&db, RoutingSlot::Build3d),
+        pair("agy", "gemini-4-neon-medium")
+    );
+    assert_eq!(
+        resolve_model_for_slot(&db, RoutingSlot::Design3d),
         pair("agy", "gemini-4-neon-high")
     );
     assert_eq!(
-        turn_target(&db, "claude", "opus-medium", Some("modeling_3d")),
-        Some(pair("agy", "gemini-4-neon-high"))
+        turn_target(&db, "claude", "opus-medium", Some(RoutingSlot::Build3d)),
+        Some(pair("agy", "gemini-4-neon-medium"))
     );
     assert_eq!(
-        turn_target(&db, "claude", "opus-medium", None),
-        Some(pair("agy", "gemini-4-neon-high"))
-    );
-    assert_eq!(
-        primary_for_new_thread(&db, "agy", "gemini-4-neon-high", Some("modeling_3d")),
+        primary_for_new_thread(&db, "agy", "gemini-4-neon-medium", Some(RoutingSlot::Build3d)),
         Some(pick("claude", "opus-medium"))
     );
 
     clear(&db, LimitProvider::Claude);
     save_with(&db, |s| {
-        s.orchestration_modeling_3d_agent = "agy".into();
-        s.orchestration_modeling_3d_model = "gemini-4-neon-high".into();
-        s.fallback_on_antigravity_limit.modeling_3d = Some(pick("claude", "opus-medium"));
+        s.orchestration_3d_build_agent = "agy".into();
+        s.orchestration_3d_build_model = "gemini-4-neon-medium".into();
+        s.fallback_on_antigravity_limit.build_3d = Some(pick("claude", "opus-medium"));
     });
     exhaust(&db, LimitProvider::Antigravity);
     assert_eq!(
-        resolve_model_for_tier(&db, Some("modeling_3d")).unwrap(),
+        resolve_model_for_slot(&db, RoutingSlot::Build3d),
         pair("claude", "opus-medium")
     );
     assert_eq!(
-        turn_target(&db, "agy", "gemini-4-neon-high", Some("modeling_3d")),
+        turn_target(&db, "agy", "gemini-4-neon-medium", Some(RoutingSlot::Build3d)),
         Some(pair("claude", "opus-medium"))
     );
 }
@@ -474,12 +387,15 @@ fn a_thread_created_on_a_stand_in_returns_to_the_saved_model() {
     exhaust(&db, LimitProvider::Claude);
     let task = new_thread(&db, "agy", "gemini-4-neon-high");
     assert_eq!(task.preferred_agent_id.as_deref(), Some("claude"));
-    assert_eq!(task.preferred_model.as_deref(), Some("opus-high"));
+    assert_eq!(task.preferred_model.as_deref(), Some("opus-medium"));
     assert_eq!(thread_target(&db, &task).model, "gemini-4-neon-high");
 
     clear(&db, LimitProvider::Claude);
     let back = thread_target(&db, &task);
-    assert_eq!((back.agent_id.as_str(), back.model.as_str()), ("claude", "opus-high"));
+    assert_eq!(
+        (back.agent_id.as_str(), back.model.as_str()),
+        ("claude", "opus-medium")
+    );
     assert!(back.preferred.is_none());
 }
 
@@ -512,15 +428,15 @@ fn patched_profiles_replace_the_whole_profile_and_drop_blank_entries() {
             serde_json::from_value(json!({ "fallback_on_claude_limit": profile })).unwrap();
         db.patch_settings(req).unwrap().fallback_on_claude_limit
     };
-    patch(json!({ "sub": { "agent": "agy", "model": "a" } }));
+    patch(json!({ "easy": { "agent": "agy", "model": "a" } }));
     let next = patch(json!({
-        "main": { "agent": " agy ", "model": " neon " },
-        "build": { "agent": "agy", "model": " " }
+        "hard": { "agent": " agy ", "model": " neon " },
+        "medium": { "agent": "agy", "model": " " }
     }));
     assert_eq!(
         next,
         TierFallbackProfile {
-            main: Some(pick("agy", "neon")),
+            hard: Some(pick("agy", "neon")),
             ..Default::default()
         }
     );
@@ -635,7 +551,7 @@ async fn refused_thread_turn_is_retried_on_the_stand_in_and_later_returns() {
     let done = harness.run_thread(&task.id, "Do the work").await;
     assert_eq!(done.error, None);
     assert_eq!(done.agent_id, "agy");
-    assert_eq!(done.model, "mock-default");
+    assert_eq!(done.model, "gemini-4-neon-high");
     assert_eq!(done.preferred_agent_id.as_deref(), Some("claude"));
     assert_eq!(done.preferred_model.as_deref(), Some("sonnet-high"));
     let answers = harness.answers(&task.id);
@@ -724,7 +640,7 @@ async fn refused_dispatcher_turn_is_retried_on_the_stand_in() {
         .collect();
     assert_eq!(replies.len(), 1);
     assert!(!replies[0].content.contains(LIMIT_TEXT));
-    assert_eq!(replies[0].model.as_deref(), Some("mock-default"));
+    assert_eq!(replies[0].model.as_deref(), Some("gemini-helium-low"));
     assert_eq!(db.get_chat(&chat.id).unwrap().unwrap().agent_id, "agy");
 }
 
@@ -810,11 +726,11 @@ async fn status_endpoints_follow_the_contract_and_publish_changes() {
     assert_eq!(now["antigravity"]["resets_at"], Value::Null);
     assert_eq!(now["active_profile"], "claude_limit");
     assert_eq!(now["all_exhausted"], false);
-    assert_eq!(now["effective"]["build"]["agent"], "agy");
-    assert_eq!(now["defaults"]["claude_limit"]["sub"]["model"], "mock-default");
+    assert_eq!(now["effective"]["medium"]["agent"], "agy");
+    assert_eq!(now["defaults"]["claude_limit"]["easy"]["model"], "gemini-helium-medium");
     assert_eq!(
-        now["defaults"]["antigravity_limit"]["build"]["model"],
-        "opus-orchestrator-high"
+        now["defaults"]["antigravity_limit"]["medium"]["model"],
+        "sonnet-medium"
     );
 
     let mut events = harness.state.events.subscribe();

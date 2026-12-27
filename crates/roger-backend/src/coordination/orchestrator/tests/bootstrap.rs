@@ -19,10 +19,10 @@ async fn orchestrator_bootstrap_and_reset() {
     state
         .db
         .patch_settings(PatchSettingsReq {
-            orchestration_dispatcher_agent: Some("claude".to_string()),
-            orchestration_dispatcher_model: Some("haiku".to_string()),
-            orchestration_main_agent: Some("agy".to_string()),
-            orchestration_main_model: Some("gemini-4-neon-high".to_string()),
+            orchestration_dispatch_agent: Some("claude".to_string()),
+            orchestration_dispatch_model: Some("haiku".to_string()),
+            orchestration_hard_agent: Some("agy".to_string()),
+            orchestration_hard_model: Some("gemini-4-neon-high".to_string()),
             ..Default::default()
         })
         .unwrap();

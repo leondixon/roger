@@ -404,6 +404,22 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
     if !task.goal.trim().is_empty() {
         lines.push(format!("Goal: {}", task.goal.trim()));
     }
+    if task.routing_slot.is_some() || task.work_type.is_some() {
+        let badge = roger_protocol::format_routing_badge(
+            task.routing_slot,
+            task.work_type.as_deref(),
+            &task.model,
+        );
+        lines.push(format!("Routing: `{badge}`"));
+    }
+    if let Some(reason) = task
+        .slot_escalation_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Escalation: {reason}"));
+    }
     lines.push(String::new());
     lines.push("You have the `roger-task-worker` MCP tools (`task_id` defaults to your task automatically):".to_string());
     lines.push("- `task_request_decision`: Pause and present either a **Document-First Plan Card** (`kind: \"plan\"`, attaching your `spec` artifact + any discrete open questions in `questions[]` — set `section_heading` on each question to match its markdown heading in the `spec` so it anchors inline under that section!) OR a standalone mid-flight **Decision Card** (`kind: \"decision\"` for blockers/trade-offs). Plan `spec` documents should use 4–5 clean top-level `##` sections (`Overview`, `Design`, `Implementation`, `Verification`, plus `Risks` only when needed), using `###` for subsections inside them. Never cram multiple open questions into one combined radio list. If the user tells this thread to take on a Linear issue itself, pass its key as `work_key` so the issue is assigned to this thread.".to_string());
@@ -425,14 +441,12 @@ pub(crate) fn build_worker_context_block(task: &OrchTask) -> String {
         lines.push(super::turbo::contract().to_string());
     } else if task.parent_task_id.is_none() {
         lines.push(String::new());
-        let guidance_model = if task.model_tier.as_deref() != Some("orchestrator_neon")
-            && task.work_stage != "building"
-        {
-            crate::runtime::build_team::lead_model(&task.model)
-        } else {
-            task.model.clone()
-        };
-        lines.push(build_teams::parallel_guidance(&task.agent_id, &guidance_model));
+        lines.push(build_teams::parallel_guidance(
+            &task.agent_id,
+            &task.model,
+            task.work_type.as_deref(),
+            task.routing_slot,
+        ));
     }
     let mut block = lines.join("\n");
     if let Some(auto_note) = super::autonomy::worker_context_section(task) {

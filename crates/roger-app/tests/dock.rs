@@ -227,7 +227,7 @@ fn a_wrong_model_is_flagged_from_the_menu() {
             { "op": "right_click", "test_id": "task-row-t1" },
             { "op": "click", "test_id": "menu-flag" },
             { "op": "wait", "seconds": 1 },
-            { "op": "click", "test_id": "dock-flag-tier-modeling_3d" },
+            { "op": "click", "test_id": "dock-flag-tier-3d_build" },
             { "op": "wait", "seconds": 1 }
         ]),
     );
@@ -241,7 +241,7 @@ fn a_wrong_model_is_flagged_from_the_menu() {
         panic!("not one feedback request: {sent:?}");
     };
     assert_eq!(task_id, "t1");
-    assert_eq!(body.expected_tier.as_deref(), Some("modeling_3d"));
+    assert_eq!(body.expected_slot, Some(RoutingSlot::Build3d));
     assert_eq!(body.switch_active_thread, Some(false));
 }
 
