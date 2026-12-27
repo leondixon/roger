@@ -20,6 +20,14 @@ use roger_text::highlight::{highlight_line, Language};
 const JUMP: &str = "diff-jump";
 const CHARACTER: f32 = 7.0;
 const GUTTERS: f32 = 120.0;
+const LARGE_DIFF_FILE_COUNT: usize = 15;
+
+fn diff_border_color(theme: ThemeMode) -> Color {
+    match theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09),
+        ThemeMode::Light => Color::rgb(208.0 / 255.0, 215.0 / 255.0, 222.0 / 255.0),
+    }
+}
 
 pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let tokens = ctx.tokens;
@@ -118,6 +126,8 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
 
     let items = state.diff_items(&task.id, &doc);
+    let show_review_toggle = false;
+    let show_toolbar = doc.files.len() > LARGE_DIFF_FILE_COUNT;
     let mut body = Element::column(Role::Region)
         .with_test_id("inspector-diff")
         .with_label("Diff")
@@ -128,8 +138,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .min_h(0.0)
                 .clip(),
         )
-        .children(filter_bar(ctx, task, diff.files.len()))
-        .child(toolbar(ctx, task, &doc, diff.truncated, &items));
+        .children(filter_bar(ctx, task, diff.files.len()));
+    if show_toolbar {
+        body = body.child(toolbar(ctx, task, &doc, diff.truncated, &items));
+    }
     if items.is_empty() {
         let message = if state.diff_scope(&task.id, &doc).is_empty() {
             "No changed files match this filter."
@@ -152,10 +164,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         items.len(),
         code::DIFF_ROW_HEIGHT,
         ctx.tokens,
-        |index| row(ctx, task, &doc, items[index], index),
+        |index| row(ctx, task, &doc, &items, index, show_review_toggle),
     );
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::new(0.0, 20.0, 28.0, 20.0);
+    list.style.padding = Edges::new(if show_toolbar { 0.0 } else { 12.0 }, 20.0, 28.0, 20.0);
     if !wrap {
         list = roger_kit::scroll_axis(list, ScrollAxis::Both);
     }
@@ -163,7 +175,10 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         list.with_label("Changed files")
             .selection_region(DIFF_LIST),
     );
-    body.children(jump_menu(ctx, task, &doc))
+    if show_toolbar {
+        body = body.children(jump_menu(ctx, task, &doc));
+    }
+    body
 }
 
 fn filter_bar(ctx: &RenderCtx<'_>, task: &OrchTask, files: usize) -> Option<Element> {
@@ -321,7 +336,7 @@ fn toolbar(
                 "diff-collapse-all",
                 "Collapse all",
                 ButtonVariant::Ghost,
-                None,
+                Some(IconKind::ChevronsDownUp),
                 set_all(false).into(),
             )
             .with_label("Collapse all files")
@@ -333,7 +348,7 @@ fn toolbar(
                 "diff-expand-all",
                 "Expand all",
                 ButtonVariant::Ghost,
-                None,
+                Some(IconKind::ChevronsUpDown),
                 set_all(true).into(),
             )
             .with_label("Expand all files")
@@ -349,7 +364,7 @@ fn toolbar(
                 } else {
                     ButtonVariant::Ghost
                 },
-                None,
+                Some(IconKind::WrapText),
                 DiffAction::SetWrap(!wrap).into(),
             )
             .with_checked(Some(wrap)),
@@ -415,21 +430,58 @@ fn jump_menu(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc) -> Option<Elem
     menu(ctx.ui, JUMP, Placement::default(), items, ctx.tokens)
 }
 
+fn framed_body_row(ctx: &RenderCtx<'_>, mut inner: Element, is_last: bool) -> Element {
+    let border = diff_border_color(ctx.tokens.theme);
+    inner.style.flex_grow = 1.0;
+    inner.style.min_width = Dim::Px(0.0);
+    let side = || {
+        Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+            .with_background(border)
+    };
+    let row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Stretch))
+        .child(side())
+        .child(inner)
+        .child(side());
+    if !is_last {
+        return row;
+    }
+    let bottom = Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+        .with_background(border);
+    Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+        .with_radii(CornerRadii {
+            tl: 0.0,
+            tr: 0.0,
+            br: 8.0,
+            bl: 8.0,
+        })
+        .child(row)
+        .child(bottom)
+}
+
 fn row(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     doc: &DiffDoc,
-    item: DiffItem,
+    items: &[DiffItem],
     index: usize,
+    show_review_toggle: bool,
 ) -> Element {
     let wrap = ctx.state.features.diff.wrap;
-    let element = match item {
-        DiffItem::File(file) => file_header(ctx, task, doc, file),
-        DiffItem::Notice(file) => notice(ctx, &doc.files[file]),
+    let is_last = matches!(
+        items.get(index + 1),
+        None | Some(DiffItem::Gap) | Some(DiffItem::File(_))
+    );
+    let element = match items[index] {
+        DiffItem::File(file) => file_header(ctx, task, doc, file, show_review_toggle),
+        DiffItem::Notice(file) => framed_body_row(ctx, notice(ctx, &doc.files[file]), is_last),
         DiffItem::Line { file, hunk, line } => {
             let file = &doc.files[file];
             let key = format!("diff-line-{index}");
-            line_row(ctx, key, file, &file.hunks[hunk], line, wrap)
+            framed_body_row(ctx, line_row(ctx, key, file, &file.hunks[hunk], line, wrap), is_last)
         }
         DiffItem::Gap => Element::container(Role::Region)
             .with_style(LayoutStyle::default().w_full().h(10.0).shrink(0.0)),
@@ -523,7 +575,13 @@ fn status(file: &ParsedDiffFile) -> Option<(&'static str, Tone)> {
     }
 }
 
-fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize) -> Element {
+fn file_header(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    doc: &DiffDoc,
+    index: usize,
+    show_review_toggle: bool,
+) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
     let file = &doc.files[index];
@@ -548,10 +606,7 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
         ThemeMode::Dark => Color::rgb(26.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0),
         ThemeMode::Light => Color::rgb(246.0 / 255.0, 248.0 / 255.0, 250.0 / 255.0),
     };
-    let diff_border = match tokens.theme {
-        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09),
-        ThemeMode::Light => Color::rgb(208.0 / 255.0, 215.0 / 255.0, 222.0 / 255.0),
-    };
+    let diff_border = diff_border_color(tokens.theme);
     let name_style = TextStyle {
         font: FontKind::Mono,
         size: 11.5,
@@ -594,7 +649,7 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
         .with_selected(focused)
         .with_cursor(roger_core::CursorKind::Pointer)
         .child(Element::icon(chevron, tokens.text_secondary, 12.0))
-        .child(Element::icon(IconKind::FileText, tokens.text_secondary, 12.0))
+        .child(Element::icon(IconKind::FileCode2, tokens.text_secondary, 12.0))
         .child(Element::text(name, name_style));
     if !dir.is_empty() {
         title = title.child(
@@ -714,8 +769,9 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
             },
         ));
     }
-    row.child(blocks)
-        .child(
+    row = row.child(blocks);
+    if show_review_toggle {
+        row = row.child(
             small_button(
                 ctx,
                 &format!("diff-reviewed-{index}"),
@@ -731,16 +787,17 @@ fn file_header(ctx: &RenderCtx<'_>, task: &OrchTask, doc: &DiffDoc, index: usize
             )
             .with_label(format!("Mark {path} as reviewed"))
             .with_checked(Some(reviewed)),
-        )
-        .child(icon_button(
-            ctx,
-            &format!("diff-copy-{index}"),
-            &format!("Copy path {path}"),
-            if copied {
-                IconKind::Check
-            } else {
-                IconKind::Layers
-            },
-            DiffAction::CopyPath(path.clone()).into(),
-        ))
+        );
+    }
+    row.child(icon_button(
+        ctx,
+        &format!("diff-copy-{index}"),
+        &format!("Copy path {path}"),
+        if copied {
+            IconKind::Check
+        } else {
+            IconKind::Copy
+        },
+        DiffAction::CopyPath(path.clone()).into(),
+    ))
 }
