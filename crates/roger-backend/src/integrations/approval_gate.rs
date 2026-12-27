@@ -26,10 +26,12 @@ pub enum ApprovalOutcome {
     },
 }
 
+type RefusalCheck = fn(&Database, &str) -> Result<bool, String>;
+
 #[derive(Clone, Default)]
 pub struct ApprovalGate {
     pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
-    refuses_outside_actions: Option<fn(&Database, &str) -> Result<bool, String>>,
+    refuses_outside_actions: Option<RefusalCheck>,
 }
 
 /// Closes out a request whose caller went away, so no Card is left that would approve nothing.
@@ -60,7 +62,7 @@ impl ApprovalGate {
         Self::default()
     }
 
-    pub fn with_refusal_check(check: fn(&Database, &str) -> Result<bool, String>) -> Self {
+    pub fn with_refusal_check(check: RefusalCheck) -> Self {
         Self {
             pending: Arc::new(Mutex::new(HashMap::new())),
             refuses_outside_actions: Some(check),
