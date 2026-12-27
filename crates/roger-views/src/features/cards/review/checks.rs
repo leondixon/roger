@@ -158,18 +158,20 @@ fn test_results_chip(
             Some((end, _)) => format!("{}…", &artifact.title[..end]),
             None => artifact.title.clone(),
         };
-        chip = chip.child(label(
-            short_title,
-            11.5,
-            FontWeight::Medium,
-            if hovered {
-                tokens.text_strong
-            } else if matches!(tone, Some(Tone::Danger)) {
-                detail_color
-            } else {
-                tokens.text_primary
-            },
-        ));
+        chip = chip
+            .child(label(
+                short_title,
+                11.5,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else if matches!(tone, Some(Tone::Danger)) {
+                    detail_color
+                } else {
+                    tokens.text_primary
+                },
+            ))
+            .child(label("·", 11.0, FontWeight::Regular, detail_color.with_alpha(0.65)));
     }
     chip.child(Element::text(
         summary,

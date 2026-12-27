@@ -1,7 +1,9 @@
 use crate::logic::integrations::models::format_compact_task_model_label;
 use crate::logic::integrations::shortcuts::format_accelerator;
 use crate::logic::threads::assignments::{thread_ticket_id, TicketPrefixes};
+use crate::logic::threads::design_canvas::artifact_kind_label;
 use crate::logic::threads::status_ref_text::strip_status_refs;
+use crate::logic::threads::test_results::TestCaseStatus;
 use crate::logic::threads::thread_search::{
     search_threads, RECENT_THREAD_LIMIT, THREAD_RESULT_LIMIT,
 };
@@ -208,7 +210,28 @@ impl AppState {
             THREAD_RESULT_LIMIT
         };
         let prefixes = self.ticket_prefixes();
-        let threads = search_threads(&self.tasks, &query, limit, &prefixes);
+        let mut threads = search_threads(&self.tasks, &query, limit, &prefixes);
+        let mut artifact_matches: std::collections::HashMap<&str, String> =
+            std::collections::HashMap::new();
+        if !query.is_empty() && threads.len() < limit {
+            let phrase = query.to_lowercase();
+            let terms: Vec<&str> = phrase.split_whitespace().collect();
+            let mut seen: std::collections::HashSet<&str> =
+                threads.iter().map(|t| t.id.as_str()).collect();
+            for task in &self.tasks {
+                if threads.len() >= limit {
+                    break;
+                }
+                if seen.contains(task.id.as_str()) {
+                    continue;
+                }
+                if let Some(snippet) = self.match_task_artifact(&task.id, &terms) {
+                    seen.insert(task.id.as_str());
+                    artifact_matches.insert(task.id.as_str(), snippet);
+                    threads.push(task);
+                }
+            }
+        }
         let commands = self.palette_commands(&query.to_lowercase());
         let counts = (!query.is_empty()).then_some((threads.len(), commands.len()));
         let mut groups = Vec::new();
@@ -220,7 +243,13 @@ impl AppState {
             };
             let hits = threads
                 .into_iter()
-                .map(|thread| self.thread_hit(thread, &prefixes))
+                .map(|thread| {
+                    self.thread_hit(
+                        thread,
+                        &prefixes,
+                        artifact_matches.get(thread.id.as_str()).map(String::as_str),
+                    )
+                })
                 .collect();
             groups.push(SearchGroup { label, hits });
         }
@@ -238,7 +267,65 @@ impl AppState {
         changed
     }
 
-    fn thread_hit(&self, thread: &OrchTask, prefixes: &TicketPrefixes) -> SearchHit {
+    fn match_task_artifact(&self, task_id: &str, terms: &[&str]) -> Option<String> {
+        for artifact in self.artifacts.iter().filter(|a| a.task_id == task_id) {
+            let title = artifact.title.to_lowercase();
+            let kind = artifact_kind_label(&artifact.kind).to_lowercase();
+            if artifact.kind == "test_results" {
+                let parsed = self.parsed_test_results(artifact);
+                let summary = parsed
+                    .as_deref()
+                    .map(|p| p.pill_summary())
+                    .unwrap_or_default();
+                let summary_lc = summary.to_lowercase();
+                let command_lc = parsed
+                    .as_deref()
+                    .and_then(|p| p.command.as_deref())
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let matched_basic = terms.iter().all(|term| {
+                    title.contains(term)
+                        || kind.contains(term)
+                        || summary_lc.contains(term)
+                        || command_lc.contains(term)
+                });
+                let matched_case = parsed.as_deref().is_some_and(|p| {
+                    p.cases.iter().any(|c| {
+                        let name = c.name.to_lowercase();
+                        let msg = c.message.as_deref().unwrap_or_default().to_lowercase();
+                        let is_fail = c.status == TestCaseStatus::Failed;
+                        terms.iter().all(|term| {
+                            name.contains(term) || (is_fail && msg.contains(term))
+                        })
+                    })
+                });
+                if matched_basic || matched_case {
+                    return Some(if summary.is_empty() {
+                        artifact.title.clone()
+                    } else {
+                        format!("{} — {summary}", artifact.title)
+                    });
+                }
+            } else if terms
+                .iter()
+                .all(|term| title.contains(term) || kind.contains(term))
+            {
+                return Some(format!(
+                    "{}: {}",
+                    artifact_kind_label(&artifact.kind),
+                    artifact.title
+                ));
+            }
+        }
+        None
+    }
+
+    fn thread_hit(
+        &self,
+        thread: &OrchTask,
+        prefixes: &TicketPrefixes,
+        artifact_snippet: Option<&str>,
+    ) -> SearchHit {
         let project = thread
             .project_id
             .as_ref()
@@ -252,10 +339,12 @@ impl AppState {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let (snippet_label, snippet) = if thread.latest_summary.is_empty() {
-            ("Goal", &thread.goal)
+        let (snippet_label, snippet) = if let Some(found) = artifact_snippet {
+            ("Artifact", found)
+        } else if thread.latest_summary.is_empty() {
+            ("Goal", thread.goal.as_str())
         } else {
-            ("Latest", &thread.latest_summary)
+            ("Latest", thread.latest_summary.as_str())
         };
         let models = self.features.settings.models.as_ref();
         SearchHit {
@@ -672,5 +761,40 @@ mod tests {
         state.apply_action(UiAction::CloseOverlay);
         assert!(state.features.shell.search.is_none());
         assert_eq!(state.inspector_task_id.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn search_finds_threads_by_test_results_kind_title_and_failing_case() {
+        let mut state = state();
+        state.artifacts.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "oart_tr",
+                "task_id": "a",
+                "kind": "test_results",
+                "title": "Basket test suite",
+                "content": r#"{"command":"npm test","cases":[{"name":"free_delivery_threshold","status":"failed","message":"expected 2.95"}]}"#
+            }))
+            .unwrap(),
+        );
+        state.open_search();
+        state.set_search_query("test results".into());
+        assert!(state
+            .features
+            .shell
+            .search
+            .as_ref()
+            .unwrap()
+            .hits()
+            .any(|h| h.target == SearchTarget::Thread("a".into())));
+
+        state.set_search_query("free_delivery_threshold".into());
+        assert!(state
+            .features
+            .shell
+            .search
+            .as_ref()
+            .unwrap()
+            .hits()
+            .any(|h| h.target == SearchTarget::Thread("a".into())));
     }
 }

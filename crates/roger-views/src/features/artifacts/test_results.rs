@@ -195,7 +195,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         }
     });
     list.style.flex_grow = 1.0;
-    list.style.padding = Edges::new(4.0, 0.0, 14.0, 0.0);
+    list.style.padding = Edges::new(4.0, 0.0, 84.0, 0.0);
     column.child(
         list.with_label(format!("Test cases in {}", artifact.title))
             .selection_region(format!("test-results-sel:{}", artifact.id)),
@@ -917,16 +917,44 @@ fn case_details(
             .align(Align::Center)
             .shrink(0.0),
     );
-    if let Some(file) = &case.file {
+    if let Some(message) = case.message.as_deref() {
+        let mut msg_el = Element::text(
+            message,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_xs,
+                weight: FontWeight::Medium,
+                line_height: 1.5,
+                color: if failed {
+                    tokens.danger
+                } else {
+                    tokens.text_primary
+                },
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        )
+        .with_selectable(Selectable {
+            key: format!("test-msg-{}-{}", artifact.id, case.id),
+            brk: BlockBreak::Paragraph,
+            ..Default::default()
+        });
+        msg_el.style.flex_grow = 1.0;
+        msg_el.style.min_width = Dim::Px(0.0);
+        top = top.child(msg_el);
+    } else if let Some(file) = &case.file {
         top = top.child(file_line_link(
             ctx,
             &format!("test-case-detail-file-{}", case.id),
             task,
             file,
             case.line,
-        ));
+        ))
+        .child(spacer());
+    } else {
+        top = top.child(spacer());
     }
-    top = top.child(spacer()).child(
+    top = top.child(
         small_button(
             ctx,
             &format!("test-case-copy-{}", case.id),
@@ -965,32 +993,6 @@ fn case_details(
         ))
         .with_radius(tokens.radius_md)
         .child(top);
-
-    if let Some(message) = case.message.as_deref() {
-        let mut msg_el = Element::text(
-            message,
-            TextStyle {
-                font: FontKind::Mono,
-                size: tokens.size_xs,
-                weight: FontWeight::Medium,
-                line_height: 1.5,
-                color: if failed {
-                    tokens.danger
-                } else {
-                    tokens.text_primary
-                },
-                align: TextAlign::Left,
-                wrap: true,
-            },
-        )
-        .with_selectable(Selectable {
-            key: format!("test-msg-{}-{}", artifact.id, case.id),
-            brk: BlockBreak::Paragraph,
-            ..Default::default()
-        });
-        msg_el.style.min_width = Dim::Px(0.0);
-        card = card.child(msg_el);
-    }
 
     if let Some(output) = case.output.as_deref() {
         let (shown, clipped) = truncate_output_for_display(output);

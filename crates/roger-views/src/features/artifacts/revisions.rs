@@ -53,10 +53,15 @@ pub fn trigger(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     } else {
         tokens.bg_surface
     };
+    let tip = if artifact.kind == "test_results" {
+        "View revision history or compare"
+    } else {
+        "View revision history, compare, or restore"
+    };
     Element::row(Role::Button)
         .with_test_id(TRIGGER)
         .with_label(format!("{ver} {who}"))
-        .with_tooltip("View revision history, compare, or restore")
+        .with_tooltip(tip)
         .with_style(
             LayoutStyle::row()
                 .h(26.0)
@@ -413,31 +418,32 @@ fn row(
         }
         btn
     };
-    row.child(
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-            .child(rev_act(
-                format!("revision-{version}-compare"),
-                text,
-                IconKind::Columns2,
-                selected,
-                false,
-                format!("Compare v{version} with v{}", artifact.version),
-                compare(artifact, if selected { None } else { Some(version) }),
-            ))
-            .child(rev_act(
-                format!("revision-{version}-restore"),
-                "Restore",
-                IconKind::RotateCcw,
-                false,
-                restoring,
-                format!("Restore v{version} as a new revision"),
-                action(DocumentAction::Restore {
-                    artifact_id: artifact.id.clone(),
-                    version,
-                }),
-            )),
-    )
+    let mut actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+        .child(rev_act(
+            format!("revision-{version}-compare"),
+            text,
+            IconKind::Columns2,
+            selected,
+            false,
+            format!("Compare v{version} with v{}", artifact.version),
+            compare(artifact, if selected { None } else { Some(version) }),
+        ));
+    if artifact.kind != "test_results" {
+        actions = actions.child(rev_act(
+            format!("revision-{version}-restore"),
+            "Restore",
+            IconKind::RotateCcw,
+            false,
+            restoring,
+            format!("Restore v{version} as a new revision"),
+            action(DocumentAction::Restore {
+                artifact_id: artifact.id.clone(),
+                version,
+            }),
+        ));
+    }
+    row.child(actions)
 }
 
 pub fn comparison_parts(

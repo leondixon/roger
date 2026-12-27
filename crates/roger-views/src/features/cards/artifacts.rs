@@ -462,18 +462,25 @@ fn test_results_artifact_pill(
             Some((end, _)) => format!("{}…", &title[..end]),
             None => title.to_string(),
         };
-        button = button.child(label(
-            short_title,
-            11.5,
-            FontWeight::Medium,
-            if tone.is_some() {
-                summary_color
-            } else if hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_primary
-            },
-        ));
+        button = button
+            .child(label(
+                short_title,
+                11.5,
+                FontWeight::Medium,
+                if tone.is_some() {
+                    summary_color
+                } else if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ))
+            .child(label(
+                "·",
+                11.0,
+                FontWeight::Regular,
+                summary_color.with_alpha(0.65),
+            ));
     }
     button = button
         .child(Element::text(

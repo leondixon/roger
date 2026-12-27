@@ -557,6 +557,8 @@ fn artifact_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
         IconKind::GitCompare
     } else if artifact.kind == "review_guide" {
         IconKind::ListChecks
+    } else if artifact.kind == "test_results" {
+        IconKind::CheckCircle2
     } else {
         IconKind::FileText
     }

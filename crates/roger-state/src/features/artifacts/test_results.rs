@@ -93,6 +93,7 @@ pub struct TestResultsState {
     rows_cache: Option<CachedTestRows>,
     filters: HashMap<String, TestResultsFilter>,
     toggled: HashMap<String, HashSet<usize>>,
+    active_artifact: Option<String>,
     query: String,
     sent_failures: Option<SentTestFailures>,
 }
@@ -247,7 +248,8 @@ impl AppState {
     }
 
     pub(crate) fn reset_test_results_on_switch(&mut self, artifact_id: &str) {
-        if self.features.artifacts.open.as_deref() != Some(artifact_id) {
+        if self.features.artifacts.test_results.active_artifact.as_deref() != Some(artifact_id) {
+            self.features.artifacts.test_results.active_artifact = Some(artifact_id.to_string());
             self.features.shell.fields.remove(TEST_RESULTS_FILTER_FIELD);
             self.features.artifacts.test_results.query.clear();
             self.features.artifacts.test_results.rows_cache = None;
