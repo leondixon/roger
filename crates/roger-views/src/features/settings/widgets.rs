@@ -1313,6 +1313,16 @@ impl View<'_> {
         control: Element,
         in_card: bool,
     ) -> Element {
+        self.setting_custom_desc(title, self.detail(description), control, in_card)
+    }
+
+    pub fn setting_custom_desc(
+        &self,
+        title: &str,
+        description: Element,
+        control: Element,
+        in_card: bool,
+    ) -> Element {
         let pad = if in_card { 10.0 } else { 12.0 };
         row(16.0)
             .with_style(
@@ -1323,11 +1333,7 @@ impl View<'_> {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(
-                fill(2.0)
-                    .child(self.title(title))
-                    .child(self.detail(description)),
-            )
+            .child(fill(2.0).child(self.title(title)).child(description))
             .child(control)
     }
 
@@ -1378,7 +1384,13 @@ impl View<'_> {
             .child(self.detail(description));
         let title_block = if description.len() > 82 {
             column(7.0)
-                .with_style(LayoutStyle::column().w_full().gap(7.0).shrink(0.0))
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(7.0)
+                        .align(Align::Start)
+                        .shrink(0.0),
+                )
                 .child(icon_el)
                 .child(text_col)
         } else {
