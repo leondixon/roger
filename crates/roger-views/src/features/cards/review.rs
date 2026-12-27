@@ -498,7 +498,7 @@ impl Card<'_, '_> {
         let raw = self.state.is_some_and(|c| c.show_raw_summary);
         if raw && !outcome.raw.is_empty() {
             let raw = strip_status_refs(&outcome.raw).into_owned();
-            copy = copy.child(paragraph(raw, 13.5, tokens.text_primary, 1.45));
+            copy = copy.child(paragraph(raw, 13.5, tokens.text_primary, 1.55));
         } else {
             for (index, block) in outcome.blocks.iter().enumerate() {
                 copy = copy.child(self.outcome_block(index, block));
@@ -637,7 +637,7 @@ impl Card<'_, '_> {
             font: FontKind::Sans,
             size,
             weight,
-            line_height: 1.45,
+            line_height: 1.55,
             color: ink,
             align: TextAlign::Left,
             wrap: true,

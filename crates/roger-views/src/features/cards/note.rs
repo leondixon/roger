@@ -13,7 +13,7 @@ pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
-        .child(field(ctx, props))
+        .child(compact_field(ctx, props))
         .child(send(ctx, props));
     let mut box_el = Element::column(Role::Region)
         .with_test_id(surface)
@@ -52,7 +52,7 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
-        .child(field(ctx, props))
+        .child(compact_field(ctx, props))
         .child(send(ctx, props));
     let top_rule = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
@@ -63,7 +63,7 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
         });
     let flat = Element::column(Role::Region)
         .with_test_id(surface)
-        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .with_action(UiAction::Ui(UiCommand::Focus {
             id: props.field.to_string(),
         }))
