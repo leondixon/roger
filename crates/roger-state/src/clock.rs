@@ -53,7 +53,8 @@ impl AppState {
             | self.evaluate_catch_up(previous_now_ms, elapsed)
             | self.evaluate_card_catch_up(elapsed)
             | self.reconnect_notice_appears(elapsed)
-            | self.refresh_search();
+            | self.refresh_search()
+            | self.refresh_hub_age(previous_now_ms);
         if self.connection.is_connected() {
             self.poll();
         }

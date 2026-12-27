@@ -23,12 +23,14 @@ pub mod stick_to_bottom;
 mod threads;
 
 pub use client::{
-    default_runtime_manifest_path, discover_runtime_manifest, reconnect_backoff_ms, ApiError,
-    BackendClient, LinkEvent, WakeCallback, DEFAULT_BACKEND_URL,
+    default_runtime_manifest_path, discover_runtime_manifest, probe_hub, reconnect_backoff_ms,
+    validate_hub_address, ApiError, BackendClient, HubProbeOutcome, LinkEvent, WakeCallback,
+    DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
 };
 pub use decisions::PlanStage;
 pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
-pub use effect::BackendEffect;
+pub use effect::{BackendEffect, HubEffect};
+pub use features::settings::HubEvent;
 pub use features::FeatureState;
 pub use native::{ChatNotification, NativeState, WebSurfaceState};
 pub use requests::Requests;
@@ -839,6 +841,7 @@ impl AppState {
         self.prefs_writable = writable;
         self.restore_canvas();
         self.restore_reply_cards();
+        self.restore_hub_from_prefs();
         self.bump_rev();
     }
 

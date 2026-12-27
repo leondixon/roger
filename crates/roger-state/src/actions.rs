@@ -1068,6 +1068,9 @@ impl AppState {
                 }))
             }
             UiAction::Custom(message) => {
+                if message.starts_with("hub:") {
+                    return self.apply_hub_action(&message);
+                }
                 self.set_info_toast(message);
                 None
             }

@@ -1,12 +1,14 @@
 mod bootstrap;
 mod discovery;
 mod error;
+pub mod hub;
 mod socket;
 mod stream;
 mod urls;
 
 pub use discovery::{default_runtime_manifest_path, discover_runtime_manifest};
 pub use error::ApiError;
+pub use hub::{probe_hub, validate_hub_address, HubProbeOutcome, HUB_PROBE_TIMEOUT};
 pub use socket::{parse_server_event, reconnect_backoff_ms, LinkEvent, WakeCallback};
 pub use urls::{artifact_preview_token, ArtifactPreviewOptions};
 

@@ -78,6 +78,12 @@ impl RogerAppHandler {
         self.mark_dirty();
     }
 
+    pub(super) fn apply_hub_event(&mut self, event: roger_state::HubEvent) {
+        self.state.apply_hub_event(event);
+        self.run_waiting_effects();
+        self.mark_dirty();
+    }
+
     pub(super) fn act(&mut self, action: UiAction) {
         self.dispatch_action(action);
         self.mark_dirty();

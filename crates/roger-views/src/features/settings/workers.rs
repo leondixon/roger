@@ -4,12 +4,15 @@ use roger_core::{
     Border, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy, SettingsAction,
     TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, label, ButtonVariant, Tone};
+use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
     PatchWorkerReq, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerTelemetry,
 };
-use roger_state::features::settings::{field, status_label};
+use roger_state::features::settings::{
+    field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
+    HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+};
 
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
 
@@ -42,6 +45,187 @@ fn heading(view: &View<'_>, id: &str, icon: IconKind, actions: Vec<Element>) -> 
         entry.description,
         actions,
     ))
+}
+
+fn hub(view: &View<'_>) -> Element {
+    let state = view.state;
+    let tokens = view.tokens;
+    let hub = &state.features.settings.hub;
+    let draft = &state.features.settings.draft;
+    let demo = state.connection.is_demo();
+
+    let shown = draft
+        .revealed
+        .iter()
+        .any(|revealed| revealed == field::HUB_TOKEN);
+    let secrecy = if shown {
+        Secrecy::Private
+    } else {
+        Secrecy::Masked
+    };
+    let verb = if shown { "Hide" } else { "Show" };
+    let token_placeholder = if hub.has_saved_token {
+        "Saved in Keychain"
+    } else {
+        "Paste hub token"
+    };
+    let token_control = row(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(
+            view.field(
+                Field::new(field::HUB_TOKEN, "Hub token", token_placeholder)
+                    .secrecy(secrecy)
+                    .submit(UiAction::Custom(HUB_ACTION_CONNECT.to_string())),
+            ),
+        )
+        .child(view.surface_icon_button(
+            "reveal-hub-token",
+            &format!("{verb} hub token"),
+            if shown { IconKind::EyeOff } else { IconKind::Eye },
+            SettingsAction::ToggleReveal(field::HUB_TOKEN.to_string()),
+        ));
+
+    let (status_tone, status_text) = if demo {
+        (HubStatusTone::Neutral, "Not connected".to_string())
+    } else {
+        hub.status_line(state.now_ms)
+    };
+    let dot_color = match status_tone {
+        HubStatusTone::Neutral => tokens.text_muted,
+        HubStatusTone::Success => tokens.success,
+        HubStatusTone::Warning => tokens.warning,
+        HubStatusTone::Danger => tokens.danger,
+    };
+    let text_color = match status_tone {
+        HubStatusTone::Neutral => tokens.text_secondary,
+        HubStatusTone::Success => tokens.text_primary,
+        HubStatusTone::Warning => tokens.warning,
+        HubStatusTone::Danger => tokens.danger,
+    };
+    let status_row = row(8.0)
+        .with_role(Role::Status)
+        .with_test_id("hub-status")
+        .with_label(status_text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+                .with_background(dot_color)
+                .with_radius(3.5),
+        )
+        .child(fill(0.0).child(paragraph(&status_text, 12.0, text_color, 1.4)));
+
+    let busy = hub.busy.is_some();
+    let test_btn = if demo || busy {
+        view.disabled_button_sized(
+            "hub-test",
+            if hub.busy == Some(HubBusy::Testing) {
+                "Testing…"
+            } else {
+                "Test connection"
+            },
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "hub-test",
+            "Test connection",
+            ButtonVariant::Secondary,
+            None,
+            UiAction::Custom(HUB_ACTION_TEST.to_string()),
+        )
+    };
+
+    let connect_disabled = demo
+        || busy
+        || (hub.connected
+            && matches!(hub.status, HubStatus::Connected { .. })
+            && state.field_text(field::HUB_TOKEN).trim().is_empty());
+    let connect_btn = if connect_disabled {
+        view.disabled_button_sized(
+            "hub-connect",
+            if hub.busy == Some(HubBusy::Connecting) {
+                "Connecting…"
+            } else {
+                "Connect"
+            },
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            false,
+        )
+    } else {
+        view.btn_sized(
+            "hub-connect",
+            "Connect",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            None,
+            UiAction::Custom(HUB_ACTION_CONNECT.to_string()),
+            false,
+        )
+    };
+
+    let disconnect_btn = if demo || !hub.connected {
+        view.disabled_button_sized(
+            "hub-disconnect",
+            "Disconnect",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "hub-disconnect",
+            "Disconnect",
+            ButtonVariant::Secondary,
+            None,
+            UiAction::Custom(HUB_ACTION_DISCONNECT.to_string()),
+        )
+    };
+
+    let actions = row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(fill(0.0))
+        .child(test_btn)
+        .child(connect_btn)
+        .child(disconnect_btn);
+
+    heading(view, "workers-hub", IconKind::Server, Vec::new())
+        .child(
+            column(8.0)
+                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .child(view.form_row(
+                    "Address",
+                    view.field(
+                        Field::new(field::HUB_ADDRESS, "Hub address", "http://100.x.y.z:47821")
+                            .submit(UiAction::Custom(HUB_ACTION_CONNECT.to_string())),
+                    ),
+                ))
+                .child(view.form_row("Token", token_control)),
+        )
+        .child(status_row)
+        .child(actions)
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -416,6 +600,9 @@ pub(super) fn build(view: &View<'_>) -> Section {
     ));
 
     let mut blocks = Vec::new();
+    if view.show("workers-hub") {
+        blocks.push(hub(view));
+    }
     if view.show("workers-pair") {
         blocks.push(pair(view));
     }

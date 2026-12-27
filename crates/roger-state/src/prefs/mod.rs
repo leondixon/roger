@@ -35,6 +35,16 @@ pub struct UiPrefs {
     pub last_active_at_ms: Option<i64>,
     pub thread_last_seen_ms: BTreeMap<String, i64>,
     pub setup_seen: bool,
+    pub hub: HubPrefs,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubPrefs {
+    pub address: Option<String>,
+    pub connected: bool,
+    pub hub_name: Option<String>,
+    pub last_seen_ms: Option<i64>,
 }
 
 impl Default for UiPrefs {
@@ -58,6 +68,7 @@ impl Default for UiPrefs {
             last_active_at_ms: None,
             thread_last_seen_ms: BTreeMap::new(),
             setup_seen: false,
+            hub: HubPrefs::default(),
         }
     }
 }

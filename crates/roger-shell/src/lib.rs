@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod dialogs;
 pub mod files;
 pub mod input;
+pub mod keychain;
 pub mod macos;
 pub mod menu;
 pub mod notifications;

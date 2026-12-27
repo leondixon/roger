@@ -1,4 +1,5 @@
 mod forms;
+pub mod hub;
 mod models;
 mod recorder;
 mod replies;
@@ -6,6 +7,11 @@ mod replies;
 mod tests;
 
 pub use forms::{field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS};
+pub use hub::{
+    format_last_seen, hub_check_delay_secs, HubBusy, HubEvent, HubState, HubStatus, HubStatusTone,
+    ACTION_CONNECT as HUB_ACTION_CONNECT, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
+    ACTION_TEST as HUB_ACTION_TEST, HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
+};
 pub(crate) use models::picked;
 pub use models::{fallback_key, ProviderModel};
 pub use recorder::command_name;
@@ -56,6 +62,7 @@ pub struct SettingsState {
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
+    pub hub: HubState,
     pub draft: SettingsDraft,
     checking_update: bool,
     refreshing_models: bool,
