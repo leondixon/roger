@@ -124,10 +124,94 @@ fn xs_button(
     variant: ButtonVariant,
     action: UiAction,
 ) -> Element {
-    let mut btn = small_button(ctx, test_id, text, variant, None, action);
-    btn.style.height = Dim::Px(22.0);
-    btn.style.padding = Edges::xy(8.0, 0.0);
-    btn
+    let tokens = ctx.tokens;
+    let text = text.into();
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, base_border, fg) = match variant {
+        ButtonVariant::Primary => (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            Color::TRANSPARENT,
+            tokens.text_on_accent,
+        ),
+        ButtonVariant::Secondary => (
+            if hovered {
+                tokens.bg_surface_active
+            } else {
+                tokens.bg_surface_hover
+            },
+            if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_medium
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ),
+        ButtonVariant::Ghost => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            Color::TRANSPARENT,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+        ),
+        ButtonVariant::Danger => (
+            if hovered {
+                tokens.danger_fill_hover
+            } else {
+                tokens.danger_fill
+            },
+            Color::TRANSPARENT,
+            Color::WHITE,
+        ),
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .gap(4.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { base_border },
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::text(
+            text,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_xs,
+                weight: FontWeight::Medium,
+                line_height: 14.0 / 11.0,
+                color: fg,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
 }
 
 fn headline(tokens: &ResolvedTokens, text: &str) -> Element {
@@ -285,7 +369,7 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                                 .gap(7.0)
                                 .align(Align::Center),
                         )
-                        .child(Element::icon(IconKind::Bolt, tokens.accent_text, 13.0))
+                        .child(Element::icon(IconKind::Bolt, tokens.accent_text, 12.0))
                         .child(flexible(wrapped(text, tokens.size_xs, tokens.accent_text))),
                 )
                 .child(xs_button(
@@ -422,11 +506,17 @@ fn model_pill(summary: &OrchActivitySummary, tokens: &ResolvedTokens) -> Element
         .with_border(Border::new(1.0, border))
         .with_radius(999.0)
         .child(Element::icon(IconKind::Sparkle, fg, 10.0))
-        .child(label(
+        .child(Element::text(
             format_activity_model_label(summary),
-            tokens.size_2xs,
-            FontWeight::Medium,
-            fg,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: fg,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
 }
 
@@ -443,11 +533,17 @@ fn breakdown_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     let mut head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
-        .child(label(
+        .child(Element::text(
             "WHAT IT’S BEEN UP TO",
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            tokens.text_muted,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.45,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ));
     if let Some(summary) = summary {
         head = head.child(model_pill(summary, tokens));
@@ -553,10 +649,15 @@ fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
     };
     let (background, border, foreground) = tone.colors(tokens);
     let focus = strip_status_refs(focus);
-    let icon = if task.status == OrchTaskStatus::Paused || waiting {
-        IconKind::Clock
+    let live = !(task.status == OrchTaskStatus::Paused || waiting);
+    let (icon, icon_color, icon_size) = if live {
+        (
+            IconKind::Loader2,
+            tokens.text_primary.with_alpha(0.75),
+            13.0,
+        )
     } else {
-        IconKind::Loader2
+        (IconKind::Clock, tokens.text_primary, 11.0)
     };
     Element::row(Role::Region)
         .with_test_id("inspector-focus")
@@ -572,7 +673,7 @@ fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
         .with_background(background)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
-        .child(Element::icon(icon, foreground, 11.0))
+        .child(Element::icon(icon, icon_color, icon_size))
         .child(label(
             name,
             tokens.size_2xs,
@@ -608,11 +709,12 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
     } else {
         tone.colors(tokens)
     };
+    let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (ctx.time_sec * std::f32::consts::TAU / 1.5).cos());
     let glyph = match step.status.as_str() {
         "done" => Element::icon(IconKind::Check, node_fg, 9.0),
         "in_progress" => Element::container(Role::Region)
             .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-            .with_background(tokens.accent_text)
+            .with_background(tokens.accent_text.with_alpha(pulse))
             .with_radius(3.0),
         "failed" => Element::icon(IconKind::CircleAlert, node_fg, 9.0),
         _ => Element::icon(IconKind::Clock, node_fg, 9.0),
@@ -661,11 +763,17 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
                 .gap(3.0)
                 .padding(Edges::new(0.0, 0.0, if last { 0.0 } else { 14.0 }, 0.0)),
         )
-        .child(label(
+        .child(Element::text(
             step.phase.to_uppercase(),
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            phase_color,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::SemiBold,
+                line_height: 1.45,
+                color: phase_color,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
         .child(roger_kit::paragraph(
             summary.clone(),
@@ -1048,7 +1156,7 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                                 .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
                                 .shrink(0.0),
                         )
-                        .child(Element::icon(IconKind::Repeat, icon_color, 13.0)),
+                        .child(Element::icon(IconKind::Repeat, icon_color, 12.0)),
                 )
                 .child(
                     Element::column(Role::Region)
@@ -1068,7 +1176,11 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                         .child(meta_row),
                 ),
         )
-        .children(actions);
+        .children((!actions.is_empty()).then(|| {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                .children(actions)
+        }));
     let mut column = Element::column(Role::Region)
         .with_test_id("inspector-loop")
         .with_label(heading)
