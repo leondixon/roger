@@ -6,7 +6,7 @@ use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
     LinearAction, Role, SettingsSection, Shadow, UiAction, UiCommand,
 };
-use roger_kit::{divider, label, paragraph, scroll_area, spacer};
+use roger_kit::{divider, label, paragraph, scroll_area, spacer, virtual_list};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{LinearAssignedIssue, LinearErrorCode, LinearIssueScope};
 use roger_state::features::linear::{linear_row_id, LINEAR_FILTER_MENU, LINEAR_ISSUE_POPOVER};
@@ -648,40 +648,120 @@ impl Pane<'_, '_> {
         } else {
             Edges::new(2.0, 3.0, 4.0, 3.0)
         };
-        let mut body = scroll_area(self.ctx.ui, "linear-body", self.ctx.tokens).with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(padding)
-                .gap(8.0)
-                .shrink(1.0)
-                .min_h(0.0)
-                .clip(),
-        );
-        match self.empty_state() {
-            Some(message) => body = body.child(message),
-            None => body = body.children(groups.iter().map(|group| self.group(group))),
+        if let Some(message) = self.empty_state() {
+            return scroll_area(self.ctx.ui, "linear-body", self.ctx.tokens)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(padding)
+                        .gap(8.0)
+                        .shrink(1.0)
+                        .min_h(0.0)
+                        .clip(),
+                )
+                .child(message);
+        }
+
+        enum LinearItem<'a> {
+            Header {
+                group: &'a LinearPaneGroup<'a>,
+                expanded: bool,
+                top_pad: f32,
+            },
+            Issue {
+                group: &'a LinearPaneGroup<'a>,
+                issue: &'a LinearAssignedIssue,
+                top_pad: f32,
+            },
+            Truncated,
+        }
+
+        let overrides = &self.ctx.state.prefs.linear_pane.group_overrides;
+        let mut items: Vec<LinearItem<'_>> = Vec::new();
+        for (g_idx, group) in groups.iter().enumerate() {
+            let expanded = overrides.get(&group.key).map_or_else(
+                || is_linear_group_expanded(&group.key, group.status, &HashMap::new()),
+                |expanded| *expanded,
+            );
+            items.push(LinearItem::Header {
+                group,
+                expanded,
+                top_pad: if g_idx == 0 { 0.0 } else { 8.0 },
+            });
+            if expanded {
+                for (i_idx, issue) in group.issues.iter().enumerate() {
+                    items.push(LinearItem::Issue {
+                        group,
+                        issue,
+                        top_pad: if i_idx == 0 { 2.0 } else { 1.0 },
+                    });
+                }
+            }
         }
         if state.linear_loaded() && state.features.linear.truncated {
-            body = body.child(paragraph(
-                format!(
-                    "Showing the {} most recently updated issues. Older ones aren’t listed.",
-                    state.linear_issues.len()
-                ),
-                10.0,
-                self.ctx.tokens.text_muted,
-                1.35,
-            ));
+            items.push(LinearItem::Truncated);
         }
-        body
+
+        let mut list = virtual_list(
+            self.ctx.ui,
+            "linear-body",
+            items.len(),
+            42.0,
+            self.ctx.tokens,
+            |idx| match items[idx] {
+                LinearItem::Header {
+                    group,
+                    expanded,
+                    top_pad,
+                } => Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(top_pad, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(self.group_header(group, expanded)),
+                LinearItem::Issue {
+                    group,
+                    issue,
+                    top_pad,
+                } => Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(top_pad, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(self.row(group, issue)),
+                LinearItem::Truncated => Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(8.0, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(paragraph(
+                        format!(
+                            "Showing the {} most recently updated issues. Older ones aren’t listed.",
+                            state.linear_issues.len()
+                        ),
+                        10.0,
+                        self.ctx.tokens.text_muted,
+                        1.35,
+                    )),
+            },
+        );
+        list.style = LayoutStyle::column()
+            .w_full()
+            .padding(padding)
+            .shrink(1.0)
+            .min_h(0.0)
+            .clip();
+        list
     }
 
-    fn group(&self, group: &LinearPaneGroup<'_>) -> Element {
+    fn group_header(&self, group: &LinearPaneGroup<'_>, expanded: bool) -> Element {
         let tokens = self.ctx.tokens;
-        let overrides = &self.ctx.state.prefs.linear_pane.group_overrides;
-        let expanded = overrides.get(&group.key).map_or_else(
-            || is_linear_group_expanded(&group.key, group.status, &HashMap::new()),
-            |expanded| *expanded,
-        );
         let id = format!("linear-group-{}", group.key);
         let count = group.issues.len();
         let heading_hovered = self.ctx.is_hovered(&id) || self.ctx.is_focused(&id);
@@ -690,7 +770,7 @@ impl Pane<'_, '_> {
         } else {
             tokens.text_muted
         };
-        let heading = Element::row(Role::Button)
+        Element::row(Role::Button)
             .with_test_id(id)
             .with_label(format!("{}, {count}", group.label))
             .with_checked(Some(expanded))
@@ -742,18 +822,7 @@ impl Pane<'_, '_> {
                 10.0,
                 FontWeight::SemiBold,
                 heading_muted,
-            ));
-        let mut section = Element::column(Role::List)
-            .with_label(group.label.clone())
-            .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
-            .child(heading);
-        if expanded {
-            let list = Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
-                .children(group.issues.iter().map(|issue| self.row(group, issue)));
-            section = section.child(list);
-        }
-        section
+            ))
     }
 
     fn row(&self, group: &LinearPaneGroup<'_>, issue: &LinearAssignedIssue) -> Element {

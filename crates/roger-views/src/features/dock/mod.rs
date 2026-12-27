@@ -11,7 +11,7 @@ use roger_core::{
     IconKind, PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode,
     ThreadsDockView, UiAction, VectorPath,
 };
-use roger_kit::{divider, label, quiet_scroll_area, spacer};
+use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ChatCommand, OrchTaskStatus};
 use roger_state::features::dock::DockThreads;
@@ -418,15 +418,106 @@ fn body(dock: &Dock<'_, '_>) -> Element {
         return list.child(empty_line(ctx, "No queued threads."));
     }
     let steps = dock.threads.steps();
-    let sections = roger_state::logic::threads::threads_hud::split_dock_sections(groups, &steps);
-    list.children(
-        sections
+    let sections: Vec<(ThreadDockSection, Vec<&roger_protocol::OrchTask>)> =
+        roger_state::logic::threads::threads_hud::split_dock_sections(groups, &steps)
             .into_iter()
             .filter(|(section, tasks)| {
                 !tasks.is_empty() && (!queued_only || *section == ThreadDockSection::Queued)
             })
-            .map(|(section, tasks)| rows::section(dock, section, &tasks, queued_only)),
-    )
+            .collect();
+
+    let any_sliding = sections.iter().any(|(section, _)| {
+        let key = roger_state::features::dock::section_key(*section);
+        let collapsed = !queued_only && ctx.state.is_section_collapsed(key);
+        let target = if collapsed { 0.0 } else { 1.0 };
+        let open_t = ctx.ui.motion.value(&format!("dock-sec:{key}"), target);
+        open_t > 0.01 && open_t < 0.999
+    });
+    if any_sliding {
+        return list.children(
+            sections
+                .into_iter()
+                .map(|(section, tasks)| rows::section(dock, section, &tasks, queued_only)),
+        );
+    }
+
+    enum DockItem<'a> {
+        Header {
+            section: ThreadDockSection,
+            count: usize,
+            top_pad: f32,
+            collapsed: bool,
+        },
+        Task {
+            section: ThreadDockSection,
+            task: &'a roger_protocol::OrchTask,
+            top_pad: f32,
+        },
+    }
+
+    let mut items: Vec<DockItem<'_>> = Vec::new();
+    for (sec_idx, (section, tasks)) in sections.iter().enumerate() {
+        let key = roger_state::features::dock::section_key(*section);
+        let collapsed = !queued_only && ctx.state.is_section_collapsed(key);
+        items.push(DockItem::Header {
+            section: *section,
+            count: tasks.len(),
+            top_pad: if sec_idx == 0 { 0.0 } else { 8.0 },
+            collapsed,
+        });
+        if !collapsed {
+            for (row_idx, task) in tasks.iter().enumerate() {
+                items.push(DockItem::Task {
+                    section: *section,
+                    task,
+                    top_pad: if row_idx == 0 { 2.0 } else { 1.0 },
+                });
+            }
+        }
+    }
+
+    let mut vlist = quiet_virtual_list(ctx.ui, "threads-list", items.len(), 44.0, ctx.tokens, |i| {
+        match items[i] {
+            DockItem::Header {
+                section,
+                count,
+                top_pad,
+                collapsed,
+            } => {
+                let key = roger_state::features::dock::section_key(section);
+                let target = if collapsed { 0.0 } else { 1.0 };
+                let header = rows::section_header(dock, section, count, queued_only, false);
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(top_pad, 0.0, 2.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .with_motion(format!("dock-sec:{key}"), target, target, 160, Ease::Out)
+                    .child(header)
+            }
+            DockItem::Task {
+                section,
+                task,
+                top_pad,
+            } => Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::new(top_pad, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(rows::task_row(dock, section, task)),
+        }
+    });
+    vlist.style = LayoutStyle::column()
+        .w_full()
+        .padding(pad)
+        .shrink(1.0)
+        .min_h(0.0)
+        .clip();
+    vlist.with_label("Threads")
 }
 
 fn footer(dock: &Dock<'_, '_>) -> Option<Element> {

@@ -485,6 +485,22 @@ pub fn virtual_list(
         .child(spacer(total - top.1))
 }
 
+pub fn quiet_virtual_list(
+    ui: &Interaction,
+    id: &str,
+    count: usize,
+    estimate: f32,
+    tokens: &ResolvedTokens,
+    row: impl Fn(usize) -> Element,
+) -> Element {
+    let mut list = virtual_list(ui, id, count, estimate, tokens, row);
+    let active = ui.is_scroll_active(id) || ui.scroll.get(id).is_some_and(ScrollState::is_moving);
+    if !active {
+        spec_mut(&mut list).thumb = roger_core::Color::TRANSPARENT;
+    }
+    list
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
