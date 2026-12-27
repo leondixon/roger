@@ -298,7 +298,6 @@ struct BackdropKey {
     scale_bits: u32,
     dark_mode: bool,
     is_quiet_light: bool,
-    is_card_open: bool,
     high_res: bool,
 }
 
@@ -1161,9 +1160,7 @@ fn emit_orbit25_inner(
     let unit = scene.stage.unit * scale;
 
     let is_quiet_light = scene_params.is_quiet_light;
-    let is_card_open = scene_params.is_card_open;
     let light_palette = !dark_mode;
-    let card_dim = if is_card_open { 0.45 } else { 1.0 };
     let high_res = cached_target.is_some();
 
     let backdrop_key = BackdropKey {
@@ -1184,7 +1181,6 @@ fn emit_orbit25_inner(
         scale_bits: scale.to_bits(),
         dark_mode,
         is_quiet_light,
-        is_card_open,
         high_res,
     };
 
@@ -1199,7 +1195,6 @@ fn emit_orbit25_inner(
             scale,
             light_palette,
             is_quiet_light,
-            is_card_open,
             high_res,
         );
         cache.backdrop_key = Some(backdrop_key);
@@ -1284,24 +1279,20 @@ fn emit_orbit25_inner(
         scene_params.turn,
         light_palette,
         is_quiet_light,
-        is_card_open,
         &scene.planets,
     );
-    if !is_card_open {
-        emit_ground_shadows(
-            out,
-            clip,
-            cx,
-            cy,
-            scale,
-            unit,
-            light_palette,
-            card_dim,
-            &scene.planets,
-        );
-    }
+    emit_ground_shadows(
+        out,
+        clip,
+        cx,
+        cy,
+        scale,
+        unit,
+        light_palette,
+        &scene.planets,
+    );
 
-    if !is_card_open && (!scene.bots.is_empty() || scene_params.forging || !cache.sim_sparks.is_empty()) {
+    if !scene.bots.is_empty() || scene_params.forging || !cache.sim_sparks.is_empty() {
         cache.step_sparks(eff_time, &scene.stage, &scene.bots, scene_params, light_palette);
     }
 
@@ -1313,11 +1304,9 @@ fn emit_orbit25_inner(
 
     let items = &mut cache.items;
     items.clear();
-    if !is_card_open {
-        items.push(DepthItem::Roger { depth: 0.0 });
-        for (idx, p) in scene.planets.iter().enumerate() {
-            items.push(DepthItem::Planet { depth: p.depth, idx });
-        }
+    items.push(DepthItem::Roger { depth: 0.0 });
+    for (idx, p) in scene.planets.iter().enumerate() {
+        items.push(DepthItem::Planet { depth: p.depth, idx });
     }
 
     let active_focus = scene_params
@@ -1330,13 +1319,7 @@ fn emit_orbit25_inner(
         } else {
             &cache.rocks_small
         };
-        let rock_alpha = if active_focus.is_some() {
-            0.4
-        } else if is_card_open {
-            0.72
-        } else {
-            0.85
-        };
+        let rock_alpha = if active_focus.is_some() { 0.4 } else { 0.85 };
         let rock_drift = eff_time * 0.0005 + scene_params.turn;
         for rc in rocks {
             let angle = rc.base_angle + rock_drift;
@@ -1356,23 +1339,20 @@ fn emit_orbit25_inner(
         }
     }
 
-    if !is_card_open {
-        for bot in &scene.bots {
-            if bot.tucked {
-                continue;
-            }
-            emit_bot_items(
-                items,
-                bot,
-                &scene.stage,
-                scale,
-                eff_time,
-                scene_params.is_still,
-                active_focus,
-                is_quiet_light,
-                card_dim,
-            );
+    for bot in &scene.bots {
+        if bot.tucked {
+            continue;
         }
+        emit_bot_items(
+            items,
+            bot,
+            &scene.stage,
+            scale,
+            eff_time,
+            scene_params.is_still,
+            active_focus,
+            is_quiet_light,
+        );
     }
 
     items.sort_by(|a, b| a.depth().total_cmp(&b.depth()));
@@ -1399,7 +1379,7 @@ fn emit_orbit25_inner(
                 let px = p.pixel * scale;
                 let p_x = p.x * scale;
                 let p_y = p.y * scale;
-                let alpha = (1.0 - p.dim * DIMMED) * card_dim;
+                let alpha = 1.0 - p.dim * DIMMED;
                 if let Some(ring_back) = &p_cache.ring_back {
                     emit_baked_grid(out, clip, p_x, p_y, px, ring_back, alpha);
                 }
@@ -1432,7 +1412,7 @@ fn emit_orbit25_inner(
                     roger_state,
                     roger_tick,
                     scene_params.is_still,
-                    card_dim,
+                    1.0,
                 );
                 if scene_params.has_reply {
                     emit_reply_sign(out, clip, cx + 36.0 * unit, cy - 40.0 * unit, 2.5 * unit);
@@ -1501,7 +1481,7 @@ fn emit_orbit25_inner(
                     hot,
                     alpha,
                     sign_alpha,
-                    !has_focus && !is_quiet_light && !is_card_open && !scene_params.is_still,
+                    !has_focus && !is_quiet_light && !scene_params.is_still,
                 );
             }
             DepthItem::TrailDot {
@@ -1518,37 +1498,35 @@ fn emit_orbit25_inner(
         }
     }
 
-    if !is_card_open {
-        if !cache.sim_sparks.is_empty() {
-            for spark in &cache.sim_sparks {
-                let fade = (((1.0 - spark.age / spark.life) * 4.0).ceil() / 4.0).clamp(0.0, 1.0);
-                let sz = (spark.size * 2.2 * unit * fade).max(1.5 * scale).round();
-                let sx = (spark.x * scale - sz * 0.5).round();
-                let sy = (spark.y * scale - sz * 0.5).round();
-                push_solid(
-                    out,
-                    clip,
-                    [sx, sy, sz, sz],
-                    spark.color.with_alpha(fade * card_dim),
-                );
-            }
-        } else {
-            for spark in &scene.sparks {
-                let [r, g, b] = spark.rgb;
-                let fade = ((spark.alpha * 4.0).ceil() / 4.0).clamp(0.0, 1.0);
-                let sz = (spark.size * scale).round().max(1.0);
-                push_solid(
-                    out,
-                    clip,
-                    [
-                        (spark.x * scale - sz * 0.5).round(),
-                        (spark.y * scale - sz * 0.5).round(),
-                        sz,
-                        sz,
-                    ],
-                    rgb8(r, g, b).with_alpha(fade * card_dim),
-                );
-            }
+    if !cache.sim_sparks.is_empty() {
+        for spark in &cache.sim_sparks {
+            let fade = (((1.0 - spark.age / spark.life) * 4.0).ceil() / 4.0).clamp(0.0, 1.0);
+            let sz = (spark.size * 2.2 * unit * fade).max(1.5 * scale).round();
+            let sx = (spark.x * scale - sz * 0.5).round();
+            let sy = (spark.y * scale - sz * 0.5).round();
+            push_solid(
+                out,
+                clip,
+                [sx, sy, sz, sz],
+                spark.color.with_alpha(fade),
+            );
+        }
+    } else {
+        for spark in &scene.sparks {
+            let [r, g, b] = spark.rgb;
+            let fade = ((spark.alpha * 4.0).ceil() / 4.0).clamp(0.0, 1.0);
+            let sz = (spark.size * scale).round().max(1.0);
+            push_solid(
+                out,
+                clip,
+                [
+                    (spark.x * scale - sz * 0.5).round(),
+                    (spark.y * scale - sz * 0.5).round(),
+                    sz,
+                    sz,
+                ],
+                rgb8(r, g, b).with_alpha(fade),
+            );
         }
     }
 }
@@ -1588,7 +1566,6 @@ fn emit_bot_items(
     is_still: bool,
     focused_planet: Option<usize>,
     is_quiet_light: bool,
-    card_dim: f32,
 ) {
     let dimmed_by_focus =
         !bot.host_is_roger && focused_planet.is_some_and(|fp| bot.planet_idx != fp);
@@ -1596,19 +1573,18 @@ fn emit_bot_items(
     let is_lit = !dimmed_by_focus && (bot.hovered || bot.selected);
     let hot = if dimmed_by_focus { 0.0 } else { bot.hot };
     let is_waiting = bot.pose == OrbitPose::Park;
-    let base_alpha = if is_settled && !is_lit {
+    let alpha = if is_settled && !is_lit {
         1.0 - bot.host_dim * DIMMED
     } else {
         1.0
     };
-    let alpha = base_alpha * card_dim;
     let bot_alpha = if is_waiting && !is_lit {
         alpha * (0.84 + 0.16 * hot)
     } else {
         alpha
     };
     let sign_alpha = if is_lit {
-        card_dim
+        1.0
     } else {
         alpha * (0.76 + 0.24 * hot)
     };
@@ -1645,7 +1621,7 @@ fn emit_bot_items(
                     x: px * scale,
                     y: py * scale,
                     size: 2.0 * scale,
-                    color: pal.b.with_alpha(0.55 * card_dim),
+                    color: pal.b.with_alpha(0.55),
                 });
             }
         }
@@ -1733,7 +1709,6 @@ fn rebuild_backdrop_cache(
     scale: f32,
     light: bool,
     is_quiet_light: bool,
-    is_card_open: bool,
     high_res: bool,
 ) {
     cache.backdrop_pre_twinkle.clear();
@@ -1775,7 +1750,6 @@ fn rebuild_backdrop_cache(
         stage_radius,
         scale,
         light,
-        is_card_open,
         high_res,
     );
 }
@@ -1936,7 +1910,6 @@ fn emit_floor_disc(
     stage_radius: f32,
     scale: f32,
     light: bool,
-    is_card_open: bool,
     high_res: bool,
 ) {
     let floor_rx = stage_radius * FLOOR_REACH;
@@ -1949,11 +1922,6 @@ fn emit_floor_disc(
     let cell_w = floor_rx / half_cols as f32;
     let cell_h = (floor_rx * ORBIT_TILT) / half_rows as f32;
 
-    let sky = if light {
-        rgb8(0xe9, 0xeb, 0xf1)
-    } else {
-        rgb8(0x0d, 0x0e, 0x11)
-    };
     let bands = if light {
         [
             rgb8(0xdd, 0xe1, 0xeb),
@@ -1969,7 +1937,6 @@ fn emit_floor_disc(
             rgb8(0x28, 0x30, 0x47),
         ]
     };
-    let warmth_mul = if is_card_open { 0.45 } else { 1.0 };
 
     let origin_x = cx - half_cols as f32 * cell_w;
     let origin_y = cy - half_rows as f32 * cell_h;
@@ -2003,13 +1970,9 @@ fn emit_floor_disc(
             }
             let band_idx = (key & 0x03) as usize;
             let warmth_step = (key >> 2) as f32;
-            let base = if is_card_open {
-                mix_color(sky, bands[band_idx], 0.72)
-            } else {
-                bands[band_idx]
-            };
+            let base = bands[band_idx];
             let color = if warmth_step > 0.0 {
-                let factor = (warmth_step / 4.0) * (if light { 0.55 } else { 0.42 }) * warmth_mul;
+                let factor = (warmth_step / 4.0) * (if light { 0.55 } else { 0.42 });
                 mix_color(base, ROGER_GOLD, factor)
             } else {
                 base
@@ -2049,7 +2012,6 @@ fn emit_orbit_tracks(
     turn: f32,
     light: bool,
     is_quiet_light: bool,
-    is_card_open: bool,
     planets: &[OrbitPlanetGeom],
 ) {
     let base_color = if light {
@@ -2065,7 +2027,6 @@ fn emit_orbit_tracks(
     let cx_off = cx - half_dot;
     let cy_off = cy - half_dot;
     let (init_sin, init_cos) = (time_sec * 0.0008 + turn).sin_cos();
-    let card_track_dim = if is_card_open { 0.50 } else { 1.0 };
 
     for p in planets {
         let spec_idx = p.spec_idx % PLANET_STYLE_COUNT;
@@ -2090,7 +2051,7 @@ fn emit_orbit_tracks(
             } else {
                 (0.55 + s * 0.30 + p.hot * 0.15).clamp(0.20, 0.95)
             };
-            let alpha = strength * size_fade * card_track_dim;
+            let alpha = strength * size_fade;
             push_solid_arr(
                 out,
                 clip,
@@ -2114,11 +2075,10 @@ fn emit_ground_shadows(
     scale: f32,
     unit: f32,
     light: bool,
-    card_dim: f32,
     planets: &[OrbitPlanetGeom],
 ) {
-    let roger_alpha_mul = (if light { 0.40 } else { 1.0 }) * card_dim;
-    let planet_alpha_mul = (if light { 0.34 } else { 1.0 }) * card_dim;
+    let roger_alpha_mul = if light { 0.40 } else { 1.0 };
+    let planet_alpha_mul = if light { 0.34 } else { 1.0 };
     emit_pixel_shadow(
         out,
         clip,

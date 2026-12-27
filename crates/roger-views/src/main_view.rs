@@ -219,13 +219,20 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
             if orbit_style && !plain {
                 let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
                 let orbit_dark = tokens.theme == ThemeMode::Dark;
+                let stage_bounds = Rect::new(
+                    0.0,
+                    0.0,
+                    (ctx.viewport.width - 12.0).max(320.0),
+                    (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx))
+                        .max(240.0),
+                );
                 let orbit_data = build_orbit_scene_data(ctx, true, is_quiet_light);
-                let orbit_canvas = Element::orbit25_with_scene(
+                let mut orbit_canvas = Element::orbit25_with_scene(
                     ctx.time_sec,
                     ctx.state.running_orbit_count() as u32,
                     orbit_dark,
                     tokens.accent_color,
-                    orbit_data.params,
+                    orbit_data.params.clone(),
                 )
                 .with_test_id("orbit-ambient")
                 .with_label("Orbit 2.5D")
@@ -235,7 +242,10 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     Some(1.0),
                     Some(1.0),
                 )));
-                frame = frame.child(orbit_canvas);
+                orbit_canvas = with_orbit_motions(ctx, orbit_canvas, &orbit_data.motions);
+                frame = frame
+                    .child(orbit_canvas)
+                    .child(build_orbit_planet_labels(ctx, stage_bounds, &orbit_data));
             }
             frame = frame.child(build_card_deck_stage(ctx));
             if !dock_expanded {
@@ -836,6 +846,17 @@ fn build_orbit_scene_data(
     let mut orbit_seen = vec![0usize; host_buckets];
     let mut pose_slots = vec![[0usize; 3]; host_buckets];
 
+    let active_deck_task_id = if is_card_open && !cards.is_empty() {
+        let idx = ctx.state.selected_deck_index.min(cards.len() - 1);
+        let card = &cards[idx];
+        ctx.state
+            .card_thread(card)
+            .map(|t| t.id.as_str())
+            .or_else(|| (!card.task_id.is_empty()).then_some(card.task_id.as_str()))
+    } else {
+        None
+    };
+
     let mut bots = Vec::with_capacity(world.bots.len() + events.merged.len());
     let mut bot_meta = Vec::with_capacity(world.bots.len() + events.merged.len());
 
@@ -919,9 +940,7 @@ fn build_orbit_scene_data(
         };
 
         let hovered = hovered_bot_task == Some(b.task_id.as_str());
-        let selected = !is_card_open
-            && ctx.state.canvas_mode == CanvasMode::Cards
-            && ctx.state.selected_task_id.as_deref() == Some(b.task_id.as_str());
+        let selected = is_card_open && active_deck_task_id == Some(b.task_id.as_str());
         let target_hot = if hovered || selected { 1.0 } else { 0.0 };
         let bhk = format!("orbit-bh-{}", b.task_id);
         let hot_t = ctx.ui.motion.value(&bhk, target_hot);
@@ -1090,6 +1109,90 @@ fn shadowed_orbit_text(text: String, style: TextStyle, shadow_color: Color) -> E
         .child(Element::text(text, style))
 }
 
+fn orbit_planet_label_row(
+    ctx: &RenderCtx<'_>,
+    idx: usize,
+    p: &roger_core::OrbitPlanetGeom,
+    name: &str,
+    count: usize,
+) -> Option<Element> {
+    let tokens = ctx.tokens;
+    let name_key = format!("orbit-pn-{idx}");
+    let target_op = if p.dim > 0.5 { 0.0 } else { 1.0 };
+    let name_op = ctx.ui.motion.value(&name_key, target_op);
+    if name_op <= 0.01 && target_op <= 0.01 {
+        return None;
+    }
+    let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0).round();
+    let label_w = 240.0;
+    let lx = p.x - label_w * 0.5;
+    let ly = p.y + hit_size * 0.5;
+    let name_style = TextStyle {
+        font: FontKind::Sans,
+        size: 11.0,
+        weight: FontWeight::SemiBold,
+        line_height: 1.35,
+        color: tokens.text_primary,
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    let count_style = TextStyle {
+        font: FontKind::Mono,
+        size: 11.0,
+        weight: FontWeight::Medium,
+        line_height: 1.35,
+        color: tokens.text_secondary,
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    let name_el = shadowed_orbit_text(name.to_string(), name_style, tokens.bg_chat);
+    let count_el = shadowed_orbit_text(format!("{count}"), count_style, tokens.bg_chat);
+    let content = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .px(6.0)
+                .py(2.0)
+                .align(Align::Center)
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .child(name_el)
+        .child(count_el);
+    Some(
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .absolute(Rect::new(lx, ly, label_w, 22.0))
+                    .align(Align::Center)
+                    .justify(Justify::Center),
+            )
+            .with_motion(name_key, target_op, target_op, 120, Ease::Out)
+            .with_effects(name_op, 0.0, 0.0)
+            .child(content),
+    )
+}
+
+fn build_orbit_planet_labels(
+    ctx: &RenderCtx<'_>,
+    stage_bounds: Rect,
+    data: &OrbitSceneData,
+) -> Element {
+    let scene = compute_orbit_scene(stage_bounds, ctx.time_sec, &data.params);
+    let mut layer = Element::container(Role::Region)
+        .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
+    for (i, p) in scene.planets.iter().enumerate() {
+        let (name, count) = data
+            .planets
+            .get(i)
+            .map(|pm| (pm.name.as_str(), pm.thread_count))
+            .unwrap_or(("Workspace", 0));
+        if let Some(name_row) = orbit_planet_label_row(ctx, i, p, name, count) {
+            layer = layer.child(name_row);
+        }
+    }
+    layer
+}
+
 fn build_orbit_interactive_layer(
     ctx: &RenderCtx<'_>,
     stage_bounds: Rect,
@@ -1137,54 +1240,7 @@ fn build_orbit_interactive_layer(
             .with_style(LayoutStyle::default().absolute(Rect::new(hx, hy, hit_size, hit_size)));
         layer = layer.child(planet_hit);
 
-        let name_key = format!("orbit-pn-{i}");
-        let target_op = if p.dim > 0.5 { 0.0 } else { 1.0 };
-        let name_op = ctx.ui.motion.value(&name_key, target_op);
-        if name_op > 0.01 || target_op > 0.01 {
-            let label_w = 240.0;
-            let lx = p.x - label_w * 0.5;
-            let ly = p.y + hit_size * 0.5;
-            let name_style = TextStyle {
-                font: FontKind::Sans,
-                size: 11.0,
-                weight: FontWeight::SemiBold,
-                line_height: 1.35,
-                color: tokens.text_primary,
-                align: TextAlign::Left,
-                wrap: false,
-            };
-            let count_style = TextStyle {
-                font: FontKind::Mono,
-                size: 11.0,
-                weight: FontWeight::Medium,
-                line_height: 1.35,
-                color: tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: false,
-            };
-            let name_el = shadowed_orbit_text(name.to_string(), name_style, tokens.bg_chat);
-            let count_el = shadowed_orbit_text(format!("{count}"), count_style, tokens.bg_chat);
-            let content = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .px(6.0)
-                        .py(2.0)
-                        .align(Align::Center)
-                        .gap(5.0)
-                        .shrink(0.0),
-                )
-                .child(name_el)
-                .child(count_el);
-            let name_row = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .absolute(Rect::new(lx, ly, label_w, 22.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center),
-                )
-                .with_motion(name_key, target_op, target_op, 120, Ease::Out)
-                .with_effects(name_op, 0.0, 0.0)
-                .child(content);
+        if let Some(name_row) = orbit_planet_label_row(ctx, i, p, name, count) {
             layer = layer.child(name_row);
         }
     }
