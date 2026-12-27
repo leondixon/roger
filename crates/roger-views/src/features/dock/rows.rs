@@ -736,8 +736,8 @@ fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIde
     let hovered = ctx.ui.hovered_dock_task() == Some(task_id)
         || ctx.is_hovered(&format!("orbit-bot-{task_id}"))
         || strip_hovered
-        || row_is_open(ctx, task_id);
-    hovered.then_some(identity)
+        || ctx.is_focused(&format!("task-row-{task_id}"));
+    (hovered && ctx.state.canvas_tracks_thread(task_id)).then_some(identity)
 }
 
 enum DetailSpec {

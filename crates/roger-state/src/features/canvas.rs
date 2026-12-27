@@ -236,6 +236,22 @@ impl AppState {
             && !self.prefs.plain_view
     }
 
+    pub fn canvas_tracks_thread(&self, task_id: &str) -> bool {
+        if self.canvas_mode == CanvasMode::Orbit25 {
+            let world = self.orbit_world();
+            return world.bots.iter().any(|bot| bot.task_id == task_id);
+        }
+        self.deck_cards().is_empty()
+            && self.task_by_id(task_id).is_some_and(|task| {
+                matches!(
+                    task.status,
+                    OrchTaskStatus::Running
+                        | OrchTaskStatus::NeedsDecision
+                        | OrchTaskStatus::NeedsApproval
+                )
+            })
+    }
+
     pub fn orbit_world(&self) -> OrbitWorld {
         let repos = sorted_repos(self);
         let cards = self.deck_cards();
@@ -536,7 +552,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use roger_protocol::{OrchTaskStatus, Project};
+    use roger_protocol::{OrchDecision, OrchTaskStatus, Project};
 
     fn drag(phase: DragPhase, x: i32, y: i32, dx: i32) -> DragEvent {
         DragEvent {
@@ -547,6 +563,36 @@ mod tests {
             dx,
             dy: 0,
         }
+    }
+
+    #[test]
+    fn a_thread_is_only_tracked_while_the_canvas_shows_it() {
+        let mut state = AppState::empty_live("http://127.0.0.1:0", false);
+        state.tasks = vec![OrchTask {
+            id: "live".into(),
+            status: OrchTaskStatus::Running,
+            ..OrchTask::default()
+        }];
+        state.canvas_mode = CanvasMode::Orbit25;
+        assert!(state.canvas_tracks_thread("live"));
+        assert!(!state.canvas_tracks_thread("gone"));
+
+        state.canvas_mode = CanvasMode::Cards;
+        assert!(state.canvas_tracks_thread("live"));
+        state.tasks.push(OrchTask {
+            id: "asking".into(),
+            status: OrchTaskStatus::NeedsDecision,
+            ..OrchTask::default()
+        });
+        state.decisions = vec![OrchDecision {
+            id: "question".into(),
+            task_id: "asking".into(),
+            kind: "decision".into(),
+            status: "pending".into(),
+            ..OrchDecision::default()
+        }];
+        assert!(!state.deck_cards().is_empty());
+        assert!(!state.canvas_tracks_thread("live"));
     }
 
     #[test]
