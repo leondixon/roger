@@ -160,10 +160,6 @@ fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
 #[test]
 fn a_thread_chip_inside_text_previews_on_hover() {
     let mut app = harness(planning());
-    run(
-        &mut app,
-        json!([{ "op": "scroll", "test_id": "plan-document", "dy": 60.0 }]),
-    );
     let frame = app.render_frame().unwrap();
     let chip = frame
         .hit_regions

@@ -3573,7 +3573,7 @@ fn build_plan_step_approve(
             let option = answer.and_then(|a| question.options.iter().find(|o| o.id == a.option_id));
             let chosen = option
                 .map(|option| option.label.as_str())
-                .or_else(|| answer.map(|a| a.custom_text.trim()))
+                .or(answer.map(|a| a.custom_text.trim()))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| {
                     if !q_files.is_empty() {
