@@ -184,6 +184,9 @@ pub fn create_backup(db_path: &Path, dir: &Path, now: DateTime<Utc>) -> Result<P
             .run_to_completion(ALL_PAGES_IN_ONE_STEP, BUSY_RETRY_PAUSE, None)
             .map_err(|e| format!("run SQLite backup: {e}"))?;
         drop(backup);
+        // why: a copy left in WAL mode cannot be opened read-only without its side files.
+        dst.pragma_update(None, "journal_mode", "DELETE")
+            .map_err(|e| format!("make backup a single file: {e}"))?;
 
         dst.close()
             .map_err(|(_, e)| format!("close backup temp: {e}"))?;
@@ -405,7 +408,8 @@ mod tests {
             .collect();
         assert!(leftover_tmps.is_empty());
 
-        let conn = Connection::open(&backup_path).unwrap();
+        let conn =
+            Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let integrity: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap();
