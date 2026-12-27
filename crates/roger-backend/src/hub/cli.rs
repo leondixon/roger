@@ -126,6 +126,12 @@ fn default_config_path() -> PathBuf {
     default_config_dir().join("config.json")
 }
 
+// why: launchd starts the hub from `/`, so a relative path would point somewhere else.
+fn absolute(path: &Path) -> Result<PathBuf, HubCliError> {
+    std::path::absolute(path)
+        .map_err(|e| HubCliError::Runtime(format!("resolve {}: {e}", path.display())))
+}
+
 pub fn load_config(path: &Path) -> Result<HubConfigFile, HubCliError> {
     let raw = fs::read_to_string(path).map_err(|e| {
         HubCliError::Runtime(format!("Failed to read hub config {}: {e}", path.display()))
@@ -317,6 +323,8 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
         .map(Path::to_path_buf)
         .unwrap_or_else(default_config_dir);
     let token_path = token_file_arg.unwrap_or_else(|| config_parent.join("token"));
+    let data_dir = absolute(&data_dir)?;
+    let token_path = absolute(&token_path)?;
 
     fs::create_dir_all(&config_parent).map_err(|e| {
         HubCliError::Runtime(format!("create {}: {e}", config_parent.display()))
@@ -700,6 +708,10 @@ pub fn run_install(args: &[String], default_binary: &Path) -> Result<Option<Inst
         }
         i += 1;
     }
+
+    let config_path = absolute(&config_path)?;
+    let binary_path = absolute(&binary_path)?;
+    let logs_dir_arg = logs_dir_arg.as_deref().map(absolute).transpose()?;
 
     if print_only {
         let logs_dir = if let Some(dir) = logs_dir_arg {
