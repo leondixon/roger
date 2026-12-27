@@ -177,6 +177,8 @@ impl RogerAppHandler {
         if let Some(backend) = &opts.backend {
             backend.wake_with(Arc::clone(&wake));
         }
+        let mut views = opts.views;
+        views.set_wake(Arc::clone(&wake));
 
         let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
         Self {
@@ -192,7 +194,7 @@ impl RogerAppHandler {
             state,
             tokens: opts.tokens,
             fonts: FontEngine::new(),
-            views: opts.views,
+            views,
             input: Input::new(),
             last_frame: FrameOutput::default(),
             last_viewport: Size::new(0.0, 0.0),

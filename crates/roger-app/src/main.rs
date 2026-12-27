@@ -1129,7 +1129,7 @@ mod tests {
         if !dylib_path.exists() {
             return;
         }
-        let mut views = HotViewEngine::auto_discover(Some(dylib_path));
+        let mut views = HotViewEngine::auto_discover(Some(dylib_path.clone()));
         assert!(views.is_dylib_loaded());
         assert_eq!(views.generation(), 1);
         let reloaded = views.force_reload().unwrap();
@@ -1144,5 +1144,47 @@ mod tests {
         assert!(tree.contains("orbit-ambient"));
         assert!(tree.contains("orbit-card-strip"));
         assert!(tree.contains("launcher-pill"));
+
+        harness.set_time_sec(1.5);
+        let cached_tree = harness.dump_tree().unwrap();
+        assert!(cached_tree.contains("roger-window"));
+        assert!(cached_tree.contains("launcher-pill"));
+
+        let temp_dylib = std::env::temp_dir().join(format!(
+            "roger_test_async_views_{}.{}",
+            std::process::id(),
+            if cfg!(target_os = "macos") { "dylib" } else { "so" }
+        ));
+        let _ = std::fs::remove_file(&temp_dylib);
+        let woken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut async_views = HotViewEngine::zero_copy_with_hot_watch(Some(temp_dylib.clone()));
+        async_views.set_wake({
+            let woken = std::sync::Arc::clone(&woken);
+            std::sync::Arc::new(move || woken.store(true, std::sync::atomic::Ordering::SeqCst))
+        });
+        assert!(!async_views.is_dylib_loaded());
+        assert!(!async_views.poll_reload_async().unwrap());
+
+        std::fs::copy(&dylib_path, &temp_dylib).unwrap();
+        assert!(!async_views.poll_reload_async().unwrap());
+        assert!(async_views.has_pending_reload());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut swapped = false;
+        while std::time::Instant::now() < deadline {
+            if async_views.poll_reload_async().unwrap() {
+                swapped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_file(&temp_dylib);
+        assert!(swapped);
+        assert!(woken.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(async_views.is_dylib_loaded());
+        let mut async_harness =
+            TestHarness::new(AppState::demo(), TokenStore::embedded(), async_views).unwrap();
+        assert!(async_harness.dump_tree().unwrap().contains("roger-window"));
+        async_harness.set_time_sec(2.0);
+        assert!(async_harness.dump_tree().unwrap().contains("launcher-pill"));
     }
 }

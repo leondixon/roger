@@ -95,24 +95,29 @@ impl RogerAppHandler {
     }
 
     pub(super) fn check_hot_reload(&mut self) -> bool {
-        if self.last_hot_check.elapsed() < HOT_CHECK_INTERVAL {
+        let interval_elapsed = self.last_hot_check.elapsed() >= HOT_CHECK_INTERVAL;
+        if !interval_elapsed && !self.views.has_pending_reload() {
             return false;
         }
-        self.last_hot_check = Instant::now();
         let mut changed = false;
-        match self.tokens.reload_if_changed() {
-            Ok(true) => {
-                self.state
-                    .set_success_toast(format!("Hot-reloaded tokens (v{})", self.tokens.generation()));
-                changed = true;
-            }
-            Ok(false) => {}
-            Err(err) => {
-                self.state.set_error_toast_no_autofix(err.to_string());
-                changed = true;
+        if interval_elapsed {
+            self.last_hot_check = Instant::now();
+            match self.tokens.reload_if_changed() {
+                Ok(true) => {
+                    self.state.set_success_toast(format!(
+                        "Hot-reloaded tokens (v{})",
+                        self.tokens.generation()
+                    ));
+                    changed = true;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    self.state.set_error_toast_no_autofix(err.to_string());
+                    changed = true;
+                }
             }
         }
-        match self.views.reload_if_changed() {
+        match self.views.poll_reload_async() {
             Ok(true) => {
                 self.state.note_views_reloaded();
                 let mut status = self.state.dev_backend_status.clone();

@@ -27,6 +27,10 @@ const BACKEND_CRATES: [&str; 8] = [
 const SHARED_CRATES: [&str; 1] = ["roger-protocol"];
 const MAX_LISTED_FILES: usize = 8;
 const MAX_ERROR_CHARS: usize = 240;
+const DEV_BUILD_NICE: &str = "10";
+const DEV_BUILD_MAX_JOBS: usize = 4;
+const DEV_BUILD_JOBS_ENV: &str = "ROGER_DEV_BUILD_JOBS";
+const CARGO_BUILD_JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 
 pub type SourceTimes = BTreeMap<PathBuf, SystemTime>;
 pub type Change = (DevBuildTarget, String);
@@ -388,17 +392,24 @@ impl DevBuild {
 
     async fn build_views(&self) -> Result<Built> {
         self.build_views_cdylib().await?;
-        let mut changes = changes_between(&self.root, &self.sources, &source_times(&self.root));
-        changes.retain(|(target, _)| *target == App);
-        if !changes.is_empty() {
-            return Ok(Built::ViewsNeedNewApp(changes));
-        }
+        let root = self.root.clone();
+        let prev_sources = self.sources.clone();
         let built = self.exe.with_file_name(VIEWS_DYLIB_NAME);
-        let partial = self.views_dylib.with_extension("partial");
-        std::fs::copy(&built, &partial)
-            .and_then(|_| std::fs::rename(&partial, &self.views_dylib))
-            .with_context(|| format!("failed to hand over {}", built.display()))?;
-        Ok(Built::Views)
+        let views_dylib = self.views_dylib.clone();
+        tokio::task::spawn_blocking(move || -> Result<Built> {
+            let mut changes = changes_between(&root, &prev_sources, &source_times(&root));
+            changes.retain(|(target, _)| *target == App);
+            if !changes.is_empty() {
+                return Ok(Built::ViewsNeedNewApp(changes));
+            }
+            let partial = views_dylib.with_extension("partial");
+            std::fs::copy(&built, &partial)
+                .and_then(|_| std::fs::rename(&partial, &views_dylib))
+                .with_context(|| format!("failed to hand over {}", built.display()))?;
+            Ok(Built::Views)
+        })
+        .await
+        .context("views staging task failed")?
     }
 
     async fn build_views_cdylib(&self) -> Result<()> {
@@ -449,6 +460,73 @@ async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> 
     cargo_run(root, home, &full_args).await
 }
 
+fn dev_build_jobs(
+    cpus: usize,
+    override_jobs: Option<usize>,
+    inherited_jobs: Option<usize>,
+) -> usize {
+    if let Some(jobs) = override_jobs.filter(|&n| n > 0) {
+        return jobs;
+    }
+    let cap = (cpus / 2).clamp(1, DEV_BUILD_MAX_JOBS);
+    match inherited_jobs.filter(|&n| n > 0) {
+        Some(inherited) => inherited.min(cap),
+        None => cap,
+    }
+}
+
+fn parse_env_jobs(name: &str) -> Option<usize> {
+    std::env::var(name).ok()?.trim().parse::<usize>().ok()
+}
+
+fn resolve_dev_build_jobs() -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    dev_build_jobs(
+        cpus,
+        parse_env_jobs(DEV_BUILD_JOBS_ENV),
+        parse_env_jobs(CARGO_BUILD_JOBS_ENV),
+    )
+}
+
+fn low_priority_cargo_command(cargo: &Path) -> Command {
+    // why: absolute wrapper paths keep posix_spawn (no fork in a multi-threaded AppKit process)
+    // while lowering QoS and nice priority so background rebuilds do not starve the UI or Metal.
+    #[cfg(target_os = "macos")]
+    {
+        let taskpolicy = Path::new("/usr/sbin/taskpolicy");
+        let nice = Path::new("/usr/bin/nice");
+        if taskpolicy.is_file() && nice.is_file() {
+            let mut command = Command::new(taskpolicy);
+            command
+                .args(["-c", "utility", "/usr/bin/nice", "-n", DEV_BUILD_NICE])
+                .arg(cargo);
+            return command;
+        }
+        if taskpolicy.is_file() {
+            let mut command = Command::new(taskpolicy);
+            command.args(["-c", "utility"]).arg(cargo);
+            return command;
+        }
+        if nice.is_file() {
+            let mut command = Command::new(nice);
+            command.args(["-n", DEV_BUILD_NICE]).arg(cargo);
+            return command;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let nice = Path::new("/usr/bin/nice");
+        if nice.is_file() {
+            let mut command = Command::new(nice);
+            command.args(["-n", DEV_BUILD_NICE]).arg(cargo);
+            return command;
+        }
+    }
+    Command::new(cargo)
+}
+
 async fn cargo_run(root: &Path, home: &Path, args: &[&str]) -> Result<()> {
     let path = augmented_path(home, std::env::var_os("PATH"));
     // why: a bare name together with a changed PATH makes the standard library fork, and macOS can
@@ -457,7 +535,7 @@ async fn cargo_run(root: &Path, home: &Path, args: &[&str]) -> Result<()> {
         .map(|dir| dir.join("cargo"))
         .find(|cargo| cargo.is_file())
         .context("cargo was not found")?;
-    let mut command = Command::new(cargo);
+    let mut command = low_priority_cargo_command(&cargo);
     // why: `cargo run` sets these for this app, and build scripts that watch them would run again.
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
@@ -465,10 +543,12 @@ async fn cargo_run(root: &Path, home: &Path, args: &[&str]) -> Result<()> {
             command.env_remove(name);
         }
     }
+    let jobs = resolve_dev_build_jobs();
     let mut child = command
         .args(args)
         .current_dir(root)
         .env("PATH", path)
+        .env(CARGO_BUILD_JOBS_ENV, jobs.to_string())
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -736,5 +816,34 @@ mod tests {
             build_profile_args(Path::new("/src/target/dev-fast")),
             vec!["--profile", "dev-fast"]
         );
+    }
+
+    #[test]
+    fn caps_dev_build_jobs_to_keep_ui_headroom() {
+        assert_eq!(dev_build_jobs(1, None, None), 1);
+        assert_eq!(dev_build_jobs(2, None, None), 1);
+        assert_eq!(dev_build_jobs(4, None, None), 2);
+        assert_eq!(dev_build_jobs(8, None, None), 4);
+        assert_eq!(dev_build_jobs(18, None, None), 4);
+        assert_eq!(dev_build_jobs(18, None, Some(2)), 2);
+        assert_eq!(dev_build_jobs(18, None, Some(12)), 4);
+        assert_eq!(dev_build_jobs(18, Some(6), Some(2)), 6);
+        assert_eq!(dev_build_jobs(18, Some(0), None), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn low_priority_command_forwards_args_and_raises_niceness() {
+        let output = low_priority_cargo_command(Path::new("/bin/sh"))
+            .args(["-c", "printf '%s|' \"$@\"; ps -o nice= -p $$", "--", "-p", "roger-views"])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let (forwarded, nice_raw) = stdout.rsplit_once('|').unwrap();
+        assert_eq!(forwarded, "-p|roger-views");
+        let nice: i32 = nice_raw.trim().parse().unwrap();
+        assert!(nice >= 10, "expected niceness >= 10, got {nice}");
     }
 }
