@@ -24,7 +24,6 @@ use roger_text::highlight::Language;
 use roger_text::md::{ImageKeys, MdOptions};
 
 const HIGHLIGHT_MAX_LINES: usize = 4_000;
-const IMAGE_NATURAL: Size = Size::new(1280.0, 800.0);
 const ROW_NUMBER_WIDTH: f32 = 56.0;
 const TABLE_ROW: f32 = 28.0;
 
@@ -435,20 +434,61 @@ fn picture(
         )
         .with_label("Open image fullscreen"),
     );
-    let stage = match natural.zip(zoom) {
-        Some((natural, percent)) => zoomed(ctx, source, name, natural, percent),
-        None => {
-            let mut image = Element::image(source, IMAGE_NATURAL, ObjectFit::Contain)
+    let stage = match (natural, zoom) {
+        (Some(natural), Some(percent)) => zoomed(ctx, source, name, natural, percent),
+        (Some(natural), None) => {
+            let avail_w = (ctx.viewport.width - 32.0).max(1.0);
+            let avail_h = (ctx.viewport.height - 160.0).max(1.0);
+            let fit = (avail_w / natural.width.max(1.0))
+                .min(avail_h / natural.height.max(1.0))
+                .min(1.0);
+            let shown = Size::new(
+                (natural.width * fit).round().max(1.0),
+                (natural.height * fit).round().max(1.0),
+            );
+            let image = Element::image(source, shown, ObjectFit::Contain)
                 .with_test_id("file-image")
                 .with_label(format!("Image preview of {name}"))
+                .with_style(
+                    LayoutStyle::default()
+                        .w(shown.width)
+                        .h(shown.height)
+                        .shrink(0.0),
+                )
                 .with_focusable(true)
                 .with_action(lightbox.into());
-            image.style.flex_grow = 1.0;
-            image.style.width = Dim::Percent(100.0);
-            image.style.min_height = Dim::Px(0.0);
-            let mut stage = fill().child(image);
-            stage.style.padding = Edges::all(16.0);
-            stage
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .w_full()
+                        .min_h(0.0)
+                        .padding(Edges::all(16.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .clip(),
+                )
+                .child(image)
+        }
+        (None, _) => {
+            let image = Element::image(source, Size::new(1.0, 1.0), ObjectFit::Contain)
+                .with_test_id("file-image")
+                .with_label(format!("Image preview of {name}"))
+                .with_style(LayoutStyle::default().w(1.0).h(1.0).shrink(0.0))
+                .with_focusable(true)
+                .with_action(lightbox.into());
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .w_full()
+                        .min_h(0.0)
+                        .padding(Edges::all(16.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .clip(),
+                )
+                .child(image)
         }
     };
     let background = match backdrop {
