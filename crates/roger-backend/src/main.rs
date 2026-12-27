@@ -4,6 +4,7 @@ mod db;
 #[cfg(test)]
 mod e2e_tests;
 mod http;
+mod hub;
 mod integrations;
 mod llm;
 mod mcp;
