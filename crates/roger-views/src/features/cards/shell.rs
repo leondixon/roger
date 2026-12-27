@@ -1,10 +1,10 @@
-use super::head::{measure_head_text, meta_sep};
+use super::head::{head_text_style, measure_head_text, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle,
     UiAction,
 };
-use roger_kit::{button_with_kbd, hstack, label, rich::MarkdownView, spacer, ButtonVariant};
+use roger_kit::{button_with_kbd, hstack, rich::MarkdownView, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
 
 pub(super) fn head(
@@ -32,6 +32,7 @@ pub(super) fn head_with_controls(
         ink
     };
     let mut left = Element::row(Role::Region)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .gap(7.0)
@@ -48,7 +49,13 @@ pub(super) fn head_with_controls(
                         .with_background(ink)
                         .with_radius(3.0),
                 )
-                .child(label(kind, 11.0, FontWeight::SemiBold, label_ink).with_letter_spacing_em(0.02)),
+                .child(
+                    Element::text(
+                        kind,
+                        head_text_style(FontKind::Sans, FontWeight::SemiBold, label_ink),
+                    )
+                    .with_letter_spacing_em(0.02),
+                ),
         );
     for detail in details {
         left = left.child(meta_sep(tokens)).child(detail);
@@ -56,13 +63,8 @@ pub(super) fn head_with_controls(
     let pos = Element::text(
         format!("{} / {total}", index + 1),
         TextStyle {
-            font: FontKind::Mono,
-            size: 11.0,
-            weight: FontWeight::Regular,
-            line_height: 1.3,
-            color: tokens.text_muted,
             align: TextAlign::Right,
-            wrap: false,
+            ..head_text_style(FontKind::Mono, FontWeight::Regular, tokens.text_muted)
         },
     )
     .with_style(LayoutStyle::default().shrink(0.0));
