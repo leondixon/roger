@@ -155,8 +155,9 @@ impl AppState {
             .settings
             .as_ref()
             .map(|s| s.orchestrator_canvas_mode.as_str());
-        let canvas_changed = prev_canvas != Some(settings.orchestrator_canvas_mode.as_str());
-        if self.prefs.canvas_view.is_none() || (prev_canvas.is_some() && canvas_changed) {
+        let apply_canvas = prev_canvas.is_none()
+            || prev_canvas != Some(settings.orchestrator_canvas_mode.as_str());
+        if apply_canvas {
             match settings
                 .orchestrator_canvas_mode
                 .trim()
@@ -329,6 +330,7 @@ mod tests {
             ("orbit", CanvasMode::Orbit25, CanvasStyle::Orbit25),
         ] {
             let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+            state.prefs.canvas_view = Some("orbit".to_string());
             state.canvas_mode = CanvasMode::Cards;
             state.canvas_style = CanvasStyle::Classic;
             let bundle = StateSnapshotBundle {

@@ -724,8 +724,15 @@ fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIde
     }
     let identity = dock.crew.get(task_id).copied()?;
     let ctx = dock.ctx;
+    let strip_hovered = ctx
+        .hovered_test_id
+        .and_then(|id| id.strip_prefix("orbit-card-"))
+        .and_then(|idx| idx.parse::<usize>().ok())
+        .and_then(|idx| dock.threads.cards.get(idx))
+        .is_some_and(|card| card.task_id == task_id);
     let hovered = ctx.ui.hovered_dock_task() == Some(task_id)
         || ctx.is_hovered(&format!("orbit-bot-{task_id}"))
+        || strip_hovered
         || row_is_open(ctx, task_id);
     hovered.then_some(identity)
 }

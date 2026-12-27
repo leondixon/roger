@@ -553,7 +553,12 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         );
 
     if !is_quiet_light {
-        let running = ctx.state.running_orbit_count();
+        let running = ctx
+            .state
+            .tasks
+            .iter()
+            .filter(|t| t.status == roger_protocol::OrchTaskStatus::Running)
+            .count();
         let forging = ctx.state.is_roger_replying();
         let pill_surface = tokens.glass_pill_bg;
         let (pill_border, text_col) = if forging {
