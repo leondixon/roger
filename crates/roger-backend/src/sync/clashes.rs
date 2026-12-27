@@ -278,7 +278,9 @@ pub async fn raise(state: &AppState, request: &Request, clash: Clash) -> Result<
     let pick = match comparison.recommend.as_str() {
         "combined" if combined.is_some() => "combined",
         "mine" => "mine",
-        _ => "theirs",
+        "theirs" => "theirs",
+        // why: nobody compared them, so nothing may look like advice.
+        _ => "",
     };
     let why = |id: &str, otherwise: &str| {
         if id == pick && !comparison.reason.is_empty() {

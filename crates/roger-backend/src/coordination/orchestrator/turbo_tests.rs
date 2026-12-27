@@ -336,12 +336,11 @@ async fn slices_spread_over_every_machine_and_survive_one_dropping_out() {
             assert_eq!(waiting.status, OrchTaskStatus::Queued);
             assert_eq!(waiting.node_id.as_ref(), Some(&flaky));
         }
-        let resting = f
-            .wait_for(&lead.id, "the lead to rest", |t| {
-                t.status == OrchTaskStatus::Paused
-            })
-            .await;
-        assert_eq!(resting.current_activity.as_deref(), Some("Waiting for 1 slice"));
+        f.wait_for(&lead.id, "the lead to rest", |t| {
+            t.status == OrchTaskStatus::Paused
+                && t.current_activity.as_deref() == Some("Waiting for 1 slice")
+        })
+        .await;
         let refused = f
             .tool("task-worker", "task_complete", json!({ "task_id": lead.id, "summary": "Done" }))
             .await
