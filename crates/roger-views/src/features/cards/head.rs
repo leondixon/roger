@@ -107,11 +107,29 @@ pub(super) fn request_head(
     (index, total): (usize, usize),
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut parts: Vec<Element> = Vec::new();
+    let (tone, kind_color) = if kind == "Approval" {
+        (Tone::Warning, tokens.warning)
+    } else {
+        (Tone::Danger, tokens.danger)
+    };
+    let mut line1 = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .child(
+            hstack(6.0)
+                .child(status_dot(tone, 6.0, tokens))
+                .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
+        );
+    let mut line2_parts: Vec<Element> = Vec::new();
     match task {
         None => {
             let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
-            parts.push(meta(ctx, request_origin_label(chat_id, launcher)));
+            line1 = line1.child(meta(ctx, request_origin_label(chat_id, launcher)));
         }
         Some(task) => {
             if should_show_card_header_title(Some(&task.title), Some(heading)) {
@@ -121,12 +139,12 @@ pub(super) fn request_head(
                     FontWeight::Medium,
                     tokens.text_strong,
                 );
-                parts.push(title.ellipsis());
+                line1 = line1.child(title.ellipsis());
             }
             if let Some(key) = assigned_issue_key(task) {
-                parts.push(label(key, 11.0, FontWeight::SemiBold, tokens.text_primary));
+                line1 = line1.child(label(key, 11.0, FontWeight::SemiBold, tokens.text_primary));
             } else if let Some(id) = internal_id(ctx, task) {
-                parts.push(Element::text(
+                line1 = line1.child(Element::text(
                     id,
                     TextStyle {
                         font: FontKind::Mono,
@@ -140,44 +158,59 @@ pub(super) fn request_head(
                 ));
             }
             if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                parts.push(meta(ctx, project));
+                line1 = line1.child(meta(ctx, project));
             }
             if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
                 let mut name = hstack(4.0)
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(meta(ctx, branch).ellipsis());
+                    .child(
+                        Element::text(
+                            branch,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    );
                 name.style = name.style.min_w(0.0).shrink(1.0);
-                parts.push(name);
+                line2_parts.push(name);
             }
             let model =
                 format_task_model_label(&task.model, ctx.state.features.settings.models.as_ref());
             if !model.is_empty() {
-                parts.push(meta(ctx, model).ellipsis());
+                line2_parts.push(meta(ctx, model).ellipsis());
             }
         }
     }
 
-    let (tone, kind_color) = if kind == "Approval" {
-        (Tone::Warning, tokens.warning)
-    } else {
-        (Tone::Danger, tokens.danger)
-    };
-    let mut left = hstack(8.0)
+    let mut left = Element::column(Role::Region)
         .with_style(
-            LayoutStyle::row()
-                .gap(8.0)
-                .align(Align::Center)
-                .min_w(0.0)
+            LayoutStyle::column()
+                .grow(1.0)
                 .shrink(1.0)
+                .min_w(0.0)
+                .gap(4.0)
                 .clip(),
         )
-        .child(
-            hstack(6.0)
-                .child(status_dot(tone, 6.0, tokens))
-                .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
+        .child(line1);
+    if !line2_parts.is_empty() {
+        left = left.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(10.0)
+                        .align(Align::Center)
+                        .clip(),
+                )
+                .children(line2_parts),
         );
-    for part in parts {
-        left = left.child(meta(ctx, "·")).child(part);
     }
 
     Element::row(roger_core::Role::Region)
