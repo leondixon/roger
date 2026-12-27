@@ -20,6 +20,8 @@ pub struct TierChoices {
     pub design_3d: TierChoice,
     #[serde(default)]
     pub chat: TierChoice,
+    #[serde(default)]
+    pub chat_fast: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

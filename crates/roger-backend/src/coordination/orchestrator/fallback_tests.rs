@@ -194,6 +194,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
             build_3d: Some(pick("agy", "sculpted")),
             design_3d: Some(pick("agy", "rigged")),
             chat: Some(pick("agy", "chatted")),
+            chat_fast: Some(pick("agy", "quick-chat")),
         };
     });
     exhaust(&db, LimitProvider::Claude);
@@ -207,6 +208,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
     assert_eq!(choices.build_3d, pick("agy", "sculpted"));
     assert_eq!(choices.design_3d, pick("agy", "rigged"));
     assert_eq!(choices.chat, pick("agy", "chatted"));
+    assert_eq!(choices.chat_fast, pick("agy", "quick-chat"));
 }
 
 #[test]

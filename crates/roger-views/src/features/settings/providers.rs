@@ -403,7 +403,7 @@ fn profile_body(view: &View<'_>, profile: FallbackProfile) -> Element {
             items.push(line(
                 view,
                 "Preset",
-                "Switch all eight routing slots at once, or save your current setup.",
+                "Switch all routing slots at once, or save your current setup.",
                 presets::picker(view, "orch-preset", &choices, &presets, &apply),
             ));
         }

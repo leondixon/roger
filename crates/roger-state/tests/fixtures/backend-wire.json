@@ -336,6 +336,8 @@
         "orchestration_3d_design_model": "opus-high",
         "orchestration_chat_agent": "claude",
         "orchestration_chat_model": "sonnet-medium",
+        "orchestration_chat_fast_agent": "claude",
+        "orchestration_chat_fast_model": "sonnet-low",
         "orchestration_dispatch_agent": "claude",
         "orchestration_dispatch_model": "haiku",
         "orchestration_easy_agent": "claude",
@@ -402,6 +404,10 @@
           "chat": {
             "agent": "claude",
             "model": "sonnet-medium"
+          },
+          "chat_fast": {
+            "agent": "claude",
+            "model": "sonnet-low"
           },
           "dispatch": {
             "agent": "claude",

@@ -721,7 +721,14 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
             }
         }
     });
-    let fast = settings.map_or("", |settings| settings.orchestration_easy_model.trim());
+    let fast = settings.map_or("", |settings| {
+        let chat_fast = settings.orchestration_chat_fast_model.trim();
+        if chat_fast.is_empty() {
+            settings.orchestration_easy_model.trim()
+        } else {
+            chat_fast
+        }
+    });
     let task_label = named(configured, "Default");
     let fast_label = named(fast, "Fast");
     let tokens = ctx.tokens;

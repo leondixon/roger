@@ -374,10 +374,14 @@ pub(crate) fn model_picker(
         }
     };
     let task_label = named(task_model, "Default");
-    let sub_model = state
-        .settings
-        .as_ref()
-        .map_or("", |settings| settings.orchestration_easy_model.trim());
+    let sub_model = state.settings.as_ref().map_or("", |settings| {
+        let chat_fast = settings.orchestration_chat_fast_model.trim();
+        if chat_fast.is_empty() {
+            settings.orchestration_easy_model.trim()
+        } else {
+            chat_fast
+        }
+    });
     let fast_label = named(sub_model, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
     let id = format!("{prefix}-button");

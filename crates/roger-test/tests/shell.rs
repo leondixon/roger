@@ -665,8 +665,12 @@ fn models_modal_renders_and_patches_chat_model_slot() {
             {"op":"assert_node","test_id":"orch-3d_design-model"},
             {"op":"assert_node","test_id":"orch-chat-model"},
             {"op":"assert_node","test_id":"orch-chat-effort"},
+            {"op":"assert_node","test_id":"orch-chat_fast-model"},
+            {"op":"assert_node","test_id":"orch-chat_fast-effort"},
             {"op":"click","test_id":"orch-chat-effort"},
-            {"op":"click","test_id":"orch-chat-effort-high"}
+            {"op":"click","test_id":"orch-chat-effort-high"},
+            {"op":"click","test_id":"orch-chat_fast-effort"},
+            {"op":"click","test_id":"orch-chat_fast-effort-low"}
         ]"#,
     );
     let settings = harness.state().settings.as_ref().expect("settings");
@@ -675,6 +679,12 @@ fn models_modal_renders_and_patches_chat_model_slot() {
         settings.orchestration_chat_model.ends_with("-high"),
         "expected chat model to switch to high effort, got {}",
         settings.orchestration_chat_model
+    );
+    assert_eq!(settings.orchestration_chat_fast_agent, "agy");
+    assert!(
+        settings.orchestration_chat_fast_model.ends_with("-low"),
+        "expected chat_fast model to switch to low effort, got {}",
+        settings.orchestration_chat_fast_model
     );
 
     harness.state_mut().connection = roger_state::ConnectionStatus::Connected;

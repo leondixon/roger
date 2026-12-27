@@ -674,6 +674,8 @@ fn migrate_legacy_preset(raw: &serde_json::Value) -> Option<serde_json::Value> {
         .unwrap_or_else(|| hard.clone());
     let design_3d = derived_hardest_choice(Some(&build_3d)).unwrap_or_else(|| build_3d.clone());
     let chat = migrate_legacy_choice(obj.get("chat"), false).unwrap_or_else(|| medium.clone());
+    let chat_fast =
+        migrate_legacy_choice(obj.get("chat_fast"), false).unwrap_or_else(|| easy.clone());
     Some(serde_json::json!({
         "id": id,
         "name": name,
@@ -685,6 +687,7 @@ fn migrate_legacy_preset(raw: &serde_json::Value) -> Option<serde_json::Value> {
         "3d_build": build_3d,
         "3d_design": design_3d,
         "chat": chat,
+        "chat_fast": chat_fast,
     }))
 }
 

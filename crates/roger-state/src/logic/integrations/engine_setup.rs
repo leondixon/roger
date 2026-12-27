@@ -26,6 +26,7 @@ pub enum TierId {
     #[serde(rename = "3d_design")]
     Design3d,
     Chat,
+    ChatFast,
 }
 
 struct TierDefaults {
@@ -47,7 +48,7 @@ fn effort_from_str(raw: Option<&str>) -> EffortLevel {
 }
 
 impl TierId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Dispatch,
         Self::Easy,
         Self::Medium,
@@ -56,6 +57,7 @@ impl TierId {
         Self::Build3d,
         Self::Design3d,
         Self::Chat,
+        Self::ChatFast,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -76,6 +78,7 @@ impl TierId {
             Self::Build3d => RoutingSlot::Build3d,
             Self::Design3d => RoutingSlot::Design3d,
             Self::Chat => RoutingSlot::Chat,
+            Self::ChatFast => RoutingSlot::ChatFast,
         }
     }
 
@@ -89,6 +92,7 @@ impl TierId {
             RoutingSlot::Build3d => Self::Build3d,
             RoutingSlot::Design3d => Self::Design3d,
             RoutingSlot::Chat => Self::Chat,
+            RoutingSlot::ChatFast => Self::ChatFast,
         }
     }
 
@@ -111,6 +115,7 @@ impl TierId {
             Self::Build3d => &choices.build_3d,
             Self::Design3d => &choices.design_3d,
             Self::Chat => &choices.chat,
+            Self::ChatFast => &choices.chat_fast,
         }
     }
 
@@ -124,6 +129,7 @@ impl TierId {
             Self::Build3d => &profile.build_3d,
             Self::Design3d => &profile.design_3d,
             Self::Chat => &profile.chat,
+            Self::ChatFast => &profile.chat_fast,
         }
         .as_ref()
     }
@@ -162,6 +168,10 @@ impl TierId {
                 &settings.orchestration_chat_agent,
                 &settings.orchestration_chat_model,
             ),
+            Self::ChatFast => (
+                &settings.orchestration_chat_fast_agent,
+                &settings.orchestration_chat_fast_model,
+            ),
         }
     }
 }
@@ -176,11 +186,12 @@ pub fn tier_choices(mut pick: impl FnMut(TierId) -> TierChoice) -> TierChoices {
         build_3d: pick(TierId::Build3d),
         design_3d: pick(TierId::Design3d),
         chat: pick(TierId::Chat),
+        chat_fast: pick(TierId::ChatFast),
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct PerTier<T>([T; 8]);
+pub struct PerTier<T>([T; 9]);
 
 impl<T> PerTier<T> {
     pub fn new(pick: impl FnMut(TierId) -> T) -> Self {

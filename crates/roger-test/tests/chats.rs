@@ -411,13 +411,31 @@ fn the_tab_can_be_closed_from_the_footer() {
 #[test]
 fn another_model_is_chosen_from_the_menu() {
     let mut harness = opened();
+    harness.state_mut().settings = Some(roger_protocol::AppSettings {
+        orchestration_chat_agent: "agy".into(),
+        orchestration_chat_model: "gemini-4-neon-medium".into(),
+        orchestration_chat_fast_agent: "agy".into(),
+        orchestration_chat_fast_model: "gemini-helium-medium".into(),
+        ..Default::default()
+    });
     click(&mut harness, "standalone-model");
     assert!(shown(&mut harness, "standalone-model-default"));
+    assert!(shown(&mut harness, "standalone-model-fast"));
+    assert!(shown(&mut harness, "standalone-model-agy::gemini-4-neon-high"));
     shoot(&mut harness, "chat-models");
-    click(&mut harness, "standalone-model-default");
+    click(&mut harness, "standalone-model-fast");
     assert!(matches!(
         commands(&mut harness).as_slice(),
-        [ChatCommand::PatchStandalone { chat_id, .. }] if chat_id == "a"
+        [ChatCommand::PatchStandalone { chat_id, body }]
+            if chat_id == "a" && body.model_override == Some(Some("fast".to_string()))
+    ));
+    click(&mut harness, "standalone-model");
+    click(&mut harness, "standalone-model-agy::gemini-4-neon-high");
+    assert!(matches!(
+        commands(&mut harness).as_slice(),
+        [ChatCommand::PatchStandalone { chat_id, body }]
+            if chat_id == "a"
+                && body.model_override == Some(Some("agy::gemini-4-neon-high".to_string()))
     ));
 }
 

@@ -575,6 +575,10 @@ fn two_layer_routing_migration_maps_builtin_presets() {
                 RoutingSlot::Build3d => (&s.orchestration_3d_build_agent, &s.orchestration_3d_build_model),
                 RoutingSlot::Design3d => (&s.orchestration_3d_design_agent, &s.orchestration_3d_design_model),
                 RoutingSlot::Chat => (&s.orchestration_chat_agent, &s.orchestration_chat_model),
+                RoutingSlot::ChatFast => (
+                    &s.orchestration_chat_fast_agent,
+                    &s.orchestration_chat_fast_model,
+                ),
             };
             assert_eq!(actual.0.as_str(), expected.agent, "{preset_id} {:?}", slot);
             assert_eq!(actual.1.as_str(), expected.model, "{preset_id} {:?}", slot);
