@@ -17,7 +17,7 @@ use roger_core::{
 use roger_kit::rich::reference_hover;
 use roger_kit::{
     badge, button, button_with_kbd, divider, hstack, label, menu, mode_toggle, paragraph,
-    rich::MarkdownView, scroll_area, spacer, ButtonVariant, MenuItem, Tone,
+    rich::MarkdownView, scroll_area, scroll_scope, spacer, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
@@ -174,7 +174,11 @@ pub fn build_review_card(
 
     let (test_artifacts, other_artifacts) = card.partitioned_artifacts();
 
-    let mut body = scroll_area(ctx.ui, "review-body", ctx.tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "review-body", ctx.tokens),
+        ctx.ui,
+        deck.id.as_str(),
+    )
         .with_style(
             LayoutStyle::column()
                 .w_full()

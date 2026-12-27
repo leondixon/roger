@@ -1152,3 +1152,174 @@ fn demo_catch_up_opens_closes_and_reopens_from_card_head() {
         ]),
     );
 }
+
+#[test]
+fn switching_to_an_unviewed_review_card_resets_scroll_to_top() {
+    let long_summary = (1..=60)
+        .map(|i| format!("- Review line {i}: verified behavior across the card deck."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut state = live();
+    state.tasks = vec![
+        OrchTask {
+            id: "otask_rev_1".into(),
+            ticket_number: 1,
+            project_id: Some("p1".into()),
+            title: "First review".into(),
+            status: OrchTaskStatus::Completed,
+            changed_code: true,
+            latest_summary: long_summary.clone(),
+            ..Default::default()
+        },
+        OrchTask {
+            id: "otask_rev_2".into(),
+            ticket_number: 2,
+            project_id: Some("p1".into()),
+            title: "Second review".into(),
+            status: OrchTaskStatus::Completed,
+            changed_code: true,
+            latest_summary: long_summary,
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    let initial = app.render_frame().unwrap();
+    assert_eq!(initial.interaction.scroll("review-body").unwrap().offset.y, 0.0);
+
+    app.scroll("review-body", 0.0, 400.0).unwrap();
+    let scrolled = app.render_frame().unwrap();
+    assert!(
+        scrolled.interaction.scroll("review-body").unwrap().offset.y > 0.0,
+        "expected first review card to scroll down"
+    );
+
+    run(&mut app, json!([{ "op": "click", "test_id": "deck-next" }]));
+    let next_frame = app.render_frame().unwrap();
+    assert_eq!(app.state().selected_deck_index, 1);
+    assert_eq!(
+        next_frame.interaction.scroll("review-body").unwrap().offset.y,
+        0.0
+    );
+}
+
+#[test]
+fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_scroll() {
+    let long_plan = (1..=60)
+        .map(|i| format!("Paragraph {i} describing the plan section in full detail.\n"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut state = live();
+    state.tasks = vec![
+        OrchTask {
+            id: "otask_plan_1".into(),
+            ticket_number: 1,
+            project_id: Some("p1".into()),
+            title: "First plan".into(),
+            status: OrchTaskStatus::NeedsDecision,
+            ..Default::default()
+        },
+        OrchTask {
+            id: "otask_plan_2".into(),
+            ticket_number: 2,
+            project_id: Some("p1".into()),
+            title: "Second plan".into(),
+            status: OrchTaskStatus::NeedsDecision,
+            ..Default::default()
+        },
+    ];
+    state.decisions = vec![
+        OrchDecision {
+            id: "odec_plan_1".into(),
+            task_id: "otask_plan_1".into(),
+            kind: "plan".into(),
+            status: "pending".into(),
+            title: "First plan".into(),
+            summary: "Plan one".into(),
+            questions: vec![OrchDecisionQuestion {
+                id: "q1".into(),
+                prompt: "Proceed?".into(),
+                options: vec![
+                    OrchDecisionOption {
+                        id: "yes".into(),
+                        label: "Yes".into(),
+                        ..Default::default()
+                    },
+                    OrchDecisionOption {
+                        id: "no".into(),
+                        label: "No".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            created_at: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        },
+        OrchDecision {
+            id: "odec_plan_2".into(),
+            task_id: "otask_plan_2".into(),
+            kind: "plan".into(),
+            status: "pending".into(),
+            title: "Second plan".into(),
+            summary: "Plan two".into(),
+            created_at: "2026-01-01T00:01:00Z".into(),
+            ..Default::default()
+        },
+    ];
+    state.artifacts = vec![
+        OrchArtifact {
+            id: "art_plan_1".into(),
+            task_id: "otask_plan_1".into(),
+            kind: "spec".into(),
+            title: "Spec 1".into(),
+            content: Some(long_plan.clone()),
+            version: 1,
+            ..Default::default()
+        },
+        OrchArtifact {
+            id: "art_plan_2".into(),
+            task_id: "otask_plan_2".into(),
+            kind: "spec".into(),
+            title: "Spec 2".into(),
+            content: Some(long_plan),
+            version: 1,
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    app.scroll("plan-document", 0.0, 400.0).unwrap();
+    let scrolled_y = app
+        .render_frame()
+        .unwrap()
+        .interaction
+        .scroll("plan-document")
+        .unwrap()
+        .offset
+        .y;
+    assert!(scrolled_y > 0.0, "expected first plan document to scroll down");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "plan-step-back" }
+        ]),
+    );
+    let back_y = app
+        .render_frame()
+        .unwrap()
+        .interaction
+        .scroll("plan-document")
+        .unwrap()
+        .offset
+        .y;
+    assert_eq!(back_y, scrolled_y);
+
+    run(&mut app, json!([{ "op": "click", "test_id": "deck-next" }]));
+    let next_frame = app.render_frame().unwrap();
+    assert_eq!(app.state().selected_deck_index, 1);
+    assert_eq!(
+        next_frame.interaction.scroll("plan-document").unwrap().offset.y,
+        0.0
+    );
+}

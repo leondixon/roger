@@ -10,7 +10,7 @@ use roger_core::{
     ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button_with_kbd, divider, hstack, label, menu, paragraph, popover, scroll_area,
+    button_with_kbd, divider, hstack, label, menu, paragraph, popover, scroll_area, scroll_scope,
     slack_text_field, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement};
@@ -1336,8 +1336,12 @@ impl Card<'_> {
             .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
             .child(toggle);
         if let Some(json) = json {
-            let content = scroll_area(self.ctx.ui, "appr-payload-scroll", tokens)
-                .with_test_id("appr-payload-json")
+            let content = scroll_scope(
+                scroll_area(self.ctx.ui, "appr-payload-scroll", tokens)
+                    .with_test_id("appr-payload-json"),
+                self.ctx.ui,
+                self.approval.id.as_str(),
+            )
                 .with_value(json.to_string())
                 .with_style(
                     LayoutStyle::column()
@@ -1398,7 +1402,11 @@ pub fn build_approval_card<'a>(
         .approval_draft(&approval.id)
         .is_some_and(|draft| draft.rejecting);
 
-    let mut body = scroll_area(ctx.ui, "appr-body", tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "appr-body", tokens),
+        ctx.ui,
+        deck_card.id.as_str(),
+    )
         .with_label(format!("Approval request: {}", approval.summary))
         .with_style(
             LayoutStyle::column()

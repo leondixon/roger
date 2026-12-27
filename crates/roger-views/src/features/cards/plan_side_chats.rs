@@ -12,7 +12,7 @@ use roger_core::{
 };
 use roger_kit::{
     button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_into_view,
-    spacer, ButtonVariant,
+    scroll_scope, spacer, ButtonVariant,
 };
 use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
@@ -849,7 +849,11 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         &ctx.state.features.chats.plan_side_chats,
         &chat.decision_id,
     );
-    let area = scroll_area(ctx.ui, "plan-side-tabs", tokens);
+    let area = scroll_scope(
+        scroll_area(ctx.ui, "plan-side-tabs", tokens),
+        ctx.ui,
+        chat.decision_id.as_str(),
+    );
     let mut tabs = scroll_into_view(
         scroll_axis(area, ScrollAxis::Horizontal),
         format!("plan-side-tab-{}", chat.id),
@@ -1037,7 +1041,11 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
     } else {
         "Base plan, without this chat's edits"
     };
-    let mut body = scroll_area(ctx.ui, "plan-side-draft", tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "plan-side-draft", tokens),
+        ctx.ui,
+        format!("{}:{}", chat.id, plan.is_branch_preview),
+    )
         .with_label(note)
         .with_style(
             LayoutStyle::column()

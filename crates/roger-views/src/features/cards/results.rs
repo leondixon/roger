@@ -12,7 +12,8 @@ use roger_core::{
     TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    badge, divider, hstack, label, popover, scroll_area, spacer, ButtonVariant, Tone,
+    badge, divider, hstack, label, popover, scroll_area, scroll_scope, spacer, ButtonVariant,
+    Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchArtifact, OrchDecision, OrchTask};
@@ -1161,7 +1162,8 @@ pub fn build_results_card(
     let (catch_up_btn, _) = super::catch_up_head_button(ctx, &task.id);
     let head_right = hstack(10.0).child(catch_up_btn).child(counts);
 
-    let mut content = body(ctx, "results-body").children(super::catch_up_block(ctx, card));
+    let mut content = scroll_scope(body(ctx, "results-body"), ctx.ui, card.id.as_str())
+        .children(super::catch_up_block(ctx, card));
     match pair {
         Some(pair) => content = content.child(results.compared(pair)),
         None => {
