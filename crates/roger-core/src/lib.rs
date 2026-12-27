@@ -690,6 +690,8 @@ pub enum IconKind {
     Wrench,
     ZoomIn,
     ZoomOut,
+    BrandClaude,
+    BrandGemini,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
