@@ -79,14 +79,20 @@ fn pill(ctx: &RenderCtx<'_>, test_id: &str, text: String, dot: roger_core::Color
                 .with_background(dot)
                 .with_radius(4.0),
         )
-        .child(label(
+        .child(Element::text(
             text,
-            13.0,
-            FontWeight::Medium,
-            if hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_primary
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.0,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+                align: TextAlign::Left,
+                wrap: false,
             },
         ));
     if hovered {
@@ -110,15 +116,15 @@ pub(crate) fn build_card_strip(ctx: &RenderCtx<'_>, cards: &[DeckCard], quiet: b
                 .shrink(1.0)
                 .clip(),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.glass_pill_bg)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
-            offset_y: 6.0,
-            blur: 18.0,
+            offset_y: 10.0,
+            blur: 28.0,
             spread: 0.0,
-            color: tokens.shadow_pill,
+            color: tokens.shadow_pop,
         });
     if quiet {
         let count = cards.len();
