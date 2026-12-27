@@ -1,25 +1,119 @@
 use crate::features::widgets::{icon_button, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    DiffAction, Edges, FontWeight, IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role,
-    ScrollAxis, UiAction, UiCommand,
+    Border, Color, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind,
+    InspectorAction, InspectorTab, ResolvedTokens, Role, ScrollAxis, TextAlign, TextStyle,
+    UiAction, UiCommand,
 };
-use roger_kit::{scroll_area, scroll_axis, badge, label, menu, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Dim, Element, LayoutStyle, Placement};
-use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone};
-use roger_state::AppState;
+use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
+use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus, StatusRefTone};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
+use roger_state::logic::threads::artifacts::group_artifact_versions;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, internal_ticket_id, is_auto_fix_task,
 };
-use roger_state::logic::threads::artifacts::group_artifact_versions;
+use roger_state::logic::threads::design_canvas::is_design_kind;
+use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::{
     describe_task_loop_badge, is_compute_paused_task, LoopBadgeTone,
 };
+use roger_state::logic::threads::video::is_video_artifact;
+use roger_state::AppState;
 
 const SWITCHER: &str = "insp-switcher";
 const SWITCHER_ANCHOR: &str = "inspector-thread-switcher";
+
+fn sep(tokens: &ResolvedTokens) -> Element {
+    Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w(1.0).h(16.0).shrink(0.0))
+        .with_background(tokens.border_subtle)
+}
+
+pub(crate) fn compact_badge(text: impl Into<String>, tone: Tone, tokens: &ResolvedTokens) -> Element {
+    let text = text.into();
+    let (bg, _, fg) = tone.colors(tokens);
+    Element::row(Role::Badge)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(18.0)
+                .px(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_radius(4.0)
+        .child(label(text, tokens.size_2xs, FontWeight::Medium, fg))
+}
+
+pub(crate) fn pill_chip(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: impl Into<String>,
+    icon: Option<IconKind>,
+    active: bool,
+    bordered: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let text = text.into();
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, border, fg) = if active {
+        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+    } else if hovered {
+        (
+            tokens.bg_surface_hover,
+            if bordered {
+                tokens.border_medium
+            } else {
+                Color::TRANSPARENT
+            },
+            tokens.text_primary,
+        )
+    } else {
+        (
+            Color::TRANSPARENT,
+            if bordered {
+                tokens.border_subtle
+            } else {
+                Color::TRANSPARENT
+            },
+            tokens.text_secondary,
+        )
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(26.0)
+                .px(9.0)
+                .gap(5.0)
+                .max_w(210.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .clip(),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { border },
+        ))
+        .with_radius(999.0)
+        .with_action(action)
+        .with_selected(active)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer);
+    if let Some(kind) = icon {
+        el = el.child(Element::icon(kind, fg, 11.0));
+    }
+    el.child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis())
+}
 
 pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
     let tokens = ctx.tokens;
@@ -28,24 +122,27 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(46.0)
+                .h(44.0)
                 .shrink(0.0)
-                .px(12.0)
-                .gap(8.0)
+                .padding(Edges::new(0.0, 12.0, 0.0, 16.0))
+                .gap(10.0)
                 .align(Align::Center),
         );
     if let Some(task) = task {
         row = row
             .child(identity(ctx, task))
+            .child(sep(tokens))
+            .children(crate::features::artifacts::rail_toggle(ctx, task))
             .child(tabs(ctx, task))
-            .child(actions(ctx, task));
+            .child(actions(ctx, task))
+            .child(sep(tokens));
     } else if let Some(file) = &ctx.state.features.inspector.open_file {
         let name = file.path.rsplit('/').next().unwrap_or(&file.path);
         row = row
             .child(
                 label(
                     clip_title(name),
-                    tokens.size_base,
+                    tokens.size_sm,
                     FontWeight::SemiBold,
                     tokens.text_strong,
                 )
@@ -56,29 +153,121 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
     } else {
         row = row.child(roger_kit::spacer());
     }
-    row.child(icon_button(
-        ctx,
-        "inspector-close",
-        "Close (Esc)",
-        IconKind::X,
-        UiAction::CloseInspector,
-    ))
-    .with_background(tokens.bg_chat)
+    row.child(close_button(ctx))
+        .with_background(tokens.bg_sidebar)
+}
+
+fn close_button(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let id = "inspector-close";
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let fg = if hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_secondary
+    };
+    let border = if focused {
+        tokens.focus_ring
+    } else if hovered {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    let esc = Element::text(
+        "Esc",
+        TextStyle {
+            font: FontKind::Mono,
+            size: tokens.size_2xs,
+            weight: FontWeight::Regular,
+            line_height: 1.0,
+            color: tokens.text_muted,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    );
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label("Close (Esc)")
+        .with_tooltip("Close (Esc)")
+        .with_style(
+            LayoutStyle::row()
+                .h(28.0)
+                .padding(Edges::new(0.0, 8.0, 0.0, 9.0))
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_sm)
+        .with_action(UiAction::CloseInspector)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(esc)
+        .child(Element::icon(IconKind::X, fg, 14.0))
+}
+
+fn ticket_chip(text: String, assigned: bool, tokens: &ResolvedTokens) -> Element {
+    let style = TextStyle {
+        font: if assigned {
+            FontKind::Sans
+        } else {
+            FontKind::Mono
+        },
+        size: tokens.size_xs,
+        weight: if assigned {
+            FontWeight::SemiBold
+        } else {
+            FontWeight::Medium
+        },
+        line_height: 1.3,
+        color: if assigned {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        },
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    Element::row(Role::Badge)
+        .with_test_id("inspector-ticket-key")
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(6.0, 2.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .child(Element::text(text, style))
 }
 
 fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
-    let title = if task.title.is_empty() {
+    let base_title = if task.title.is_empty() {
         "Thread"
     } else {
         &task.title
     };
-    let title = &match state.features.inspector.runs.get(&task.id) {
+    let prefix = if task.parent_task_id.is_some() {
+        "↳ "
+    } else {
+        ""
+    };
+    let title = match state.features.inspector.runs.get(&task.id) {
         Some(run) if state.inspector_tab == InspectorTab::Run => {
             format!("Run to test · {}", run.label)
         }
-        _ => title.to_string(),
+        _ => format!("{prefix}{base_title}"),
     };
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
@@ -92,24 +281,58 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     let switchable = state.tasks.len() > 1;
     let mut name = if switchable {
-        small_button(
-            ctx,
-            SWITCHER_ANCHOR,
-            title.as_str(),
-            ButtonVariant::Ghost,
-            None,
-            UiAction::Ui(UiCommand::TogglePopover {
+        let hovered = ctx.is_hovered(SWITCHER_ANCHOR);
+        let focused = ctx.is_focused(SWITCHER_ANCHOR);
+        let border = if focused {
+            tokens.focus_ring
+        } else if hovered {
+            tokens.border_subtle
+        } else {
+            Color::TRANSPARENT
+        };
+        Element::row(Role::Button)
+            .with_test_id(SWITCHER_ANCHOR)
+            .with_label("Switch thread")
+            .with_value(title.as_str())
+            .with_tooltip(base_title)
+            .with_style(
+                LayoutStyle::row()
+                    .h(28.0)
+                    .padding(Edges::new(0.0, 6.0, 0.0, 8.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .clip(),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_border(Border::new(1.0, border))
+            .with_radius(tokens.radius_sm)
+            .with_action(UiAction::Ui(UiCommand::TogglePopover {
                 id: SWITCHER.into(),
                 anchor: roger_core::AnchorTo::Node(SWITCHER_ANCHOR.into()),
-            }),
-        )
-        .with_label("Switch thread")
-        .with_value(title)
-        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
+            }))
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer)
+            .child(
+                label(
+                    title.as_str(),
+                    tokens.size_sm,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                )
+                .ellipsis(),
+            )
+            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
     } else {
         label(
             title.as_str(),
-            tokens.size_base,
+            tokens.size_sm,
             FontWeight::SemiBold,
             tokens.text_strong,
         )
@@ -118,24 +341,20 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
     name.style.flex_shrink = 1.0;
     name.style.min_width = Dim::Px(0.0);
-    name.children = name.children.into_iter().map(Element::ellipsis).collect();
     row = row.child(name);
 
     if is_auto_fix_task(task) {
-        row = row.child(badge("Auto-fix", Tone::Accent, tokens));
+        row = row.child(compact_badge("Auto-fix", Tone::Accent, tokens));
     }
     let prefixes: TicketPrefixes = state
         .projects
         .iter()
         .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
         .collect();
-    let key = assigned_issue_key(task)
-        .map(str::to_string)
-        .or_else(|| internal_ticket_id(task, &prefixes));
-    if let Some(key) = key {
-        row = row.child(
-            badge(key, Tone::Muted, tokens).with_test_id("inspector-ticket-key"),
-        );
+    if let Some(key) = assigned_issue_key(task) {
+        row = row.child(ticket_chip(key.to_string(), true, tokens));
+    } else if let Some(key) = internal_ticket_id(task, &prefixes) {
+        row = row.child(ticket_chip(key, false, tokens));
     }
     for source in &task.source_task_ids {
         let id = format!("inspector-source-chip-{source}");
@@ -184,17 +403,32 @@ pub fn switcher_menu(ctx: &RenderCtx<'_>, current: &OrchTask) -> Option<Element>
             .checked(task.id == current.id)
         })
         .collect();
-    menu(
-        ctx.ui,
-        SWITCHER,
-        Placement::default(),
-        items,
-        ctx.tokens,
-    )
+    menu(ctx.ui, SWITCHER, Placement::default(), items, ctx.tokens)
 }
 
 fn shows_diff_stats(state: &AppState) -> bool {
-    state.features.inspector.open_file.is_none() && state.inspector_tab == InspectorTab::Diff
+    state.features.inspector.open_file.is_none()
+        && matches!(state.inspector_tab, InspectorTab::Diff | InspectorTab::Impact)
+}
+
+fn artifact_icon(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> IconKind {
+    if is_video_artifact(artifact) {
+        IconKind::Play
+    } else if artifact.kind == "image" {
+        IconKind::Eye
+    } else if artifact.kind == "url" {
+        IconKind::ExternalLink
+    } else if is_design_kind(&artifact.kind) {
+        IconKind::Grid
+    } else if artifact.kind == "mermaid" {
+        IconKind::Share
+    } else if is_shell_script_artifact(artifact, ctx.state.artifact_text(&artifact.id))
+        || artifact.kind == "script"
+    {
+        IconKind::Terminal
+    } else {
+        IconKind::FileText
+    }
 }
 
 fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -217,52 +451,75 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .with_style(style)
         .arrow_navigation(true);
 
-    let view = |tab: InspectorTab, test_id: &str, text: &str| {
+    let view = |tab: InspectorTab, test_id: &str, text: &str, icon: IconKind| {
         tab_button(
             ctx,
             test_id,
             text,
+            icon,
             state.inspector_tab == tab && state.features.inspector.open_file.is_none(),
             UiAction::SelectInspectorTab(tab),
-            tokens,
         )
     };
 
-    list = list.child(view(InspectorTab::Activity, "inspector-tab-activity", "Activity"));
+    list = list.child(view(
+        InspectorTab::Activity,
+        "inspector-tab-activity",
+        "Activity",
+        IconKind::Activity,
+    ));
 
-    let open = state.features.artifacts.open.as_deref();
-    let artifacts = state.artifacts.iter().filter(|a| a.task_id == task.id);
-    for group in group_artifact_versions(artifacts) {
-        let selected = state.inspector_tab == InspectorTab::Artifacts
-            && state.features.inspector.open_file.is_none()
-            && group.versions.iter().any(|a| Some(a.id.as_str()) == open);
-        let title = if group.latest.title.is_empty() {
-            &group.latest.kind
-        } else {
-            &group.latest.title
-        };
-        list = list.child(tab_button(
-            ctx,
-            &format!("inspector-artifact-tab-{}", group.latest.id),
-            &clip_title(title),
-            selected,
-            InspectorAction::ShowArtifact(group.latest.id.clone()).into(),
-            tokens,
-        ));
+    if !state.features.artifacts.rail {
+        let open = state.features.artifacts.open.as_deref();
+        let artifacts = state.artifacts.iter().filter(|a| a.task_id == task.id);
+        for group in group_artifact_versions(artifacts) {
+            let selected = state.inspector_tab == InspectorTab::Artifacts
+                && state.features.inspector.open_file.is_none()
+                && group.versions.iter().any(|a| Some(a.id.as_str()) == open);
+            let title = if group.latest.title.is_empty() {
+                &group.latest.kind
+            } else {
+                &group.latest.title
+            };
+            list = list.child(tab_button(
+                ctx,
+                &format!("inspector-artifact-tab-{}", group.latest.id),
+                &clip_title(title),
+                artifact_icon(ctx, group.latest),
+                selected,
+                InspectorAction::ShowArtifact(group.latest.id.clone()).into(),
+            ));
+        }
     }
 
     if task.project_id.is_some() && !task.is_repoless() || task.worktree_path.is_some() {
         list = list
-            .child(view(InspectorTab::Diff, "inspector-tab-diff", "Diff"))
-            .child(view(InspectorTab::Impact, "inspector-tab-impact", "Impact"))
+            .child(view(
+                InspectorTab::Diff,
+                "inspector-tab-diff",
+                "Diff",
+                IconKind::GitCompare,
+            ))
+            .child(view(
+                InspectorTab::Impact,
+                "inspector-tab-impact",
+                "Impact",
+                IconKind::Share,
+            ))
             .child(view(
                 InspectorTab::ReviewGuide,
                 "inspector-tab-guide",
                 "Review guide",
+                IconKind::ListChecks,
             ));
     }
     if state.features.inspector.runs.contains_key(&task.id) {
-        list = list.child(view(InspectorTab::Run, "inspector-tab-run", "Run"));
+        list = list.child(view(
+            InspectorTab::Run,
+            "inspector-tab-run",
+            "Run",
+            IconKind::Terminal,
+        ));
     }
     list
 }
@@ -271,46 +528,11 @@ fn tab_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: &str,
+    icon: IconKind,
     selected: bool,
     action: UiAction,
-    tokens: &ResolvedTokens,
 ) -> Element {
-    let mut el = Element::row(Role::Tab)
-        .with_test_id(test_id)
-        .with_label(text)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(10.0)
-                .shrink(0.0)
-                .align(Align::Center),
-        )
-        .with_radius(tokens.radius_md)
-        .with_action(action)
-        .with_selected(selected)
-        .with_focusable(true)
-        .with_focused(ctx.is_focused(test_id))
-        .with_cursor(roger_core::CursorKind::Pointer)
-        .child(label(
-            text,
-            tokens.size_sm,
-            if selected {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Medium
-            },
-            if selected {
-                tokens.text_strong
-            } else {
-                tokens.text_secondary
-            },
-        ));
-    if selected {
-        el = el.with_background(tokens.bg_surface_active);
-    } else if ctx.is_hovered(test_id) {
-        el = el.with_background(tokens.bg_surface_hover);
-    }
-    el
+    pill_chip(ctx, test_id, text, Some(icon), selected, false, action).with_role(Role::Tab)
 }
 
 fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -318,7 +540,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
-            .gap(6.0)
+            .gap(5.0)
             .shrink(0.0)
             .align(Align::Center)
             .padding(Edges::default()),
@@ -334,7 +556,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     if tab == Some(InspectorTab::Activity) {
         let (text, tone) = status_badge(task);
         row = row
-            .child(badge(text, tone, tokens).with_test_id("inspector-status"))
+            .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
             .child(icon_button(
                 ctx,
                 "inspector-refresh-activity",
@@ -345,31 +567,43 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     if tab == Some(InspectorTab::Impact) {
-        row = row.child(icon_button(
-            ctx,
-            "inspector-refresh-impact",
-            "Refresh change impact",
-            IconKind::Refresh,
-            DiffAction::Refresh(task.id.clone()).into(),
-        ));
+        row = row.children(crate::features::diff::header_meta(ctx, task)).child(
+            icon_button(
+                ctx,
+                "inspector-refresh-impact",
+                "Refresh change impact",
+                IconKind::Refresh,
+                DiffAction::Refresh(task.id.clone()).into(),
+            ),
+        );
     }
 
     if tab == Some(InspectorTab::Diff) {
         row = row.children(crate::features::diff::header_actions(ctx, task));
     }
 
-    row = row.children(crate::features::artifacts::rail_toggle(ctx, task));
+    if tab == Some(InspectorTab::ReviewGuide) {
+        row = row.child(icon_button(
+            ctx,
+            "inspector-refresh-guide",
+            "Refresh review guide",
+            IconKind::Refresh,
+            GuideAction::Load(task.id.clone()).into(),
+        ));
+    }
+
     if tab == Some(InspectorTab::Artifacts) {
         row = row.children(crate::features::artifacts::header_actions(ctx, task));
     }
 
     if state.can_action_in_repo(task) {
-        row = row.child(small_button(
+        row = row.child(pill_chip(
             ctx,
             "inspector-action-in-repo-btn",
             "Action in repo…",
-            ButtonVariant::Secondary,
-            None,
+            Some(IconKind::Folder),
+            state.action_in_repo_menu_open,
+            true,
             UiAction::ToggleActionInRepoMenu,
         ));
     }
@@ -383,7 +617,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             LoopBadgeTone::Neutral => Tone::Muted,
         };
         row = row.child(
-            badge(loop_badge.label.clone(), tone, tokens)
+            compact_badge(loop_badge.label.clone(), tone, tokens)
                 .with_test_id("inspector-loop-badge")
                 .with_tooltip(loop_badge.detail.clone()),
         );

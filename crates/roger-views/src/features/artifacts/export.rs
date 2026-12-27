@@ -85,17 +85,17 @@ pub fn file_actions(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Vec<Element
         );
     }
     if artifact_save_source(artifact).is_some() {
-        actions.push(
-            small_button(
-                ctx,
-                "artifact-save-file",
-                "Save",
-                ButtonVariant::Secondary,
-                None,
-                action(DocumentAction::SaveToDisk(id.clone())),
-            )
-            .with_tooltip("Save to disk"),
-        );
+        let mut save = small_button(
+            ctx,
+            "artifact-save-file",
+            "Save",
+            ButtonVariant::Secondary,
+            None,
+            action(DocumentAction::SaveToDisk(id.clone())),
+        )
+        .with_tooltip("Save to disk");
+        save.radii = roger_core::CornerRadii::all(ctx.tokens.radius_sm);
+        actions.push(save);
     }
     actions
 }

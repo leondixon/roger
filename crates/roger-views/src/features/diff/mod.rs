@@ -21,24 +21,54 @@ const JUMP: &str = "diff-jump";
 const CHARACTER: f32 = 7.0;
 const GUTTERS: f32 = 120.0;
 
-pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+pub fn header_meta(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let tokens = ctx.tokens;
-    let diff = ctx.state.task_diffs.get(&task.id);
-    let mut items = Vec::new();
-    if let Some(branch) = diff.and_then(|d| d.branch.as_deref()) {
-        let mut chip = badge(branch, Tone::Muted, tokens)
-            .with_test_id("inspector-diff-branch")
-            .with_tooltip(branch.to_string());
-        chip.children = chip.children.into_iter().map(Element::ellipsis).collect();
-        items.push(yielding(chip));
+    let Some(diff) = ctx
+        .state
+        .task_diffs
+        .get(&task.id)
+        .filter(|d| d.available && !d.files.is_empty())
+    else {
+        return Vec::new();
+    };
+    let branch = diff.branch.as_deref().unwrap_or("HEAD");
+    let summary = diff.summary.as_str();
+    let tip = if summary.is_empty() {
+        branch.to_string()
+    } else {
+        format!("{branch} — {summary}")
+    };
+    let mut meta = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .max_w(220.0)
+                .gap(5.0)
+                .align(Align::Center)
+                .shrink(1.0)
+                .min_w(0.0)
+                .clip(),
+        )
+        .with_tooltip(tip)
+        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+        .child(
+            text_line(branch, tokens.size_2xs, tokens.text_muted)
+                .ellipsis()
+                .with_test_id("inspector-diff-branch"),
+        );
+    if !summary.is_empty() {
+        meta = meta
+            .child(text_line("·", tokens.size_2xs, tokens.text_muted.with_alpha(0.6)))
+            .child(
+                mono_line(summary, tokens.size_2xs, tokens.text_muted)
+                    .ellipsis()
+                    .with_test_id("inspector-diff-summary"),
+            );
     }
-    if let Some(summary) = diff.map(|d| d.summary.as_str()).filter(|s| !s.is_empty()) {
-        let line = text_line(summary, tokens.size_xs, tokens.text_muted)
-            .ellipsis()
-            .with_test_id("inspector-diff-summary")
-            .with_tooltip(summary.to_string());
-        items.push(yielding(line));
-    }
+    vec![yielding(meta)]
+}
+
+pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+    let mut items = header_meta(ctx, task);
     items.push(icon_button(
         ctx,
         "inspector-diff-refresh",

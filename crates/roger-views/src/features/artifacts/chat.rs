@@ -40,21 +40,18 @@ pub fn editable(artifact: &OrchArtifact) -> bool {
 pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let count = ctx.state.artifact_side_chats(&artifact.id).len();
     let shown = ctx.state.shown_side_chat(&artifact.id).is_some();
-    let text = if count > 0 {
+    let text = if count > 1 {
         format!("Side chats ({count})")
     } else {
         "Side chat".to_string()
     };
-    small_button(
+    crate::features::inspector::header::pill_chip(
         ctx,
         "artifact-side-chat",
         text,
-        if shown {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        },
         Some(IconKind::MessageSquare),
+        shown,
+        true,
         action(DocumentAction::ToggleSideChat(artifact.id.clone())),
     )
     .with_checked(Some(shown))

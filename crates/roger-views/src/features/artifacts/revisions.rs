@@ -3,8 +3,8 @@ use super::markdown;
 use crate::features::widgets::{small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, DocumentAction, Edges, FontKind, FontWeight, Role,
-    UiAction, UiCommand,
+    AnchorTo, Border, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind, Role,
+    TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{badge, label, popover, scroll_area, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle, Placement, Side};
@@ -27,25 +27,90 @@ fn author(by_user: bool) -> &'static str {
 }
 
 pub fn trigger(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
-    small_button(
-        ctx,
-        TRIGGER,
-        format!("v{} {}", artifact.version, author(artifact.edited_by_user)),
-        ButtonVariant::Ghost,
-        None,
-        UiAction::Ui(UiCommand::TogglePopover {
+    let tokens = ctx.tokens;
+    let active = ctx.ui.popovers.is_open(POPOVER)
+        || ctx
+            .state
+            .features
+            .artifacts
+            .documents
+            .comparison(&artifact.id)
+            .is_some();
+    let hovered = ctx.is_hovered(TRIGGER);
+    let focused = ctx.is_focused(TRIGGER);
+    let dot_color = if artifact.edited_by_user {
+        tokens.success
+    } else {
+        tokens.accent_color
+    };
+    let who = author(artifact.edited_by_user);
+    let ver = format!("v{}", artifact.version.max(1));
+    let border = if focused {
+        tokens.focus_ring
+    } else if active || hovered {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    let bg = if active || hovered {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface
+    };
+    Element::row(Role::Button)
+        .with_test_id(TRIGGER)
+        .with_label(format!("{ver} {who}"))
+        .with_tooltip("View revision history, compare, or restore")
+        .with_style(
+            LayoutStyle::row()
+                .h(26.0)
+                .px(8.0)
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_sm)
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: POPOVER.into(),
             anchor: AnchorTo::Node(TRIGGER.into()),
-        }),
-    )
-    .with_tooltip("View revision history, compare, or restore")
+        }))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(dot_color)
+                .with_radius(3.0),
+        )
+        .child(Element::text(
+            ver,
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ))
+        .child(label(
+            who,
+            tokens.size_2xs,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ))
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0))
 }
 
 pub fn history(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
     let placement = Placement {
         side: Side::Bottom,
-        align: Align::Start,
-        offset: 4.0,
+        align: Align::End,
+        offset: 6.0,
     };
     popover(ctx.ui, POPOVER, placement, ctx.tokens, || {
         panel(ctx, artifact)

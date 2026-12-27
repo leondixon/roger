@@ -10,22 +10,24 @@ use roger_state::features::inspector::QUEUED_EDIT_FIELD;
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
-    let mut column = Element::column(Role::Region).with_style(
-        LayoutStyle::column()
-            .w_full()
-            .shrink(0.0)
-            .gap(8.0)
-            .padding(Edges::xy(16.0, 10.0)),
-    );
+    let outer = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::new(12.0, 20.0, 18.0, 20.0))
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_chat);
     if ctx.state.inspector_tab == InspectorTab::Run {
-        return column;
+        return outer;
     }
+    let mut inner = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().max_w(680.0).gap(8.0));
     if !task.queued_messages.is_empty() {
-        column = column.child(queued_tray(ctx, task));
+        inner = inner.child(queued_tray(ctx, task));
     }
-    column
-        .child(follow_up(ctx, task))
-        .with_background(tokens.bg_chat)
+    outer.child(inner.child(follow_up(ctx, task)))
 }
 
 fn follow_up(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
