@@ -945,18 +945,21 @@ fn hub_node(
         .with_focused(ctx.is_focused(&id))
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
-        .child(Element::text(
-            code_label,
-            TextStyle {
-                font: FontKind::Mono,
-                size: (8.5 * scale).max(7.5),
-                weight: FontWeight::SemiBold,
-                line_height: 1.1,
-                color: accent_ink,
-                align: TextAlign::Center,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                code_label,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: (8.5 * scale).max(7.5),
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.1,
+                    color: accent_ink,
+                    align: TextAlign::Center,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(0.05),
+        )
         .child(Element::text(
             stat_label,
             TextStyle {
@@ -1124,6 +1127,7 @@ fn heading(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
         FontWeight::SemiBold,
         tokens.text_muted,
     )
+    .with_letter_spacing_em(0.05)
 }
 
 fn facts(ctx: &RenderCtx<'_>, cells: [(&str, String, Color); 3]) -> Element {

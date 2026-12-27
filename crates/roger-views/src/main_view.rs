@@ -152,18 +152,21 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
         .child(brand_icon);
     if ctx.viewport.width > 680.0 {
-        brand = brand.child(Element::text(
-            "Roger",
-            TextStyle {
-                font: FontKind::Sans,
-                size: 13.5,
-                weight: FontWeight::Bold,
-                line_height: 1.45,
-                color: tokens.text_strong,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ));
+        brand = brand.child(
+            Element::text(
+                "Roger",
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.5,
+                    weight: FontWeight::Bold,
+                    line_height: 1.45,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(-0.02),
+        );
     }
 
     Element::row(Role::Region)
@@ -2096,12 +2099,13 @@ fn build_card_head(
         .filter(|s| !s.is_empty());
 
     let kind_label = card.kind.label();
+    let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
     let mut items = vec![HeadItem::without_sep(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(dot_el(dot_color, 6.0))
-            .child(label(kind_label, 11.0, FontWeight::SemiBold, dot_color)),
-        12.0 + measure_head_text(kind_label, FontKind::Sans, 11.0, FontWeight::SemiBold),
+            .child(label(kind_label, 11.0, FontWeight::SemiBold, dot_color).with_letter_spacing_em(0.02)),
+        12.0 + measure_head_text(kind_label, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
     if !ticket.is_empty() {
@@ -2241,7 +2245,7 @@ fn build_card_head(
                 model_text.as_str()
             };
             let width =
-                measure_head_text(shown, FontKind::Sans, 11.0, FontWeight::Regular) + 18.0;
+                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 18.0;
             items.push(HeadItem::new(flag, width));
         }
     }
@@ -2680,6 +2684,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                     wrap: true,
                 },
             )
+            .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading),
         )
         .child(spacer())
@@ -3078,6 +3083,7 @@ fn build_plan_step_decision(
                         wrap: true,
                     },
                 )
+                .with_letter_spacing_em(-0.018)
                 .with_role(Role::Heading),
             );
 
@@ -3473,12 +3479,10 @@ fn build_decision_card(
                 .gap(8.0)
                 .shrink(0.0),
         )
-        .child(label(
-            "Mid-flight decision",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.warning,
-        ))
+        .child(
+            label("Mid-flight decision", 11.0, FontWeight::SemiBold, tokens.warning)
+                .with_letter_spacing_em(0.02),
+        )
         .child(discuss_btn);
 
     let title_text = decision
@@ -3508,6 +3512,7 @@ fn build_decision_card(
                         wrap: true,
                     },
                 )
+                .with_letter_spacing_em(-0.018)
                 .with_role(Role::Heading),
             )
             .child(Element::text(
@@ -3536,6 +3541,7 @@ fn build_decision_card(
                     wrap: true,
                 },
             )
+            .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading),
         );
     }

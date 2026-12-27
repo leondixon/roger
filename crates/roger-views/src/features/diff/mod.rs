@@ -639,14 +639,17 @@ pub(crate) fn line_row(
                     .justify(Justify::Center),
             )
             .with_background(gutter_bg)
-            .child(Element::text(
-                "···",
-                TextStyle {
-                    align: TextAlign::Center,
-                    wrap: false,
-                    ..style.clone()
-                },
-            ));
+            .child(
+                Element::text(
+                    "···",
+                    TextStyle {
+                        align: TextAlign::Center,
+                        wrap: false,
+                        ..style.clone()
+                    },
+                )
+                .with_letter_spacing(1.0),
+            );
         let sign_gap = Element::container(Role::Region)
             .with_style(LayoutStyle::default().w(18.0).shrink(0.0));
         let code_el = Element::rich_text(RichText::new(&style, spans))
@@ -954,7 +957,10 @@ fn file_header(
                 )
                 .with_background(pill_bg)
                 .with_radius(999.0)
-                .child(label(text, tokens.size_2xs, FontWeight::SemiBold, pill_fg)),
+                .child(
+                    label(text, tokens.size_2xs, FontWeight::SemiBold, pill_fg)
+                        .with_letter_spacing_em(0.01),
+                ),
         );
     }
     if let Some(meta) = doc.meta(index).filter(|m| m.tier != ReviewTier::MustReview) {

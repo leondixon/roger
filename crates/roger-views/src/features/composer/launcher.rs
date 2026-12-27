@@ -545,18 +545,21 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
                     )
                     .with_background(tokens.bg_surface)
                     .with_radius(tokens.radius_sm)
-                    .child(Element::text(
-                        repo.ticket_prefix.clone(),
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 10.0,
-                            weight: FontWeight::Medium,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Center,
-                            wrap: false,
-                        },
-                    )),
+                    .child(
+                        Element::text(
+                            repo.ticket_prefix.clone(),
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 10.0,
+                                weight: FontWeight::Medium,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Center,
+                                wrap: false,
+                            },
+                        )
+                        .with_letter_spacing_em(0.02),
+                    ),
             );
         }
         if !repo.default_use_worktree {

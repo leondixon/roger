@@ -929,6 +929,7 @@ impl View<'_> {
         }
         let element = row(8.0)
             .with_role(Role::Switch)
+            .with_body_tracking()
             .with_test_id(id)
             .with_label(name)
             .with_radius(4.0)

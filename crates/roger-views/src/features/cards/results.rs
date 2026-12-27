@@ -386,6 +386,7 @@ impl<'a> Results<'a> {
         if ready {
             main = main
                 .with_role(Role::Switch)
+                .with_body_tracking()
                 .with_checked(Some(checked))
                 .with_focusable(true)
                 .with_disabled(self.busy)
@@ -980,12 +981,10 @@ fn results_head(ctx: &RenderCtx<'_>, right: Element) -> Element {
                 .with_background(tokens.accent_text)
                 .with_radius(3.0),
         )
-        .child(label(
-            "Results",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ));
+        .child(
+            label("Results", 11.0, FontWeight::SemiBold, tokens.accent_text)
+                .with_letter_spacing_em(0.02),
+        );
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()

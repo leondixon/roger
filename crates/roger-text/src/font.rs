@@ -107,9 +107,10 @@ impl FontEngine {
     }
 
     fn font_for(&self, kind: FontKind) -> Option<&FontVec> {
-        match kind {
-            FontKind::Sans => self.sans.as_ref().or(self.mono.as_ref()),
-            FontKind::Mono => self.mono.as_ref().or(self.sans.as_ref()),
+        if kind.is_mono() {
+            self.mono.as_ref().or(self.sans.as_ref())
+        } else {
+            self.sans.as_ref().or(self.mono.as_ref())
         }
     }
 
@@ -194,13 +195,16 @@ impl FontEngine {
         }
         if let Some(face) = self.primary_face(font_kind) {
             let css_size = px_size * inv_scale;
-            if let Some(adv) = face.advance(ch, weight, css_size) {
+            let ls = font_kind.letter_spacing();
+            if let Some(adv) = face.advance(ch, weight, css_size, ls) {
                 return adv;
             }
             if ch == '↵' {
                 return css_size * 0.86;
             }
-            return face.advance(' ', weight, css_size).unwrap_or(css_size * 0.5);
+            return face
+                .advance(' ', weight, css_size, ls)
+                .unwrap_or(css_size * 0.5);
         }
         if let Some(font) = self.font_for(font_kind) {
             let scaled = font.as_scaled(Self::css_px_scale(font, px_size));
@@ -229,7 +233,7 @@ impl FontEngine {
     ) -> f32 {
         if let Some(face) = self.primary_face(font_kind) {
             return face
-                .char_advances(text, weight, px_size * inv_scale)
+                .char_advances(text, weight, px_size * inv_scale, font_kind.letter_spacing())
                 .into_iter()
                 .sum();
         }
@@ -297,7 +301,7 @@ impl FontEngine {
                 );
 
                 if current.is_empty() {
-                    if token_w <= limit || is_space {
+                    if token_w <= limit + 0.01 || is_space {
                         current.push_str(token);
                         current_w = token_w;
                     } else {
@@ -316,7 +320,7 @@ impl FontEngine {
                 }
 
                 let candidate_w = current_w + token_w;
-                if candidate_w <= limit {
+                if candidate_w <= limit + 0.01 {
                     current.push_str(token);
                     current_w = candidate_w;
                 } else if is_space {
@@ -344,7 +348,7 @@ impl FontEngine {
                     current.clear();
                     current_w = 0.0;
 
-                    if token_w <= limit {
+                    if token_w <= limit + 0.01 {
                         current.push_str(token);
                         current_w = token_w;
                     } else {
@@ -388,9 +392,14 @@ impl FontEngine {
         current: &mut String,
         current_w: &mut f32,
     ) {
-        let shaped_adv = self
-            .primary_face(style.font)
-            .map(|face| face.char_advances(word, style.weight, px_size * inv_scale));
+        let shaped_adv = self.primary_face(style.font).map(|face| {
+            face.char_advances(
+                word,
+                style.weight,
+                px_size * inv_scale,
+                style.font.letter_spacing(),
+            )
+        });
         let mut prev: Option<char> = None;
         for (idx, ch) in word.chars().enumerate() {
             let step = match &shaped_adv {
@@ -448,7 +457,7 @@ impl FontEngine {
                 }
             }
             let mut raster = face.rasterize(gid, weight, clamped_px)?;
-            raster.advance = face.advance(ch, weight, scale_f).unwrap_or(0.0);
+            raster.advance = face.advance(ch, weight, scale_f, 0.0).unwrap_or(0.0);
             return Some(raster);
         }
 
@@ -563,7 +572,8 @@ impl FontEngine {
 
             let mut pen_x = start_x;
             if let Some(face) = self.primary_face(style.font) {
-                let advances = face.char_advances(line, style.weight, layout_size);
+                let advances =
+                    face.char_advances(line, style.weight, layout_size, style.font.letter_spacing());
                 for (ch, adv) in line.chars().zip(advances) {
                     if ch == '\r' {
                         continue;
@@ -571,7 +581,7 @@ impl FontEngine {
                     if !ch.is_control() && !ch.is_whitespace() {
                         positioned.push(PositionedGlyph {
                             ch,
-                            font: style.font,
+                            font: style.font.base(),
                             weight: style.weight,
                             px_size,
                             x: pen_x,
@@ -701,7 +711,7 @@ impl TextMeasurer for FontEngine {
             (layout.width, layout.lines.len())
         };
         let metrics = TextMetrics {
-            width: widest.ceil(),
+            width: (widest * 64.0).ceil() / 64.0,
             height: line_count as f32 * line_h,
             line_count,
         };
@@ -724,7 +734,8 @@ impl TextMeasurer for FontEngine {
         }
         let size = style.size.clamp(1.0, 256.0);
         if let Some(face) = self.primary_face(style.font) {
-            let advances = face.char_advances(text, style.weight, size);
+            let advances =
+                face.char_advances(text, style.weight, size, style.font.letter_spacing());
             let mut x = 0.0f32;
             let mut offsets = Vec::with_capacity(advances.len() + 1);
             offsets.push(x);
@@ -806,11 +817,12 @@ impl GlyphRasterizer for FontEngine {
         px_size: u16,
     ) -> Option<RasterizedGlyph> {
         let clamped_px = px_size.clamp(8, 256);
-        let key = (ch, font, weight, clamped_px);
+        let base_font = font.base();
+        let key = (ch, base_font, weight, clamped_px);
         if let Some(cached) = self.cache.read().get(&key) {
             return cached.clone();
         }
-        let raster = self.rasterize_uncached(ch, font, weight, clamped_px);
+        let raster = self.rasterize_uncached(ch, base_font, weight, clamped_px);
         self.cache.write().insert(key, raster.clone());
         raster
     }
@@ -999,14 +1011,15 @@ fn fallback_advance(ch: char, font_kind: FontKind, px_size: f32) -> f32 {
     if ch == '\t' {
         return px_size * 2.4;
     }
-    match font_kind {
-        FontKind::Mono => px_size * 0.60,
-        FontKind::Sans => match ch {
+    if font_kind.is_mono() {
+        px_size * 0.60
+    } else {
+        match ch {
             'i' | 'l' | 'I' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' => px_size * 0.30,
             'm' | 'M' | 'w' | 'W' => px_size * 0.78,
             ' ' => px_size * 0.32,
             _ => px_size * 0.56,
-        },
+        }
     }
 }
 
@@ -1194,6 +1207,28 @@ mod tests {
         ];
         let body_ls = |text: &str| -0.143 * text.chars().count() as f32;
         for &(sz, wt, exp_tick, exp_av) in chromium {
+            let tick_norm = engine.measure_run_width(
+                "Tick two to compare",
+                FontKind::Sans.normal(),
+                wt,
+                sz,
+                1.0,
+            );
+            let av_norm = engine.measure_run_width(
+                "AVATAR To Wait",
+                FontKind::Sans.normal(),
+                wt,
+                sz,
+                1.0,
+            );
+            assert!(
+                (tick_norm - exp_tick).abs() < 0.2,
+                "normal sz={sz} wt={wt:?} Tick={tick_norm:.3} expected {exp_tick:.3}"
+            );
+            assert!(
+                (av_norm - exp_av).abs() < 0.2,
+                "normal sz={sz} wt={wt:?} AVATAR={av_norm:.3} expected {exp_av:.3}"
+            );
             let tick = engine.measure_run_width("Tick two to compare", FontKind::Sans, wt, sz, 1.0);
             let av = engine.measure_run_width("AVATAR To Wait", FontKind::Sans, wt, sz, 1.0);
             let exp_tick = exp_tick + body_ls("Tick two to compare");

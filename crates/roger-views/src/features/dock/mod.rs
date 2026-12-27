@@ -172,18 +172,21 @@ fn heading(
     let mut row = Element::row(Role::Heading)
         .with_label(title)
         .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(1.0))
-        .child(Element::text(
-            title,
-            roger_core::TextStyle {
-                font: roger_core::FontKind::Sans,
-                size: 11.0,
-                weight: FontWeight::Medium,
-                line_height: 1.45,
-                color: title_ink,
-                align: roger_core::TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                title,
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: title_ink,
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_letter_spacing_em(0.01),
+        )
         .child(Element::text(
             count.to_string(),
             roger_core::TextStyle {

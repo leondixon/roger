@@ -353,6 +353,7 @@ pub fn option_row(
     Element::row(Role::ListItem)
         .with_test_id(test_id)
         .with_label(title)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -729,12 +730,10 @@ pub fn flat_radio_option(
 
     let mut top = hstack(8.0).child(label(label_text, 13.0, label_weight, tokens.text_strong));
     if recommended {
-        top = top.child(label(
-            "Recommended",
-            10.0,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ));
+        top = top.child(
+            label("Recommended", 10.0, FontWeight::SemiBold, tokens.accent_text)
+                .with_letter_spacing_em(0.02),
+        );
     }
 
     let mut body = Element::column(Role::Region)
@@ -755,6 +754,7 @@ pub fn flat_radio_option(
     let mut el = Element::row(Role::ListItem)
         .with_test_id(test_id)
         .with_label(label_text)
+        .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
                 .w_full()

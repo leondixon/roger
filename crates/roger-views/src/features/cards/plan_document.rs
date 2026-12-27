@@ -580,6 +580,7 @@ fn heading(ctx: &RenderCtx<'_>, section: &PlanDisplaySection) -> Element {
         FontWeight::SemiBold,
         ctx.tokens.text_strong,
     )
+    .with_letter_spacing_em(-0.012)
     .with_role(Role::Heading)
 }
 

@@ -130,12 +130,15 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
                 .align(Align::Center),
         )
         .child(Element::icon(IconKind::History, tokens.text_secondary, 12.0))
-        .child(label(
-            "REVISION HISTORY",
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            tokens.text_secondary,
-        ))
+        .child(
+            label(
+                "REVISION HISTORY",
+                tokens.size_2xs,
+                FontWeight::SemiBold,
+                tokens.text_secondary,
+            )
+            .with_letter_spacing_em(0.04),
+        )
         .child(roger_kit::spacer());
     if comparing.is_some() {
         let clear_id = "revisions-clear";

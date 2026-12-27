@@ -44,7 +44,6 @@ const FACE_COUNT: usize = FACE_PATHS.len();
 static FACES: [OnceLock<Option<Face>>; FACE_COUNT] = [const { OnceLock::new() }; FACE_COUNT];
 
 const TEXT_OPSZ: f32 = 17.0;
-const BODY_LETTER_SPACING: f32 = -0.143;
 
 pub(crate) struct Face {
     data: &'static [u8],
@@ -52,7 +51,6 @@ pub(crate) struct Face {
     key: CacheKey,
     shaping: harfrust::Font,
     upem: f32,
-    letter_spacing: f32,
     has_weight_axis: bool,
     coords: [Vec<NormalizedCoord>; 4],
     instances: RwLock<HashMap<(u8, u16), Arc<harfrust::Font>>>,
@@ -111,18 +109,12 @@ impl Face {
             make_coords(FontWeight::SemiBold),
             make_coords(FontWeight::Bold),
         ];
-        let letter_spacing = if path.contains("SFNS") {
-            BODY_LETTER_SPACING
-        } else {
-            0.0
-        };
         Some(Self {
             data,
             offset: font.offset,
             key: font.key,
             shaping,
             upem,
-            letter_spacing,
             has_weight_axis,
             coords,
             instances: RwLock::new(HashMap::new()),
@@ -159,17 +151,31 @@ impl Face {
         self.font_ref().charmap().map(ch)
     }
 
-    pub(crate) fn advance(&self, ch: char, weight: FontWeight, css_size: f32) -> Option<f32> {
+    pub(crate) fn advance(
+        &self,
+        ch: char,
+        weight: FontWeight,
+        css_size: f32,
+        letter_spacing: f32,
+    ) -> Option<f32> {
         let gid = self.glyph_id(ch);
         if gid == 0 {
             return None;
         }
         let mut buf = [0u8; 4];
         let s = ch.encode_utf8(&mut buf);
-        self.char_advances(s, weight, css_size).into_iter().next()
+        self.char_advances(s, weight, css_size, letter_spacing)
+            .into_iter()
+            .next()
     }
 
-    pub(crate) fn char_advances(&self, text: &str, weight: FontWeight, css_size: f32) -> Vec<f32> {
+    pub(crate) fn char_advances(
+        &self,
+        text: &str,
+        weight: FontWeight,
+        css_size: f32,
+        letter_spacing: f32,
+    ) -> Vec<f32> {
         let char_count = text.chars().count();
         if char_count == 0 {
             return Vec::new();
@@ -247,13 +253,12 @@ impl Face {
                             advances[ci] += adv;
                         }
                     }
-                    if self.letter_spacing != 0.0 {
+                    if letter_spacing != 0.0 {
                         for (rel, ch) in slice.char_indices() {
                             if ch != '\n' && ch != '\r' {
                                 if let Ok(ci) = char_by_byte.binary_search(&(seg_start + rel)) {
                                     if advances[ci] > 0.0 {
-                                        advances[ci] =
-                                            (advances[ci] + self.letter_spacing).max(0.0);
+                                        advances[ci] = (advances[ci] + letter_spacing).max(0.0);
                                     }
                                 }
                             }
@@ -303,6 +308,7 @@ impl Face {
         weight: FontWeight,
         size: f32,
         rtl: bool,
+        letter_spacing: f32,
     ) -> Vec<ShapedGlyph> {
         let mut buffer = harfrust::Buffer::new();
         for (i, ch) in text.char_indices() {
@@ -337,7 +343,7 @@ impl Face {
                 let next_same = infos.get(idx + 1).is_some_and(|n| n.cluster == info.cluster);
                 let raw = pos.x_advance as f32 * k;
                 let advance = if !next_same && raw > 0.0 {
-                    (raw + self.letter_spacing).max(0.0)
+                    (raw + letter_spacing).max(0.0)
                 } else {
                     raw
                 };
@@ -397,11 +403,11 @@ pub(crate) fn face(id: u16) -> Option<&'static Face> {
 }
 
 pub(crate) fn primary(font: FontKind, italic: bool) -> u16 {
-    match (font, italic) {
-        (FontKind::Sans, false) => 0,
-        (FontKind::Mono, false) => 1,
-        (FontKind::Sans, true) => 2,
-        (FontKind::Mono, true) => 3,
+    match (font.is_mono(), italic) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
     }
 }
 

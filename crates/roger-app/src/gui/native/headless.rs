@@ -265,7 +265,19 @@ impl RogerAppHandler {
                 selected_text,
             } => self.assert_focus(test_id, selected_text.as_deref())?,
             TestStep::Shot { path } => self.save_shot(Path::new(path))?,
-            TestStep::DumpTree => return Ok(Some(self.last_frame.ui_tree.format_indented())),
+            TestStep::DumpTree { bounds, path } => {
+                let tree = if *bounds {
+                    self.last_frame.ui_tree.format_indented_with_bounds()
+                } else {
+                    self.last_frame.ui_tree.format_indented()
+                };
+                if let Some(path) = path {
+                    std::fs::write(path, &tree)
+                        .with_context(|| format!("failed to write tree to {path}"))?;
+                    return Ok(None);
+                }
+                return Ok(Some(tree));
+            }
             TestStep::SetTime { .. } | TestStep::RecordFrames { .. } => {
                 bail!("a running app keeps its own time; use `roger-app test script` for this step")
             }

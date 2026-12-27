@@ -193,6 +193,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                     FontWeight::SemiBold,
                     tokens.text_strong,
                 )
+                .with_letter_spacing_em(-0.01)
                 .with_test_id("inspector-title")
                 .with_tooltip(file.path.clone()),
             )
@@ -366,6 +367,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 FontWeight::SemiBold,
                 tokens.text_strong,
             )
+            .with_letter_spacing_em(-0.01)
             .ellipsis(),
         );
         for candidate in widest_option_candidates(state, &title) {
@@ -375,6 +377,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 FontWeight::SemiBold,
                 Color::TRANSPARENT,
             )
+            .with_letter_spacing_em(-0.01)
             .with_role(Role::Region)
             .with_label("");
             ghost.style.height = Dim::Px(0.0);
@@ -428,6 +431,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             FontWeight::SemiBold,
             tokens.text_strong,
         )
+        .with_letter_spacing_em(-0.01)
         .with_test_id("inspector-title")
         .ellipsis()
     };

@@ -340,12 +340,15 @@ fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
                         .padding(Edges::new(top_pad, 10.0, 4.0, 10.0))
                         .shrink(0.0),
                 )
-                .child(label(
-                    group.label.to_uppercase(),
-                    11.0,
-                    FontWeight::SemiBold,
-                    tokens.text_muted,
-                )),
+                .child(
+                    label(
+                        group.label.to_uppercase(),
+                        11.0,
+                        FontWeight::SemiBold,
+                        tokens.text_muted,
+                    )
+                    .with_letter_spacing_em(0.04),
+                ),
         );
         for hit in &group.hits {
             list = list.child(row(ctx, search, hit, index));
@@ -412,6 +415,7 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(search_hit_id(index))
         .with_label(format!("{}, {}", hit.title, hit.subtitle))
+        .with_body_tracking()
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::xy(10.0, 8.0))
@@ -685,12 +689,15 @@ fn thread_preview(
                 )
                 .with_background(tokens.border_subtle),
         )
-        .child(label(
-            thread.snippet_label.to_uppercase(),
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_muted,
-        ))
+        .child(
+            label(
+                thread.snippet_label.to_uppercase(),
+                11.0,
+                FontWeight::SemiBold,
+                tokens.text_muted,
+            )
+            .with_letter_spacing_em(0.04),
+        )
         .child(highlighted(
             ctx,
             &thread.snippet,

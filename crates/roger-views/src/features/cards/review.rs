@@ -268,12 +268,17 @@ impl Card<'_, '_> {
         } else {
             ("Review", tokens.accent_text)
         };
+        let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
         let mut items = vec![HeadItem::without_sep(
             hstack(6.0)
                 .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
                 .child(dot(color))
-                .child(label(kind, 11.0, FontWeight::SemiBold, color).with_test_id("review-kind")),
-            12.0 + measure_head_text(kind, FontKind::Sans, 11.0, FontWeight::SemiBold),
+                .child(
+                    label(kind, 11.0, FontWeight::SemiBold, color)
+                        .with_letter_spacing_em(0.02)
+                        .with_test_id("review-kind"),
+                ),
+            12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
         )];
         if facts.read_only && !facts.push_failed {
             items.push(HeadItem::new(
@@ -416,7 +421,7 @@ impl Card<'_, '_> {
                 model_text.as_str()
             };
             let width =
-                measure_head_text(shown, FontKind::Sans, 11.0, FontWeight::Regular) + 18.0;
+                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 18.0;
             items.push(HeadItem::new(model, width));
         }
 
@@ -489,6 +494,7 @@ impl Card<'_, '_> {
                     wrap: true,
                 },
             )
+            .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading)
             .with_test_id("review-title"),
         );
@@ -753,12 +759,10 @@ impl Card<'_, '_> {
                 tokens.text_secondary,
                 12.0,
             ))
-            .child(label(
-                "Pick work to start",
-                11.0,
-                FontWeight::SemiBold,
-                tokens.text_secondary,
-            ))
+            .child(
+                label("Pick work to start", 11.0, FontWeight::SemiBold, tokens.text_secondary)
+                    .with_letter_spacing_em(0.02),
+            )
             .child(spacer());
         if startable > 0 {
             let hint = if selected > 0 {
@@ -857,18 +861,21 @@ impl Card<'_, '_> {
                             tokens.text_strong
                         },
                     ))
-                    .child(label(
-                        kind,
-                        10.0,
-                        FontWeight::SemiBold,
-                        if started {
-                            tokens.success
-                        } else if selected {
-                            tokens.accent_text
-                        } else {
-                            tokens.text_muted
-                        },
-                    )),
+                    .child(
+                        label(
+                            kind,
+                            10.0,
+                            FontWeight::SemiBold,
+                            if started {
+                                tokens.success
+                            } else if selected {
+                                tokens.accent_text
+                            } else {
+                                tokens.text_muted
+                            },
+                        )
+                        .with_letter_spacing_em(0.04),
+                    ),
             );
         if let Some(holder) = holder {
             let title = strip_status_refs(&holder.title).into_owned();

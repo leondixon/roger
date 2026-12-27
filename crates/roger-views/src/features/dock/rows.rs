@@ -109,21 +109,15 @@ pub fn section(
     }
     header = header
         .with_test_id(id)
-        .child(text_line(
-            title.to_uppercase(),
-            9.5,
-            FontWeight::SemiBold,
-            1.45,
-            muted_ink,
-        ))
+        .child(
+            text_line(title.to_uppercase(), 9.5, FontWeight::SemiBold, 1.45, muted_ink)
+                .with_letter_spacing_em(0.06),
+        )
         .child(spacer())
-        .child(text_line(
-            tasks.len().to_string(),
-            9.5,
-            FontWeight::SemiBold,
-            1.45,
-            muted_ink,
-        ));
+        .child(
+            text_line(tasks.len().to_string(), 9.5, FontWeight::SemiBold, 1.45, muted_ink)
+                .with_letter_spacing_em(0.06),
+        );
     let motion_key = format!("dock-sec:{key}");
     let target = if collapsed { 0.0 } else { 1.0 };
     let open_t = ctx.ui.motion.value(&motion_key, target);
@@ -390,7 +384,7 @@ fn meta(
         }
     }
     if !open_subs.is_empty() {
-        return Some((describe_group_progress(task, open_subs), false, false));
+        return Some((describe_group_progress(task, open_subs), false, true));
     }
     let models = state.features.settings.models.as_ref();
     let model = format_compact_task_model_label(&task.model, models)?;
@@ -507,9 +501,12 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
     if let Some(icon) = pill.icon {
         button = button.child(Element::icon(icon, color, 8.0));
     }
-    button
-        .with_test_id(pill.id)
-        .child(label(pill.text, font_size, FontWeight::SemiBold, color))
+    let label_el = label(pill.text, font_size, FontWeight::SemiBold, color);
+    let label_el = match pill.tone {
+        PillTone::ShowNow => label_el,
+        _ => label_el.with_letter_spacing_em(0.02),
+    };
+    button.with_test_id(pill.id).child(label_el)
 }
 
 fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool, margin_right: f32) -> Element {
@@ -580,12 +577,10 @@ fn merge_pill(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             .with_border(Border::new(1.0, tokens.accent_border))
             .with_radius(999.0)
             .child(Element::icon(IconKind::GitMerge, tokens.accent_text, 9.0))
-            .child(label(
-                merge.label,
-                9.5,
-                FontWeight::SemiBold,
-                tokens.accent_text,
-            )),
+            .child(
+                label(merge.label, 9.5, FontWeight::SemiBold, tokens.accent_text)
+                    .with_letter_spacing_em(0.02),
+            ),
     )
 }
 
@@ -890,9 +885,17 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             );
         }
         match detail {
-            DetailSpec::Plain(body, color, ellipsis, _) => {
+            DetailSpec::Plain(body, color, ellipsis, is_model) => {
                 let ink = if flagged { tokens.spark } else { color };
-                let line_el = text_line(body, 9.5, FontWeight::Medium, 1.25, ink);
+                let weight = if is_model {
+                    FontWeight::Medium
+                } else {
+                    FontWeight::Regular
+                };
+                let mut line_el = text_line(body, 9.5, weight, 1.25, ink);
+                if is_model {
+                    line_el = line_el.with_letter_spacing_em(0.01);
+                }
                 detail_row = detail_row.child(if ellipsis {
                     line_el.ellipsis()
                 } else {
@@ -936,6 +939,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
     let mut main = Element::row(Role::ListItem)
         .with_test_id(id)
         .with_label(line.task.title.clone())
+        .with_normal_tracking()
         .with_tooltip(tooltip)
         .with_selected(line.selected)
         .with_action(DockAction::Open(line.task.id.clone()).into())
@@ -966,18 +970,21 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             .with_background(accent.with_alpha(0.16))
             .with_border(Border::new(1.0, accent.with_alpha(0.55)))
             .with_radius(3.0)
-            .child(Element::text(
-                bot_name.to_uppercase(),
-                TextStyle {
-                    font: FontKind::Mono,
-                    size: 9.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.3,
-                    color: accent,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            ));
+            .child(
+                Element::text(
+                    bot_name.to_uppercase(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 9.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: accent,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )
+                .with_letter_spacing_em(0.04),
+            );
         let mut tag_wrap = Element::column(Role::Region)
             .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
             .child(tag);
@@ -1324,6 +1331,7 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
         || is_selected(ctx, dock, &task.id);
     let mut button = Element::row(Role::ListItem)
         .with_label(task.title.clone())
+        .with_normal_tracking()
         .with_action(DockAction::Open(task.id.clone()).into())
         .with_tooltip(format!(
             "{} · Right-click for options",

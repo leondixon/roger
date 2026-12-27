@@ -206,10 +206,13 @@ pub(crate) fn code_panel(
         .with_style(LayoutStyle::row().padding(Edges::xy(7.0, 1.0)).shrink(0.0))
         .with_background(tokens.bg_surface_hover)
         .with_radius(999.0)
-        .child(Element::text(
-            lang.to_lowercase(),
-            mono(10.5, 1.4, tokens.text_secondary, false),
-        ));
+        .child(
+            Element::text(
+                lang.to_lowercase(),
+                mono(10.5, 1.4, tokens.text_secondary, false),
+            )
+            .with_letter_spacing_em(0.02),
+        );
     Element::column(Role::CodeBlock)
         .with_label(lang)
         .with_style(LayoutStyle::column().w_full().clip())

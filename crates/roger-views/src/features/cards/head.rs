@@ -251,12 +251,13 @@ pub(super) fn request_head(
     } else {
         (Tone::Danger, tokens.danger)
     };
+    let kind_font = FontKind::Sans.tracked(11.0 * 0.02);
     let mut items = vec![HeadItem::without_sep(
         hstack(6.0)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
             .child(status_dot(tone, 6.0, tokens))
-            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
-        12.0 + measure_head_text(kind, FontKind::Sans, 11.0, FontWeight::SemiBold),
+            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color).with_letter_spacing_em(0.02)),
+        12.0 + measure_head_text(kind, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
     match task {
@@ -352,7 +353,7 @@ pub(super) fn request_head(
             };
             if !model_text.is_empty() {
                 let width =
-                    measure_head_text(&model_text, FontKind::Sans, 11.0, FontWeight::Regular);
+                    measure_head_text(&model_text, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     meta(ctx, model_text)
                         .with_tooltip(task.model.clone())
