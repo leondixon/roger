@@ -228,6 +228,7 @@ pub enum HubStatus {
     },
     InvalidAddress(String),
     KeychainError,
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,6 +289,7 @@ impl HubState {
                 self.status,
                 HubStatus::InvalidAddress(_)
                     | HubStatus::KeychainError
+                    | HubStatus::Refused(_)
                     | HubStatus::WrongToken
                     | HubStatus::NotAHub { .. }
                     | HubStatus::OlderBackend
@@ -340,6 +342,7 @@ impl HubState {
                 },
             ),
             HubStatus::InvalidAddress(message) => (HubStatusTone::Danger, message.clone()),
+            HubStatus::Refused(message) => (HubStatusTone::Danger, message.clone()),
             HubStatus::KeychainError => (
                 HubStatusTone::Danger,
                 "Couldn't access Keychain".to_string(),
@@ -768,6 +771,7 @@ fn status_from_failure(outcome: HubProbeOutcome) -> HubStatus {
         HubProbeOutcome::Unreachable => HubStatus::Unreachable,
         HubProbeOutcome::InvalidAddress(message) => HubStatus::InvalidAddress(message),
         HubProbeOutcome::KeychainError => HubStatus::KeychainError,
+        HubProbeOutcome::Refused(message) => HubStatus::Refused(message),
     }
 }
 
