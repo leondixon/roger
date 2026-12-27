@@ -131,7 +131,7 @@ fn chips(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Vec<Element> {
                 .with_background(if hovered {
                     tokens.bg_surface_hover
                 } else {
-                    tokens.bg_base
+                    tokens.bg_chat
                 })
                 .with_border(Border::new(
                     1.0,
