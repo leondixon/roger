@@ -704,9 +704,9 @@ fn rebuild_artifact_table(el: &mut Element, tokens: &ResolvedTokens) {
                 );
             }
             let mut style = LayoutStyle::column()
-                .grow(col_widths[c])
+                .grow(1.0)
                 .shrink(1.0)
-                .w(0.0)
+                .w(col_widths[c])
                 .min_w(0.0)
                 .padding(Edges::xy(8.0, 5.0));
             style.height = Dim::Auto;
