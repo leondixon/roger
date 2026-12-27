@@ -3590,11 +3590,12 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     .with_tooltip("Choose models");
 
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    let bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+    let target_bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
         86.0
     } else {
         16.0
     };
+    let bottom = ctx.ui.motion.value("bottom-left:bottom", target_bottom);
 
     let mut row = Element::row(Role::Region)
         .with_test_id("bottom-left-controls")
@@ -3605,6 +3606,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::Center)
                 .gap(6.0),
         )
+        .with_motion("bottom-left:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .child(settings_btn)
         .child(models_btn)
         .children(crate::features::shell::update_pills(ctx));

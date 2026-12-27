@@ -562,7 +562,8 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         (layout.dock_width, layout.lift_dock_above_launcher)
     };
     let width = ctx.ui.motion.value("dock:width", target_width);
-    let bottom = if lifted { ABOVE_LAUNCHER } else { EDGE };
+    let target_bottom = if lifted { ABOVE_LAUNCHER } else { EDGE };
+    let bottom = ctx.ui.motion.value("dock:bottom", target_bottom);
     let threads = ctx.state.dock_threads();
     let crew = ctx.state.crew_identities(&threads);
     let active = elevated
@@ -651,6 +652,7 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::End)
                 .justify(Justify::End),
         )
+        .with_motion("dock:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .children(crate::features::slack::section(ctx))
         .child(card)
         .children(dialogs::overlays(&dock))
@@ -669,7 +671,7 @@ fn launcher_clearance(ctx: &RenderCtx<'_>, bottom: f32) -> Element {
 }
 
 enum PillMark {
-    Dot(Color),
+    Dot(Color, bool),
     Icon(IconKind, Color),
 }
 
@@ -677,9 +679,16 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let threads = ctx.state.dock_threads();
     let crew = ctx.state.crew_identities(&threads);
+    let strip_task = ctx
+        .hovered_test_id
+        .and_then(|id| id.strip_prefix("orbit-card-"))
+        .and_then(|idx| idx.parse::<usize>().ok())
+        .and_then(|idx| threads.cards.get(idx))
+        .map(|card| card.task_id.as_str());
     let hovered_crew = ctx
         .hovered_test_id
         .and_then(|id| id.strip_prefix("orbit-bot-"))
+        .or(strip_task)
         .and_then(|id| crew.get(id))
         .copied();
     let groups = &threads.selection.all;
@@ -694,27 +703,27 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .count();
     let mut segments: Vec<(PillMark, String)> = [
         (
-            PillMark::Dot(tokens.warning),
+            PillMark::Dot(tokens.warning, false),
             cards,
             count(cards, "card", "cards"),
         ),
         (
-            PillMark::Dot(tokens.success),
+            PillMark::Dot(tokens.success, true),
             groups.working.len(),
             format!("{} working", groups.working.len()),
         ),
         (
-            PillMark::Dot(tokens.warning),
+            PillMark::Dot(tokens.warning, false),
             groups.queued.len(),
             format!("{} queued", groups.queued.len()),
         ),
         (
-            PillMark::Dot(tokens.text_muted),
+            PillMark::Dot(tokens.text_muted, false),
             groups.blocked.len(),
             format!("{} blocked", groups.blocked.len()),
         ),
         (
-            PillMark::Dot(tokens.warning.with_alpha(0.8)),
+            PillMark::Dot(tokens.warning.with_alpha(0.8), false),
             groups.paused.len(),
             format!("{} paused", groups.paused.len()),
         ),
@@ -732,14 +741,14 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         let done = threads.selection.visible.completed.len();
         let hidden = threads.selection.hidden_history.len();
         segments.push(if done > 0 {
-            (PillMark::Dot(tokens.success), format!("{done} done"))
+            (PillMark::Dot(tokens.success, false), format!("{done} done"))
         } else if hidden > 0 {
             (
                 PillMark::Icon(IconKind::History, tokens.text_muted),
                 format!("History ({hidden})"),
             )
         } else {
-            (PillMark::Dot(tokens.text_muted), "Threads".to_string())
+            (PillMark::Dot(tokens.text_muted, false), "Threads".to_string())
         });
     }
     let summary = segments
@@ -804,7 +813,15 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
             );
         }
         let icon_el = match mark {
-            PillMark::Dot(color) => dot(color),
+            PillMark::Dot(color, true) => {
+                let alpha = if ctx.ui.motion.reduced {
+                    1.0
+                } else {
+                    0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+                };
+                dot(color).with_effects(alpha, 0.0, 0.0)
+            }
+            PillMark::Dot(color, false) => dot(color),
             PillMark::Icon(icon, color) => Element::icon(icon, color, 11.0),
         };
         pill = pill.child(
@@ -817,11 +834,12 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     pill = pill.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 12.0));
     let canvas_width = (ctx.viewport.width - 12.0).max(0.0);
     let layout = compute_threads_dock_layout(canvas_width);
-    let bottom = if layout.lift_pill_above_launcher {
+    let target_bottom = if layout.lift_pill_above_launcher {
         86.0
     } else {
         EDGE
     };
+    let bottom = ctx.ui.motion.value("dock-pill:bottom", target_bottom);
     let slack_open = crate::features::slack::is_open(ctx);
     let inset = AbsoluteInset::new(
         slack_open.then_some(SLACK_PANEL_TOP),
@@ -839,6 +857,7 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::End)
                 .gap(8.0),
         )
+        .with_motion("dock-pill:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .children(crate::features::slack::section(ctx))
         .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)
