@@ -1876,6 +1876,10 @@ fn build_card_head(
     active_idx: usize,
     total: usize,
 ) -> Element {
+    use crate::features::cards::{wrap_head_items, HeadItem};
+    use roger_state::logic::integrations::models::format_task_model_label;
+    use roger_state::logic::plan::card_deck::should_show_card_header_title;
+
     let tokens = ctx.tokens;
     let task = ctx.state.task_by_id(&card.task_id);
     let ticket = short_ticket_label(ctx.state, card);
@@ -1885,142 +1889,137 @@ fn build_card_head(
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
         .filter(|s| !s.is_empty());
 
-    let is_issue_key = task.and_then(assigned_issue_key).is_some();
-    let ticket_el = if is_issue_key {
-        label(ticket, 11.0, FontWeight::SemiBold, tokens.text_primary)
-    } else {
-        Element::text(
-            ticket,
-            TextStyle {
-                font: FontKind::Mono,
-                size: 11.0,
-                weight: FontWeight::Medium,
-                line_height: 1.3,
-                color: tokens.text_muted,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        )
-    };
+    let kind_label = card.kind.label();
+    let mut items = vec![HeadItem::without_sep(
+        hstack(6.0)
+            .child(dot_el(dot_color, 6.0))
+            .child(label(kind_label, 11.0, FontWeight::SemiBold, dot_color)),
+        12.0 + kind_label.chars().count() as f32 * 5.6,
+    )];
 
-    let mut line1 = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(7.0)
-                .clip(),
-        )
-        .child(
-            hstack(6.0)
-                .child(dot_el(dot_color, 6.0))
-                .child(label(card.kind.label(), 11.0, FontWeight::SemiBold, dot_color)),
-        )
-        .child(ticket_el);
-
-    let narrow = deck_card_inner_width(ctx, false, false) < 580.0;
-    let mut extra_line: Option<Element> = None;
-
-    let mut line2_branch: Option<Element> = None;
-    if card.kind == DeckCardKind::Review {
-        let is_repoless = task.is_some_and(OrchTask::is_repoless);
-        if !is_repoless {
-            if let Some(branch) = task.and_then(|t| t.branch.as_deref()).filter(|s| !s.is_empty()) {
-                line1 = line1.child(
-                    hstack(4.0)
-                        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(Element::text(
-                            branch,
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 11.0,
-                                weight: FontWeight::Regular,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Left,
-                                wrap: false,
-                            },
-                        )),
-                );
-            } else {
-                line1 = line1.child(label(
-                    task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                ));
-            }
+    if !ticket.is_empty() {
+        let is_issue_key = task.and_then(assigned_issue_key).is_some();
+        let width = ticket.chars().count() as f32 * if is_issue_key { 5.8 } else { 6.2 };
+        let ticket_el = if is_issue_key {
+            label(ticket, 11.0, FontWeight::SemiBold, tokens.text_primary)
         } else {
-            line1 = line1.child(label(
-                task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ));
-        }
-    } else {
-        line1 = line1.child(
-            label(
-                task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
+            Element::text(
+                ticket,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_muted,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_style(LayoutStyle::default().shrink(0.0))
+        };
+        items.push(HeadItem::new(ticket_el, width));
+    }
+
+    for chip in source_thread_chips(ctx, task, "card") {
+        items.push(HeadItem::new(chip, 80.0));
+    }
+
+    let decision = card
+        .decision_id
+        .as_deref()
+        .and_then(|id| ctx.state.decision_by_id(id));
+    let body_heading = decision.map(|d| d.title.as_str()).filter(|s| !s.is_empty());
+    if let Some(t) = task {
+        if should_show_card_header_title(Some(t.title.as_str()), body_heading) {
+            let mut title_el = label(
+                t.title.as_str(),
                 11.0,
                 FontWeight::Medium,
                 tokens.text_primary,
             )
-            .ellipsis(),
-        );
-        let proj_el = project
-            .as_deref()
-            .map(|proj| label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
-        let branch_el = task
-            .and_then(|t| t.branch.as_deref())
-            .filter(|s| !s.is_empty())
-            .map(|branch| {
-                hstack(4.0)
-                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(
-                        Element::text(
-                            branch,
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 11.0,
-                                weight: FontWeight::Regular,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Left,
-                                wrap: false,
-                            },
-                        )
-                        .ellipsis(),
-                    )
-            });
-        if narrow {
-            if proj_el.is_some() {
-                extra_line = Some(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0).clip())
-                        .children(proj_el),
-                );
-            }
-            line2_branch = branch_el;
-        } else {
-            line1 = line1.children(proj_el);
-            line2_branch = branch_el;
+            .ellipsis();
+            title_el.style.max_width = Dim::Px(260.0);
+            let width = (t.title.chars().count() as f32 * 5.4).min(260.0);
+            items.push(HeadItem::new(
+                title_el.with_tooltip(t.title.clone()),
+                width,
+            ));
         }
     }
-    for chip in source_thread_chips(ctx, task, "card") {
-        line1 = line1.child(chip);
+
+    if let Some(proj) = project.as_deref() {
+        let width = proj.chars().count() as f32 * 5.3;
+        items.push(HeadItem::new(
+            label(proj, 11.0, FontWeight::Regular, tokens.text_muted),
+            width,
+        ));
     }
 
-    let plan_version = card
+    if let Some(branch) = task
+        .and_then(|t| t.branch.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        let width = 15.0 + branch.chars().count() as f32 * 6.2;
+        items.push(HeadItem::new(
+            hstack(4.0)
+                .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                .child(Element::text(
+                    branch,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.3,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
+            width,
+        ));
+    }
+
+    if let Some(node) = task
+        .and_then(|t| t.node_name.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        let width = 15.0 + node.chars().count() as f32 * 5.3;
+        items.push(HeadItem::new(
+            hstack(4.0)
+                .with_tooltip(format!("Runs on {node}"))
+                .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
+                .child(label(node, 11.0, FontWeight::Regular, tokens.text_muted)),
+            width,
+        ));
+    }
+
+    if let Some(t) = task {
+        if let Some(flag) = crate::features::cards::model_flag(ctx, t) {
+            let models = ctx.state.features.settings.models.as_ref();
+            let model_text = format_task_model_label(&t.model, models);
+            let shown = if model_text.is_empty() {
+                t.model.as_str()
+            } else {
+                model_text.as_str()
+            };
+            let width = shown.chars().count() as f32 * 5.3 + 16.0;
+            items.push(HeadItem::new(flag, width));
+        }
+    }
+
+    if let Some(artifact) = card
         .decision_id
         .as_deref()
         .filter(|_| card.kind == DeckCardKind::Plan)
         .and_then(|decision_id| ctx.state.plan_artifact(decision_id, &card.task_id))
         .filter(|artifact| artifact.version >= 2)
-        .map(|artifact| {
-            let suffix = if artifact.edited_by_user { " · You" } else { "" };
+    {
+        let suffix = if artifact.edited_by_user { " · You" } else { "" };
+        let text = format!("v{}{suffix}", artifact.version);
+        let width = text.chars().count() as f32 * 6.8;
+        items.push(HeadItem::new(
             Element::text(
-                format!("v{}{suffix}", artifact.version),
+                text,
                 TextStyle {
                     font: FontKind::Mono,
                     size: 11.0,
@@ -2031,25 +2030,12 @@ fn build_card_head(
                     wrap: false,
                 },
             )
-        });
+            .with_style(LayoutStyle::default().shrink(0.0)),
+            width,
+        ));
+    }
 
-    let line2 = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(10.0).clip())
-        .children(line2_branch)
-        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)))
-        .children(plan_version);
-
-    let left = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
-        .child(line1)
-        .children(extra_line)
-        .child(line2);
-
-    let plan = card
-        .decision_id
-        .as_deref()
-        .filter(|_| card.kind == DeckCardKind::Plan)
-        .and_then(|id| ctx.state.decision_by_id(id));
+    let plan = decision.filter(|_| card.kind == DeckCardKind::Plan);
     let pos_text = if let Some(plan) = plan {
         let steps = AppState::plan_step_count(plan);
         format!("Step {} / {steps}", ctx.state.plan_step.min(steps - 1) + 1)
@@ -2063,7 +2049,7 @@ fn build_card_head(
     };
 
     let pos_el = Element::text(
-        pos_text,
+        pos_text.clone(),
         TextStyle {
             font: FontKind::Mono,
             size: 11.0,
@@ -2079,7 +2065,7 @@ fn build_card_head(
     let card_auto = ctx.state.is_autonomous(&card.task_id);
 
     let right = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(10.0).shrink(0.0))
+        .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
         .child(autonomy_toggle(
             "card-autonomy-toggle",
             card_auto,
@@ -2088,6 +2074,13 @@ fn build_card_head(
             tokens,
         ))
         .child(pos_el);
+
+    let right_w = pos_text.chars().count() as f32 * 7.0 + 96.0;
+    let left = wrap_head_items(
+        items,
+        deck_card_inner_width(ctx, false, false) - right_w,
+        tokens,
+    );
 
     Element::row(Role::Region)
         .with_style(
