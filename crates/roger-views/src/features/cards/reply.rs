@@ -186,6 +186,7 @@ fn copy_button(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Option<Element> {
             UiAction::from(DocumentsAction::Event {
                 document: document.clone(),
                 task_id: None,
+                chat_id: None,
                 event: MdEvent::CopyCode {
                     block: document,
                     code: reply.to_string(),

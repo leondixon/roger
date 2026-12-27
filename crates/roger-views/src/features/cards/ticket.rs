@@ -155,6 +155,7 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                     DocumentsAction::Event {
                         document: document.clone(),
                         task_id: None,
+                        chat_id: None,
                         event,
                     }
                     .into(),

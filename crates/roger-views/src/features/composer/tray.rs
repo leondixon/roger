@@ -633,6 +633,7 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
                 DocumentsAction::Event {
                     document: document.clone(),
                     task_id: None,
+                    chat_id: None,
                     event,
                 }
                 .into(),

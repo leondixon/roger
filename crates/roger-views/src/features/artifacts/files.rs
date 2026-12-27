@@ -114,10 +114,10 @@ fn chat_file(ctx: &RenderCtx<'_>, open: &OpenFile) -> Vec<Element> {
     if let Some(message) = &files.unavailable {
         return vec![failed(ctx, &open.path, message)];
     }
+    let chat_id = ctx.state.file_chat_id(open).unwrap_or_default();
     let Some(file) = &files.content else {
-        let chat = ctx.state.chat.as_ref();
         let command = ChatCommand::ReadFile {
-            chat_id: chat.map(|chat| chat.id.clone()).unwrap_or_default(),
+            chat_id: chat_id.to_string(),
             path: open.path.clone(),
         };
         return vec![pending(ctx, &open.path, ctx.state.load_error(command))];
@@ -128,7 +128,6 @@ fn chat_file(ctx: &RenderCtx<'_>, open: &OpenFile) -> Vec<Element> {
     let Some(content) = file.content.as_deref().filter(|_| textual) else {
         return vec![path_line(ctx, &file.display_path), rich(ctx, file)];
     };
-    let chat_id = ctx.state.chat.as_ref().map_or("", |chat| chat.id.as_str());
     let image = |image: &str| Some(chat_file_path(chat_id, image, false, Some(&file.path)));
     let shown = Source {
         path: &file.display_path,
@@ -257,7 +256,7 @@ fn text(
         parts.push(note(ctx, "file-truncated", notice.to_string()));
     }
     if markdown && open.line.is_none() {
-        parts.push(markdown_body(ctx, task, path, content, image));
+        parts.push(markdown_body(ctx, task, open, path, content, image));
         return parts;
     }
     let total_lines = lines::line_count(content);
@@ -283,6 +282,7 @@ fn text(
 fn markdown_body(
     ctx: &RenderCtx<'_>,
     task: Option<&OrchTask>,
+    open: &OpenFile,
     path: &str,
     source: &str,
     image: &ImageKeys<'_>,
@@ -294,6 +294,7 @@ fn markdown_body(
             DocumentsAction::Event {
                 document: key.clone(),
                 task_id: task.map(|task| task.id.clone()),
+                chat_id: open.chat_id.clone(),
                 event,
             }
             .into(),

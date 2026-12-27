@@ -17,6 +17,8 @@ pub fn queued_edit_draft(message_id: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenFile {
     pub task_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
     pub path: String,
     pub line: Option<u32>,
     pub line_end: Option<u32>,
@@ -47,10 +49,11 @@ impl AppState {
             }
             InspectorAction::OpenFile {
                 task_id,
+                chat_id,
                 path,
                 line,
                 line_end,
-            } => self.open_linked_file(task_id, path, line, line_end),
+            } => self.open_linked_file(task_id, chat_id, path, line, line_end),
             InspectorAction::CloseFile => {
                 self.features.inspector.open_file = None;
                 None

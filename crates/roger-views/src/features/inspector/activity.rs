@@ -1082,6 +1082,7 @@ fn message_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchTaskMessage) 
                 DocumentsAction::Event {
                     document: key.clone(),
                     task_id: Some(task.id.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),

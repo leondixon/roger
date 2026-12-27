@@ -156,6 +156,7 @@ pub(super) fn build_decision_card(
                 roger_core::DocumentsAction::Event {
                     document: doc_key.clone(),
                     task_id: Some(doc_task.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),

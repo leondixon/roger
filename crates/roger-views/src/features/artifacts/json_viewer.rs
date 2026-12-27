@@ -334,6 +334,7 @@ mod tests {
         state.apply_action(
             InspectorAction::OpenFile {
                 task_id: Some("t1".into()),
+                chat_id: None,
                 path: "big.json".into(),
                 line: None,
                 line_end: None,
@@ -372,6 +373,7 @@ mod tests {
         state.apply_action(
             InspectorAction::OpenFile {
                 task_id: Some("t1".into()),
+                chat_id: None,
                 path: "stream.jsonl".into(),
                 line: None,
                 line_end: None,

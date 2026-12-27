@@ -1,5 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
-use roger_core::{FilesAction, InputEvent, InspectorAction, InspectorTab, Modifiers, NativeAction, PaintCommand, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ViewMode, WebAuth, WebContent};
+use roger_core::{
+    DocumentsAction, FeatureAction, FilesAction, InputEvent, InspectorAction, InspectorTab,
+    MdEvent, Modifiers, NativeAction, PaintCommand, Point, PointerButton, ResolvedTokens, Size,
+    TextMeasurer, UiAction, ViewMode, WebAuth, WebContent,
+};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -119,6 +123,7 @@ fn open(
 ) -> Vec<ApiCommand> {
     let action = InspectorAction::OpenFile {
         task_id: task_id.map(str::to_string),
+        chat_id: None,
         path: path.into(),
         line: lines.map(|l| l.0),
         line_end: lines.map(|l| l.1),
@@ -782,6 +787,97 @@ fn image_artifact_has_shared_toolbar_works_beside_compare_and_stays_above_follow
             { "op": "assert_absent", "test_id": "artifact-compare" },
             { "op": "assert_node", "test_id": "artifact-zoom-fit", "selected": true },
             { "op": "assert_node", "test_id": "artifact-dimensions", "label_contains": "2000 × 1400" }
+        ]),
+    );
+}
+
+#[test]
+fn a_file_link_in_a_standalone_chat_reads_with_its_own_chat_id_and_retries() {
+    let path = "/tmp/orchard/report.json";
+    let mut state = live();
+    state.apply_action(UiAction::SetCanvasMode(roger_core::CanvasMode::Cards));
+    state.standalone_chats = vec![serde_json::from_value(json!({
+        "id": "schat_42",
+        "title": "Report check",
+        "status": "open",
+        "messages": [
+            {
+                "id": "sm1",
+                "role": "assistant",
+                "content": format!("See [report.json](file://{path}) for details.")
+            }
+        ]
+    }))
+    .unwrap()];
+    state.active_standalone_chat_id = Some("schat_42".into());
+    state.features.chats.standalone_open = true;
+
+    let mut app = harness(state);
+    let frame = app.render_frame().unwrap();
+    let link_bounds = frame
+        .hit_regions
+        .iter()
+        .find_map(|region| match region.action.as_ref() {
+            Some(UiAction::Feature(feature)) => match feature.as_ref() {
+                FeatureAction::Documents(DocumentsAction::Event {
+                    event: MdEvent::OpenFile { path: target, .. },
+                    ..
+                }) if target == path => Some(region.bounds),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("file link hit region in standalone chat");
+
+    let expected: ApiCommand = ChatCommand::ReadFile {
+        chat_id: "schat_42".into(),
+        path: path.into(),
+    }
+    .into();
+
+    app.take_effects();
+    let center = Point::new(
+        link_bounds.x + link_bounds.width * 0.5,
+        link_bounds.y + link_bounds.height * 0.5,
+    );
+    app.click_point(center).unwrap();
+    assert_eq!(reads(app.take_effects()), std::slice::from_ref(&expected));
+
+    app.state_mut().apply_failure(
+        &expected,
+        &roger_state::ApiError::local("temporary read error"),
+    );
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "file-error", "value_contains": "temporary read error" }]),
+    );
+
+    app.take_effects();
+    click(&mut app, "file-retry");
+    assert_eq!(reads(app.take_effects()), std::slice::from_ref(&expected));
+
+    answer(
+        &mut app,
+        &expected,
+        json!({
+            "path": path,
+            "resolved_path": path,
+            "display_path": "report.json",
+            "name": "report.json",
+            "extension": "json",
+            "mime": "application/json",
+            "viewer_kind": "json",
+            "content": "{\"ok\":true,\"count\":7}",
+            "raw_url": "/api/chats/schat_42/files/raw?path=%2Ftmp%2Forchard%2Freport.json",
+            "byte_size": 21,
+            "content_hash": "0123456789abcdef0123456789abcdef",
+        }),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "file-path", "label_contains": "report.json" },
+            { "op": "assert_node", "test_id": "file-json-summary", "label_contains": "Object · 2 keys" }
         ]),
     );
 }

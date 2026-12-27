@@ -812,6 +812,7 @@ impl<'a, 'c> Card<'a, 'c> {
                                 DocumentsAction::Event {
                                     document: format!("review-outcome:{}", self.task.id),
                                     task_id: Some(self.id()),
+                                    chat_id: None,
                                     event: MdEvent::OpenStatus(reference),
                                 }
                                 .into(),
@@ -838,6 +839,7 @@ impl<'a, 'c> Card<'a, 'c> {
                             DocumentsAction::Event {
                                 document: format!("review-outcome:{}", self.task.id),
                                 task_id: Some(self.id()),
+                                chat_id: None,
                                 event: MdEvent::OpenArtifact(resolved.id.clone()),
                             }
                             .into(),
@@ -860,6 +862,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 DocumentsAction::Event {
                     document: document.clone(),
                     task_id: Some(task_id.clone()),
+                    chat_id: None,
                     event,
                 }
                 .into(),

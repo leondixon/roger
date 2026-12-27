@@ -338,6 +338,7 @@ mod tests {
         state.apply_action(
             InspectorAction::OpenFile {
                 task_id: Some("t1".into()),
+                chat_id: None,
                 path: "bench.csv".into(),
                 line: None,
                 line_end: None,

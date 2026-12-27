@@ -548,6 +548,8 @@ fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarge
         Transcript {
             id: passage_region(&chat.id),
             kind: Kind::Chat,
+            task_id: None,
+            chat_id: Some(&chat.id),
             entries,
             live: ctx.state.shown_reply(target),
             error: chats.reply_error(target),

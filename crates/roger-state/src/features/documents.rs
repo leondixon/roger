@@ -26,12 +26,13 @@ impl DocumentsState {
 
 impl AppState {
     pub(crate) fn apply_documents(&mut self, action: DocumentsAction) -> Option<BackendEffect> {
-        let (document, task_id, event) = match action {
+        let (document, task_id, chat_id, event) = match action {
             DocumentsAction::Event {
                 document,
                 task_id,
+                chat_id,
                 event,
-            } => (document, task_id, event),
+            } => (document, task_id, chat_id, event),
             DocumentsAction::Reset(document) => {
                 self.features.documents.views.remove(&document);
                 return None;
@@ -58,6 +59,7 @@ impl AppState {
                 line_end,
             } => self.apply_inspector(InspectorAction::OpenFile {
                 task_id,
+                chat_id,
                 path,
                 line: line_start,
                 line_end,

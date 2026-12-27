@@ -859,13 +859,34 @@ fn extract_any_tool_call_files(tc: &ToolCallRecord) -> Vec<String> {
         .collect()
 }
 
-/// Collects the set of canonical absolute paths outside the workspace that are explicitly
-/// referenced by this chat (any non-sensitive file type).
-fn collect_allowed_external_file_paths(
-    db: &Database,
-    chat_id: &str,
+pub struct ChatFileMessageRef<'a> {
+    pub content: &'a str,
+    pub tool_calls: &'a [ToolCallRecord],
+}
+
+pub struct ChatFileContext<'a> {
+    pub chat_id: &'a str,
+    pub workspace_root: &'a Path,
+    pub extra_workspaces: &'a [PathBuf],
+    pub messages: &'a [ChatFileMessageRef<'a>],
+}
+
+fn is_within_any_workspace(
+    path: &Path,
     canonical_workspace: &Path,
-) -> Result<HashSet<PathBuf>, String> {
+    canonical_extra_workspaces: &[PathBuf],
+) -> bool {
+    path.starts_with(canonical_workspace)
+        || canonical_extra_workspaces
+            .iter()
+            .any(|root| path.starts_with(root))
+}
+
+fn collect_allowed_external_file_paths_from_messages(
+    messages: &[ChatFileMessageRef<'_>],
+    canonical_workspace: &Path,
+    canonical_extra_workspaces: &[PathBuf],
+) -> HashSet<PathBuf> {
     let mut allowed: HashSet<PathBuf> = HashSet::new();
     let mut referenced_markdown_docs: HashSet<PathBuf> = HashSet::new();
 
@@ -875,14 +896,29 @@ fn collect_allowed_external_file_paths(
             return;
         }
         let p = PathBuf::from(&cleaned);
-        let joined = if p.is_absolute() {
-            p
+        let canon = if p.is_absolute() {
+            std::fs::canonicalize(&p).ok()
         } else {
-            canonical_workspace.join(&p)
+            std::fs::canonicalize(canonical_workspace.join(&p))
+                .ok()
+                .or_else(|| {
+                    if p.components().any(|c| matches!(c, Component::ParentDir)) {
+                        return None;
+                    }
+                    canonical_extra_workspaces.iter().find_map(|root| {
+                        std::fs::canonicalize(root.join(&p))
+                            .ok()
+                            .filter(|c| c.starts_with(root))
+                    })
+                })
         };
-        if let Ok(canon) = std::fs::canonicalize(&joined) {
+        if let Some(canon) = canon {
             if !is_sensitive_file_path(&canon) {
-                if !canon.starts_with(canonical_workspace) {
+                if !is_within_any_workspace(
+                    &canon,
+                    canonical_workspace,
+                    canonical_extra_workspaces,
+                ) {
                     allowed.insert(canon.clone());
                 }
                 if is_markdown_extension(&canon.to_string_lossy()) {
@@ -892,29 +928,30 @@ fn collect_allowed_external_file_paths(
         }
     };
 
-    let messages = db.list_messages(chat_id)?;
-    for msg in &messages {
-        for tc in &msg.tool_calls {
+    for msg in messages {
+        for tc in msg.tool_calls {
             for raw_path in extract_any_tool_call_files(tc) {
                 try_register(&raw_path);
             }
         }
-        for raw_path in extract_any_file_refs_from_text(&msg.content) {
+        for raw_path in extract_any_file_refs_from_text(msg.content) {
             try_register(&raw_path);
         }
     }
 
-    // Transitively allow safe media/images explicitly embedded inside referenced markdown docs
-    // (e.g. screenshots inside an Antigravity visual evidence report).
     for doc_path in referenced_markdown_docs {
         for media_path in collect_embedded_media_paths_from_markdown(&doc_path) {
-            if !media_path.starts_with(canonical_workspace) {
+            if !is_within_any_workspace(
+                &media_path,
+                canonical_workspace,
+                canonical_extra_workspaces,
+            ) {
                 allowed.insert(media_path);
             }
         }
     }
 
-    Ok(allowed)
+    allowed
 }
 
 #[derive(Debug, Clone)]
@@ -927,19 +964,34 @@ pub struct ResolvedChatFile {
 }
 
 /// Validates and resolves access to any viewable file for the chat file viewer.
+#[expect(dead_code, reason = "legacy single-workspace helper kept for compatibility")]
 pub async fn resolve_chat_file_access(
     db: &Database,
     chat_id: &str,
     workspace_root: &Path,
     raw_path: &str,
 ) -> Result<ResolvedChatFile, ReadMarkdownError> {
-    resolve_chat_file_access_with_referrer(db, chat_id, workspace_root, raw_path, None).await
+    let messages = db
+        .list_messages(chat_id)
+        .map_err(ReadMarkdownError::Internal)?;
+    let message_refs: Vec<ChatFileMessageRef<'_>> = messages
+        .iter()
+        .map(|m| ChatFileMessageRef {
+            content: &m.content,
+            tool_calls: &m.tool_calls,
+        })
+        .collect();
+    let ctx = ChatFileContext {
+        chat_id,
+        workspace_root,
+        extra_workspaces: &[],
+        messages: &message_refs,
+    };
+    resolve_chat_file_access_with_context(&ctx, raw_path, None).await
 }
 
-async fn resolve_chat_file_access_with_referrer(
-    db: &Database,
-    chat_id: &str,
-    workspace_root: &Path,
+async fn resolve_chat_file_access_with_context(
+    ctx: &ChatFileContext<'_>,
     raw_path: &str,
     referrer_doc: Option<&str>,
 ) -> Result<ResolvedChatFile, ReadMarkdownError> {
@@ -953,28 +1005,62 @@ async fn resolve_chat_file_access_with_referrer(
         ));
     }
 
-    let canonical_workspace =
-        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| lexical_normalize(workspace_root));
+    let canonical_workspace = std::fs::canonicalize(ctx.workspace_root)
+        .unwrap_or_else(|_| lexical_normalize(ctx.workspace_root));
+
+    let mut canonical_extra_workspaces: Vec<PathBuf> = Vec::new();
+    for ws in ctx.extra_workspaces {
+        if ws.is_dir() {
+            if let Ok(canon) = std::fs::canonicalize(ws) {
+                if canon != canonical_workspace && !canonical_extra_workspaces.contains(&canon) {
+                    canonical_extra_workspaces.push(canon);
+                }
+            }
+        }
+    }
 
     let candidate = PathBuf::from(&cleaned);
-    let joined = if candidate.is_absolute() {
-        candidate
-    } else {
+    let is_relative = !candidate.is_absolute();
+    let has_parent_dir = candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir));
+    let joined = if is_relative {
         canonical_workspace.join(&candidate)
+    } else {
+        candidate.clone()
     };
 
     let canonical_target = match std::fs::canonicalize(&joined) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let lex = lexical_normalize(&joined);
-            if !lex.starts_with(&canonical_workspace) {
-                return Err(ReadMarkdownError::Forbidden(
-                    "Access denied: path is outside the chat workspace".to_string(),
-                ));
+            let mut extra_match = None;
+            if is_relative && !has_parent_dir {
+                for extra_ws in &canonical_extra_workspaces {
+                    if let Ok(canon) = std::fs::canonicalize(extra_ws.join(&candidate)) {
+                        if canon.starts_with(extra_ws) {
+                            extra_match = Some(canon);
+                            break;
+                        }
+                    }
+                }
             }
-            return Err(ReadMarkdownError::NotFound(format!(
-                "File not found: {cleaned}"
-            )));
+            if let Some(p) = extra_match {
+                p
+            } else {
+                let lex = lexical_normalize(&joined);
+                let lex_within_any = lex.starts_with(&canonical_workspace)
+                    || canonical_extra_workspaces
+                        .iter()
+                        .any(|root| lex.starts_with(root));
+                if !lex_within_any {
+                    return Err(ReadMarkdownError::Forbidden(
+                        "Access denied: path is outside the chat workspace".to_string(),
+                    ));
+                }
+                return Err(ReadMarkdownError::NotFound(format!(
+                    "File not found: {cleaned}"
+                )));
+            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             return Err(ReadMarkdownError::Forbidden(format!(
@@ -989,8 +1075,12 @@ async fn resolve_chat_file_access_with_referrer(
     };
 
     let outside_workspace = !canonical_target.starts_with(&canonical_workspace);
+    let within_allowed_workspace = !outside_workspace
+        || canonical_extra_workspaces
+            .iter()
+            .any(|root| canonical_target.starts_with(root));
 
-    if !outside_workspace {
+    if within_allowed_workspace {
         if let Ok(m) = tokio::fs::metadata(&canonical_target).await {
             if !m.is_file() {
                 return Err(ReadMarkdownError::BadRequest(
@@ -1007,24 +1097,23 @@ async fn resolve_chat_file_access_with_referrer(
         ));
     }
 
-    if outside_workspace {
-        let allowed =
-            collect_allowed_external_file_paths(db, chat_id, &canonical_workspace)
-                .map_err(ReadMarkdownError::Internal)?;
+    if !within_allowed_workspace {
+        let allowed = collect_allowed_external_file_paths_from_messages(
+            ctx.messages,
+            &canonical_workspace,
+            &canonical_extra_workspaces,
+        );
         let mut permitted = allowed.contains(&canonical_target);
         if !permitted {
             if let Some(ref_raw) = referrer_doc.map(str::trim).filter(|s| !s.is_empty()) {
                 let (kind, _) = classify_file_kind_and_mime(&canonical_target);
                 if is_embeddable_media_kind(kind) {
-                    if let Ok(ref_resolved) =
-                        Box::pin(resolve_chat_file_access_with_referrer(
-                            db,
-                            chat_id,
-                            workspace_root,
-                            ref_raw,
-                            None,
-                        ))
-                        .await
+                    if let Ok(ref_resolved) = Box::pin(resolve_chat_file_access_with_context(
+                        ctx,
+                        ref_raw,
+                        None,
+                    ))
+                    .await
                     {
                         if is_markdown_extension(&ref_resolved.canonical_target.to_string_lossy())
                             && collect_embedded_media_paths_from_markdown(
@@ -1072,21 +1161,12 @@ fn looks_like_utf8_text(sample: &[u8]) -> bool {
     }
 }
 
-pub async fn open_chat_file_raw(
-    db: &Database,
-    chat_id: &str,
-    workspace_root: &Path,
+pub async fn open_chat_file_raw_with_context(
+    ctx: &ChatFileContext<'_>,
     raw_path: &str,
     referrer_doc: Option<&str>,
 ) -> Result<(ResolvedChatFile, tokio::fs::File, std::fs::Metadata, &'static str, &'static str), ReadMarkdownError> {
-    let resolved = resolve_chat_file_access_with_referrer(
-        db,
-        chat_id,
-        workspace_root,
-        raw_path,
-        referrer_doc,
-    )
-    .await?;
+    let resolved = resolve_chat_file_access_with_context(ctx, raw_path, referrer_doc).await?;
     let file = tokio::fs::File::open(&resolved.canonical_target)
         .await
         .map_err(|e| match e.kind() {
@@ -1121,13 +1201,41 @@ pub async fn open_chat_file_raw(
     Ok((resolved, file, meta, kind, mime))
 }
 
-pub async fn read_chat_file(
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "legacy single-workspace helper used by tests")
+)]
+pub async fn open_chat_file_raw(
     db: &Database,
     chat_id: &str,
     workspace_root: &Path,
     raw_path: &str,
+    referrer_doc: Option<&str>,
+) -> Result<(ResolvedChatFile, tokio::fs::File, std::fs::Metadata, &'static str, &'static str), ReadMarkdownError> {
+    let messages = db
+        .list_messages(chat_id)
+        .map_err(ReadMarkdownError::Internal)?;
+    let message_refs: Vec<ChatFileMessageRef<'_>> = messages
+        .iter()
+        .map(|m| ChatFileMessageRef {
+            content: &m.content,
+            tool_calls: &m.tool_calls,
+        })
+        .collect();
+    let ctx = ChatFileContext {
+        chat_id,
+        workspace_root,
+        extra_workspaces: &[],
+        messages: &message_refs,
+    };
+    open_chat_file_raw_with_context(&ctx, raw_path, referrer_doc).await
+}
+
+pub async fn read_chat_file_with_context(
+    ctx: &ChatFileContext<'_>,
+    raw_path: &str,
 ) -> Result<FileViewerContent, ReadMarkdownError> {
-    let resolved = resolve_chat_file_access(db, chat_id, workspace_root, raw_path).await?;
+    let resolved = resolve_chat_file_access_with_context(ctx, raw_path, None).await?;
     let mut file = tokio::fs::File::open(&resolved.canonical_target)
         .await
         .map_err(|e| match e.kind() {
@@ -1162,7 +1270,6 @@ pub async fn read_chat_file(
 
     let (mut kind, mut mime) = classify_file_kind_and_mime(&resolved.canonical_target);
 
-    // Sniff unknown extensions to distinguish UTF-8 text files (like LICENSE, Procfile, custom configs) from binaries.
     let mut sniff_buf: Vec<u8> = Vec::new();
     if kind == "unknown" {
         let sniff_len = byte_size.min(8192);
@@ -1184,7 +1291,7 @@ pub async fn read_chat_file(
     let resolved_path = resolved.canonical_target.to_string_lossy().to_string();
     let raw_url = format!(
         "/api/chats/{}/files/raw?path={}",
-        percent_encode_query_param(chat_id),
+        percent_encode_query_param(ctx.chat_id),
         percent_encode_query_param(&resolved.path_key)
     );
 
@@ -1203,7 +1310,6 @@ pub async fn read_chat_file(
                 .await
                 .map_err(|e| ReadMarkdownError::Internal(format!("Failed to read file: {e}")))?;
         }
-        // If we truncated mid-codepoint, trim trailing incomplete UTF-8 sequence cleanly.
         let text = if truncated {
             match std::str::from_utf8(&bytes) {
                 Ok(s) => s.to_string(),
@@ -1246,7 +1352,6 @@ pub async fn read_chat_file(
         });
     }
 
-    // Binary / media / PDF / font: avoid loading large blobs into JSON; compute hash only for modest sizes.
     let content_hash = if byte_size <= MAX_HASH_BYTES_FOR_BINARY {
         let mut ctx = Context::new(&SHA256);
         if !sniff_buf.is_empty() {
@@ -1292,6 +1397,35 @@ pub async fn read_chat_file(
         truncated: false,
         outside_workspace: resolved.outside_workspace,
     })
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "legacy single-workspace helper used by tests")
+)]
+pub async fn read_chat_file(
+    db: &Database,
+    chat_id: &str,
+    workspace_root: &Path,
+    raw_path: &str,
+) -> Result<FileViewerContent, ReadMarkdownError> {
+    let messages = db
+        .list_messages(chat_id)
+        .map_err(ReadMarkdownError::Internal)?;
+    let message_refs: Vec<ChatFileMessageRef<'_>> = messages
+        .iter()
+        .map(|m| ChatFileMessageRef {
+            content: &m.content,
+            tool_calls: &m.tool_calls,
+        })
+        .collect();
+    let ctx = ChatFileContext {
+        chat_id,
+        workspace_root,
+        extra_workspaces: &[],
+        messages: &message_refs,
+    };
+    read_chat_file_with_context(&ctx, raw_path).await
 }
 
 #[cfg(test)]
