@@ -1866,6 +1866,7 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
                             | ((span.weight as u64) << 8)
                             | (u64::from(span.underline) << 16)
                             | (u64::from(span.strike) << 17)
+                            | (u64::from(span.italic) << 18)
                             | (u64::from(span.size.to_bits()) << 32),
                     );
                     feed_f32(&mut h, span.font.letter_spacing());
@@ -1879,6 +1880,21 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
                     if let Some(pill) = &span.pill {
                         feed_bytes(&mut h, pill.suffix.as_bytes());
                         feed_color(&mut h, pill.suffix_color);
+                        feed_f32(&mut h, pill.suffix_size);
+                        feed_f32(&mut h, pill.height);
+                        match pill.lead {
+                            Some(roger_core::PillLead::Icon { kind, color, size }) => {
+                                mix(&mut h, 1 | ((kind as u64) << 8));
+                                feed_color(&mut h, color);
+                                feed_f32(&mut h, size);
+                            }
+                            Some(roger_core::PillLead::Dot { color, size }) => {
+                                mix(&mut h, 2);
+                                feed_color(&mut h, color);
+                                feed_f32(&mut h, size);
+                            }
+                            None => mix(&mut h, 3),
+                        }
                     }
                 }
             }
@@ -1903,6 +1919,10 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
                 if let Some(s) = stroke {
                     feed_f32(&mut h, s.width);
                     feed_color(&mut h, s.color);
+                    if let Some((on, off)) = s.dash {
+                        feed_f32(&mut h, on);
+                        feed_f32(&mut h, off);
+                    }
                 }
                 for seg in &path.segments {
                     match *seg {
@@ -3400,5 +3420,38 @@ mod tests {
             )
             .expect("render");
         assert_eq!(quads, 1);
+    }
+
+    #[test]
+    fn a_status_dot_or_letter_spacing_change_is_a_new_frame() {
+        let hash = |dot: Color, font: roger_core::FontKind| {
+            let style = TextStyle::default();
+            let span = roger_core::TextSpan {
+                font,
+                pill: Some(roger_core::SpanPill {
+                    lead: Some(roger_core::PillLead::Dot {
+                        color: dot,
+                        size: 6.0,
+                    }),
+                    suffix: "Running".into(),
+                    suffix_color: Color::WHITE,
+                    suffix_size: 11.0,
+                    height: 20.0,
+                }),
+                ..roger_core::TextSpan::new("RETD-28", &style)
+            };
+            let mut list = PaintList::default();
+            list.push(PaintCommand::RichText {
+                bounds: Rect::new(0.0, 0.0, 100.0, 20.0),
+                text: std::sync::Arc::new(RichText::new(&style, vec![span])),
+                select: None,
+            });
+            hash_paint_list(&list)
+        };
+        let sans = roger_core::FontKind::Sans;
+        let base = hash(Color::WHITE, sans);
+        assert_eq!(base, hash(Color::WHITE, sans));
+        assert_ne!(base, hash(Color::TRANSPARENT, sans));
+        assert_ne!(base, hash(Color::WHITE, sans.normal()));
     }
 }

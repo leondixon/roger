@@ -412,7 +412,7 @@ impl RogerAppHandler {
         if !self.offscreen.as_ref().is_some_and(|o| o.bench_frames) {
             return Ok(None);
         }
-        if matches!(step, TestStep::DumpTree | TestStep::Shot { .. }) {
+        if matches!(step, TestStep::DumpTree { .. } | TestStep::Shot { .. }) {
             return Ok(Some((self.last_layout_ms, 0.0, self.first_picture_ms)));
         }
         if matches!(step, TestStep::Wait { .. }) {
