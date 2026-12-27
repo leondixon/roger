@@ -2,7 +2,8 @@ use roger_core::{
     compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
     CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight,
     IconKind, InspectorTab, OrbitBotInput, OrbitMood, OrbitPlanetInput, OrbitPose,
-    OrbitSceneParams, PixelSpriteKind, Rect, ResolvedTokens, Role, ScrollAxis, SettingsSection,
+    OrbitSceneParams, PaintCommand, PixelSpriteKind, Rect, ResolvedTokens, Role, ScrollAxis,
+    SettingsSection,
     SetupStep, Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView,
     UiAction,
 };
@@ -302,11 +303,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         count => format!("Indexed · {count} repos"),
     };
 
-    let glass_bg = if tokens.theme == ThemeMode::Light {
-        Color::WHITE
-    } else {
-        tokens.bg_surface
-    };
+    let glass_bg = tokens.glass_pill_bg;
     let pill_bg = if is_quiet_light {
         Color::TRANSPARENT
     } else {
@@ -504,25 +501,31 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         .child(gear_btn)
         .child(repos_pill);
 
+    let (bar_top, bar_left) = if ctx.viewport.width <= 720.0 {
+        (46.0, 16.0)
+    } else {
+        (12.0, 104.0)
+    };
     let mut bar = Element::row(Role::Region)
         .with_test_id("orbit-toolbar")
         .with_label("Orbit toolbar")
         .with_style(
             LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::new(Some(12.0), Some(16.0), None, Some(16.0)))
+                .pos_absolute(AbsoluteInset::new(
+                    Some(bar_top),
+                    Some(16.0),
+                    None,
+                    Some(bar_left),
+                ))
                 .align(Align::Center)
                 .justify(Justify::SpaceBetween)
-                .gap(12.0),
+                .gap(8.0),
         );
 
     if !is_quiet_light {
         let running = ctx.state.running_orbit_count();
         let forging = ctx.state.is_roger_replying();
-        let pill_surface = if tokens.theme == ThemeMode::Light {
-            Color::WHITE
-        } else {
-            tokens.bg_surface
-        };
+        let pill_surface = tokens.glass_pill_bg;
         let (pill_border, text_col) = if forging {
             (
                 Color::rgba(0.851, 0.608, 0.322, 0.42),
@@ -552,8 +555,13 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .child(Element::pixel_art(PixelSpriteKind::OrbitRoger, 16.0))
                 .child(label("Roger dispatching…", 11.0, FontWeight::Medium, text_col));
         } else if running > 0 {
+            let dot_alpha = if ctx.ui.motion.reduced {
+                1.0
+            } else {
+                0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+            };
             status_pill = status_pill
-                .child(dot_el(tokens.success, 6.0))
+                .child(dot_el(tokens.success, 6.0).with_effects(dot_alpha, 0.0, 0.0))
                 .child(label(
                     format!("{running} active · 2.5D Orbit"),
                     11.0,
@@ -583,15 +591,16 @@ fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     if cards.is_empty() {
         return None;
     }
-    let strip_right = if is_dock_expanded(ctx) { 292.0 } else { 16.0 };
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    let strip_top = if stage_w < 1480.0 { 54.0 } else { 12.0 };
     let strip = build_card_strip(ctx, &cards, is_quiet_light_orbit(ctx));
     Some(
         Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
                     .pos_absolute(AbsoluteInset::new(
-                        Some(56.0),
-                        Some(strip_right),
+                        Some(strip_top),
+                        Some(16.0),
                         None,
                         Some(16.0),
                     ))
@@ -1050,6 +1059,37 @@ fn build_orbit_scene_data(
     }
 }
 
+fn shadowed_orbit_text(text: String, style: TextStyle, shadow_color: Color) -> Element {
+    let mut cmds = Vec::with_capacity(9);
+    let passes: [(f32, f32, f32); 9] = [
+        (-2.0, 0.0, 0.34),
+        (2.0, 0.0, 0.34),
+        (0.0, -2.0, 0.34),
+        (0.0, 2.0, 0.42),
+        (-1.0, -1.0, 0.65),
+        (1.0, -1.0, 0.65),
+        (-1.0, 1.0, 0.72),
+        (1.0, 1.0, 0.72),
+        (0.0, 1.0, 0.85),
+    ];
+    for (dx, dy, alpha) in passes {
+        let mut s = style.clone();
+        s.color = shadow_color.with_alpha(alpha);
+        cmds.push(PaintCommand::Text {
+            bounds: Rect::new(dx, dy, 240.0, 22.0),
+            text: text.clone(),
+            style: s,
+        });
+    }
+    Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(
+            Element::drawing(cmds)
+                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+        )
+        .child(Element::text(text, style))
+}
+
 fn build_orbit_interactive_layer(
     ctx: &RenderCtx<'_>,
     stage_bounds: Rect,
@@ -1059,7 +1099,6 @@ fn build_orbit_interactive_layer(
     let params = &data.params;
     let scene = compute_orbit_scene(stage_bounds, ctx.time_sec, params);
 
-    let light_canvas = ctx.state.theme == ThemeMode::Light;
     let any_overlay_open = ctx.state.settings_open
         || ctx.state.setup_open
         || ctx.state.inspector_open()
@@ -1076,7 +1115,7 @@ fn build_orbit_interactive_layer(
         .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 
     for (i, p) in scene.planets.iter().enumerate() {
-        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0);
+        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0).round();
         let hx = (p.x - hit_size * 0.5).clamp(4.0, (stage_bounds.width - hit_size - 4.0).max(4.0));
         let hy = (p.y - hit_size * 0.5).clamp(4.0, (stage_bounds.height - hit_size - 4.0).max(4.0));
         let (name, count) = data
@@ -1098,27 +1137,34 @@ fn build_orbit_interactive_layer(
             .with_style(LayoutStyle::default().absolute(Rect::new(hx, hy, hit_size, hit_size)));
         layer = layer.child(planet_hit);
 
-        if p.dim < 0.5 {
-            let label_w = 180.0;
-            let lx = (p.x - label_w * 0.5).clamp(8.0, (stage_bounds.width - label_w - 8.0).max(8.0));
-            let ly = (p.y + p.radius_px + 4.0).clamp(46.0, (stage_bounds.height - 68.0).max(46.0));
-            let name_color = if light_canvas {
-                Color::from_rgba8(0x17, 0x18, 0x1c, 0xff)
-            } else {
-                Color::from_rgba8(0xee, 0xf0, 0xf2, 0xff)
+        let name_key = format!("orbit-pn-{i}");
+        let target_op = if p.dim > 0.5 { 0.0 } else { 1.0 };
+        let name_op = ctx.ui.motion.value(&name_key, target_op);
+        if name_op > 0.01 || target_op > 0.01 {
+            let label_w = 240.0;
+            let lx = p.x - label_w * 0.5;
+            let ly = p.y + hit_size * 0.5;
+            let name_style = TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.35,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
             };
-            let count_color = if light_canvas {
-                Color::from_rgba8(0x4f, 0x53, 0x5a, 0xff)
-            } else {
-                Color::from_rgba8(0x9a, 0xa0, 0xa9, 0xff)
+            let count_style = TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.35,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: false,
             };
-            // why: stands in for Svelte's text-shadow halo, so robots never show through the name.
-            let halo = if light_canvas {
-                Color::from_rgba8(0xe9, 0xeb, 0xf1, 0xdc)
-            } else {
-                Color::from_rgba8(0x10, 0x10, 0x12, 0xdc)
-            };
-            let pill = Element::row(Role::Region)
+            let name_el = shadowed_orbit_text(name.to_string(), name_style, tokens.bg_chat);
+            let count_el = shadowed_orbit_text(format!("{count}"), count_style, tokens.bg_chat);
+            let content = Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
                         .px(6.0)
@@ -1127,28 +1173,8 @@ fn build_orbit_interactive_layer(
                         .gap(5.0)
                         .shrink(0.0),
                 )
-                .with_background(halo)
-                .with_radius(999.0)
-                .with_shadow(Shadow {
-                    offset_x: 0.0,
-                    offset_y: 0.0,
-                    blur: 4.0,
-                    spread: 0.0,
-                    color: halo,
-                })
-                .child(label(name, 11.0, FontWeight::SemiBold, name_color))
-                .child(Element::text(
-                    format!("{count}"),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Medium,
-                        line_height: 1.3,
-                        color: count_color,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
-                ));
+                .child(name_el)
+                .child(count_el);
             let name_row = Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
@@ -1156,7 +1182,9 @@ fn build_orbit_interactive_layer(
                         .align(Align::Center)
                         .justify(Justify::Center),
                 )
-                .child(pill);
+                .with_motion(name_key, target_op, target_op, 120, Ease::Out)
+                .with_effects(name_op, 0.0, 0.0)
+                .child(content);
             layer = layer.child(name_row);
         }
     }
@@ -1212,11 +1240,7 @@ fn build_orbit_interactive_layer(
 
         if b.hovered && show_hover_tip && !any_overlay_open {
             let subtitle = format!("{} · {}", meta.bot_name, meta.status_label);
-            let tip_bg = if light_canvas {
-                Color::WHITE
-            } else {
-                tokens.bg_surface
-            };
+            let tip_bg = tokens.glass_pill_bg;
             let tip = Element::column(Role::Tooltip)
                 .with_test_id("orbit-bot-tooltip")
                 .with_label(meta.title.clone())
@@ -1279,10 +1303,8 @@ fn build_orbit_interactive_layer(
         let hovered = ctx.is_hovered("orbit-whole-system");
         let whole_bg = if hovered {
             tokens.bg_surface_hover
-        } else if light_canvas {
-            Color::WHITE
         } else {
-            tokens.bg_surface
+            tokens.glass_pill_bg
         };
         let whole_btn = Element::row(Role::Button)
             .with_test_id("orbit-whole-system")
@@ -1302,7 +1324,7 @@ fn build_orbit_interactive_layer(
             .with_background(whole_bg)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(999.0)
-            .child(Element::icon(IconKind::RotateCcw, tokens.text_secondary, 11.0))
+            .child(Element::icon(IconKind::Minimize2, tokens.text_secondary, 11.0))
             .child(label(
                 "Whole system",
                 11.0,
