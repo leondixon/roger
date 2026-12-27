@@ -32,6 +32,11 @@ impl OffscreenRenderer {
         self.renderer.images_mut()
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_pass_count(&self) -> usize {
+        self.renderer.pass_segments.len()
+    }
+
     /// why: images are only requested by painting them, so this renders once before waiting.
     pub fn load_images(
         &mut self,

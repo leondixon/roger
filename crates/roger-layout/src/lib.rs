@@ -1373,7 +1373,7 @@ fn walk_and_emit<'a>(
             let mut draws = 0usize;
             let mut all_fadeable = true;
             let mut has_transform = false;
-            let mut rects: [Rect; 16] = [Rect::default(); 16];
+            let mut rects: [Rect; 48] = [Rect::default(); 48];
             for cmd in &ctx.paint_list.commands[first_command..] {
                 if matches!(
                     cmd,
