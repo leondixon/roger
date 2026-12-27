@@ -153,16 +153,20 @@ impl UiRenderer {
                         .map_or(pill.suffix_size, |g| g.y);
                     let sx = bounds.x + b.rect.right() - pad_x - suffix_w;
                     let sy = bounds.y + b.baseline - suffix_base;
+                    let suffix_px_q4 = px_size_q4(pill.suffix_size, scale);
                     for glyph in &suffix_layout.glyphs {
+                        let (int_x, subpixel_x) =
+                            quantize_glyph_x((sx + glyph.x) * scale, suffix_px_q4);
                         let key = GlyphKey {
                             ch: glyph.ch,
                             font: roger_core::FontKind::Sans,
                             weight: roger_core::FontWeight::Medium,
-                            px_size: (pill.suffix_size * scale).round().clamp(8.0, 256.0) as u16,
+                            px_size_q4: suffix_px_q4,
+                            subpixel_x,
                             shaped: glyph.shaped,
                         };
                         if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
-                            let origin = [(sx + glyph.x) * scale, (sy + glyph.y) * scale];
+                            let origin = [int_x, ((sy + glyph.y) * scale).round()];
                             self.instances.push(glyph_quad(
                                 &cached,
                                 origin,
@@ -180,7 +184,7 @@ impl UiRenderer {
         let mut last_span = usize::MAX;
         let mut span_font = roger_core::FontKind::Sans;
         let mut span_weight = roger_core::FontWeight::Regular;
-        let mut span_px = 16u16;
+        let mut span_px_q4 = 64u16;
         let mut span_col = [0.0f32; 4];
         for glyph in &layout.glyphs {
             if glyph.y < clip_top || glyph.y > clip_bottom {
@@ -195,18 +199,21 @@ impl UiRenderer {
                 let span = &text.spans[idx];
                 span_font = span.font;
                 span_weight = span.weight;
-                span_px = (span.size * scale).round().clamp(8.0, 256.0) as u16;
+                span_px_q4 = px_size_q4(span.size, scale);
                 span_col = span.color.to_array();
             }
+            let (int_x, subpixel_x) =
+                quantize_glyph_x((bounds.x + glyph.x) * scale, span_px_q4);
             let key = GlyphKey {
                 ch: glyph.ch,
                 font: span_font.base(),
                 weight: span_weight,
-                px_size: span_px,
+                px_size_q4: span_px_q4,
+                subpixel_x,
                 shaped: glyph.shaped,
             };
             if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
-                let origin = [(bounds.x + glyph.x) * scale, (bounds.y + glyph.y) * scale];
+                let origin = [int_x, ((bounds.y + glyph.y) * scale).round()];
                 self.instances
                     .push(glyph_quad(&cached, origin, clip, span_col));
             }
@@ -433,16 +440,19 @@ impl UiRenderer {
                     }
                     let glyphs = rasterizer.layout_text(text, style, *bounds, scale);
                     let col = style.color.to_array();
+                    let px_q4 = px_size_q4(style.size, scale);
                     for glyph in glyphs {
+                        let (int_x, subpixel_x) = quantize_glyph_x(glyph.x * scale, px_q4);
                         let key = GlyphKey {
                             ch: glyph.ch,
                             font: glyph.font.base(),
                             weight: glyph.weight,
-                            px_size: glyph.px_size,
+                            px_size_q4: px_q4,
+                            subpixel_x,
                             shaped: glyph.shaped,
                         };
                         if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
-                            let origin = [glyph.x * scale, glyph.y * scale];
+                            let origin = [int_x, (glyph.y * scale).round()];
                             self.instances
                                 .push(glyph_quad(&cached, origin, current_clip, col));
                         }
@@ -1037,6 +1047,18 @@ fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
     out
 }
 
+fn px_size_q4(logical_size: f32, scale: f32) -> u16 {
+    (logical_size * scale * 4.0).round().clamp(32.0, 1024.0) as u16
+}
+
+fn quantize_glyph_x(phys_x: f32, px_q4: u16) -> (f32, u8) {
+    if px_q4 > 256 {
+        return (phys_x.round(), 0);
+    }
+    let q = (phys_x * 4.0).round() as i32;
+    (q.div_euclid(4) as f32, q.rem_euclid(4) as u8)
+}
+
 fn glyph_quad(
     cached: &CachedGlyph,
     origin: [f32; 2],
@@ -1046,8 +1068,8 @@ fn glyph_quad(
     let kind = if cached.is_color { 6.0 } else { 2.0 };
     QuadInstance {
         bounds: [
-            (origin[0] + cached.offset_x).round(),
-            (origin[1] + cached.offset_y).round(),
+            origin[0].round() + cached.offset_x.round(),
+            origin[1].round() + cached.offset_y.round(),
             cached.width as f32,
             cached.height as f32,
         ],

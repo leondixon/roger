@@ -607,6 +607,31 @@ pub trait GlyphRasterizer: Send + Sync {
         None
     }
 
+    fn rasterize_glyph_subpixel(
+        &self,
+        ch: char,
+        font: FontKind,
+        weight: FontWeight,
+        px_size_q4: u16,
+        subpixel_x: u8,
+    ) -> Option<RasterizedGlyph> {
+        let _ = subpixel_x;
+        let px = ((u32::from(px_size_q4) + 2) / 4).max(1) as u16;
+        self.rasterize_glyph(ch, font, weight, px)
+    }
+
+    fn rasterize_shaped_subpixel(
+        &self,
+        glyph: FaceGlyph,
+        weight: FontWeight,
+        px_size_q4: u16,
+        subpixel_x: u8,
+    ) -> Option<RasterizedGlyph> {
+        let _ = subpixel_x;
+        let px = ((u32::from(px_size_q4) + 2) / 4).max(1) as u16;
+        self.rasterize_shaped(glyph, weight, px)
+    }
+
     fn layout_rich_glyphs(&self, _text: &RichText, _max_width: f32) -> Arc<RichLayout> {
         Arc::default()
     }

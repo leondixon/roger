@@ -1114,3 +1114,134 @@ fn offscreen_clipped_commands_are_culled_before_emitting_quads() {
         .expect("render");
     assert_eq!(quads, 1);
 }
+
+#[test]
+fn subpixel_text_bins_and_luminance_gamma_render_distinctly() {
+    struct SubpixelProbeRasterizer;
+
+    impl GlyphRasterizer for SubpixelProbeRasterizer {
+        fn layout_text(
+            &self,
+            text: &str,
+            style: &TextStyle,
+            bounds: Rect,
+            scale_factor: f32,
+        ) -> Vec<PositionedGlyph> {
+            let px_size = (style.size * scale_factor).round().max(8.0) as u16;
+            text.chars()
+                .enumerate()
+                .map(|(i, ch)| PositionedGlyph {
+                    ch,
+                    font: style.font,
+                    weight: style.weight,
+                    px_size,
+                    x: bounds.x + i as f32 * 8.25,
+                    y: bounds.y + 14.0,
+                    shaped: None,
+                })
+                .collect()
+        }
+
+        fn rasterize_glyph(
+            &self,
+            _ch: char,
+            _font: FontKind,
+            _weight: FontWeight,
+            _px_size: u16,
+        ) -> Option<RasterizedGlyph> {
+            None
+        }
+
+        fn rasterize_glyph_subpixel(
+            &self,
+            ch: char,
+            _font: FontKind,
+            _weight: FontWeight,
+            _px_size_q4: u16,
+            subpixel_x: u8,
+        ) -> Option<RasterizedGlyph> {
+            if ch.is_whitespace() {
+                return None;
+            }
+            let frac = f32::from(subpixel_x.min(3)) * 0.25;
+            let left = ((1.0 - frac) * 255.0).round() as u8;
+            let right = (frac * 255.0).round() as u8;
+            let mut alpha = Vec::with_capacity(2 * 8);
+            for _ in 0..8 {
+                alpha.push(left);
+                alpha.push(right);
+            }
+            Some(RasterizedGlyph {
+                width: 2,
+                height: 8,
+                offset_x: 0.0,
+                offset_y: -8.0,
+                advance: 8.25,
+                alpha,
+                is_color: false,
+            })
+        }
+    }
+
+    let mut offscreen = OffscreenRenderer::new().expect("headless gpu");
+    let mut dark_list = PaintList::default();
+    dark_list.push(PaintCommand::Text {
+        bounds: Rect::new(10.0, 10.0, 80.0, 20.0),
+        text: "||||".to_string(),
+        style: TextStyle {
+            size: 12.0,
+            color: Color::WHITE,
+            ..TextStyle::default()
+        },
+    });
+    let (w, _h, dark_rgba) = offscreen
+        .render_rgba(
+            &dark_list,
+            &SubpixelProbeRasterizer,
+            Size::new(100.0, 40.0),
+            1.0,
+            Color::BLACK,
+        )
+        .expect("dark subpixel render");
+
+    let g0 = pixel_at(&dark_rgba, w, 10, 20)[0];
+    let g1_l = pixel_at(&dark_rgba, w, 18, 20)[0];
+    let g1_r = pixel_at(&dark_rgba, w, 19, 20)[0];
+    let g2_l = pixel_at(&dark_rgba, w, 26, 20)[0];
+    let g2_r = pixel_at(&dark_rgba, w, 27, 20)[0];
+    let g3_l = pixel_at(&dark_rgba, w, 34, 20)[0];
+    let g3_r = pixel_at(&dark_rgba, w, 35, 20)[0];
+
+    assert_eq!(g0, 255);
+    assert!(g1_l > g1_r && g1_r > 80, "sub_x=1 should weight left>right: ({g1_l},{g1_r})");
+    assert!(
+        (i32::from(g2_l) - i32::from(g2_r)).abs() <= 2 && g2_l > 155,
+        "sub_x=2 white-on-black should split evenly with gamma boost: ({g2_l},{g2_r})"
+    );
+    assert!(g3_r > g3_l && g3_l > 80, "sub_x=3 should weight right>left: ({g3_l},{g3_r})");
+
+    let mut light_list = PaintList::default();
+    light_list.push(PaintCommand::Text {
+        bounds: Rect::new(10.0, 10.0, 80.0, 20.0),
+        text: "||||".to_string(),
+        style: TextStyle {
+            size: 12.0,
+            color: Color::BLACK,
+            ..TextStyle::default()
+        },
+    });
+    let (lw, _lh, light_rgba) = offscreen
+        .render_rgba(
+            &light_list,
+            &SubpixelProbeRasterizer,
+            Size::new(100.0, 40.0),
+            1.0,
+            Color::WHITE,
+        )
+        .expect("light subpixel render");
+    let light_mid = pixel_at(&light_rgba, lw, 26, 20)[0];
+    assert!(
+        (i32::from(light_mid) - 128).abs() <= 2,
+        "dark-on-light 50% coverage should preserve crisp weight without thinning: {light_mid}"
+    );
+}

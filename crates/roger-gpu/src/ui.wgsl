@@ -246,7 +246,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if kind > 1.5 {
-        let glyph_mask = textureSampleLevel(glyph_atlas, glyph_sampler, in.uv, 0.0).r;
+        var glyph_mask = textureSampleLevel(glyph_atlas, glyph_sampler, in.uv, 0.0).r;
+        if u_view.viewport.z <= 0.5 && glyph_mask > 0.0 && glyph_mask < 1.0 {
+            let luma = dot(in.bg_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let gamma = mix(1.0, 1.65, smoothstep(0.2, 0.85, luma));
+            glyph_mask = pow(glyph_mask, 1.0 / gamma);
+        }
         let out_a = in.bg_color.a * glyph_mask;
         if out_a <= 0.001 {
             discard;
