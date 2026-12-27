@@ -4,7 +4,8 @@ use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAction, PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_replies::{
-    carry_over_plan_draft, create_plan_draft, find_previous_plan_decision, PlanDraft,
+    active_plan_quotes, carry_over_plan_draft, create_plan_draft, find_previous_plan_decision,
+    route_plan_send, PlanDraft, PlanSend, PlanSendRoute,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
@@ -277,6 +278,65 @@ impl AppState {
             self.set_warning_toast(blocker);
             return None;
         }
+        if is_plan_decision(&decision) && !approve && extra.is_none() {
+            let draft_key = decision_draft_key(decision_id);
+            let attachments = self.ready_attachments(&draft_key);
+            let (note, saved_quotes) = self
+                .decision_draft(decision_id)
+                .map(|d| (d.note.trim().to_string(), d.quotes.clone()))
+                .unwrap_or_default();
+            let quotes: Vec<OrchPlanQuote> = active_plan_quotes(&note, &saved_quotes)
+                .into_iter()
+                .cloned()
+                .collect();
+            let open_replies = self
+                .plan_replies_for(decision_id)
+                .filter(|reply| reply.status == "open")
+                .count();
+            match route_plan_send(PlanSend {
+                note: &note,
+                active_quotes: quotes.len(),
+                open_replies,
+                attachments: attachments.len(),
+                unsent_decision_notes: 0,
+            }) {
+                PlanSendRoute::NeedsNote => {
+                    self.set_warning_toast("Add a note saying what to change, then send");
+                    return None;
+                }
+                PlanSendRoute::Replies => {
+                    let effect = self.request(PlanCommand::CreateReplies {
+                        decision_id: decision_id.to_string(),
+                        body: CreatePlanRepliesBody {
+                            content: note,
+                            quotes,
+                            attachments,
+                            title: None,
+                        },
+                    })?;
+                    self.features.composer.extras.remove(&draft_key);
+                    self.draft_mut(decision_id).quotes.clear();
+                    return Some(effect);
+                }
+                PlanSendRoute::HeldNote => {
+                    let effect = self.request_then(
+                        PlanCommand::AddNote {
+                            decision_id: decision_id.to_string(),
+                            body: PlanReplyMessageBody {
+                                content: note,
+                                attachments,
+                            },
+                        },
+                        OnSuccess::notice("Added to the next plan update".to_string()),
+                    )?;
+                    self.features.composer.extras.remove(&draft_key);
+                    self.draft_mut(decision_id).note.clear();
+                    return Some(effect);
+                }
+                PlanSendRoute::Nothing => return None,
+                PlanSendRoute::Default => {}
+            }
+        }
         let body = match self.decision_answer(&decision, action, extra) {
             Ok(body) => body,
             Err(needed) => {
@@ -293,9 +353,20 @@ impl AppState {
         let answer = body.answer.clone().unwrap_or_default();
         let headline = answer.lines().next().unwrap_or_default().to_string();
         let notice = match (is_plan_decision(&decision), approve) {
-            (true, true) => "Plan approved — starting build".to_string(),
+            (true, true) => {
+                if let Some(model) = body.model.as_deref() {
+                    let name = crate::logic::integrations::models::format_task_model_label(
+                        model,
+                        self.features.settings.models.as_ref(),
+                    );
+                    format!("Plan approved — building with {name}")
+                } else {
+                    "Plan approved — starting build".to_string()
+                }
+            }
             (true, false) => "Revision requested — updating plan read-only".to_string(),
-            (false, _) => format!("Decision sent: {headline}"),
+            (false, _) if body.option_id.is_some() => format!("Decision sent: {headline}"),
+            (false, _) => "Decision sent".to_string(),
         };
         let effect = if self.connection.is_demo() {
             self.set_success_toast(notice);

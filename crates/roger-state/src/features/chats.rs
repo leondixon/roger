@@ -216,7 +216,9 @@ impl AppState {
                     decision_id.clone(),
                     chat_id,
                 );
-                return self.request(PlanCommand::ListSideChats { decision_id });
+                if self.features.cards.listed_side_chats.insert(decision_id.clone()) {
+                    return self.request(PlanCommand::ListSideChats { decision_id });
+                }
             }
             ChatsAction::SelectArtifactSideChat {
                 artifact_id,

@@ -4,6 +4,7 @@ use crate::logic::plan::decision_chat::{
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAnswer, PLAN_OTHER_OPTION_ID,
 };
+use crate::logic::plan::plan_sections::find_display_section_by_heading;
 use crate::logic::threads::status_ref_text::strip_status_refs;
 use crate::{AppState, BackendEffect};
 use roger_core::{CardsAction, OutcomeApply, TextInputTarget, UiCommand};
@@ -159,14 +160,55 @@ impl AppState {
         self.store_card_inputs();
         let (current_option_id, note) =
             self.discussion_answer(&decision_id, question_id.as_deref());
+        let (anchored_section_heading, anchored_section_body) =
+            self.anchored_discussion_section(&decision_id, question_id.as_deref());
         let body = SendDecisionChatBody {
             content,
             question_id,
             current_option_id,
             current_note: Some(note.trim().to_string()).filter(|note| !note.is_empty()),
+            anchored_section_heading,
+            anchored_section_body,
             ..Default::default()
         };
         self.start_stream(StreamCommand::DecisionChat { decision_id, body })
+    }
+
+    fn anchored_discussion_section(
+        &self,
+        decision_id: &str,
+        question_id: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        let Some(qid) = question_id else {
+            return (None, None);
+        };
+        let Some(decision) = self.decision_by_id(decision_id) else {
+            return (None, None);
+        };
+        if !is_plan_decision(decision) {
+            return (None, None);
+        }
+        let Some(raw_heading) = decision
+            .questions
+            .iter()
+            .find(|q| q.id == qid)
+            .and_then(|q| q.section_heading.as_deref())
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        else {
+            return (None, None);
+        };
+        let sections = self
+            .features
+            .cards
+            .plan_view
+            .as_ref()
+            .map(|view| view.sections.as_slice())
+            .unwrap_or(&[]);
+        match find_display_section_by_heading(sections, raw_heading) {
+            Some(sec) => (Some(sec.heading.clone()), Some(sec.body.clone())),
+            None => (Some(raw_heading.to_string()), None),
+        }
     }
 
     pub(crate) fn clear_discussion(
@@ -183,7 +225,7 @@ impl AppState {
             .clearing = true;
         self.request(DecisionCommand::ClearChat {
             decision_id,
-            question_id,
+            question_id: Some(question_id.unwrap_or_default()),
         })
     }
 
@@ -191,7 +233,7 @@ impl AppState {
         let key = discussion_target(decision_id, question_id).key();
         self.features.chats.errors.remove(&key);
         self.features.chats.discussion.clearing = false;
-        self.set_success_toast("Decision chat cleared");
+        self.set_info_toast("Decision chat cleared");
     }
 
     pub(crate) fn read_proposals(&mut self, decision_id: &str) {
@@ -548,5 +590,22 @@ mod tests {
             })
         );
         assert_eq!(state.decision_chats["d1"].len(), 1, "until it is confirmed");
+
+        let root_clear = act(
+            &mut state,
+            ChatsAction::ClearDiscussion {
+                decision_id: "d1".into(),
+                question_id: None,
+            },
+        );
+        assert_eq!(
+            root_clear,
+            Some(BackendEffect::Api(Box::new(ApiCommand::Decision(
+                DecisionCommand::ClearChat {
+                    decision_id: "d1".into(),
+                    question_id: Some(String::new()),
+                }
+            ))))
+        );
     }
 }

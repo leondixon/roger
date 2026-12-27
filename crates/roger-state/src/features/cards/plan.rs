@@ -105,4 +105,102 @@ mod tests {
             .count();
         assert_eq!(reads, 1);
     }
+
+    #[test]
+    fn approving_a_plan_sends_default_build_model_and_routes_quoted_notes_to_replies() {
+        use crate::logic::plan::plan_card::{DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL};
+        use roger_core::{ChatsAction, UiAction};
+        use roger_protocol::{
+            ApiResponse, DecisionCommand, OrchPlanReply, PlanCommand, SetTaskAutonomyResponse,
+            TaskCommand, TaskReply,
+        };
+
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.tasks = vec![OrchTask {
+            id: "otask_1".into(),
+            status: OrchTaskStatus::NeedsDecision,
+            model: "sonnet-high".into(),
+            agent_id: "claude".into(),
+            ..Default::default()
+        }];
+        state.decisions = vec![OrchDecision {
+            id: "odec_1".into(),
+            task_id: "otask_1".into(),
+            kind: "plan".into(),
+            status: "pending".into(),
+            ..Default::default()
+        }];
+
+        let approve = state.apply_action(UiAction::ApproveDecision {
+            decision_id: "odec_1".into(),
+        });
+        let Some(BackendEffect::Api(command)) = approve else {
+            panic!("expected resolve command");
+        };
+        assert!(matches!(
+            *command,
+            ApiCommand::Decision(DecisionCommand::Resolve { ref body, .. })
+                if body.model.as_deref() == Some(DEFAULT_STAGE2_BUILD_MODEL)
+                    && body.agent_id.as_deref() == Some(DEFAULT_STAGE2_BUILD_AGENT)
+        ));
+
+        state.decisions[0].status = "pending".into();
+        state.apply_action(
+            ChatsAction::Quote {
+                field: "note:odec_1".into(),
+                text: "Use a daily fee".into(),
+                at: None,
+            }
+            .into(),
+        );
+        state.apply_action(UiAction::InputChanged {
+            id: "note:odec_1".into(),
+            text: format!("{} make it weekly", state.decision_note("odec_1")),
+        });
+        let replies = state.apply_action(UiAction::ReviseDecision {
+            decision_id: "odec_1".into(),
+        });
+        assert!(matches!(
+            replies,
+            Some(BackendEffect::Api(ref cmd))
+                if matches!(**cmd, ApiCommand::Plan(PlanCommand::CreateReplies { .. }))
+        ));
+
+        state.features.cards.plan_replies.push(OrchPlanReply {
+            id: "pr_1".into(),
+            decision_id: "odec_1".into(),
+            status: "open".into(),
+            ..Default::default()
+        });
+        state.apply_action(UiAction::InputChanged {
+            id: "note:odec_1".into(),
+            text: "Also cap the fee".into(),
+        });
+        let held = state.apply_action(UiAction::ReviseDecision {
+            decision_id: "odec_1".into(),
+        });
+        assert!(matches!(
+            held,
+            Some(BackendEffect::Api(ref cmd))
+                if matches!(**cmd, ApiCommand::Plan(PlanCommand::AddNote { .. }))
+        ));
+
+        let cmd = ApiCommand::Task(TaskCommand::SetAutonomy {
+            task_id: "otask_1".into(),
+            autonomy_mode: roger_protocol::AutonomyMode::Full,
+        });
+        state.apply_response(
+            &cmd,
+            ApiResponse::Task(TaskReply::SetAutonomy(Box::new(SetTaskAutonomyResponse {
+                task: state.tasks[0].clone(),
+                auto_resolved_decision_ids: vec!["odec_1".into()],
+            }))),
+        );
+        assert_eq!(state.decisions[0].status, "resolved");
+        assert_eq!(
+            state.status_toast.as_deref(),
+            Some("Autonomous mode enabled — auto-resolved pending card")
+        );
+    }
 }

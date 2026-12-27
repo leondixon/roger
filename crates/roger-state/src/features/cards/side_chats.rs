@@ -37,11 +37,19 @@ impl AppState {
         if content.is_empty() && !has_files {
             return None;
         }
+        let model_override = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.model_override.clone());
         self.start_stream(StreamCommand::PlanSideChat {
             decision_id,
             chat_id,
             body: StreamSideChatBody {
                 content,
+                model_override,
                 ..Default::default()
             },
         })
@@ -57,11 +65,19 @@ impl AppState {
         if content.is_empty() {
             return None;
         }
+        let model_override = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.model_override.clone());
         self.start_stream(StreamCommand::PlanSideChat {
             decision_id,
             chat_id,
             body: StreamSideChatBody {
                 content,
+                model_override,
                 ..Default::default()
             },
         })
@@ -84,15 +100,25 @@ impl AppState {
 
     pub(crate) fn merge_plan_side_chats(&mut self, decision_id: &str) {
         let chats = &self.features.chats.plan_side_chats;
-        let commands: Vec<PlanCommand> = unmerged_side_chats_for_decision(chats, decision_id)
-            .into_iter()
-            .map(|chat| PlanCommand::MergeSideChat {
-                decision_id: decision_id.to_string(),
-                chat_id: chat.id.clone(),
-            })
-            .collect();
-        for command in commands {
-            self.enqueue(command);
+        let commands: Vec<roger_protocol::ApiCommand> =
+            unmerged_side_chats_for_decision(chats, decision_id)
+                .into_iter()
+                .map(|chat| {
+                    let target = StreamTarget::PlanSideChat {
+                        chat_id: chat.id.clone(),
+                    };
+                    if self.features.chats.is_local(&target) {
+                        self.pending_effects.push(BackendEffect::StopStream(target));
+                    }
+                    PlanCommand::MergeSideChat {
+                        decision_id: decision_id.to_string(),
+                        chat_id: chat.id.clone(),
+                    }
+                    .into()
+                })
+                .collect();
+        if let Some(batch) = self.request_batch(commands) {
+            self.pending_effects.push(batch);
         }
         self.features.cards.confirm_unmerged = None;
         self.features.cards.approve_after_merge = Some(decision_id.to_string());
@@ -152,11 +178,18 @@ mod tests {
     fn merging_all_sends_one_merge_per_chat() {
         let mut state = plan();
         state.apply_action(CardsAction::MergeSideChats("odec_1".into()).into());
-        let merges = state
+        let merges: usize = state
             .pending_effects
             .iter()
-            .filter(|effect| matches!(effect, BackendEffect::Api(c) if matches!(c.as_ref(), ApiCommand::Plan(_))))
-            .count();
+            .map(|effect| match effect {
+                BackendEffect::Batch(commands) => commands
+                    .iter()
+                    .filter(|c| matches!(c, ApiCommand::Plan(_)))
+                    .count(),
+                BackendEffect::Api(c) if matches!(c.as_ref(), ApiCommand::Plan(_)) => 1,
+                _ => 0,
+            })
+            .sum();
         assert!(merges >= 1);
     }
 

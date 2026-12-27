@@ -141,10 +141,14 @@ impl AppState {
         } else {
             AutonomyMode::Off
         };
-        let effect = self.request(TaskCommand::SetAutonomy {
+        let command = TaskCommand::SetAutonomy {
             task_id: task_id.clone(),
             autonomy_mode: mode,
-        });
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        let effect = self.request(command);
         if effect.is_some() || self.connection.is_demo() {
             self.edit_task(&task_id, |task| task.autonomy_mode = mode);
             self.card_autonomy_overrides.insert(task_id, autonomous);

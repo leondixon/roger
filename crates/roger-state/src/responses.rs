@@ -85,6 +85,19 @@ impl AppState {
             TaskReply::SetAutonomy(reply) => {
                 self.card_autonomy_overrides.remove(&reply.task.id);
                 self.receive_task(reply.task);
+                if !reply.auto_resolved_decision_ids.is_empty() {
+                    let now = self.now_iso();
+                    for id in &reply.auto_resolved_decision_ids {
+                        if let Some(decision) = self.decisions.iter_mut().find(|d| d.id == *id) {
+                            decision.status = "resolved".to_string();
+                            decision.resolved_at.get_or_insert_with(|| now.clone());
+                        }
+                        self.stop_plan_side_chats(id);
+                        self.features.cards.explainers_by_decision.remove(id);
+                    }
+                    self.clamp_deck_selection();
+                    self.set_success_toast("Autonomous mode enabled — auto-resolved pending card");
+                }
             }
             TaskReply::SetLoop(reply)
             | TaskReply::StopLoop(reply)
@@ -211,10 +224,16 @@ impl AppState {
                 self.features.composer.extras.remove(&draft);
                 self.upsert_plan_reply(reply.reply);
             }
-            PlanReply::AddNote(reply)
-            | PlanReply::RetryReply(reply)
-            | PlanReply::ApplyReply(reply)
-            | PlanReply::DismissReply(reply) => self.upsert_plan_reply(reply.reply),
+            PlanReply::AddNote(reply) | PlanReply::RetryReply(reply) => {
+                self.upsert_plan_reply(reply.reply);
+            }
+            PlanReply::ApplyReply(reply) | PlanReply::DismissReply(reply) => {
+                let update_started = reply.update_started;
+                self.upsert_plan_reply(reply.reply);
+                if update_started {
+                    self.set_success_toast("Updating the plan with your replies");
+                }
+            }
             PlanReply::ListSideChats(reply) => {
                 for chat in reply.side_chats {
                     self.upsert_plan_side_chat(chat);
@@ -228,9 +247,13 @@ impl AppState {
                 );
                 self.upsert_plan_side_chat(reply.side_chat);
             }
-            PlanReply::SetSideChatModel(reply)
-            | PlanReply::UndoSideChatEdit(reply)
-            | PlanReply::DiscardSideChat(reply) => self.upsert_plan_side_chat(reply.side_chat),
+            PlanReply::SetSideChatModel(reply) | PlanReply::UndoSideChatEdit(reply) => {
+                self.upsert_plan_side_chat(reply.side_chat);
+            }
+            PlanReply::DiscardSideChat(reply) => {
+                self.upsert_plan_side_chat(reply.side_chat);
+                self.set_info_toast("Side chat discarded");
+            }
             PlanReply::MergeSideChat(reply) => {
                 let decision_id = reply.decision.id.clone();
                 if let Some(artifact) = reply.artifact {
@@ -242,6 +265,7 @@ impl AppState {
                 for chat in reply.rebased_side_chats {
                     self.upsert_plan_side_chat(chat);
                 }
+                self.set_success_toast("Merged side-chat edits into plan");
                 if self.features.cards.approve_after_merge.as_deref() == Some(decision_id.as_str())
                     && self.unmerged_side_chat_count(&decision_id) == 0
                 {
@@ -871,7 +895,7 @@ impl AppState {
             ApiCommand::Decision(DecisionCommand::Chat { decision_id, .. }) => {
                 // why: the discussion stops loading and can still be written in.
                 self.decision_chats.entry(decision_id.clone()).or_default();
-                false
+                true
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
                 self.linear_failed(error);

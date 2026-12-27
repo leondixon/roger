@@ -26,6 +26,19 @@ impl AppState {
         match action {
             UiAction::NoOp => None,
             UiAction::Run(command) => {
+                if let ApiCommand::Plan(
+                    PlanCommand::SetSideChatModel { chat_id, .. }
+                    | PlanCommand::MergeSideChat { chat_id, .. }
+                    | PlanCommand::DiscardSideChat { chat_id, .. },
+                ) = command.as_ref()
+                {
+                    let target = StreamTarget::PlanSideChat {
+                        chat_id: chat_id.clone(),
+                    };
+                    if self.features.chats.is_local(&target) {
+                        self.pending_effects.push(BackendEffect::StopStream(target));
+                    }
+                }
                 if self.connection.is_demo() {
                     self.set_info_toast(format!(
                         "Demo: nothing was sent to {}",
