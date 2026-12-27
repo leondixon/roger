@@ -344,6 +344,8 @@ pub struct AppSettings {
     pub ticket_manager_autopilot: bool,
     #[serde(default)]
     pub ticket_manager_move_to_started: bool,
+    #[serde(default)]
+    pub node_routing_mode: NodeRoutingMode,
 }
 
 fn default_compute_max_cpu_pct() -> u8 {
@@ -381,7 +383,7 @@ pub fn normalize_performance_strip_style(raw: &str) -> String {
     }
 }
 
-pub use roger_protocol::ComputeSnapshot;
+pub use roger_protocol::{ComputeSnapshot, NodeRoutingMode};
 
 fn default_auto_switch_on_provider_limit() -> bool {
     true
@@ -447,6 +449,7 @@ impl Default for AppSettings {
             performance_strip_style: default_performance_strip_style(),
             ticket_manager_autopilot: false,
             ticket_manager_move_to_started: false,
+            node_routing_mode: NodeRoutingMode::default(),
         }
     }
 }
@@ -508,6 +511,8 @@ pub struct PatchSettingsReq {
     pub performance_strip_style: Option<String>,
     pub ticket_manager_autopilot: Option<bool>,
     pub ticket_manager_move_to_started: Option<bool>,
+    #[serde(default)]
+    pub node_routing_mode: Option<NodeRoutingMode>,
 }
 
 // ============================================================================

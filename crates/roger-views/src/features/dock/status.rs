@@ -7,7 +7,8 @@ use roger_core::{
 };
 use roger_kit::{button, divider, label, paragraph, popover, spacer, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
-use roger_protocol::{ComputeSnapshot, WorkerNodeStatus, WorkerNodeView};
+use roger_protocol::{ComputeSnapshot, NodeRoutingMode, WorkerNodeStatus, WorkerNodeView};
+use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_usage::{
     PacingStatus, ProviderUsageSummary, UsagePacing, UsageProvider, UsageState, UsageTone,
 };
@@ -757,7 +758,7 @@ fn worker_summary(workers: &[WorkerNodeView]) -> Option<(usize, String)> {
     let (active, max) = workers.iter().fold((0, 0), |(active, max), w| {
         (
             active + w.telemetry.active_slots,
-            max + w.telemetry.max_slots,
+            max + effective_worker_max_slots(w),
         )
     });
     Some((online, format!("{online} online · {active}/{max} remote")))
@@ -1252,6 +1253,17 @@ fn compute_panel(
     }
     panel = panel.child(metrics_col);
     if !ctx.state.workers.is_empty() {
+        let routing_label = match ctx
+            .state
+            .settings
+            .as_ref()
+            .map(|s| s.node_routing_mode)
+            .unwrap_or_default()
+        {
+            NodeRoutingMode::Balanced => "Balanced",
+            NodeRoutingMode::PreferWorkers => "Prefer workers",
+            NodeRoutingMode::LocalFirst => "Local first",
+        };
         let mut workers_block = Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(8.0))
             .child(divider(tokens));
@@ -1265,7 +1277,7 @@ fn compute_panel(
                             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
                             .child(Element::icon(IconKind::Server, tokens.text_secondary, 11.0))
                             .child(label(
-                                "Workers",
+                                format!("Workers · {routing_label}"),
                                 11.0,
                                 FontWeight::Medium,
                                 tokens.text_secondary,
@@ -1308,7 +1320,7 @@ fn compute_panel(
                         format!(
                             "{}/{} · {}%/{}%",
                             telemetry.active_slots,
-                            telemetry.max_slots,
+                            effective_worker_max_slots(worker),
                             clamp_pct(telemetry.cpu_pct),
                             clamp_pct(telemetry.ram_pct)
                         ),

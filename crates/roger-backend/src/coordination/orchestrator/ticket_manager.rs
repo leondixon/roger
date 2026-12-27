@@ -519,8 +519,12 @@ async fn next_cap_queued(
     state: &AppState,
     except: Option<&str>,
 ) -> Result<Option<(OrchTask, QueuedStart)>, String> {
+    let settings = state.db.get_settings().unwrap_or_default();
+    let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
     for task in store::list_compute_queued_tasks(&state.db)? {
-        if except == Some(task.id.as_str()) || !can_leave_queue(state, &task).await {
+        if except == Some(task.id.as_str())
+            || !can_leave_queue(state, &task, local_err.as_deref()).await
+        {
             continue;
         }
         if let Some(start) = store::queued_start(&state.db, &task.id)? {
@@ -530,16 +534,22 @@ async fn next_cap_queued(
     Ok(None)
 }
 
-async fn can_leave_queue(state: &AppState, task: &OrchTask) -> bool {
+async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&str>) -> bool {
     let project = task
         .project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
     // why: a thread waiting for one machine must not hold up those behind it in line.
-    let placed = !matches!(
-        WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), None),
-        NodePlacement::WaitForNode { .. }
-    );
+    let placed = match WorkerNodeManager::select_node_for_task(
+        state,
+        task,
+        project.as_ref(),
+        local_err,
+    ) {
+        NodePlacement::WaitForNode { .. } => false,
+        NodePlacement::Local => local_err.is_none(),
+        NodePlacement::Remote(_) => true,
+    };
     placed
         && !task.is_blocked()
         && !state.orchestrator.is_task_busy(&task.id).await
@@ -674,7 +684,7 @@ pub(crate) async fn pause_running_task_for_compute_trigger(
     state: &AppState,
     trigger: &AutoPauseTrigger,
 ) -> bool {
-    let active_tasks = state.orchestrator.active_task_count();
+    let active_tasks = turbo::running_here(state);
     if active_tasks == 0 || (active_tasks == 1 && !trigger.is_ram_safety_cap) {
         return false;
     }
@@ -683,6 +693,7 @@ pub(crate) async fn pause_running_task_for_compute_trigger(
             continue;
         };
         if task.status != OrchTaskStatus::Running
+            || task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty())
             || task.merge_in_progress
             || state.orchestrator.is_merge_active(&task.id).await
         {
@@ -706,7 +717,7 @@ pub async fn maybe_auto_pause_running_task(state: &AppState) -> bool {
         return false;
     }
     let settings = state.db.get_settings().unwrap_or_default();
-    let active_tasks = state.orchestrator.active_task_count();
+    let active_tasks = turbo::running_here(state);
     let Some(trigger) = state.compute.evaluate_auto_pause(&settings, active_tasks) else {
         return false;
     };
@@ -741,25 +752,40 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         Err(_) => return false,
     };
 
+    let local_err = state
+        .compute
+        .evaluate_admission(&settings, turbo::running_here(state), false)
+        .err();
     let mut compute_queued = Vec::new();
     let mut next_task = None;
     for task in queued {
         let waits_for_cap_only = !matches!(store::queued_start(&state.db, &task.id), Ok(None));
         if !waits_for_cap_only {
-            if next_task.is_none() && can_leave_queue(state, &task).await {
+            if next_task.is_none() && can_leave_queue(state, &task, local_err.as_deref()).await {
                 next_task = Some(task.clone());
             }
             compute_queued.push(task);
         }
     }
     let Some(task) = next_task else {
+        if let Some(reason) = local_err {
+            for queued_task in compute_queued {
+                if queued_task.compute_paused_at.is_none() {
+                    continue;
+                }
+                let formatted = format!("Paused for compute: {reason}");
+                if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
+                    let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
+                    if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+                        state
+                            .orchestrator
+                            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                    }
+                }
+            }
+        }
         return false;
     };
-
-    let local_err = state
-        .compute
-        .evaluate_admission(&settings, turbo::running_here(state), false)
-        .err();
     let project = task
         .project_id
         .as_deref()
@@ -1368,6 +1394,224 @@ mod tests {
         assert!(pause_running_task_for_compute_trigger(&f.state, &trigger).await);
         wait_for_queued(&f, &first).await;
         assert_eq!(f.get(&second).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn pause_running_task_ignores_remote_tasks_and_uses_running_here() {
+        let f = Fixture::new(4);
+        let (local_only, remote_task) = (f.thread(), f.thread());
+        assert_eq!(f.start(&local_only, Vec::new()).await.status, OrchTaskStatus::Running);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        assert_eq!(f.start(&remote_task, Vec::new()).await.status, OrchTaskStatus::Running);
+        store::update_task(
+            &f.state.db,
+            &remote_task,
+            UpdateOrchTaskParams {
+                node_id: Some(Some("node_remote".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(turbo::running_here(&f.state), 1);
+        let cpu_trigger = AutoPauseTrigger {
+            reason: "CPU 95% > 80%".to_string(),
+            is_ram_safety_cap: false,
+        };
+        assert!(!pause_running_task_for_compute_trigger(&f.state, &cpu_trigger).await);
+        assert_eq!(f.get(&remote_task).status, OrchTaskStatus::Running);
+        assert_eq!(f.get(&local_only).status, OrchTaskStatus::Running);
+
+        let (second_local, _) = (f.thread(), ());
+        assert_eq!(f.start(&second_local, Vec::new()).await.status, OrchTaskStatus::Running);
+        store::update_task(
+            &f.state.db,
+            &second_local,
+            UpdateOrchTaskParams {
+                node_id: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(turbo::running_here(&f.state), 2);
+        assert!(pause_running_task_for_compute_trigger(&f.state, &cpu_trigger).await);
+        wait_for_queued(&f, &second_local).await;
+        assert_eq!(f.get(&remote_task).status, OrchTaskStatus::Running);
+        f.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn queued_auto_task_skips_local_only_head_and_releases_to_idle_worker() {
+        let f = Fixture::new(1);
+        let repo = f.dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@roger.local"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let project = f
+            .state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Demo".into(),
+                description: String::new(),
+                path: Some(repo.to_string_lossy().to_string()),
+                color: "#1884fc".into(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: None,
+                run_commands: None,
+                default_node_id: None,
+            })
+            .unwrap();
+
+        let worker_dir = f.dir.join("worker");
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let wdb = crate::db::Database::open(&worker_dir).unwrap();
+        let mut wsettings = wdb.get_settings().unwrap();
+        wsettings.compute_caps_enabled = false;
+        wdb.save_settings(&wsettings).unwrap();
+        let token = "rgw_queue_skip_test_token_0123456789".to_string();
+        let (addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir, token.clone(), true)
+                .await
+                .unwrap();
+        let node = f
+            .state
+            .workers
+            .pair_node(
+                &f.state,
+                crate::worker::protocol::WorkerPairReq {
+                    name: "Mini".into(),
+                    tailscale_url: format!("http://{addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: None,
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !f.state.workers.has_eligible_capacity(&f.state) {
+            assert!(std::time::Instant::now() < deadline, "worker never became eligible");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let blocker = f.thread();
+        assert_eq!(f.start(&blocker, Vec::new()).await.status, OrchTaskStatus::Running);
+
+        let local_only_cap = f.thread();
+        assert_eq!(f.start(&local_only_cap, Vec::new()).await.status, OrchTaskStatus::Queued);
+
+        let auto_cap = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Auto cap".into(),
+                goal: "Work".into(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        store::hold_prompt(&f.state.db, &auto_cap, "hello").unwrap();
+        store::set_queued_start(&f.state.db, &auto_cap, &QueuedStart::default()).unwrap();
+        store::set_queue_reason(&f.state.db, &auto_cap, Some("Waiting for a free thread (1/1 running)")).unwrap();
+        store::update_task(
+            &f.state.db,
+            &auto_cap,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Queued),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let cap_settings = f.state.db.get_settings().unwrap();
+        let cap_err = evaluate_thread_cap(&cap_settings, turbo::running_here(&f.state)).err();
+        assert!(!can_leave_queue(&f.state, &f.get(&local_only_cap), cap_err.as_deref()).await);
+        assert!(can_leave_queue(&f.state, &f.get(&auto_cap), cap_err.as_deref()).await);
+        assert!(release_next_cap_queued(&f.state).await);
+        assert_eq!(f.get(&local_only_cap).status, OrchTaskStatus::Queued);
+        assert_eq!(f.get(&auto_cap).node_id.as_deref(), Some(node.id.as_str()));
+
+        let settings = f
+            .state
+            .db
+            .patch_settings(PatchSettingsReq {
+                compute_max_cpu_pct: Some(5),
+                ..Default::default()
+            })
+            .unwrap();
+        f.state
+            .compute
+            .ingest_sample(99.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
+        f.state
+            .compute
+            .ingest_sample(99.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
+        f.state
+            .compute
+            .ingest_sample(99.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
+        assert!(f.state.compute.is_metric_throttled(&settings));
+
+        let local_only_compute = f.thread();
+        assert!(admit_or_queue_task(&f.state, &local_only_compute, "local".into(), false)
+            .await
+            .unwrap());
+        let auto_compute = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Auto compute".into(),
+                goal: "Work".into(),
+                project_id: Some(project.id),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        store::hold_prompt(&f.state.db, &auto_compute, "hello").unwrap();
+        store::set_queue_reason(&f.state.db, &auto_compute, Some("CPU 99% >= 5% cap")).unwrap();
+        store::update_task(
+            &f.state.db,
+            &auto_compute,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Queued),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let adm_err = f
+            .state
+            .compute
+            .evaluate_admission(&settings, turbo::running_here(&f.state), false)
+            .err();
+        assert!(!can_leave_queue(&f.state, &f.get(&local_only_compute), adm_err.as_deref()).await);
+        assert!(can_leave_queue(&f.state, &f.get(&auto_compute), adm_err.as_deref()).await);
+        assert!(release_next_compute_queued(&f.state).await);
+        assert_eq!(f.get(&local_only_compute).status, OrchTaskStatus::Queued);
+        assert_eq!(f.get(&auto_compute).node_id.as_deref(), Some(node.id.as_str()));
+
+        worker_handle.abort();
         f.stop_all().await;
     }
 }

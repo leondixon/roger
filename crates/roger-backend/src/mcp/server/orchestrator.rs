@@ -2471,17 +2471,29 @@ async fn execute_tool(
                 .map(str::to_string)
                 .or_else(|| state.workers.take_pending_launcher_node());
             // why: a Turbo lead runs here; the machine picked for it is for its slices.
-            let targets_remote_node = autonomy_mode != AutonomyMode::Turbo && {
-                let effective = requested_node_id.as_deref().or_else(|| {
+            let effective_node_target = requested_node_id
+                .as_deref()
+                .or_else(|| {
                     loaded_project
                         .as_ref()
                         .and_then(|p| p.default_node_id.as_deref())
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let targets_remote_node = autonomy_mode != AutonomyMode::Turbo
+                && effective_node_target.is_some_and(|raw| {
+                    !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("local")
                 });
-                matches!(
-                    effective.map(str::trim),
-                    Some(raw) if !raw.is_empty() && !raw.eq_ignore_ascii_case("auto") && !raw.eq_ignore_ascii_case("local")
-                )
-            };
+            let effective_is_auto = autonomy_mode != AutonomyMode::Turbo
+                && effective_node_target.is_none_or(|raw| raw.eq_ignore_ascii_case("auto"));
+            let defer_for_remote_placement = targets_remote_node
+                || (effective_is_auto
+                    && state
+                        .db
+                        .list_worker_nodes()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|n| n.enabled));
 
             let repo_default_worktree = match loaded_project {
                 Some(ref proj) => {
@@ -2515,7 +2527,7 @@ async fn execute_tool(
                     })
                     .or(git_diff::current_git_branch(&repo_path).await);
                 // Created when the thread starts, so it includes what its blockers merge.
-                if (has_blockers && repo_default_worktree) || targets_remote_node {
+                if (has_blockers && repo_default_worktree) || defer_for_remote_placement {
                     base_branch = resolved_base;
                     branch = None;
                 } else {

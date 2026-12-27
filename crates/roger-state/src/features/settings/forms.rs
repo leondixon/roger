@@ -3,8 +3,8 @@ use crate::logic::integrations::model_presets::delete_custom_preset;
 use crate::{AppState, BackendEffect};
 use roger_core::UiCommand;
 use roger_protocol::{
-    CreateMcpSetupBody, McpCommand, McpServerConfig, SettingsCommand, UpsertAgentReq,
-    UpsertMcpServerReq, WorkerCommand, WorkerPairReq,
+    CreateMcpSetupBody, McpCommand, McpServerConfig, PatchWorkerReq, SettingsCommand,
+    UpsertAgentReq, UpsertMcpServerReq, WorkerCommand, WorkerNodeView, WorkerPairReq,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -50,7 +50,12 @@ pub mod field {
     pub const WORKER_NAME: &str = "settings-field-worker-name";
     pub const WORKER_URL: &str = "settings-field-worker-url";
     pub const WORKER_TOKEN: &str = "settings-field-worker-token";
+    pub const WORKER_MAX_SLOTS_PREFIX: &str = "settings-field-worker-max-slots-";
     pub const WORKER: [&str; 3] = [WORKER_NAME, WORKER_URL, WORKER_TOKEN];
+
+    pub fn worker_max_slots(id: &str) -> String {
+        format!("{WORKER_MAX_SLOTS_PREFIX}{id}")
+    }
     pub const HUB_ADDRESS: &str = "settings-field-hub-address";
     pub const HUB_TOKEN: &str = "settings-field-hub-token";
     pub const LINEAR_KEY: &str = "settings-field-linear-key";
@@ -102,6 +107,19 @@ pub const CLI_PATHS: [(&str, &str); 2] = [
     (field::ANTIGRAVITY_PATH, "antigravity_cli_path"),
     (field::CLAUDE_PATH, "claude_cli_path"),
 ];
+
+pub const WORKER_MAX_SLOTS_MIN: u32 = 1;
+pub const WORKER_MAX_SLOTS_MAX: u32 = 32;
+
+pub fn effective_worker_max_slots(worker: &WorkerNodeView) -> u32 {
+    worker.max_slots_override.unwrap_or_else(|| {
+        if worker.telemetry.max_slots > 0 {
+            worker.telemetry.max_slots
+        } else {
+            worker.capabilities.max_concurrent_tasks.max(1)
+        }
+    })
+}
 
 pub const CREDENTIALS: [(&str, &str); 2] = [
     (field::LINEAR_KEY, "linear_api_key"),
@@ -447,6 +465,24 @@ impl AppState {
         }
     }
 
+    fn save_worker_max_slots_value(&mut self, id: &str, current: u32, value: u32) {
+        let field_id = field::worker_max_slots(id);
+        self.features
+            .shell
+            .fields
+            .insert(field_id, value.to_string());
+        if value != current {
+            let effect = self.request(WorkerCommand::Update {
+                id: id.to_string(),
+                body: PatchWorkerReq {
+                    max_slots_override: Some(Some(value)),
+                    ..Default::default()
+                },
+            });
+            self.pending_effects.extend(effect);
+        }
+    }
+
     pub(super) fn save_numbers(&mut self) {
         for setting in &NUMBERS {
             if !self.features.shell.fields.contains_key(setting.field) {
@@ -458,6 +494,26 @@ impl AppState {
                 u32::try_from(clamped).unwrap_or(setting.default)
             });
             self.save_number(setting, value);
+        }
+        let workers: Vec<(String, u32)> = self
+            .workers
+            .iter()
+            .map(|w| (w.id.clone(), effective_worker_max_slots(w)))
+            .collect();
+        for (id, current) in workers {
+            let field_id = field::worker_max_slots(&id);
+            if !self.features.shell.fields.contains_key(&field_id) {
+                continue;
+            }
+            let typed = self.form_text(&field_id).parse::<i64>().ok();
+            let value = typed.map_or(current, |typed| {
+                let clamped = typed.clamp(
+                    i64::from(WORKER_MAX_SLOTS_MIN),
+                    i64::from(WORKER_MAX_SLOTS_MAX),
+                );
+                u32::try_from(clamped).unwrap_or(current)
+            });
+            self.save_worker_max_slots_value(&id, current, value);
         }
     }
 
@@ -476,6 +532,29 @@ impl AppState {
             if settling.insert(setting.field.to_string(), text.clone()) == Some(text) {
                 settling.remove(setting.field);
                 self.save_number(setting, value);
+            }
+        }
+        let workers: Vec<(String, u32)> = self
+            .workers
+            .iter()
+            .map(|w| (w.id.clone(), effective_worker_max_slots(w)))
+            .collect();
+        for (id, current) in workers {
+            let field_id = field::worker_max_slots(&id);
+            let text = self.form_text(&field_id);
+            let value = text.parse::<u32>().ok();
+            let Some(value) =
+                value.filter(|v| (WORKER_MAX_SLOTS_MIN..=WORKER_MAX_SLOTS_MAX).contains(v))
+            else {
+                continue;
+            };
+            if value == current {
+                continue;
+            }
+            let settling = &mut self.features.settings.draft.settling_paths;
+            if settling.insert(field_id.clone(), text.clone()) == Some(text) {
+                settling.remove(&field_id);
+                self.save_worker_max_slots_value(&id, current, value);
             }
         }
     }

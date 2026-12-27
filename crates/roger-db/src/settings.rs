@@ -325,6 +325,9 @@ impl Database {
         if let Some(v) = req.ticket_manager_move_to_started {
             s.ticket_manager_move_to_started = v;
         }
+        if let Some(v) = req.node_routing_mode {
+            s.node_routing_mode = v;
+        }
         self.save_settings(&s)?;
         Ok(s)
     }

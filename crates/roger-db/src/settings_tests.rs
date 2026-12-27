@@ -1,5 +1,5 @@
 use super::super::Database;
-use roger_backend_models::models::{ModelPreset, PatchSettingsReq, TierModelChoice};
+use roger_backend_models::models::{ModelPreset, NodeRoutingMode, PatchSettingsReq, TierModelChoice};
 use rusqlite::params;
 use uuid::Uuid;
 
@@ -339,4 +339,42 @@ fn test_patch_settings_round_trips_model_presets() {
             },
         ]
     );
+}
+
+#[test]
+fn node_routing_mode_defaults_to_balanced_and_patches() {
+    let db = Database::open_in_memory().unwrap();
+    assert_eq!(db.get_settings().unwrap().node_routing_mode, NodeRoutingMode::Balanced);
+
+    let prefer_workers = db
+        .patch_settings(PatchSettingsReq {
+            node_routing_mode: Some(NodeRoutingMode::PreferWorkers),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(prefer_workers.node_routing_mode, NodeRoutingMode::PreferWorkers);
+    assert_eq!(
+        db.get_settings().unwrap().node_routing_mode,
+        NodeRoutingMode::PreferWorkers
+    );
+
+    let local_first = db
+        .patch_settings(PatchSettingsReq {
+            node_routing_mode: Some(NodeRoutingMode::LocalFirst),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(local_first.node_routing_mode, NodeRoutingMode::LocalFirst);
+    assert_eq!(
+        db.get_settings().unwrap().node_routing_mode,
+        NodeRoutingMode::LocalFirst
+    );
+
+    let balanced = db
+        .patch_settings(PatchSettingsReq {
+            node_routing_mode: Some(NodeRoutingMode::Balanced),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(balanced.node_routing_mode, NodeRoutingMode::Balanced);
 }
