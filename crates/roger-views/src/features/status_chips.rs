@@ -82,7 +82,7 @@ pub(crate) fn status_chip(
         element = element
             .with_style(
                 LayoutStyle::row()
-                    .h(20.0)
+                    .h(21.0)
                     .padding(Edges::xy(7.0, 0.0))
                     .gap(5.0)
                     .align(Align::Center)
@@ -116,7 +116,7 @@ pub(crate) fn status_chip(
         }
     }
     if chip.ticket.is_some() {
-        element = element.child(Element::icon(status_icon(chip.ticket), ink, 11.0));
+        element = element.child(Element::icon(status_icon(chip.ticket), ink, 13.0));
     } else if resolved {
         let mut dot = Element::container(Role::Region)
             .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
@@ -131,7 +131,7 @@ pub(crate) fn status_chip(
     element = element.child(
         label(
             chip.name.as_str(),
-            11.5,
+            12.5,
             FontWeight::Medium,
             if chip.gone {
                 tokens.text_secondary
@@ -142,7 +142,7 @@ pub(crate) fn status_chip(
         .ellipsis(),
     );
     if let Some(status) = &chip.status {
-        element = element.child(label(status.as_str(), 11.0, FontWeight::Regular, ink));
+        element = element.child(label(status.as_str(), 11.5, FontWeight::Regular, ink));
     }
     element = element.children(preview);
     match action {
@@ -195,10 +195,10 @@ pub(crate) fn relations_strip(
         return None;
     }
     let tokens = ctx.tokens;
-    let (padding, fill) = if compact {
-        (Edges::xy(16.0, 6.0), tokens.bg_sidebar)
+    let padding = if compact {
+        Edges::xy(16.0, 6.0)
     } else {
-        (Edges::xy(22.0, 8.0), tokens.bg_sidebar)
+        Edges::xy(22.0, 8.0)
     };
     let mut row = Element::row(Role::Region)
         .with_test_id("linear-relations")
@@ -211,8 +211,10 @@ pub(crate) fn relations_strip(
                 .align(Align::Center)
                 .shrink(0.0)
                 .clip(),
-        )
-        .with_background(fill);
+        );
+    if compact {
+        row = row.with_background(tokens.bg_sidebar);
+    }
     if let Some(left) = blocked_by {
         row = row.child(left);
         if blocks.is_some() {
