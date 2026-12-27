@@ -15,7 +15,7 @@ use roger_state::logic::integrations::linear_pane::{
     leading_linear_group, linear_priority_label, summarize_issue_dependencies, LinearPaneGroup,
     LinearThreadLink,
 };
-use roger_state::logic::threads::threads_hud::{compute_threads_dock_layout, ThreadHudGroup};
+use roger_state::logic::threads::threads_hud::ThreadHudGroup;
 use roger_state::logic::threads::ticket_status::original_status_name;
 use std::collections::HashMap;
 
@@ -28,8 +28,7 @@ const TOP_CLEARANCE: f32 = 178.0;
 const MAX_HEIGHT: f32 = 560.0;
 
 fn bottom(ctx: &RenderCtx<'_>) -> f32 {
-    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+    if crate::main_view::bottom_left_lifted(ctx) {
         LIFTED_BOTTOM
     } else {
         BOTTOM
@@ -156,13 +155,18 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
                 color: tokens.shadow_pop,
             })
             .on_escape(UiAction::ToggleLinearPane);
-    } else if state.canvas_mode == roger_core::CanvasMode::Orbit25 && !state.prefs.plain_view {
-        pane = pane.with_shadow(Shadow {
+    } else if matches!(
+        state.canvas_style,
+        roger_core::CanvasStyle::Orbit25 | roger_core::CanvasStyle::Orbit25Light
+    ) && !state.prefs.plain_view
+    {
+        let wash = tokens.bg_chat.with_alpha(0.86);
+        pane = pane.with_background(wash).with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 0.0,
             blur: 0.0,
             spread: 8.0,
-            color: tokens.bg_chat.with_alpha(0.86),
+            color: wash,
         });
     }
     if can_filter {

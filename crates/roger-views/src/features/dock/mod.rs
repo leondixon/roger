@@ -7,7 +7,7 @@ pub use status::readout;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CanvasMode, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
+    Border, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
     IconKind, PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode,
     ThreadsDockView, UiAction, VectorPath,
 };
@@ -605,13 +605,18 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_shadow(shadow(tokens));
-    } else if ctx.state.canvas_mode == CanvasMode::Orbit25 {
-        card = card.with_shadow(Shadow {
+    } else if matches!(
+        ctx.state.canvas_style,
+        roger_core::CanvasStyle::Orbit25 | roger_core::CanvasStyle::Orbit25Light
+    ) && !ctx.state.prefs.plain_view
+    {
+        let wash = tokens.bg_chat.with_alpha(0.86);
+        card = card.with_background(wash).with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 0.0,
             blur: 0.0,
             spread: 8.0,
-            color: tokens.bg_chat.with_alpha(0.86),
+            color: wash,
         });
     }
     let usage = status::usage(&dock);
@@ -686,11 +691,17 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let cards = threads.cards.len();
-    let merging = groups
-        .working
+    let merging = ctx
+        .state
+        .tasks
         .iter()
-        .chain(&groups.attention)
-        .filter(|task| task.merge_queued || task.merge_in_progress)
+        .filter(|task| {
+            task.merge_queued
+                && !matches!(
+                    task.status,
+                    OrchTaskStatus::Testing | OrchTaskStatus::Shipping
+                )
+        })
         .count();
     let mut segments: Vec<(PillMark, String)> = [
         (
@@ -729,7 +740,8 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     .map(|(mark, _, text)| (mark, text))
     .collect();
     if segments.is_empty() {
-        let done = threads.selection.visible.completed.len();
+        let done = threads.selection.visible.completed.len()
+            + threads.selection.visible.ended.len();
         let hidden = threads.selection.hidden_history.len();
         segments.push(if done > 0 {
             (PillMark::Dot(tokens.success), format!("{done} done"))

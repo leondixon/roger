@@ -1462,6 +1462,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
     let mut rows = vec![
         (
             "Window",
+            Some("This window's process. 100% CPU is one full core."),
             describe(
                 sample.and_then(|s| s.renderer.as_ref()),
                 previous.and_then(|s| s.renderer.as_ref()),
@@ -1469,6 +1470,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
         ),
         (
             "GPU process",
+            Some("The graphics process shared by all of Roger's windows. 100% CPU is one full core."),
             describe(
                 sample.and_then(|s| s.gpu.as_ref()),
                 previous.and_then(|s| s.gpu.as_ref()),
@@ -1478,6 +1480,7 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
     if let Some(sample) = sample {
         rows.push((
             "Acceleration",
+            None,
             if sample.software.is_empty() {
                 "On".to_string()
             } else {
@@ -1507,24 +1510,38 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
         );
     let panel = Element::column(Role::Region)
         .with_test_id("perf-readout")
-        .with_label("Performance readout")
+        .with_label("Performance")
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::tr(56.0, 16.0))
-                .w(240.0)
-                .p(8.0)
-                .gap(4.0),
+                .pos_absolute(AbsoluteInset::tl(88.0, 18.0))
+                .min_w(240.0)
+                .padding(Edges::new(6.0, 10.0, 9.0, 10.0))
+                .gap(3.0),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.glass_pill_bg)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
         .child(header);
-    Some(panel.children(rows.into_iter().map(|(name, value)| {
+    Some(panel.children(rows.into_iter().map(|(name, tip, value)| {
+        let mut dt = label(name, 11.0, FontWeight::Regular, tokens.text_secondary);
+        if let Some(tip) = tip {
+            dt = dt.with_tooltip(tip);
+        }
+        let warn = name == "Acceleration" && value.starts_with("Off");
         Element::row(Role::Region)
             .with_label(format!("{name}: {value}"))
-            .with_style(LayoutStyle::row().w_full())
-            .child(label(name, 10.0, FontWeight::Regular, tokens.text_muted))
+            .with_style(LayoutStyle::row().w_full().gap(14.0))
+            .child(dt)
             .child(spacer())
-            .child(label(value, 10.0, FontWeight::Regular, tokens.text_primary))
+            .child(label(
+                value,
+                11.0,
+                FontWeight::Regular,
+                if warn {
+                    tokens.warning
+                } else {
+                    tokens.text_primary
+                },
+            ))
     })))
 }
