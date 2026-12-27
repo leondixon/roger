@@ -1,14 +1,15 @@
 use super::search::Search;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, FontKind, FontWeight, IconKind, ResolvedTokens, RichText,
-    Role, Secrecy, SettingsAction, SpanChip, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Rect,
+    ResolvedTokens, RichText, Role, Secrecy, SettingsAction, Shadow, SpanChip, TextAlign, TextSpan,
+    TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    badge, button, focus_ringed, label, menu, paragraph, spacer, switch_sm, text_field, ButtonVariant,
+    divider, focus_ringed, label, menu, paragraph, spacer, switch_sm, text_field, ButtonVariant,
     FieldProps, MenuItem, Tone,
 };
-use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
+use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_state::AppState;
 
 pub(crate) struct View<'a> {
@@ -16,6 +17,50 @@ pub(crate) struct View<'a> {
     pub state: &'a AppState,
     pub tokens: &'a ResolvedTokens,
     pub search: Search,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BtnSize {
+    Xs,
+    Sm,
+    Md,
+}
+
+pub(crate) struct Segment<V> {
+    pub label: String,
+    pub aria_label: Option<String>,
+    pub value: V,
+    pub action: UiAction,
+    pub swatch: Option<Color>,
+    pub dot: Option<Color>,
+}
+
+impl<V> Segment<V> {
+    pub fn new(label: impl Into<String>, value: V, action: UiAction) -> Self {
+        Self {
+            label: label.into(),
+            aria_label: None,
+            value,
+            action,
+            swatch: None,
+            dot: None,
+        }
+    }
+
+    pub fn swatch(mut self, color: Color) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    pub fn dot(mut self, color: Color) -> Self {
+        self.dot = Some(color);
+        self
+    }
+
+    pub fn aria_label(mut self, text: impl Into<String>) -> Self {
+        self.aria_label = Some(text.into());
+        self
+    }
 }
 
 pub(crate) struct Field<'a> {
@@ -26,6 +71,7 @@ pub(crate) struct Field<'a> {
     pub rows: usize,
     pub submit: Option<UiAction>,
     pub value: Option<String>,
+    pub align_right: bool,
 }
 
 impl<'a> Field<'a> {
@@ -38,6 +84,7 @@ impl<'a> Field<'a> {
             rows: 1,
             submit: None,
             value: None,
+            align_right: false,
         }
     }
 
@@ -60,6 +107,11 @@ impl<'a> Field<'a> {
         self.submit = Some(action.into());
         self
     }
+
+    pub fn align_right(mut self) -> Self {
+        self.align_right = true;
+        self
+    }
 }
 
 pub(crate) fn column(gap: f32) -> Element {
@@ -78,6 +130,64 @@ pub(crate) fn row(gap: f32) -> Element {
 pub(crate) fn fill(gap: f32) -> Element {
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().gap(gap).grow(1.0).shrink(1.0).min_w(0.0))
+}
+
+pub(crate) fn mix(a: Color, b: Color, t: f32) -> Color {
+    let k = 1.0 - t;
+    Color::rgba(
+        a.r * k + b.r * t,
+        a.g * k + b.g * t,
+        a.b * k + b.b * t,
+        a.a * k + b.a * t,
+    )
+}
+
+pub(crate) fn switch_md(checked: bool, tokens: &ResolvedTokens) -> Element {
+    let track_bg = if checked {
+        tokens.accent_color
+    } else {
+        tokens.bg_surface_active
+    };
+    let thumb_bg = if checked {
+        tokens.text_on_accent
+    } else {
+        tokens.text_secondary
+    };
+    let thumb_left = if checked { 17.0 } else { 3.0 };
+    Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(32.0).h(18.0).shrink(0.0))
+        .with_background(track_bg)
+        .with_radius(9.0)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().absolute(Rect::new(thumb_left, 3.0, 12.0, 12.0)))
+                .with_background(thumb_bg)
+                .with_radius(6.0),
+        )
+}
+
+pub(crate) fn tone_soft_bg(tone: Tone, tokens: &ResolvedTokens) -> Color {
+    let dark = tokens.theme == ThemeMode::Dark;
+    match tone {
+        Tone::Success => tokens.success.with_alpha(if dark { 0.14 } else { 0.10 }),
+        Tone::Warning => tokens.warning.with_alpha(0.14),
+        Tone::Danger => tokens.danger.with_alpha(if dark { 0.14 } else { 0.09 }),
+        Tone::Accent => tokens.accent_soft,
+        Tone::Merged => tokens.merged.with_alpha(if dark { 0.15 } else { 0.12 }),
+        Tone::Neutral | Tone::Muted => tokens.bg_selected,
+    }
+}
+
+pub(crate) fn tone_fg(tone: Tone, tokens: &ResolvedTokens) -> Color {
+    match tone {
+        Tone::Success => tokens.success,
+        Tone::Warning => tokens.warning,
+        Tone::Danger => tokens.danger,
+        Tone::Accent => tokens.accent_text,
+        Tone::Merged => tokens.merged,
+        Tone::Neutral => tokens.text_secondary,
+        Tone::Muted => tokens.text_muted,
+    }
 }
 
 impl View<'_> {
@@ -124,11 +234,19 @@ impl View<'_> {
     }
 
     pub fn muted(&self, text: &str) -> Element {
-        paragraph(text, 11.5, self.tokens.text_muted, 1.4)
+        paragraph(text, 12.0, self.tokens.text_muted, 1.45)
     }
 
     pub fn mono(&self, text: &str) -> Element {
         let mut line = paragraph(text, 11.5, self.tokens.text_secondary, 1.45);
+        if let roger_layout::ElementKind::Text { style, .. } = &mut line.kind {
+            style.font = FontKind::Mono;
+        }
+        line
+    }
+
+    pub fn mono_primary(&self, text: &str) -> Element {
+        let mut line = paragraph(text, 11.5, self.tokens.text_primary, 1.45);
         if let roger_layout::ElementKind::Text { style, .. } = &mut line.kind {
             style.font = FontKind::Mono;
         }
@@ -142,11 +260,246 @@ impl View<'_> {
     }
 
     pub fn error(&self, text: &str) -> Element {
-        self.status(text, self.tokens.danger)
+        self.banner_simple(Tone::Danger, text, None)
     }
 
     pub fn badge(&self, text: impl Into<String>, tone: Tone) -> Element {
-        badge(text, tone, self.tokens)
+        self.pill_badge(text, tone, false)
+    }
+
+    pub fn pill_badge(&self, text: impl Into<String>, tone: Tone, mono: bool) -> Element {
+        let text = text.into();
+        let bg = tone_soft_bg(tone, self.tokens);
+        let fg = tone_fg(tone, self.tokens);
+        let style = TextStyle {
+            font: if mono { FontKind::Mono } else { FontKind::Sans },
+            size: 10.0,
+            weight: FontWeight::Medium,
+            line_height: 1.4,
+            color: fg,
+            align: TextAlign::Left,
+            wrap: false,
+        };
+        Element::row(Role::Badge)
+            .with_label(text.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .h(16.0)
+                    .px(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_radius(999.0)
+            .child(Element::text(text, style))
+    }
+
+    pub fn status_badge(&self, tone: Tone, text: impl Into<String>) -> Element {
+        let text = text.into();
+        let bg = tone_soft_bg(tone, self.tokens);
+        let fg = tone_fg(tone, self.tokens);
+        let lead = match tone {
+            Tone::Success => Element::icon(IconKind::Check, fg, 11.0),
+            Tone::Danger => Element::icon(IconKind::AlertTriangle, fg, 11.0),
+            _ => Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(fg)
+                .with_radius(3.0),
+        };
+        Element::row(Role::Badge)
+            .with_label(text.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .h(18.0)
+                    .px(6.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_radius(999.0)
+            .child(lead)
+            .child(label(text, 11.0, FontWeight::Medium, fg))
+    }
+
+    pub fn banner_simple(
+        &self,
+        tone: Tone,
+        text: &str,
+        action: Option<Element>,
+    ) -> Element {
+        let fg = tone_fg(tone, self.tokens);
+        let icon = match tone {
+            Tone::Danger | Tone::Warning => IconKind::AlertTriangle,
+            Tone::Success => IconKind::Check,
+            _ => IconKind::Info,
+        };
+        row(8.0)
+            .with_role(if tone == Tone::Danger {
+                Role::Alert
+            } else {
+                Role::Status
+            })
+            .with_label(text)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(8.0, 6.0))
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tone_soft_bg(tone, self.tokens))
+            .with_radius(self.tokens.radius_sm)
+            .child(Element::icon(icon, fg, 14.0))
+            .child(fill(0.0).child(paragraph(text, 12.0, self.tokens.text_primary, 1.45)))
+            .children(action)
+    }
+
+    pub fn kbd(&self, text: &str, xs: bool) -> Element {
+        let (h, min_w, px, size) = if xs {
+            (14.0, 14.0, 3.0, 10.0)
+        } else {
+            (16.0, 16.0, 4.0, 10.5)
+        };
+        Element::row(Role::Region)
+            .with_label(text)
+            .with_style(
+                LayoutStyle::row()
+                    .min_w(min_w)
+                    .h(h)
+                    .px(px)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(self.tokens.bg_surface_active)
+            .with_radius(4.0)
+            .child(label(
+                text,
+                size,
+                FontWeight::Medium,
+                self.tokens.text_secondary,
+            ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn btn_sized(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        size: BtnSize,
+        icon: Option<IconKind>,
+        action: impl Into<UiAction>,
+        in_card: bool,
+    ) -> Element {
+        let tokens = self.tokens;
+        let hovered = self.ctx.ui.is_hovered(id);
+        let focused = self.ctx.ui.is_focused(id);
+        let (h, px, gap, radius, font, icon_size) = match size {
+            BtnSize::Xs => (22.0, 8.0, 4.0, tokens.radius_sm, 11.0, 11.0),
+            BtnSize::Sm => (26.0, 10.0, 6.0, 7.0, 12.0, 12.0),
+            BtnSize::Md => (30.0, 12.0, 6.0, tokens.radius_md, 12.5, 13.0),
+        };
+        let (bg, base_border, fg) = match variant {
+            ButtonVariant::Primary => (
+                if hovered {
+                    tokens.accent_hover
+                } else {
+                    tokens.accent_color
+                },
+                Color::TRANSPARENT,
+                tokens.text_on_accent,
+            ),
+            ButtonVariant::Secondary if in_card => (
+                if hovered {
+                    mix(tokens.bg_elevated, tokens.text_primary, 0.05)
+                } else {
+                    tokens.bg_elevated
+                },
+                if hovered {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ),
+            ButtonVariant::Secondary => (
+                if hovered {
+                    tokens.bg_surface_active
+                } else {
+                    tokens.bg_surface_hover
+                },
+                if hovered {
+                    tokens.border_strong
+                } else {
+                    tokens.border_medium
+                },
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ),
+            ButtonVariant::Ghost => (
+                if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                },
+                Color::TRANSPARENT,
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            ),
+            ButtonVariant::Danger => (
+                if hovered {
+                    Color::from_rgba8(0xa9, 0x1f, 0x24, 0xff)
+                } else {
+                    tokens.danger_fill
+                },
+                Color::TRANSPARENT,
+                Color::WHITE,
+            ),
+        };
+        let border = Border::new(1.0, if focused { tokens.focus_ring } else { base_border });
+        let mut el = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(text)
+            .with_style(
+                LayoutStyle::row()
+                    .h(h)
+                    .px(px)
+                    .gap(gap)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(radius)
+            .with_border(border)
+            .with_action(action.into())
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer);
+        if bg.a > 0.0 {
+            el = el.with_background(bg);
+        }
+        if let Some(icon) = icon {
+            el = el.child(Element::icon(icon, fg, icon_size));
+        }
+        if !text.is_empty() {
+            el = el.child(label(text, font, FontWeight::Medium, fg));
+        }
+        el
     }
 
     pub fn button(
@@ -157,21 +510,70 @@ impl View<'_> {
         icon: Option<IconKind>,
         action: impl Into<UiAction>,
     ) -> Element {
-        button(
+        self.btn_sized(id, text, variant, BtnSize::Sm, icon, action, false)
+    }
+
+    pub fn card_button(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        icon: Option<IconKind>,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        self.btn_sized(id, text, variant, BtnSize::Sm, icon, action, true)
+    }
+
+    pub fn button_xs(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        icon: Option<IconKind>,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        self.btn_sized(id, text, variant, BtnSize::Xs, icon, action, false)
+    }
+
+    pub fn card_button_xs(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        icon: Option<IconKind>,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        self.btn_sized(id, text, variant, BtnSize::Xs, icon, action, true)
+    }
+
+    pub fn button_md(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        icon: Option<IconKind>,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        self.btn_sized(id, text, variant, BtnSize::Md, icon, action, false)
+    }
+
+    pub fn disabled_button_sized(
+        &self,
+        id: &str,
+        text: &str,
+        variant: ButtonVariant,
+        size: BtnSize,
+        in_card: bool,
+    ) -> Element {
+        let mut button = self.btn_sized(
             id,
             text,
             variant,
-            icon,
-            action.into(),
-            self.ctx.ui.is_hovered(id),
-            self.ctx.ui.is_focused(id),
-            self.tokens,
-        )
-    }
-
-    pub fn disabled_button(&self, id: &str, text: &str, variant: ButtonVariant) -> Element {
-        let unused = UiAction::CloseSettings;
-        let mut button = button(id, text, variant, None, unused, false, false, self.tokens);
+            size,
+            None,
+            UiAction::CloseSettings,
+            in_card,
+        );
         button.action = None;
         button
             .with_disabled(true)
@@ -180,18 +582,31 @@ impl View<'_> {
             .with_effects(0.5, 0.0, 0.0)
     }
 
-    pub fn submit_button(
+    pub fn disabled_button(&self, id: &str, text: &str, variant: ButtonVariant) -> Element {
+        self.disabled_button_sized(id, text, variant, BtnSize::Sm, false)
+    }
+
+    pub fn submit_button_icon(
         &self,
         id: &str,
         text: &str,
         busy_text: &str,
+        icon: Option<IconKind>,
         busy: bool,
         action: impl Into<UiAction>,
     ) -> Element {
         if busy {
-            self.disabled_button(id, busy_text, ButtonVariant::Primary)
+            self.disabled_button_sized(id, busy_text, ButtonVariant::Primary, BtnSize::Md, false)
         } else {
-            self.button(id, text, ButtonVariant::Primary, None, action)
+            self.btn_sized(
+                id,
+                text,
+                ButtonVariant::Primary,
+                BtnSize::Md,
+                icon,
+                action,
+                false,
+            )
         }
     }
 
@@ -204,7 +619,7 @@ impl View<'_> {
     ) -> Element {
         let hovered = self.ctx.ui.is_hovered(id);
         let ink = if hovered {
-            self.tokens.text_strong
+            self.tokens.text_primary
         } else {
             self.tokens.text_secondary
         };
@@ -219,7 +634,7 @@ impl View<'_> {
                     .justify(Justify::Center)
                     .shrink(0.0),
             )
-            .with_radius(self.tokens.radius_sm)
+            .with_radius(7.0)
             .with_action(action.into())
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
@@ -229,6 +644,88 @@ impl View<'_> {
             element = element.with_background(self.tokens.bg_surface_hover);
         }
         self.ringed(element, id)
+    }
+
+    pub fn danger_icon_button(
+        &self,
+        id: &str,
+        name: &str,
+        icon: IconKind,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        let hovered = self.ctx.ui.is_hovered(id);
+        let ink = if hovered {
+            self.tokens.danger
+        } else {
+            self.tokens.text_secondary
+        };
+        let mut element = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name)
+            .with_style(
+                LayoutStyle::row()
+                    .w(28.0)
+                    .h(28.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(7.0)
+            .with_action(action.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_tooltip(name)
+            .child(Element::icon(icon, ink, 13.0));
+        if hovered {
+            element = element.with_background(tone_soft_bg(Tone::Danger, self.tokens));
+        }
+        self.ringed(element, id)
+    }
+
+    pub fn surface_icon_button(
+        &self,
+        id: &str,
+        name: &str,
+        icon: IconKind,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        let hovered = self.ctx.ui.is_hovered(id);
+        let bg = if hovered {
+            mix(self.tokens.bg_elevated, self.tokens.text_primary, 0.05)
+        } else {
+            self.tokens.bg_elevated
+        };
+        let border = if self.ctx.ui.is_focused(id) {
+            self.tokens.focus_ring
+        } else if hovered {
+            self.tokens.border_medium
+        } else {
+            self.tokens.border_subtle
+        };
+        let ink = if hovered {
+            self.tokens.text_strong
+        } else {
+            self.tokens.text_primary
+        };
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name)
+            .with_style(
+                LayoutStyle::row()
+                    .w(30.0)
+                    .h(30.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(7.0)
+            .with_action(action.into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_tooltip(name)
+            .child(Element::icon(icon, ink, 13.0))
     }
 
     fn ringed(&self, element: Element, id: &str) -> Element {
@@ -245,8 +742,28 @@ impl View<'_> {
         let element = Element::row(Role::Switch)
             .with_test_id(id)
             .with_label(name)
-            .with_style(LayoutStyle::row().p(2.0).shrink(0.0))
+            .with_style(LayoutStyle::row().p(1.0).shrink(0.0))
             .with_radius(10.0)
+            .with_action(action.into())
+            .with_focusable(true)
+            .with_checked(Some(checked))
+            .with_cursor(CursorKind::Pointer)
+            .child(switch_md(checked, self.tokens));
+        self.ringed(element, id)
+    }
+
+    pub fn switch_small(
+        &self,
+        id: &str,
+        name: &str,
+        checked: bool,
+        action: impl Into<UiAction>,
+    ) -> Element {
+        let element = Element::row(Role::Switch)
+            .with_test_id(id)
+            .with_label(name)
+            .with_style(LayoutStyle::row().p(1.0).shrink(0.0))
+            .with_radius(9.0)
             .with_action(action.into())
             .with_focusable(true)
             .with_checked(Some(checked))
@@ -281,7 +798,14 @@ impl View<'_> {
                     .shrink(0.0),
             )
             .with_radius(4.0)
-            .with_border(Border::new(1.0, self.tokens.border_medium));
+            .with_border(Border::new(
+                1.0,
+                if checked {
+                    self.tokens.accent_color
+                } else {
+                    self.tokens.border_medium
+                },
+            ));
         if checked {
             tick = tick
                 .with_background(self.tokens.accent_color)
@@ -297,7 +821,12 @@ impl View<'_> {
             .with_checked(Some(checked))
             .with_cursor(CursorKind::Pointer)
             .child(tick)
-            .child(label(name, 12.0, FontWeight::Regular, self.tokens.text_primary));
+            .child(label(
+                name,
+                12.5,
+                FontWeight::Regular,
+                self.tokens.text_secondary,
+            ));
         self.ringed(element, id)
     }
 
@@ -308,38 +837,113 @@ impl View<'_> {
         options: Vec<(&str, V, UiAction)>,
         selected: &V,
     ) -> Element {
+        let items = options
+            .into_iter()
+            .map(|(text, value, action)| Segment::new(text, value, action))
+            .collect();
+        self.segmented_rich(id, name, items, selected, false)
+    }
+
+    pub fn segmented_xs<V: PartialEq>(
+        &self,
+        id: &str,
+        name: &str,
+        options: Vec<(&str, V, UiAction)>,
+        selected: &V,
+    ) -> Element {
+        let items = options
+            .into_iter()
+            .map(|(text, value, action)| Segment::new(text, value, action))
+            .collect();
+        self.segmented_rich(id, name, items, selected, true)
+    }
+
+    pub fn segmented_rich<V: PartialEq>(
+        &self,
+        id: &str,
+        name: &str,
+        options: Vec<Segment<V>>,
+        selected: &V,
+        xs: bool,
+    ) -> Element {
+        let tokens = self.tokens;
+        let light = tokens.theme == ThemeMode::Light;
+        let (track_r, seg_h, seg_px, seg_r, seg_gap, font) = if xs {
+            (7.0, 22.0, 8.0, 5.0, 4.0, 11.0)
+        } else {
+            (9.0, 26.0, 10.0, 7.0, 5.0, 12.0)
+        };
         let mut group = row(2.0)
             .with_test_id(id)
             .with_label(name)
-            .with_background(self.tokens.bg_surface)
-            .with_radius(self.tokens.radius_md)
+            .with_background(tokens.bg_surface)
+            .with_radius(track_r)
             .with_style(LayoutStyle::row().gap(2.0).p(2.0).shrink(0.0))
             .arrow_navigation(true);
-        for (text, value, action) in options {
-            let short = text.split(',').next().unwrap_or(text);
-            let option = format!("{id}-{}", short.to_lowercase().replace(' ', "-"));
-            let on = value == *selected;
-            let ink = if on || self.ctx.ui.is_hovered(&option) {
-                self.tokens.text_strong
+        for seg in options {
+            let short = seg.label.split(',').next().unwrap_or(&seg.label);
+            let option_id = format!("{id}-{}", short.to_lowercase().replace(' ', "-"));
+            let on = seg.value == *selected;
+            let ink = if on {
+                tokens.text_strong
+            } else if self.ctx.ui.is_hovered(&option_id) {
+                tokens.text_primary
             } else {
-                self.tokens.text_secondary
+                tokens.text_secondary
             };
-            let mut choice = row(0.0)
+            let accessible = seg.aria_label.unwrap_or_else(|| seg.label.clone());
+            let mut choice = row(seg_gap)
                 .with_role(Role::Button)
-                .with_test_id(option.clone())
-                .with_label(text)
-                .with_style(LayoutStyle::row().h(24.0).px(10.0).align(Align::Center))
-                .with_radius(self.tokens.radius_sm)
-                .with_action(action)
+                .with_test_id(option_id.clone())
+                .with_label(accessible)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(seg_h)
+                        .px(seg_px)
+                        .gap(seg_gap)
+                        .align(Align::Center),
+                )
+                .with_radius(seg_r)
+                .with_action(seg.action)
                 .with_focusable(true)
                 .with_selected(on)
                 .with_checked(Some(on))
-                .with_cursor(CursorKind::Pointer)
-                .child(label(text, 12.0, FontWeight::Medium, ink));
-            if on {
-                choice = choice.with_background(self.tokens.bg_surface_active);
+                .with_cursor(CursorKind::Pointer);
+            if let Some(swatch) = seg.swatch {
+                choice = choice.child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(10.0).h(10.0).shrink(0.0))
+                        .with_background(swatch)
+                        .with_border(Border::new(1.0, tokens.border_medium))
+                        .with_radius(5.0),
+                );
             }
-            group = group.child(self.ringed(choice, &option));
+            if let Some(dot) = seg.dot {
+                choice = choice.child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+                        .with_background(dot)
+                        .with_radius(3.5),
+                );
+            }
+            choice = choice.child(label(seg.label, font, FontWeight::Medium, ink));
+            if on {
+                choice = choice.with_background(if light {
+                    Color::WHITE
+                } else {
+                    tokens.bg_surface_active
+                });
+                if light {
+                    choice = choice.with_shadow(Shadow {
+                        offset_x: 0.0,
+                        offset_y: 1.0,
+                        blur: 2.0,
+                        spread: 0.0,
+                        color: Color::rgba(0.0, 0.0, 0.0, 0.08),
+                    });
+                }
+            }
+            group = group.child(self.ringed(choice, &option_id));
         }
         group
     }
@@ -351,56 +955,95 @@ impl View<'_> {
         shown: &str,
         items: impl FnOnce() -> Vec<MenuItem>,
     ) -> Element {
+        self.select_w(id, name, shown, 240.0, items)
+    }
+
+    pub fn select_w(
+        &self,
+        id: &str,
+        name: &str,
+        shown: &str,
+        width: f32,
+        items: impl FnOnce() -> Vec<MenuItem>,
+    ) -> Element {
+        let tokens = self.tokens;
         let list = format!("{id}-menu");
-        let open = UiAction::Ui(UiCommand::TogglePopover {
+        let open_action = UiAction::Ui(UiCommand::TogglePopover {
             id: list.clone(),
             anchor: AnchorTo::Node(id.to_string()),
         });
-        let trigger = row(6.0)
+        let open = self.ctx.ui.popovers.anchor(&list).is_some();
+        let hovered = self.ctx.ui.is_hovered(id);
+        let bg = if hovered || open {
+            mix(tokens.bg_elevated, tokens.text_primary, 0.05)
+        } else {
+            tokens.bg_elevated
+        };
+        let border = if self.ctx.ui.is_focused(id) {
+            tokens.focus_ring
+        } else if hovered || open {
+            tokens.border_medium
+        } else {
+            tokens.border_subtle
+        };
+        let trigger = row(8.0)
             .with_role(Role::Button)
             .with_test_id(id)
             .with_label(name)
             .with_value(shown)
             .with_style(
                 LayoutStyle::row()
+                    .w(width)
                     .h(30.0)
-                    .px(10.0)
-                    .gap(6.0)
-                    .max_w(280.0)
+                    .padding(Edges::new(0.0, 8.0, 0.0, 10.0))
+                    .gap(8.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_background(self.tokens.bg_elevated)
-            .with_border(Border::new(1.0, self.tokens.border_medium))
-            .with_radius(self.tokens.radius_md)
-            .with_action(open)
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(7.0)
+            .with_action(open_action)
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
-            .child(label(shown, 12.0, FontWeight::Regular, self.tokens.text_primary))
-            .child(Element::icon(IconKind::ChevronDown, self.tokens.text_muted, 11.0));
+            .child(
+                label(shown, 12.5, FontWeight::Regular, tokens.text_primary)
+                    .ellipsis()
+                    .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            )
+            .child(Element::icon(
+                IconKind::ChevronDown,
+                tokens.text_muted,
+                13.0,
+            ));
         // why: the list is only worth building while it is open.
-        let open = self.ctx.ui.popovers.anchor(&list).is_some();
         let panel = open.then(items).and_then(|items| {
             menu(
                 self.ctx.ui,
                 &list,
-                Placement::default(),
+                Placement {
+                    side: Side::Bottom,
+                    align: Align::End,
+                    offset: 4.0,
+                },
                 items,
-                self.tokens,
+                tokens,
             )
         });
-        column(0.0)
-            .child(self.ringed(trigger, id))
-            .children(panel)
+        column(0.0).child(trigger).children(panel)
     }
 
     pub fn field(&self, field: Field<'_>) -> Element {
         let focused = self.ctx.ui.is_focused(field.id);
+        let hovered = self.ctx.ui.is_hovered(field.id);
         let border = if focused {
             Border::new(1.0, self.tokens.focus_ring)
-        } else {
+        } else if hovered {
             Border::new(1.0, self.tokens.border_medium)
+        } else {
+            Border::new(1.0, self.tokens.border_subtle)
         };
+        let single = field.rows <= 1;
         let input = text_field(
             self.ctx.ui,
             field.id,
@@ -419,78 +1062,216 @@ impl View<'_> {
             self.tokens,
         )
         .with_label(field.label);
-        Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .px(10.0)
-                    .py(6.0)
-                    .min_w(0.0)
-                    .grow(1.0)
-                    .shrink(1.0),
-            )
+        let mut style = LayoutStyle::row()
+            .px(10.0)
+            .py(if single { 0.0 } else { 8.0 })
+            .min_w(0.0)
+            .grow(1.0)
+            .shrink(1.0)
+            .align(Align::Center);
+        if single {
+            style = style.h(30.0);
+        }
+        let mut box_el = Element::row(Role::Region)
+            .with_style(style)
             .with_background(self.tokens.bg_elevated)
             .with_border(border)
-            .with_radius(self.tokens.radius_md)
-            .child(input)
+            .with_radius(7.0);
+        if field.align_right {
+            box_el = box_el.child(spacer());
+        }
+        box_el.child(input)
     }
 
     pub fn form_row(&self, name: &str, control: Element) -> Element {
-        row(10.0)
+        row(12.0)
             .child(
                 column(0.0)
-                    .with_style(LayoutStyle::column().w(112.0).shrink(0.0))
-                    .child(self.detail(name)),
+                    .with_style(LayoutStyle::column().w(140.0).shrink(0.0))
+                    .child(label(
+                        name,
+                        12.5,
+                        FontWeight::Regular,
+                        self.tokens.text_secondary,
+                    )),
             )
             .child(control)
     }
 
     pub fn setting(&self, entry: &str, control: Element) -> Element {
         let entry = super::search::entry(entry);
+        self.setting_custom(entry.label, entry.description, control, false)
+    }
+
+    pub fn setting_custom(
+        &self,
+        title: &str,
+        description: &str,
+        control: Element,
+        in_card: bool,
+    ) -> Element {
+        let pad = if in_card { 10.0 } else { 12.0 };
         row(16.0)
-            .with_style(LayoutStyle::row().gap(16.0).py(6.0).align(Align::Center).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(16.0)
+                    .py(pad)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
             .child(
                 fill(2.0)
-                    .child(self.title(entry.label))
-                    .child(self.detail(entry.description)),
+                    .child(self.title(title))
+                    .child(self.detail(description)),
             )
             .child(control)
+    }
+
+    pub fn rows(&self, items: Vec<Element>) -> Element {
+        let mut col = column(0.0).with_style(LayoutStyle::column().w_full().shrink(0.0));
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                col = col.child(divider(self.tokens));
+            }
+            col = col.child(item);
+        }
+        col
     }
 
     pub fn card(&self, id: &str) -> Element {
         column(10.0)
             .with_test_id(id)
-            .with_style(LayoutStyle::column().p(13.0).gap(10.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::xy(14.0, 12.0))
+                    .gap(10.0)
+                    .shrink(0.0),
+            )
             .with_background(self.tokens.bg_surface)
             .with_radius(10.0)
     }
 
     pub fn card_header(&self, icon: IconKind, title: &str, actions: Vec<Element>) -> Element {
-        row(7.0)
-            .child(Element::icon(icon, self.tokens.text_secondary, 14.0))
-            .child(fill(0.0).child(self.text(
-                title,
-                13.5,
-                FontWeight::Medium,
-                self.tokens.text_strong,
-            )))
+        self.card_header_titled(
+            icon,
+            self.text(title, 13.5, FontWeight::SemiBold, self.tokens.text_strong),
+            Vec::new(),
+            actions,
+        )
+    }
+
+    pub fn card_header_desc(
+        &self,
+        icon: IconKind,
+        title: &str,
+        description: &str,
+        actions: Vec<Element>,
+    ) -> Element {
+        row(8.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(icon, self.tokens.text_strong, 14.0))
+            .child(
+                fill(2.0)
+                    .child(self.title(title))
+                    .child(self.detail(description)),
+            )
             .children(actions)
     }
 
-    pub fn empty(&self, id: &str, title: &str, text: Option<&str>) -> Element {
+    pub fn card_header_titled(
+        &self,
+        icon: IconKind,
+        title: Element,
+        badges: Vec<Element>,
+        actions: Vec<Element>,
+    ) -> Element {
+        row(7.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(7.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(icon, self.tokens.text_strong, 15.0))
+            .child(title)
+            .children(badges)
+            .child(spacer())
+            .children(actions)
+    }
+
+    pub fn empty_with_icon(
+        &self,
+        id: &str,
+        icon: Option<IconKind>,
+        title: &str,
+        text: Option<&str>,
+    ) -> Element {
         let mut empty = column(4.0)
             .with_test_id(id)
             .with_label(title)
             .with_style(
                 LayoutStyle::column()
+                    .w_full()
                     .gap(4.0)
-                    .py(16.0)
-                    .px(16.0)
+                    .py(12.0)
+                    .px(8.0)
                     .align(Align::Center)
                     .shrink(0.0),
-            )
-            .child(paragraph(title, 13.0, self.tokens.text_strong, 1.4));
+            );
+        if let Some(icon) = icon {
+            empty = empty.child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w(28.0)
+                            .h(28.0)
+                            .margin(Edges::new(0.0, 0.0, 2.0, 0.0))
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(self.tokens.bg_surface)
+                    .with_radius(self.tokens.radius_sm)
+                    .child(Element::icon(icon, self.tokens.text_muted, 16.0)),
+            );
+        }
+        empty = empty.child(Element::text(
+            title,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.4,
+                color: self.tokens.text_primary,
+                align: TextAlign::Center,
+                wrap: true,
+            },
+        ));
         if let Some(text) = text {
-            empty = empty.child(paragraph(text, 12.0, self.tokens.text_secondary, 1.4));
+            empty = empty.child(
+                Element::text(
+                    text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.5,
+                        color: self.tokens.text_secondary,
+                        align: TextAlign::Center,
+                        wrap: true,
+                    },
+                )
+                .with_style(LayoutStyle::default().max_w(360.0)),
+            );
         }
         empty
     }
@@ -506,31 +1287,47 @@ impl View<'_> {
         confirm: &str,
         action: impl Into<UiAction>,
     ) -> Element {
-        column(8.0)
+        row(8.0)
             .with_role(Role::Alert)
             .with_test_id(id)
             .with_label(question)
-            .with_style(LayoutStyle::column().gap(8.0).p(10.0).shrink(0.0))
-            .with_background(self.tokens.danger.with_alpha(0.12))
-            .with_radius(self.tokens.radius_md)
-            .child(self.detail(question))
-            .child(
-                row(8.0)
-                    .child(spacer())
-                    .child(self.button(
-                        &format!("{id}-cancel"),
-                        "Cancel",
-                        ButtonVariant::Secondary,
-                        None,
-                        SettingsAction::Confirm(None),
-                    ))
-                    .child(self.button(
-                        &format!("{id}-confirm"),
-                        confirm,
-                        ButtonVariant::Danger,
-                        None,
-                        action,
-                    )),
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .padding(Edges::new(5.0, 6.0, 5.0, 8.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
             )
+            .with_background(tone_soft_bg(Tone::Danger, self.tokens))
+            .with_radius(self.tokens.radius_sm)
+            .child(
+                fill(0.0).child(Element::text(
+                    question,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 12.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.4,
+                        color: self.tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                )),
+            )
+            .child(self.card_button_xs(
+                &format!("{id}-cancel"),
+                "Cancel",
+                ButtonVariant::Secondary,
+                None,
+                SettingsAction::Confirm(None),
+            ))
+            .child(self.button_xs(
+                &format!("{id}-confirm"),
+                confirm,
+                ButtonVariant::Danger,
+                None,
+                action,
+            ))
     }
 }

@@ -14,13 +14,14 @@ pub(crate) use search::Search;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction, UiCommand,
+    Border, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow, UiAction,
+    UiCommand,
 };
 use roger_kit::{
-    discard_bar, divider, focus_ringed, guard_close, label, modal, scroll_area, text_field, ButtonVariant,
-    FieldProps, Tone,
+    discard_bar, divider, focus_ringed, guard_close, label, modal, scroll_area, text_field,
+    ButtonVariant, FieldProps, Tone,
 };
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use widgets::{column, fill, row, View};
 
 const MODAL: &str = "settings-backdrop";
@@ -55,7 +56,7 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
     let height = (ctx.viewport.height * 0.78)
         .min(660.0)
         .min(ctx.viewport.height - 140.0)
-        + 53.0;
+        + 50.0;
 
     let mut close_button = view.icon_button(
         "settings-close",
@@ -69,8 +70,7 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(52.0)
-                .px(18.0)
+                .padding(Edges::new(14.0, 12.0, 12.0, 18.0))
                 .align(Align::Center)
                 .shrink(0.0),
         )
@@ -108,7 +108,6 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
         .with_label("Settings")
         .with_style(LayoutStyle::column().w(width).h(height).clip())
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
@@ -142,15 +141,27 @@ fn clear_search() -> UiAction {
 fn nav(view: &View<'_>) -> Element {
     let tokens = view.tokens;
     let focused = view.ctx.ui.is_focused(SEARCH);
-    let search = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().px(10.0).py(6.0).shrink(0.0))
+    let hovered = view.ctx.ui.is_hovered(SEARCH);
+    let has_query = !view.state.settings_search_text.is_empty();
+    let mut search = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(32.0)
+                .padding(Edges::new(0.0, 6.0, 0.0, 8.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
         .with_background(tokens.bg_elevated)
         .with_border(if focused {
             Border::new(1.0, tokens.focus_ring)
+        } else if hovered {
+            Border::new(1.0, tokens.border_medium)
         } else {
             Border::new(1.0, tokens.border_subtle)
         })
-        .with_radius(8.0)
+        .with_radius(tokens.radius_md)
         .child(
             text_field(
                 view.ctx.ui,
@@ -158,7 +169,7 @@ fn nav(view: &View<'_>) -> Element {
                 FieldProps {
                     value: Some(&view.state.settings_search_text),
                     placeholder: "Search settings",
-                    size: 12.5,
+                    size: 13.0,
                     lines: 1..=1,
                     ..FieldProps::default()
                 },
@@ -166,6 +177,39 @@ fn nav(view: &View<'_>) -> Element {
             )
             .with_label("Search settings"),
         );
+    if has_query {
+        let clear_id = "settings-search-clear";
+        let clear_hovered = view.ctx.ui.is_hovered(clear_id);
+        let mut clear_btn = Element::row(Role::Button)
+            .with_test_id(clear_id)
+            .with_label("Clear search")
+            .with_tooltip("Clear search")
+            .with_action(clear_search())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_radius(4.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w(20.0)
+                    .h(20.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(
+                IconKind::X,
+                if clear_hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                },
+                12.0,
+            ));
+        if clear_hovered {
+            clear_btn = clear_btn.with_background(tokens.bg_surface_hover);
+        }
+        search = search.child(clear_btn);
+    }
 
     let mut tabs = column(1.0)
         .with_role(Role::TabList)
@@ -181,13 +225,11 @@ fn nav(view: &View<'_>) -> Element {
             LayoutStyle::column()
                 .w(210.0)
                 .h_full()
-                .px(10.0)
-                .py(14.0)
+                .padding(Edges::xy(10.0, 14.0))
                 .gap(10.0)
                 .shrink(0.0),
         )
         .with_background(tokens.bg_surface)
-        .with_radius(12.0)
         .child(search)
         .child(tabs)
 }
@@ -198,6 +240,7 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     let searching = view.search.searching();
     let selected = !searching && state.settings_section == section;
     let count = view.search.count(section);
+    let dimmed = searching && count == 0;
     let icon = match section {
         SettingsSection::General => IconKind::Settings,
         SettingsSection::Shortcuts => IconKind::Terminal,
@@ -222,10 +265,11 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
             _ => None,
         }
     };
+    let hovered = view.ctx.ui.is_hovered(&id);
     let ink = if selected {
         tokens.text_strong
-    } else if searching && count == 0 {
-        tokens.text_muted
+    } else if hovered {
+        tokens.text_primary
     } else {
         tokens.text_secondary
     };
@@ -250,7 +294,7 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
         .with_action(UiAction::SelectSettingsSection(section))
         .with_focusable(true)
         .with_selected(selected)
-        .with_cursor(roger_core::CursorKind::Pointer)
+        .with_cursor(CursorKind::Pointer)
         .child(Element::icon(icon, ink, 14.0))
         .child(fill(0.0).child(label(section.label(), 13.0, FontWeight::Medium, ink)));
     if let Some((n, _)) = badge {
@@ -258,8 +302,11 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     }
     if selected {
         tab = tab.with_background(tokens.bg_surface_active);
-    } else if view.ctx.ui.is_hovered(&id) {
+    } else if hovered {
         tab = tab.with_background(tokens.bg_surface_hover);
+    }
+    if dimmed {
+        tab = tab.with_effects(0.55, 0.0, 0.0);
     }
     focus_ringed(tab, view.ctx.ui.is_focused(&id), tokens)
 }
@@ -301,10 +348,16 @@ fn section(view: &View<'_>, section: SettingsSection) -> Element {
         titles = titles.child(view.detail(search::description(section)));
     }
     let mut header = row(12.0)
-        .with_style(LayoutStyle::row().gap(12.0).align(Align::Start).shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(12.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
         .child(titles);
     if searching {
-        header = header.child(view.button(
+        header = header.child(view.button_xs(
             &format!("settings-open-{id}"),
             &format!("Open {}", section.label()),
             ButtonVariant::Ghost,
@@ -314,12 +367,15 @@ fn section(view: &View<'_>, section: SettingsSection) -> Element {
     } else {
         header = header.children(actions);
     }
+    let body = column(14.0)
+        .with_style(LayoutStyle::column().w_full().gap(14.0).shrink(0.0))
+        .children(blocks);
     column(12.0)
         .with_test_id(format!("settings-section-{id}"))
         .with_label(section.label())
         .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0))
         .child(header)
-        .children(blocks)
+        .child(body)
 }
 
 fn content(view: &View<'_>) -> Element {
@@ -348,8 +404,7 @@ fn content(view: &View<'_>) -> Element {
                 .w_full()
                 .min_w(0.0)
                 .min_h(0.0)
-                .px(22.0)
-                .py(18.0)
+                .padding(Edges::new(18.0, 22.0, 24.0, 22.0))
                 .gap(26.0)
                 .clip(),
         );
@@ -359,19 +414,13 @@ fn content(view: &View<'_>) -> Element {
     let count = view.search.matched.len();
     if count == 0 {
         let query = view.state.settings_search_text.trim();
-        return content.child(view.empty(
+        return content.child(view.empty_with_icon(
             "settings-no-match",
+            Some(IconKind::Filter),
             &format!("No settings match “{query}”."),
             None,
         ));
     }
-    let noun = if count == 1 {
-        "setting matches"
-    } else {
-        "settings match"
-    };
-    let summary = format!("{count} {noun}");
-    content = content.child(view.muted(&summary).with_label(summary.clone()));
     for found in SettingsSection::ALL {
         if view.search.count(found) > 0 {
             content = content.child(section(view, found));

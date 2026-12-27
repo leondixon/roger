@@ -1,8 +1,11 @@
-use super::widgets::{column, fill, row, Field, View};
+use super::widgets::{column, fill, row, BtnSize, Field, View};
 use super::{run, Section};
-use roger_core::{FontWeight, IconKind, NativeAction, Secrecy, SettingsAction, UiAction};
-use roger_kit::{ButtonVariant, Tone};
-use roger_layout::{Element, LayoutStyle};
+use roger_core::{
+    Border, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy, SettingsAction,
+    TextAlign, TextStyle, UiAction,
+};
+use roger_kit::{divider, label, ButtonVariant, Tone};
+use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
     PatchWorkerReq, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerTelemetry,
 };
@@ -33,16 +36,12 @@ fn ram(telemetry: &WorkerTelemetry) -> String {
 
 fn heading(view: &View<'_>, id: &str, icon: IconKind, actions: Vec<Element>) -> Element {
     let entry = super::search::entry(id);
-    view.card(id).child(
-        row(7.0)
-            .child(Element::icon(icon, view.tokens.text_secondary, 14.0))
-            .child(
-                fill(2.0)
-                    .child(view.title(entry.label))
-                    .child(view.detail(entry.description)),
-            )
-            .children(actions),
-    )
+    view.card(id).child(view.card_header_desc(
+        icon,
+        entry.label,
+        entry.description,
+        actions,
+    ))
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -51,60 +50,113 @@ fn pair(view: &View<'_>) -> Element {
     if let Some(error) = &draft.pair_error {
         card = card.child(view.error(error));
     }
-    let input = |id, name, placeholder, secrecy| {
+    let input = |id, name, placeholder| {
         view.form_row(
             name,
-            view.field(
-                Field::new(id, name, placeholder)
-                    .secrecy(secrecy)
-                    .submit(SettingsAction::PairWorker),
-            ),
+            view.field(Field::new(id, name, placeholder).submit(SettingsAction::PairWorker)),
         )
     };
+    let shown = draft
+        .revealed
+        .iter()
+        .any(|revealed| revealed == field::WORKER_TOKEN);
+    let secrecy = if shown {
+        Secrecy::Private
+    } else {
+        Secrecy::Masked
+    };
+    let verb = if shown { "Hide" } else { "Show" };
+    let token_control = row(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .align(Align::Center),
+        )
+        .child(
+            view.field(
+                Field::new(
+                    field::WORKER_TOKEN,
+                    "Pairing token",
+                    "Paste token from worker init",
+                )
+                .secrecy(secrecy)
+                .submit(SettingsAction::PairWorker),
+            ),
+        )
+        .child(view.surface_icon_button(
+            "reveal-worker-token",
+            &format!("{verb} worker pairing token"),
+            if shown { IconKind::EyeOff } else { IconKind::Eye },
+            SettingsAction::ToggleReveal(field::WORKER_TOKEN.to_string()),
+        ));
     let auto_sync = !draft.pair_without_sync;
     let pairing = view.state.is_loading(WorkerCommand::Pair {
         body: WorkerPairReq::default(),
     });
-    card.child(input(field::WORKER_NAME, "Name", "Mac Mini", Secrecy::Open))
-        .child(input(
-            field::WORKER_URL,
-            "Tailscale URL",
-            "http://100.x.y.z:47822",
-            Secrecy::Open,
-        ))
-        .child(input(
-            field::WORKER_TOKEN,
-            "Pairing token",
-            "Paste token from worker init",
-            Secrecy::Masked,
-        ))
-        .child(view.checkbox(
-            "worker-pair-autosync",
-            "Auto-sync MCP servers & configs after pairing",
-            auto_sync,
-            SettingsAction::SetPairAutoSync(!auto_sync),
-        ))
-        .child(row(0.0).child(fill(0.0)).child(view.submit_button(
-            "worker-pair",
-            "Pair worker",
-            "Pairing…",
-            pairing,
-            SettingsAction::PairWorker,
-        )))
+    card.child(
+        column(8.0)
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+            .child(input(field::WORKER_NAME, "Name", "Mac Mini"))
+            .child(input(
+                field::WORKER_URL,
+                "Tailscale URL",
+                "http://100.x.y.z:47822",
+            ))
+            .child(view.form_row("Pairing token", token_control)),
+    )
+    .child(view.checkbox(
+        "worker-pair-autosync",
+        "Auto-sync MCP servers & configs after pairing",
+        auto_sync,
+        SettingsAction::SetPairAutoSync(!auto_sync),
+    ))
+    .child(row(0.0).child(fill(0.0)).child(view.submit_button_icon(
+        "worker-pair",
+        "Pair worker",
+        "Pairing…",
+        Some(IconKind::Plus),
+        pairing,
+        SettingsAction::PairWorker,
+    )))
 }
 
 fn install(view: &View<'_>) -> Element {
+    let tokens = view.tokens;
     let copy = view
-        .button(
+        .button_xs(
             "workers-copy-install",
             "Copy commands",
-            ButtonVariant::Secondary,
+            ButtonVariant::Ghost,
             None,
             UiAction::Native(NativeAction::CopyText(INSTALL_SNIPPET.to_string())),
         )
         .with_label("Copy macOS worker install commands");
-    heading(view, "workers-install", IconKind::Terminal, vec![copy])
-        .child(view.mono(INSTALL_SNIPPET))
+    let code_box = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(12.0, 10.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(Element::text(
+            INSTALL_SNIPPET,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 12.0,
+                weight: FontWeight::Regular,
+                line_height: 1.55,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ));
+    heading(view, "workers-install", IconKind::Terminal, vec![copy]).child(code_box)
 }
 
 fn busy_button(
@@ -113,26 +165,43 @@ fn busy_button(
     text: &str,
     icon: IconKind,
     command: WorkerCommand,
+    in_card: bool,
 ) -> Element {
     if view.state.is_loading(command.clone()) {
-        view.disabled_button(id, text, ButtonVariant::Secondary)
+        view.disabled_button_sized(id, text, ButtonVariant::Secondary, BtnSize::Sm, in_card)
+    } else if in_card {
+        view.card_button(id, text, ButtonVariant::Secondary, Some(icon), run(command))
     } else {
         view.button(id, text, ButtonVariant::Secondary, Some(icon), run(command))
     }
 }
 
 fn metric(view: &View<'_>, name: &str, value: String) -> Element {
-    row(4.0)
+    let tokens = view.tokens;
+    row(5.0)
         .with_label(name)
         .with_value(value.clone())
-        .with_style(LayoutStyle::row().gap(4.0).px(7.0).py(2.0).shrink(0.0))
-        .with_background(view.tokens.bg_elevated)
-        .with_radius(view.tokens.radius_sm)
-        .child(view.muted(name))
-        .child(view.text(&value, 11.5, FontWeight::Medium, view.tokens.text_primary))
+        .with_style(
+            LayoutStyle::row()
+                .gap(5.0)
+                .padding(Edges::xy(8.0, 3.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .child(label(name, 11.5, FontWeight::Medium, tokens.text_muted))
+        .child(label(
+            value,
+            11.5,
+            FontWeight::SemiBold,
+            tokens.text_primary,
+        ))
 }
 
 fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
+    let tokens = view.tokens;
     let id = worker.id.clone();
     let tone = match worker.status {
         WorkerNodeStatus::Online => Tone::Success,
@@ -144,13 +213,12 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     } else {
         ("Out of date", Tone::Warning)
     };
-    let mut title = row(7.0)
-        .child(Element::icon(IconKind::Cpu, view.tokens.text_secondary, 14.0))
-        .child(view.title(&worker.name))
-        .child(view.badge(status_label(worker.status), tone))
-        .child(view.badge(sync_label, sync_tone));
+    let mut badges = vec![
+        view.status_badge(tone, status_label(worker.status)),
+        view.status_badge(sync_tone, sync_label),
+    ];
     if worker.update_available {
-        title = title.child(view.badge("Older Roger", Tone::Warning));
+        badges.push(view.status_badge(Tone::Warning, "Older Roger"));
     }
 
     let draining = worker.status == WorkerNodeStatus::Draining || !worker.enabled;
@@ -167,6 +235,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                     ..Default::default()
                 },
             },
+            true,
         )
     } else {
         busy_button(
@@ -175,6 +244,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             "Drain",
             IconKind::Stop,
             WorkerCommand::Drain { id: id.clone() },
+            true,
         )
     };
     let mut actions = row(6.0);
@@ -185,6 +255,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             "Update Roger",
             IconKind::Refresh,
             WorkerCommand::Upgrade { id: id.clone() },
+            true,
         ));
     }
     actions = actions
@@ -197,6 +268,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 id: id.clone(),
                 include_mcp_secrets: true,
             },
+            true,
         ))
         .child(busy_button(
             view,
@@ -204,12 +276,13 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             "Test",
             IconKind::Activity,
             WorkerCommand::Test { id: id.clone() },
+            true,
         ))
         .child(toggle)
         .child(fill(0.0));
     let key = format!("worker:{id}");
     if !view.confirming(&key) {
-        actions = actions.child(view.icon_button(
+        actions = actions.child(view.danger_icon_button(
             &format!("worker-delete-{id}"),
             &format!("Remove worker {}", worker.name),
             IconKind::X,
@@ -217,10 +290,16 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ));
     }
 
+    let header = view.card_header_titled(
+        IconKind::Database,
+        label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
+        badges,
+        Vec::new(),
+    );
     let mut card = view
         .card(&format!("worker-{id}"))
         .with_label(worker.name.clone())
-        .child(title)
+        .child(header)
         .child(actions);
     if view.confirming(&key) {
         card = card.child(view.confirm_bar(
@@ -236,9 +315,14 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
         card = card.child(view.error(error));
     }
-    let mut address = row(10.0).child(view.mono(&worker.tailscale_url));
+    let mut address = row(8.0).child(view.mono(&worker.tailscale_url));
     if let Some(hostname) = worker.capabilities.hostname.as_deref() {
-        address = address.child(view.muted(hostname));
+        address = address.child(label(
+            hostname,
+            11.5,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
     }
 
     let telemetry = &worker.telemetry;
@@ -274,7 +358,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                     format!("{} unavailable", agent.id),
                 ),
             };
-            view.badge(text, tone)
+            view.status_badge(tone, text)
                 .with_label(title.clone())
                 .with_tooltip(title)
         });
@@ -294,13 +378,12 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         },
     };
     let switch = format!("worker-autosync-{id}");
-    card.child(
-        row(16.0)
-            .child(fill(2.0).child(view.title(auto_sync)).child(view.detail(
-                "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
-            )))
-            .child(view.switch(&switch, auto_sync, worker.auto_sync_configs, run(update))),
-    )
+    card.child(divider(tokens)).child(view.setting_custom(
+        auto_sync,
+        "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
+        view.switch_small(&switch, auto_sync, worker.auto_sync_configs, run(update)),
+        true,
+    ))
 }
 
 pub(super) fn build(view: &View<'_>) -> Section {
@@ -328,6 +411,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
         "Refresh",
         IconKind::Refresh,
         WorkerCommand::List {},
+        false,
     ));
 
     let mut blocks = Vec::new();
@@ -339,24 +423,33 @@ pub(super) fn build(view: &View<'_>) -> Section {
     }
     if view.show("workers-list") {
         let entry = super::search::entry("workers-list");
-        let mut block = column(8.0)
+        let mut block = column(10.0)
             .with_test_id("workers-list")
             .with_label(entry.label)
-            .child(view.title(entry.label))
-            .child(view.detail(entry.description));
+            .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
+            .child(
+                column(2.0)
+                    .child(view.title(entry.label))
+                    .child(view.detail(entry.description)),
+            );
         if let Some(error) = state.load_error(WorkerCommand::List {}) {
             block = block.child(view.error(error));
         }
         if state.workers.is_empty() {
-            block = block.child(view.empty(
+            block = block.child(view.empty_with_icon(
                 "workers-empty",
+                Some(IconKind::Share),
                 "No worker nodes paired yet",
                 Some(
                     "Install roger-backend on another Mac over Tailscale, run worker init, and pair it above to offload threads.",
                 ),
             ));
         } else {
-            block = block.children(state.workers.iter().map(|w| worker(view, w)));
+            block = block.child(
+                column(8.0)
+                    .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                    .children(state.workers.iter().map(|w| worker(view, w))),
+            );
         }
         blocks.push(block);
     }

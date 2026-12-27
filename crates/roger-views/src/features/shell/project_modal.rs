@@ -1,12 +1,12 @@
-use super::icon_button;
+use crate::features::settings::widgets::{mix, switch_md};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, Edges, FontWeight, IconKind, ProjectFormAction, Role, Shadow,
     ShellAction, UiAction,
 };
 use roger_kit::{
-    button, discard_bar, divider, guard_close, hstack, label, modal, paragraph, scroll_area,
-    spacer, switch_sm, text_field, ButtonVariant, FieldProps,
+    discard_bar, divider, focus_ringed, guard_close, hstack, label, modal, paragraph, scroll_area,
+    spacer, text_field, ButtonVariant, FieldProps,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_state::features::shell::{
@@ -17,6 +17,87 @@ use roger_state::logic::integrations::colors::{swatch, BOT_SWATCHES};
 
 const MODAL: &str = "project-modal";
 const WIDTH: f32 = 520.0;
+
+fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let bg = if hovered {
+        tokens.bg_surface_hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let btn = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label("Close")
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(bg)
+        .with_radius(6.0)
+        .with_style(
+            LayoutStyle::row()
+                .w(28.0)
+                .h(28.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(Element::icon(IconKind::X, fg, 15.0));
+    focus_ringed(btn, ctx.is_focused(test_id), tokens)
+}
+
+fn action_icon_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    name: &str,
+    icon: IconKind,
+    danger: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let bg = if hovered {
+        if danger {
+            Color::rgba(tokens.danger.r, tokens.danger.g, tokens.danger.b, 0.14)
+        } else {
+            tokens.bg_surface_hover
+        }
+    } else {
+        Color::TRANSPARENT
+    };
+    let fg = if hovered {
+        if danger {
+            tokens.danger
+        } else {
+            tokens.text_primary
+        }
+    } else {
+        tokens.text_secondary
+    };
+    let btn = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(name)
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(bg)
+        .with_radius(tokens.radius_sm)
+        .with_style(
+            LayoutStyle::row()
+                .w(24.0)
+                .h(24.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .child(Element::icon(icon, fg, 13.0));
+    focus_ringed(btn, ctx.is_focused(test_id), tokens)
+}
 
 pub fn project_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
     let state = ctx.state;
@@ -63,21 +144,16 @@ fn card(ctx: &RenderCtx<'_>, busy: bool) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::xy(18.0, 12.0))
+                .padding(Edges::new(18.0, 18.0, 12.0, 18.0))
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(label(
-            title,
-            tokens.size_md,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(spacer())
         .child(
-            icon_button(ctx, "project-close", "Close", IconKind::X, 28.0, close)
-                .with_disabled(busy),
-        );
+            label(title, 15.0, FontWeight::SemiBold, tokens.text_strong)
+                .with_role(Role::Heading),
+        )
+        .child(spacer())
+        .child(close_button(ctx, "project-close", close).with_disabled(busy));
     let footer = discard_bar(
         ctx.ui,
         MODAL,
@@ -90,7 +166,6 @@ fn card(ctx: &RenderCtx<'_>, busy: bool) -> Element {
         .with_label(title)
         .with_style(style)
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(12.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
@@ -111,7 +186,13 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
     let form = &ctx.state.features.shell.project_form;
     let values = &form.values;
 
-    let name = group(ctx, "Name").child(input(ctx, PROJECT_NAME, "Name", &values.name, "my-app"));
+    let name = group(ctx, "Name").child(input(
+        ctx,
+        PROJECT_NAME,
+        "Name",
+        &values.name,
+        "my-app",
+    ));
     let name_style = LayoutStyle::column()
         .gap(6.0)
         .grow(1.0)
@@ -142,11 +223,13 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
                 &values.path,
                 "/Users/you/Documents/coding/my-app",
             ))
-            .child(text_button(
+            .child(form_button(
                 ctx,
                 "project-browse",
                 "Browse",
                 ButtonVariant::Secondary,
+                Some(IconKind::Folder),
+                false,
                 browse,
             )),
     );
@@ -186,6 +269,7 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
         .child(switch_row(
             ctx,
             "project-worktree",
+            IconKind::GitBranch,
             "Work in isolated worktrees by default",
             "Runs threads in an isolated git worktree so your primary checkout stays untouched. \
              Turn off to edit this repo in place.",
@@ -195,6 +279,7 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
         .child(switch_row(
             ctx,
             "project-auto-push",
+            IconKind::ArrowUp,
             "Sync & push to origin on merge",
             "Fetches and fast-forwards the base branch from origin before merging, then pushes \
              merged commits to origin automatically. Skipped for local-only repos without an \
@@ -208,13 +293,13 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
 
 fn prefix_note(ctx: &RenderCtx<'_>) -> Option<Element> {
     let (state, tokens) = (ctx.state, ctx.tokens);
-    let (text, color, role) = if let Some(error) = state.project_prefix_error_shown() {
-        (error, tokens.danger, Role::Alert)
+    let (text, color, role, warning) = if let Some(error) = state.project_prefix_error_shown() {
+        (error, tokens.danger, Role::Alert, false)
     } else if let Some(key) = state.project_prefix_clash() {
         let text = format!(
             "Matches Linear team key “{key}” — internal tickets could look like Linear issues."
         );
-        (text, tokens.warning, Role::Region)
+        (text, tokens.warning, Role::Region, true)
     } else {
         let prefix = &state.features.shell.project_form.values.ticket_prefix;
         if prefix.is_empty() {
@@ -222,17 +307,27 @@ fn prefix_note(ctx: &RenderCtx<'_>) -> Option<Element> {
         }
         (
             format!("Example ticket: {prefix}-42"),
-            tokens.text_secondary,
+            tokens.text_muted,
             Role::Region,
+            false,
         )
     };
-    Some(
-        Element::row(role)
-            .with_test_id("project-prefix-note")
-            .with_label(text.clone())
-            .with_style(LayoutStyle::row().w_full().shrink(0.0))
-            .child(paragraph(text, tokens.size_xs, color, tokens.line_height)),
-    )
+    let mut row = Element::row(role)
+        .with_test_id("project-prefix-note")
+        .with_label(text.clone())
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Start).shrink(0.0));
+    if warning {
+        row = row.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .margin(Edges::new(1.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 12.0)),
+        );
+    }
+    Some(row.child(paragraph(text, 11.5, color, 1.35)))
 }
 
 fn group(ctx: &RenderCtx<'_>, title: &str) -> Element {
@@ -241,25 +336,62 @@ fn group(ctx: &RenderCtx<'_>, title: &str) -> Element {
         .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
         .child(label(
             title,
-            tokens.size_sm,
-            FontWeight::Medium,
+            12.5,
+            FontWeight::Regular,
             tokens.text_secondary,
         ))
 }
 
-fn input(ctx: &RenderCtx<'_>, id: &str, name: &str, value: &str, placeholder: &str) -> Element {
+fn input(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    name: &str,
+    value: &str,
+    placeholder: &str,
+) -> Element {
     let tokens = ctx.tokens;
     let props = FieldProps {
         value: Some(value),
         placeholder,
-        size: tokens.size_base,
+        size: 13.5,
+        on_submit: Some(act(ProjectFormAction::Save)),
+        ..FieldProps::default()
+    };
+    let row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .padding(Edges::xy(10.0, 8.0))
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface)
+        .with_radius(tokens.radius_md)
+        .child(text_field(ctx.ui, id, props, tokens).with_label(name));
+    focus_ringed(row, ctx.is_focused(id), tokens)
+}
+
+fn card_input(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    name: &str,
+    value: &str,
+    placeholder: &str,
+    mono: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let props = FieldProps {
+        value: Some(value),
+        placeholder,
+        size: if mono { 12.0 } else { 12.5 },
         on_submit: Some(act(ProjectFormAction::Save)),
         ..FieldProps::default()
     };
     let border = if ctx.is_focused(id) {
         tokens.focus_ring
     } else {
-        tokens.border_medium
+        tokens.border_subtle
     };
     Element::row(Role::Region)
         .with_style(
@@ -267,40 +399,110 @@ fn input(ctx: &RenderCtx<'_>, id: &str, name: &str, value: &str, placeholder: &s
                 .w_full()
                 .grow(1.0)
                 .min_w(0.0)
-                .padding(Edges::xy(10.0, 7.0))
+                .padding(Edges::xy(9.0, 6.0))
                 .align(Align::Center),
         )
-        .with_background(tokens.bg_surface)
+        .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
         .child(text_field(ctx.ui, id, props, tokens).with_label(name))
 }
 
-fn text_button(
+fn form_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: &str,
     variant: ButtonVariant,
+    icon: Option<IconKind>,
+    compact: bool,
     action: UiAction,
 ) -> Element {
-    button(
-        test_id,
-        text,
-        variant,
-        None,
-        action,
-        ctx.is_hovered(test_id),
-        ctx.is_focused(test_id),
-        ctx.tokens,
-    )
-    .with_label(text)
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let focused = ctx.is_focused(test_id);
+    let (bg, fg, border) = match variant {
+        ButtonVariant::Primary => (
+            if hovered {
+                tokens.accent_hover
+            } else {
+                tokens.accent_color
+            },
+            tokens.text_on_accent,
+            None,
+        ),
+        ButtonVariant::Secondary => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+            None,
+        ),
+        ButtonVariant::Danger => (
+            if hovered {
+                mix(tokens.danger, Color::BLACK, 0.14)
+            } else {
+                tokens.danger
+            },
+            Color::WHITE,
+            None,
+        ),
+        ButtonVariant::Ghost => (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+            None,
+        ),
+    };
+    let (h, px, font_size, icon_size) = if compact {
+        (26.0, 10.0, 12.0, 13.0)
+    } else {
+        (30.0, 12.0, 12.5, 14.0)
+    };
+    let mut btn = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label(text)
+        .with_action(action)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(bg)
+        .with_radius(7.0)
+        .with_style(
+            LayoutStyle::row()
+                .h(h)
+                .px(px)
+                .gap(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        );
+    if let Some(edge) = border {
+        btn = btn.with_border(Border::new(1.0, edge));
+    }
+    if let Some(icon) = icon {
+        btn = btn.child(Element::icon(icon, fg, icon_size));
+    }
+    btn = btn.child(label(text, font_size, FontWeight::Medium, fg));
+    focus_ringed(btn, focused, tokens)
 }
 
 fn disabled_unless(element: Element, enabled: bool) -> Element {
     if enabled {
         element
     } else {
-        element.with_disabled(true).with_effects(0.5, 0.0, 0.0)
+        element.with_disabled(true).with_effects(0.45, 0.0, 0.0)
     }
 }
 
@@ -309,11 +511,13 @@ fn run_commands(ctx: &RenderCtx<'_>) -> Element {
     let form = &ctx.state.features.shell.project_form;
     let runs = &form.values.run_commands;
     let add = disabled_unless(
-        text_button(
+        form_button(
             ctx,
             "project-add-command",
             "Add command",
-            ButtonVariant::Ghost,
+            ButtonVariant::Secondary,
+            Some(IconKind::Plus),
+            true,
             act(ProjectFormAction::AddCommand),
         ),
         runs.len() < MAX_RUN_COMMANDS,
@@ -322,20 +526,13 @@ fn run_commands(ctx: &RenderCtx<'_>) -> Element {
         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
         .child(label(
             "Run to test commands (optional)",
-            tokens.size_sm,
-            FontWeight::Medium,
+            12.5,
+            FontWeight::Regular,
             tokens.text_secondary,
         ))
         .child(spacer())
         .child(add);
-    let note = |text: &str| {
-        paragraph(
-            text,
-            tokens.size_xs,
-            tokens.text_secondary,
-            tokens.line_height,
-        )
-    };
+    let note = |text: &str| paragraph(text, 11.5, tokens.text_muted, 1.4);
     let mut list = Element::column(Role::List)
         .with_test_id("project-commands")
         .with_label("Run to test commands")
@@ -359,71 +556,153 @@ fn command_card(ctx: &RenderCtx<'_>, index: usize, run: &RunCommandDraft) -> Ele
     let tokens = ctx.tokens;
     let form = &ctx.state.features.shell.project_form;
     let key = run.key;
-    let mut header = hstack(8.0).child(label(
+    let mut header = hstack(6.0).child(label(
         "Command",
-        tokens.size_xs,
+        11.0,
         FontWeight::Medium,
-        tokens.text_secondary,
+        tokens.text_muted,
     ));
     if index == 0 && form.values.run_commands.len() > 1 {
-        header = header.child(label(
-            "Primary",
-            tokens.size_2xs,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ));
+        header = header.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(6.0, 1.0))
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.accent_soft)
+                .with_border(Border::new(1.0, tokens.accent_border))
+                .with_radius(tokens.radius_sm)
+                .child(label(
+                    "Primary",
+                    10.5,
+                    FontWeight::Medium,
+                    tokens.accent_text,
+                )),
+        );
     }
     header = header.child(spacer());
+    let mut actions = hstack(4.0);
     if index > 0 {
         let (name, tooltip) = if index == 1 {
             ("Make command primary", "Make primary")
         } else {
             ("Move command up", "Move up")
         };
-        header = header.child(
-            icon_button(
+        actions = actions.child(
+            action_icon_button(
                 ctx,
                 &format!("project-command-{key}-up"),
                 name,
                 IconKind::ArrowUp,
-                24.0,
+                false,
                 act(ProjectFormAction::PromoteCommand(key)),
             )
             .with_tooltip(tooltip),
         );
     }
-    header = header.child(icon_button(
+    actions = actions.child(action_icon_button(
         ctx,
         &format!("project-command-{key}-remove"),
         "Remove command",
         IconKind::X,
-        24.0,
+        true,
         act(ProjectFormAction::RemoveCommand(key)),
     ));
+    header = header.child(actions);
 
     let placeholder = if index == 0 {
         "cargo run -p aoe-studio"
     } else {
         "bun run dev"
     };
-    let field = |part, name: &str, value: &str, placeholder: &str| {
-        input(ctx, &run_field(key, part), name, value, placeholder)
+    let field = |part, name: &str, value: &str, placeholder: &str, mono: bool| {
+        card_input(ctx, &run_field(key, part), name, value, placeholder, mono)
+    };
+    let subfield = |title: &str, control: Element| {
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .gap(4.0)
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0),
+            )
+            .child(label(title, 11.0, FontWeight::Medium, tokens.text_muted))
+            .child(control)
     };
     let expanded = form.expanded.contains(&key);
     let options_id = format!("project-command-{key}-options");
-    let options = text_button(
-        ctx,
-        &options_id,
-        "Subfolder & URL",
-        ButtonVariant::Ghost,
-        act(ProjectFormAction::ToggleCommandOptions(key)),
-    )
-    .with_checked(Some(expanded));
+    let opt_hovered = ctx.is_hovered(&options_id);
+    let opt_fg = if opt_hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let chevron = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let options = focus_ringed(
+        Element::row(Role::Button)
+            .with_test_id(&options_id)
+            .with_label("Subfolder & URL")
+            .with_checked(Some(expanded))
+            .with_action(act(ProjectFormAction::ToggleCommandOptions(key)))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_background(if opt_hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(tokens.radius_md)
+            .with_style(
+                LayoutStyle::row()
+                    .h(31.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(chevron, opt_fg, 13.0))
+            .child(label("Subfolder & URL", 11.5, FontWeight::Regular, opt_fg)),
+        ctx.is_focused(&options_id),
+        tokens,
+    );
+
+    let meta_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::End)
+                .shrink(0.0),
+        )
+        .child(subfield(
+            "Label",
+            field(
+                RunPart::Label,
+                "Label",
+                &run.label,
+                if index == 0 {
+                    "AoE Studio"
+                } else {
+                    "Web dev server"
+                },
+                false,
+            ),
+        ))
+        .child(options);
 
     let mut card = Element::column(Role::ListItem)
         .with_test_id(format!("project-command-{key}"))
         .with_label(format!("Run command {}", index + 1))
         .with_style(LayoutStyle::column().w_full().p(10.0).gap(8.0).shrink(0.0))
+        .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
         .child(header)
@@ -432,32 +711,35 @@ fn command_card(ctx: &RenderCtx<'_>, index: usize, run: &RunCommandDraft) -> Ele
             "Command",
             &run.command,
             placeholder,
+            true,
         ))
-        .child(group(ctx, "Label").child(field(
-            RunPart::Label,
-            "Label",
-            &run.label,
-            if index == 0 {
-                "AoE Studio"
-            } else {
-                "Web dev server"
-            },
-        )))
-        .child(hstack(0.0).child(options));
+        .child(meta_row);
     if expanded {
-        card = card
-            .child(group(ctx, "Subfolder").child(field(
-                RunPart::Folder,
-                "Subfolder",
-                &run.cwd_rel,
-                "apps/web",
-            )))
-            .child(group(ctx, "URL").child(field(
+        let folder = subfield(
+            "Subfolder",
+            field(RunPart::Folder, "Subfolder", &run.cwd_rel, "apps/web", true),
+        );
+        let mut url = subfield(
+            "URL",
+            field(
                 RunPart::Url,
                 "URL",
                 &run.url,
                 "http://localhost:5173",
-            )));
+                true,
+            ),
+        );
+        url.style = LayoutStyle::column()
+            .gap(4.0)
+            .grow(1.4)
+            .shrink(1.0)
+            .min_w(0.0);
+        card = card.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
+                .child(folder)
+                .child(url),
+        );
     }
     card
 }
@@ -465,36 +747,40 @@ fn command_card(ctx: &RenderCtx<'_>, index: usize, run: &RunCommandDraft) -> Ele
 fn switch_row(
     ctx: &RenderCtx<'_>,
     id: &str,
+    icon: IconKind,
     title: &str,
     description: &str,
     on: bool,
     action: ProjectFormAction,
 ) -> Element {
     let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let title_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(Element::icon(icon, tokens.text_primary, 13.0))
+        .child(label(
+            title,
+            13.0,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ));
     let text = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
-                .gap(2.0)
+                .gap(3.0)
                 .grow(1.0)
                 .shrink(1.0)
                 .min_w(0.0),
         )
-        .child(label(
-            title,
-            tokens.size_base,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ))
-        .child(paragraph(
-            description,
-            tokens.size_xs,
-            tokens.text_secondary,
-            tokens.line_height,
-        ));
-    let border = if ctx.is_focused(id) {
+        .child(title_row)
+        .child(paragraph(description, 11.5, tokens.text_muted, 1.4));
+    let border = if focused {
         tokens.focus_ring
+    } else if hovered {
+        tokens.border_medium
     } else {
-        Color::TRANSPARENT
+        tokens.border_subtle
     };
     Element::row(Role::Switch)
         .with_test_id(id)
@@ -506,15 +792,16 @@ fn switch_row(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .padding(Edges::xy(12.0, 10.0))
                 .gap(12.0)
-                .p(4.0)
-                .align(Align::Center)
+                .align(Align::Start)
                 .shrink(0.0),
         )
-        .with_border(Border::new(1.5, border))
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
         .child(text)
-        .child(switch_sm(on, tokens))
+        .child(switch_md(on, tokens))
 }
 
 fn colours(ctx: &RenderCtx<'_>) -> Element {
@@ -534,7 +821,7 @@ fn colours(ctx: &RenderCtx<'_>) -> Element {
         } else if checked {
             tokens.text_strong
         } else {
-            tokens.border_subtle
+            Color::TRANSPARENT
         };
         row = row.child(
             Element::row(Role::Button)
@@ -573,12 +860,7 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
                 .edited_project()
                 .map_or(form.values.name.as_str(), |project| project.name.as_str())
         );
-        let text = paragraph(
-            question.clone(),
-            tokens.size_sm,
-            tokens.text_primary,
-            tokens.line_height,
-        );
+        let text = paragraph(question.clone(), 12.5, tokens.text_primary, 1.4);
         let removing = state.is_removing_project();
         return row
             .child(
@@ -589,17 +871,19 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
                     .child(text),
             )
             .child(disabled_unless(
-                text_button(
+                form_button(
                     ctx,
                     "project-keep",
                     "Cancel",
                     ButtonVariant::Secondary,
+                    None,
+                    false,
                     act(ProjectFormAction::KeepProject),
                 ),
                 !busy,
             ))
             .child(disabled_unless(
-                text_button(
+                form_button(
                     ctx,
                     "project-remove-confirm",
                     if removing {
@@ -608,6 +892,8 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
                         "Remove repo"
                     },
                     ButtonVariant::Danger,
+                    None,
+                    false,
                     act(ProjectFormAction::ConfirmRemove),
                 ),
                 !busy,
@@ -632,21 +918,25 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
     row.children(remove)
         .child(spacer())
         .child(disabled_unless(
-            text_button(
+            form_button(
                 ctx,
                 "project-cancel",
                 "Cancel",
                 ButtonVariant::Secondary,
+                None,
+                false,
                 cancel,
             ),
             !busy,
         ))
         .child(disabled_unless(
-            text_button(
+            form_button(
                 ctx,
                 "project-save",
                 save,
                 ButtonVariant::Primary,
+                None,
+                false,
                 act(ProjectFormAction::Save),
             ),
             state.can_save_project(),
@@ -661,12 +951,7 @@ fn remove_button(ctx: &RenderCtx<'_>) -> Element {
     } else {
         Color::TRANSPARENT
     };
-    let edge = if ctx.is_focused(id) {
-        tokens.focus_ring
-    } else {
-        Color::TRANSPARENT
-    };
-    Element::row(Role::Button)
+    let btn = Element::row(Role::Button)
         .with_test_id(id)
         .with_label("Remove")
         .with_action(act(ProjectFormAction::AskRemove))
@@ -674,18 +959,14 @@ fn remove_button(ctx: &RenderCtx<'_>) -> Element {
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
-                .h(28.0)
+                .h(30.0)
                 .px(10.0)
+                .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_background(fill)
-        .with_border(Border::new(1.0, edge))
-        .with_radius(999.0)
-        .child(label(
-            "Remove",
-            tokens.size_sm,
-            FontWeight::Medium,
-            tokens.danger,
-        ))
+        .with_radius(7.0)
+        .child(label("Remove", 12.5, FontWeight::Medium, tokens.danger));
+    focus_ringed(btn, ctx.is_focused(id), tokens)
 }
