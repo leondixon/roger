@@ -14,16 +14,18 @@ const CORNER_WIDTH: f32 = 380.0;
 /// it out under the card instead.
 pub fn deck_toasts(ctx: &RenderCtx<'_>) -> Option<Element> {
     let (stack, anchored) = stack(ctx)?;
-    (anchored && ctx.state.canvas_mode == CanvasMode::Cards).then(|| {
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().justify(Justify::Center).shrink(0.0))
-            .child(stack)
-    })
+    (anchored && ctx.state.canvas_mode == CanvasMode::Cards && !ctx.deck_cards().is_empty()).then(
+        || {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().justify(Justify::Center).shrink(0.0))
+                .child(stack)
+        },
+    )
 }
 
 pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
     let (stack, anchored) = stack(ctx)?;
-    if anchored && ctx.state.canvas_mode == CanvasMode::Cards {
+    if anchored && ctx.state.canvas_mode == CanvasMode::Cards && !ctx.deck_cards().is_empty() {
         return None;
     }
     if anchored {
