@@ -39,6 +39,7 @@ pub fn iso(ms: i64) -> String {
 impl AppState {
     /// why: call before what happened since, so new notices are not charged for earlier time.
     pub fn tick(&mut self, now_ms: i64) -> bool {
+        let previous_now_ms = self.now_ms;
         let elapsed = if self.now_ms == 0 {
             0
         } else {
@@ -49,6 +50,7 @@ impl AppState {
             | self.expire_copied(elapsed)
             | self.expire_clear_confirm(elapsed)
             | self.announce_restart_resume()
+            | self.evaluate_catch_up(previous_now_ms, elapsed)
             | self.reconnect_notice_appears(elapsed)
             | self.refresh_search();
         if self.connection.is_connected() {

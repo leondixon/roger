@@ -60,6 +60,7 @@ impl AppState {
         if self.connection.is_live() {
             self.check_first_run();
             self.notice_restart_resume();
+            self.queue_catch_up();
         }
         self.sync_impact();
     }
@@ -198,6 +199,7 @@ impl AppState {
         self.partition_live_tasks(snapshot.tasks);
         self.decisions = snapshot.decisions;
         self.artifacts = snapshot.artifacts;
+        self.features.shell.recent_events = snapshot.events;
         self.card_autonomy_overrides.clear();
         self.sync_thread_requests(snapshot.pending_permissions, snapshot.pending_approvals);
         merge_plan_reply_snapshot(&mut self.features.cards.plan_replies, snapshot.plan_replies);

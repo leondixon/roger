@@ -5,6 +5,7 @@ pub mod artifact_save;
 pub mod artifacts;
 pub mod assignments;
 pub mod build_copy;
+pub mod catch_up;
 pub mod crew;
 pub mod deck_card;
 pub mod design_canvas;

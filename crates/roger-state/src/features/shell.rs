@@ -6,6 +6,7 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod catch_up;
 mod commands;
 mod connection;
 mod history;
@@ -82,6 +83,14 @@ pub struct ShellState {
     load: connection::Load,
     /// why: waits until every resumed thread has had time to report.
     resume_notice_at: Option<i64>,
+    #[serde(skip)]
+    pub(crate) recent_events: Vec<roger_protocol::OrchEventRecord>,
+    #[serde(skip)]
+    pub(crate) catch_up_pending: bool,
+    #[serde(skip)]
+    pub(crate) catch_up_checked: bool,
+    #[serde(skip)]
+    pub(crate) last_touch_ms: i64,
 }
 
 impl AppState {

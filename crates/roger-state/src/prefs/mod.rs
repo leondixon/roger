@@ -32,6 +32,7 @@ pub struct UiPrefs {
     pub slack_pane_collapsed: bool,
     pub linear_pane: LinearPanePrefs,
     pub last_announced_resume: Option<String>,
+    pub last_active_at_ms: Option<i64>,
     pub setup_seen: bool,
 }
 
@@ -53,6 +54,7 @@ impl Default for UiPrefs {
             slack_pane_collapsed: false,
             linear_pane: LinearPanePrefs::default(),
             last_announced_resume: None,
+            last_active_at_ms: None,
             setup_seen: false,
         }
     }
