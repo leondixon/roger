@@ -17,7 +17,8 @@ use roger_state::logic::review::change_impact::{ChangeKind, ChangeTotals, Domain
 use roger_state::logic::review::domain_network::layers::layer_label;
 
 const DRAWER_WIDTH: f32 = 320.0;
-const CHROME_HEIGHT: f32 = 160.0;
+const CHROME_HEIGHT: f32 = 172.0;
+const SINGLE_CENTER_OFFSET_Y: f32 = -38.0;
 const MIN_FIT: f32 = 0.4;
 const MAX_FIT: f32 = 1.05;
 const ZOOM_STEP: f32 = 1.22;
@@ -94,8 +95,13 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         ctx.viewport.width - drawer,
         ctx.viewport.height - CHROME_HEIGHT,
     );
-    let fit = (room.0 / map.width)
-        .min(room.1 / map.height)
+    let (fit_w, fit_h) = if index.domains.len() == 1 {
+        (285.0, 285.0)
+    } else {
+        (map.width, map.height)
+    };
+    let fit = (room.0 / fit_w)
+        .min(room.1 / fit_h)
         .clamp(MIN_FIT, MAX_FIT);
     let scale = state
         .features
@@ -593,12 +599,19 @@ fn canvas(
     scale: f32,
 ) -> Element {
     let tokens = ctx.tokens;
-    let size = (map.width * scale, map.height * scale);
-    let (width, height) = (size.0.max(room.0), size.1.max(room.1));
-    let offset = ((width - size.0) / 2.0, (height - size.1) / 2.0);
     let single = index.domains.len() == 1;
+    let size = (map.width * scale, map.height * scale);
+    let (width, height) = if single {
+        (room.0, room.1)
+    } else {
+        (size.0.max(room.0), size.1.max(room.1))
+    };
+    let offset = ((width - size.0) / 2.0, (height - size.1) / 2.0);
     let centers: Vec<Point> = if single {
-        vec![Point::new(width * 0.5, height * 0.5)]
+        vec![Point::new(
+            width * 0.5,
+            (height * 0.5 + SINGLE_CENTER_OFFSET_Y).max(80.0),
+        )]
     } else {
         map.spots
             .iter()
