@@ -322,15 +322,28 @@ fn explainer_pill(
             Some((button.with_tooltip(title), width))
         }
         _ if can_generate => {
-            let (button, width) = pill(
+            let tokens = ctx.tokens;
+            let hovered = ctx.is_hovered("explainer-generate");
+            let button = stage_pill_shell(
                 ctx,
                 "explainer-generate",
                 "Generate video",
-                Some(IconKind::Film),
                 explain?,
-            );
-            let title = "Generate a narrated visual showcase video";
-            Some((button.with_tooltip(title), width))
+                false,
+            )
+            .child(Element::icon(IconKind::Film, tokens.text_secondary, 13.0))
+            .child(label(
+                "Generate video",
+                11.5,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ))
+            .with_tooltip("Generate a narrated visual showcase video");
+            Some((button, 130.0))
         }
         _ => None,
     }

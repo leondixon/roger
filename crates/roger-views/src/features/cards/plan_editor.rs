@@ -106,6 +106,7 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
                 text,
             ));
         Element::row(Role::Region)
+            .with_test_id("artifact-split")
             .with_style(LayoutStyle::row().w_full().min_h(280.0).shrink(0.0))
             .child(
                 Element::column(Role::Region)
@@ -184,6 +185,13 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
     } else {
         save_btn
     };
+    let state_label = if saving {
+        format!("{title} · Saving…")
+    } else if dirty {
+        format!("{title} · Unsaved")
+    } else {
+        title.clone()
+    };
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -194,18 +202,22 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
                 .align(Align::Center),
         )
         .with_background(ctx.tokens.bg_surface)
-        .child(Element::text(
-            title,
-            TextStyle {
-                font: FontKind::Mono,
-                size: 11.0,
-                weight: FontWeight::Regular,
-                line_height: 1.3,
-                color: ctx.tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                title,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.3,
+                    color: ctx.tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .with_test_id("artifact-edit-state")
+            .with_label(state_label),
+        )
         .child(spacer())
         .child(
             small_button(

@@ -2192,8 +2192,8 @@ fn build_plan_card(
     let Some(chat) = side else {
         return base;
     };
-    let (left, right, canvas_w) = deck_insets(ctx, true);
-    let width = deck_max_width(ctx, false, true).min(canvas_w - left - right);
+    let (_, right, canvas_w) = deck_insets(ctx, true);
+    let width = deck_max_width(ctx, false, true).min(canvas_w - right * 2.0);
     beside_side_chat(ctx, base, above_plan, chat, width)
 }
 
@@ -2290,6 +2290,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .with_role(Role::Heading),
         )
         .child(spacer())
+        .children(crate::features::cards::plan_side_chat_button(ctx, card))
         .children(plan_edit_button(ctx, card))
         .child(
             Element::row(Role::Button)
@@ -3068,18 +3069,22 @@ fn build_decision_card(
         ))
         .child(discuss_btn);
 
+    let decision_title = decision
+        .map(|d| d.title.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(card.title.as_str());
     let mut top_body = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .padding(Edges::new(20.0, 22.0, 16.0, 22.0))
-                .gap(10.0)
+                .gap(6.0)
                 .shrink(0.0),
         )
         .child(eyebrow_row)
         .child(
             Element::text(
-                question_text,
+                decision_title,
                 TextStyle {
                     font: FontKind::Sans,
                     size: 17.0,
@@ -3092,12 +3097,26 @@ fn build_decision_card(
             )
             .with_role(Role::Heading),
         );
+    if !question_text.trim().is_empty() && question_text.trim() != decision_title.trim() {
+        top_body = top_body.child(Element::text(
+            question_text,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.5,
+                weight: FontWeight::Regular,
+                line_height: 1.5,
+                color: tokens.text_secondary,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        ));
+    }
 
     let summary_src = decision
         .map(|d| d.summary.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(card.summary.as_str());
-    if !summary_src.trim().is_empty() {
+    if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             size: 13.5,

@@ -60,16 +60,12 @@ fn shown_reply<'a>(ctx: &'a RenderCtx<'a>, decision_id: &'a str) -> Option<&'a O
 pub fn plan_reply_strip<'a>(ctx: &'a RenderCtx<'a>, decision: &'a OrchDecision) -> Option<Element> {
     let tokens = ctx.tokens;
     let replies = open_replies(ctx, &decision.id);
-    let side_chats =
-        side_chats_for_decision(&ctx.state.features.chats.plan_side_chats, &decision.id);
-    if replies.is_empty() && side_chats.is_empty() {
+    if replies.is_empty() {
         return None;
     }
-    let heading = if replies.is_empty() {
-        "Side chats"
-    } else {
-        "Replies"
-    };
+    let side_chats =
+        side_chats_for_decision(&ctx.state.features.chats.plan_side_chats, &decision.id);
+    let heading = "Replies";
     let side = shown_side_chat(ctx, &decision.id).map(|chat| chat.id.as_str());
     let shown = shown_reply(ctx, &decision.id).map(|reply| reply.id.as_str());
     let open = |reply_id: Option<String>| -> UiAction {
