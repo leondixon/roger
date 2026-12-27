@@ -14,6 +14,10 @@ pub struct ScrollSpec {
     pub offset: Point,
     pub pinned: bool,
     pub pin_key: Option<String>,
+    #[serde(default)]
+    pub follow: Option<String>,
+    #[serde(default)]
+    pub follow_smooth: bool,
     pub thumb: Color,
     /// why: layout expects the children to be `[spacer, rows.., spacer]`.
     pub rows: Option<RowWindow>,

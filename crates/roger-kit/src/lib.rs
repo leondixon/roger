@@ -31,7 +31,10 @@ pub use primitives::{
 };
 pub use rich::markdown_view;
 pub use selection::Selected;
-pub use scroll::{pannable, quiet_scroll_area, scroll_area, scroll_axis, stick_to_end, virtual_list};
+pub use scroll::{
+    pannable, quiet_scroll_area, scroll_area, scroll_axis, scroll_into_view,
+    scroll_into_view_smooth, stick_to_end, virtual_list,
+};
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 
 #[cfg(test)]

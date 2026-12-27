@@ -1250,6 +1250,8 @@ fn walk_and_emit<'a>(
             thumb_v: None,
             thumb_h: None,
             pin_key: spec.pin_key.clone(),
+            follow: spec.follow.clone(),
+            follow_smooth: spec.follow_smooth,
             rows: spec.rows.as_ref().map(|window| RowWindow {
                 heights: layout_node.children[1..layout_node.children.len() - 1]
                     .iter()

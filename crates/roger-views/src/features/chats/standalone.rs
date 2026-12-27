@@ -8,7 +8,9 @@ use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{divider, label, popover, scroll_area, scroll_axis, spacer, ButtonVariant};
+use roger_kit::{
+    divider, label, popover, scroll_area, scroll_axis, scroll_into_view, spacer, ButtonVariant,
+};
 use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
@@ -71,7 +73,10 @@ fn row(height: f32) -> Element {
 fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
     let tokens = ctx.tokens;
     let area = scroll_area(ctx.ui, "standalone-tabs", tokens);
-    let mut tabs = scroll_axis(area, ScrollAxis::Horizontal)
+    let mut tabs = scroll_into_view(
+        scroll_axis(area, ScrollAxis::Horizontal),
+        standalone_tab(&chat.id),
+    )
         .with_role(Role::TabList)
         .with_label("Standalone chats")
         .with_style(

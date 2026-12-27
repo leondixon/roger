@@ -552,7 +552,36 @@ impl Interaction {
         let mut again = self.motion.sync(&f.motions);
         self.editors.sync(&f.editors);
         for region in &f.scrolls {
-            again |= self.scroll.entry(&region.id).sync(region);
+            let state = self.scroll.entry(&region.id);
+            again |= state.sync(region);
+            match region.follow.as_deref() {
+                Some(child_id) if state.follow_target() != Some(child_id) => {
+                    if let Some(node) = frame
+                        .ui_tree
+                        .find_by_test_id(child_id)
+                        .filter(|n| region.span.contains(n.id) && region.span.first != n.id.0)
+                    {
+                        state.set_follow_target(Some(child_id.to_string()));
+                        let x = node.bounds.x - region.bounds.x + region.offset.x;
+                        let y = node.bounds.y - region.bounds.y + region.offset.y;
+                        let smooth = region.follow_smooth && !self.motion.reduced;
+                        let moved = state.reveal_rect_smooth(
+                            Point::new(x, y),
+                            Point::new(x + node.bounds.width, y + node.bounds.height),
+                            smooth,
+                        );
+                        if moved {
+                            if smooth {
+                                self.wants_frame = true;
+                            } else {
+                                again = true;
+                            }
+                        }
+                    }
+                }
+                None => state.set_follow_target(None),
+                _ => {}
+            }
         }
 
         let open_before = self.popovers.open.len();

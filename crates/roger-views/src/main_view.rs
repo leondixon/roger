@@ -11,7 +11,8 @@ use roger_core::orbit::{
 };
 use roger_kit::{
     autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
-    paragraph, rich::MarkdownView, scroll_area, scroll_axis, spacer, tooltip_layer, ButtonVariant,
+    paragraph, rich::MarkdownView, scroll_area, scroll_axis, scroll_into_view, spacer,
+    tooltip_layer, ButtonVariant,
     Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -1614,7 +1615,11 @@ fn build_deck_tab_pill(
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
     let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
-    let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal)
+    let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal);
+    if !cards.is_empty() {
+        pills = scroll_into_view(pills, format!("deck-tab-{active_idx}"));
+    }
+    let mut pills = pills
         .with_role(Role::TabList)
         .with_label("Pending cards")
         .arrow_navigation(true)
