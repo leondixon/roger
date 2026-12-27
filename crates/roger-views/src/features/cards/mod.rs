@@ -29,7 +29,7 @@ pub use artifacts::{
 };
 pub use blocked::build_blocked_card;
 pub use failed::build_failed_card;
-pub(crate) use head::{model_flag, wrap_head_items, HeadItem};
+pub(crate) use head::{measure_head_text, model_flag, wrap_head_items, HeadItem};
 pub use hold::{hold_bar, hold_buttons};
 pub use mcp::build_mcp_setup_card;
 pub(crate) use note::{box_composer, flat_composer, note_dock, step_note};

@@ -1,5 +1,6 @@
 use super::head::{artifacts_footer, request_head};
-use crate::features::composer::{composer, Composer};
+use super::note::note_composer;
+use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
@@ -969,7 +970,7 @@ impl Card<'_> {
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
             .child(self.muted("Rejection reason (optional)", 11.5))
-            .child(composer(self.ctx, &props))
+            .child(note_composer(self.ctx, &props, false))
     }
 
     fn revision(&self) -> Element {
@@ -986,7 +987,7 @@ impl Card<'_> {
             stop: None,
             catch_all: false,
         };
-        composer(self.ctx, &props)
+        note_composer(self.ctx, &props, true)
     }
 
     fn rejecting_toggle(&self, rejecting: bool) -> UiAction {

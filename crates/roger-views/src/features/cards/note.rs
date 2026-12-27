@@ -1,8 +1,7 @@
 use crate::features::composer::{attach_button, field, menus, send, surface_id, tray, Composer};
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, Edges, Role, UiAction, UiCommand};
-use roger_kit::divider;
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::decision_draft_key;
 use roger_state::fields::note_field;
 
@@ -84,39 +83,68 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
     flat.child(inner.child(row)).children(menus(ctx, props))
 }
 
+fn compact_field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
+    let mut wrapped = field(ctx, props);
+    for child in &mut wrapped.children {
+        if let ElementKind::Editor(spec) = &mut child.kind {
+            spec.style.size = 12.0;
+            spec.style.line_height = 1.42;
+        }
+    }
+    wrapped
+}
+
 pub(crate) fn note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>, show_send: bool) -> Element {
+    let tokens = ctx.tokens;
     let surface = surface_id(props);
+    let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
     let chips = tray(ctx, props.draft);
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
-        .child(field(ctx, props))
+        .child(compact_field(ctx, props))
         .child(attach_button(ctx, props));
     if show_send {
         row = row.child(send(ctx, props));
     }
-    let mut note = Element::column(Role::Region)
-        .with_test_id(surface)
+    let bottom_rule = Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+        .with_background(if focused {
+            tokens.accent_border
+        } else {
+            tokens.border_subtle
+        });
+    let mut inner = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .gap(6.0)
                 .padding(Edges::xy(0.0, 3.0))
                 .shrink(0.0),
-        )
+        );
+    if let Some(chips) = chips {
+        inner = inner.child(chips);
+    }
+    Element::column(Role::Region)
+        .with_test_id(surface)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .with_action(UiAction::Ui(UiCommand::Focus {
             id: props.field.to_string(),
         }))
-        .accepts_files();
-    if let Some(chips) = chips {
-        note = note.child(chips);
-    }
-    note.child(row).children(menus(ctx, props))
+        .accepts_files()
+        .child(inner.child(row))
+        .child(bottom_rule)
+        .children(menus(ctx, props))
 }
 
 pub(super) fn docked(ctx: &RenderCtx<'_>, test_id: String, props: &Composer<'_>) -> Element {
     Element::column(Role::Region)
         .with_test_id(test_id)
-        .with_style(LayoutStyle::column().w_full().px(22.0).py(6.0).shrink(0.0))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(8.0, 22.0, 12.0, 22.0))
+                .shrink(0.0),
+        )
         .child(note_composer(ctx, props, true))
 }
 
@@ -163,5 +191,4 @@ pub(crate) fn step_note(
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(note_composer(ctx, &props, false))
-        .child(divider(ctx.tokens))
 }
