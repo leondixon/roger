@@ -4,9 +4,9 @@ use roger_core::{
 };
 use roger_kit::Interaction;
 use roger_protocol::{
-    ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchStandaloneChat,
-    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, PlanCommand,
-    Project, StreamCommand, StreamEvent, StreamTarget,
+    ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchDecisionOption,
+    OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus,
+    OrchTask, OrchTaskMessage, PlanCommand, Project, StreamCommand, StreamEvent, StreamTarget,
 };
 use roger_state::{AppState, BackendEffect};
 use roger_test::{point_on, FnViewRenderer, TestHarness};
@@ -465,8 +465,95 @@ fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
     pick_words(&mut harness, "Add a flush");
     click(&mut harness, "selection-quote");
     frame(&mut harness);
-    assert!(harness.state().card_note_text.contains('“'));
+    assert!(harness.state().decision_note("plan-1").contains('“'));
     assert!(harness.state().composer_text.is_empty());
+}
+
+#[test]
+fn a_passage_on_a_plan_question_or_decision_card_quotes_into_its_floating_note() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-q".into(),
+        title: "Gift wrap".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "plan-q".into(),
+        task_id: "task-q".into(),
+        kind: "plan".into(),
+        status: "pending".into(),
+        title: "Gift wrap plan".into(),
+        summary: "Add wrapping fee after discount.".into(),
+        questions: vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "What should wrapping cost?".into(),
+            section_heading: Some("Price".into()),
+            options: vec![
+                OrchDecisionOption {
+                    id: "o1".into(),
+                    label: "Two pounds".into(),
+                    description: None,
+                    recommended: true,
+                },
+                OrchDecisionOption {
+                    id: "o2".into(),
+                    label: "Free".into(),
+                    description: None,
+                    recommended: false,
+                },
+            ],
+            allow_custom: true,
+        }],
+        ..Default::default()
+    }];
+    let mut h = harness(state);
+    dispatch(&mut h, UiAction::SetCanvasMode(CanvasMode::Cards));
+    dispatch(&mut h, UiAction::SetPlanStep(1));
+    let f = frame(&mut h);
+    assert!(f.ui_tree.find_by_test_id("plan-note-dock").is_some());
+    assert!(shown(&mut h, "step-note:plan-q:q1"));
+    pick_words(&mut h, "What should wrapping cost?");
+    click(&mut h, "selection-quote");
+    frame(&mut h);
+    assert!(h
+        .state()
+        .step_note_value("plan-q", "q1")
+        .contains("What should wrapping cost?"));
+    assert!(h.state().decision_note("plan-q").is_empty());
+
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-d".into(),
+        title: "Basket storage".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec-1".into(),
+        task_id: "task-d".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Keep the basket".into(),
+        question: "Where should the basket live?".into(),
+        options: vec![OrchDecisionOption {
+            id: "o1".into(),
+            label: "localStorage".into(),
+            description: Some("Survives closing the tab.".into()),
+            recommended: true,
+        }],
+        ..Default::default()
+    }];
+    let mut h = harness(state);
+    dispatch(&mut h, UiAction::SetCanvasMode(CanvasMode::Cards));
+    let f = frame(&mut h);
+    assert!(f.ui_tree.find_by_test_id("decision-note-dock").is_some());
+    assert!(shown(&mut h, "note:dec-1"));
+    pick_words(&mut h, "Where should the basket live?");
+    click(&mut h, "selection-quote");
+    frame(&mut h);
+    assert!(h
+        .state()
+        .decision_note("dec-1")
+        .contains("Where should the basket live?"));
 }
 
 fn open_viewer() -> Harness {

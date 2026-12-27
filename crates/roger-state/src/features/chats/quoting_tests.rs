@@ -67,6 +67,22 @@ fn a_quote_into_a_card_note_fills_the_note_of_the_card_on_screen() {
 }
 
 #[test]
+fn submitting_a_decision_note_uses_the_draft_field_text() {
+    let mut state = live();
+    state.decisions = vec![pending_plan()];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state.take_effects();
+    quote(&mut state, "note:d1", "step two", None);
+    state.apply_action(UiAction::InputChanged {
+        id: "note:d1".to_string(),
+        text: "“step two” please keep it short".to_string(),
+    });
+    assert!(state.card_note_text.is_empty());
+    let effect = state.apply_action(roger_core::CardsAction::SubmitNote.into());
+    assert!(matches!(effect, Some(BackendEffect::Api(_))));
+}
+
+#[test]
 fn a_quote_goes_in_at_the_caret_of_a_field_on_screen() {
     let mut state = live();
     state.composer_text = "before after".to_string();

@@ -5,7 +5,10 @@ use super::deck::{
     short_ticket_label,
 };
 use super::hold::hold_buttons;
-use super::note::note_dock;
+use super::note::{
+    floating_note_dock, floating_note_layer, floating_step_note, make_selectable,
+    FLOATING_NOTE_CLEARANCE,
+};
 use super::plan_document::plan_sections;
 use super::plan_editor::{plan_edit_button, plan_editor};
 use super::plan_replies::{plan_reply_pane, plan_reply_strip};
@@ -26,7 +29,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchDecision};
-use roger_state::logic::plan::plan_card::format_revise_plan_label;
+use roger_state::logic::plan::plan_card::{format_revise_plan_label, PLAN_OTHER_OPTION_ID};
 use roger_state::logic::threads::assignments::assigned_issue_key;
 use roger_state::{AppState, DeckCard, PlanStage};
 
@@ -140,7 +143,20 @@ pub(super) fn build_plan_card(
         "Add a note or nuance for this plan… (optional)"
     };
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
-    let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
+    let floating_note = match stage {
+        PlanStage::Question { question, .. } => {
+            let is_other = ctx
+                .state
+                .is_option_selected(note_id, &question.id, PLAN_OTHER_OPTION_ID);
+            let step_placeholder = if is_other {
+                "Write your custom answer for this decision…"
+            } else {
+                note_placeholder
+            };
+            floating_step_note(ctx, note_id, &question.id, step_placeholder)
+        }
+        _ => floating_note_dock(ctx, note_id, note_placeholder, "Send note"),
+    };
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
     let next_label = if plan_step + 1 == approve_step {
@@ -306,10 +322,26 @@ pub(super) fn build_plan_card(
     let artifacts = decision.and_then(|decision| {
         build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
     });
-    let mut base = base.child(body).children(artifacts);
-    if !asking {
-        base = base.child(divider(tokens)).child(note_dock);
-    }
+    let stage_content = if let Some(artifacts) = artifacts {
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_h(0.0)
+                    .clip(),
+            )
+            .child(body)
+            .child(artifacts)
+    } else {
+        body
+    };
+    let base = base.child(floating_note_layer(
+        "plan-note-dock",
+        stage_content,
+        floating_note,
+    ));
     let base = base.child(divider(tokens));
     let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
         Some(bar) => base.child(bar),
@@ -418,7 +450,7 @@ fn build_plan_step_doc(
                 .gap(12.0)
                 .shrink(0.0),
         )
-        .child(
+        .child(make_selectable(
             Element::text(
                 card.title.clone(),
                 TextStyle {
@@ -433,7 +465,8 @@ fn build_plan_step_doc(
             )
             .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading),
-        )
+            format!("plan-title-{}", card.id),
+        ))
         .child(spacer())
         .child(
             Element::row(Role::Region)
@@ -585,7 +618,7 @@ fn build_plan_step_doc(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(22.0, 20.0))
+                .padding(Edges::new(20.0, 22.0, FLOATING_NOTE_CLEARANCE, 22.0))
                 .gap(16.0)
                 .grow(1.0)
                 .shrink(1.0)

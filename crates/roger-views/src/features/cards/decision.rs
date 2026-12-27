@@ -2,7 +2,9 @@ use super::artifacts::build_decision_artifact_stage;
 use super::catch_up::catch_up_block_padded;
 use super::deck::{build_card_head, card_relations};
 use super::hold::hold_buttons;
-use super::note::flat_composer;
+use super::note::{
+    floating_note_dock, floating_note_layer, make_selectable, FLOATING_NOTE_CLEARANCE,
+};
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -85,7 +87,7 @@ pub(super) fn build_decision_card(
         .child(eyebrow_row);
     if let Some(title) = title_text.filter(|t| t.trim() != question_text.trim()) {
         top_body = top_body
-            .child(
+            .child(make_selectable(
                 Element::text(
                     title,
                     TextStyle {
@@ -100,24 +102,28 @@ pub(super) fn build_decision_card(
                 )
                 .with_letter_spacing_em(-0.018)
                 .with_role(Role::Heading),
-            )
-            .child(crate::features::status_chips::status_linked_text(
-                ctx,
-                &card.task_id,
-                question_text,
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 13.5,
-                    weight: FontWeight::Regular,
-                    line_height: 1.55,
-                    color: tokens.text_primary,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-                false,
+                format!("decision-title-{decision_id}"),
+            ))
+            .child(make_selectable(
+                crate::features::status_chips::status_linked_text(
+                    ctx,
+                    &card.task_id,
+                    question_text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 13.5,
+                        weight: FontWeight::Regular,
+                        line_height: 1.55,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                    false,
+                ),
+                format!("decision-question-{decision_id}"),
             ));
     } else {
-        top_body = top_body.child(
+        top_body = top_body.child(make_selectable(
             Element::text(
                 title_text.unwrap_or(question_text),
                 TextStyle {
@@ -132,7 +138,8 @@ pub(super) fn build_decision_card(
             )
             .with_letter_spacing_em(-0.018)
             .with_role(Role::Heading),
-        );
+            format!("decision-title-{decision_id}"),
+        ));
     }
 
     let summary_src = decision
@@ -173,29 +180,21 @@ pub(super) fn build_decision_card(
     let later_questions =
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
-    let field = roger_state::fields::note_field(note_id);
     let draft = roger_state::features::cards::decision_draft_key(note_id);
-    let dec_note = Element::column(Role::Region)
-        .with_test_id("decision-note-dock")
-        .with_style(LayoutStyle::column().w_full().px(22.0).py(12.0).shrink(0.0))
-        .child(flat_composer(
-            ctx,
-            &crate::features::composer::Composer {
-                field: &field,
-                draft: &draft,
-                value: ctx.state.decision_note(note_id),
-                placeholder: "Anything to add? (optional nuance, pasted image, or quote)",
-                lines: 1..=5,
-                submit: CardsAction::SubmitNote.into(),
-                send_label: "Send decision",
-                stop: None,
-                catch_all: false,
-            },
-        ));
     let dec_body = scroll_area(ctx.ui, "decision-card-body", tokens)
         .with_style(
             LayoutStyle::column()
                 .w_full()
+                .padding(Edges::new(
+                    0.0,
+                    0.0,
+                    if picks_version {
+                        0.0
+                    } else {
+                        FLOATING_NOTE_CLEARANCE
+                    },
+                    0.0,
+                ))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -204,8 +203,18 @@ pub(super) fn build_decision_card(
         .children(catch_up_block_padded(ctx, card))
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
-        .child(radio_list)
-        .children((!picks_version).then_some(dec_note));
+        .child(radio_list);
+    let dec_stage = if picks_version {
+        dec_body
+    } else {
+        let dec_note = floating_note_dock(
+            ctx,
+            note_id,
+            "Add a note or nuance for this decision… (optional)",
+            "Send decision",
+        );
+        floating_note_layer("decision-note-dock", dec_body, dec_note)
+    };
 
     let artifact_count = ctx
         .state
@@ -303,7 +312,7 @@ pub(super) fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))
         .child(divider(tokens))
-        .child(dec_body)
+        .child(dec_stage)
         .child(divider(tokens))
         .child(footer)
 }

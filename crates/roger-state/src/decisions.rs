@@ -250,9 +250,18 @@ impl AppState {
     }
 
     pub(crate) fn submit_card_note(&mut self) -> Option<BackendEffect> {
-        let note = self.card_note_text.trim().to_string();
         let card = self.selected_deck_card();
         let decision_id = card.as_ref().and_then(|card| card.decision_id.as_deref());
+        let note = {
+            let legacy = self.card_note_text.trim();
+            if legacy.is_empty() {
+                decision_id
+                    .map_or("", |id| self.decision_note(id).trim())
+                    .to_string()
+            } else {
+                legacy.to_string()
+            }
+        };
         let has_files = decision_id.is_some_and(|id| {
             let draft = decision_draft_key(id);
             !self.ready_attachments(&draft).is_empty()
