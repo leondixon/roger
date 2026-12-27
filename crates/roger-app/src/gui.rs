@@ -613,7 +613,6 @@ impl RogerAppHandler {
         if was_inspector_open && !self.state.inspector_open() && self.state.connection.is_live() {
             roger_text::clear_caches();
             roger_views::clear_caches();
-            self.fonts.clear_cache();
             release_malloc_pressure();
         }
         if let Some(message) = self.state.take_quick_submission() {
