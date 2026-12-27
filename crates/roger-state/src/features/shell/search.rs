@@ -572,7 +572,10 @@ mod tests {
         state.canvas_mode = roger_core::CanvasMode::Cards;
         let typing = KeyContext {
             editing: true,
-            ..KeyContext::default()
+            in_launcher: false,
+            held: false,
+            attach: None,
+            passage: Vec::new(),
         };
         assert_eq!(state.key_action(&left, typing), None);
         assert_eq!(
@@ -637,8 +640,9 @@ mod tests {
         let focused = KeyContext {
             editing: true,
             in_launcher: true,
+            held: false,
             attach: Some(attach.clone()),
-            ..KeyContext::default()
+            passage: Vec::new(),
         };
         assert_eq!(state.key_action(&command("KeyU", "u"), focused), Some(attach));
         assert_eq!(state.key_action(&command("KeyU", "u"), nothing.clone()), None);
