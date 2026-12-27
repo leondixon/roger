@@ -181,6 +181,7 @@ impl Interaction {
     pub fn with_focus(focused: Option<&str>, hovered: Option<&str>) -> Self {
         Self {
             motion: Motions::still(),
+            keyboard: focused.is_some(),
             focus: FocusState {
                 focused_test_id: focused.map(str::to_string),
                 hovered_test_id: hovered.map(str::to_string),
@@ -190,8 +191,12 @@ impl Interaction {
         }
     }
 
-    pub fn is_focused(&self, id: &str) -> bool {
+    fn has_focus(&self, id: &str) -> bool {
         self.focus.focused_test_id.as_deref() == Some(id)
+    }
+
+    pub fn is_focused(&self, id: &str) -> bool {
+        self.has_focus(id) && (self.text_focused || self.keyboard)
     }
 
     pub fn is_hovered(&self, id: &str) -> bool {
@@ -201,6 +206,10 @@ impl Interaction {
     /// why: a view must not mark focus itself while the frame draws the ring.
     pub fn shows_ring(&self) -> bool {
         self.keyboard && !self.text_focused && self.window_active()
+    }
+
+    pub fn shows_text_focus(&self) -> bool {
+        self.text_focused && self.window_active()
     }
 
     pub fn window_active(&self) -> bool {
@@ -560,9 +569,18 @@ impl Interaction {
                     .iter()
                     .find(|s| s.node.0 >= panel.id.0 && s.node.0 <= last)
             });
-            if let Some(stop) = first.filter(|s| !self.is_focused(&s.id)) {
+            if let Some(stop) = first.filter(|s| !self.has_focus(&s.id)) {
                 self.set_focus(frame, &stop.id);
                 again = true;
+            }
+        }
+        if let Some(id) = self.focus.focused_test_id.as_deref() {
+            if let Some(stop) = f.stop(id) {
+                let is_text = stop.role == Role::TextBox;
+                if self.text_focused != is_text {
+                    self.text_focused = is_text;
+                    again = true;
+                }
             }
         }
 
@@ -738,7 +756,7 @@ impl Interaction {
     }
 
     fn set_focus(&mut self, frame: &FrameOutput, id: &str) {
-        if self.is_focused(id) {
+        if self.has_focus(id) {
             return;
         }
         self.leave_editor();
@@ -1322,7 +1340,7 @@ impl Interaction {
             .filter(|_| count == 2);
 
         if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
-            let was_focused = self.is_focused(id);
+            let was_focused = self.has_focus(id);
             self.set_focus(frame, id);
             if frame.interaction.editor(id).is_some() {
                 self.selection.clear();
@@ -1670,7 +1688,7 @@ impl Interaction {
         // why: the click that entered the page never reached the canvas.
         let hit = frame.hit_regions.iter().find(|h| h.node_id == stop.node);
         self.dismiss_outside(hit, frame);
-        if !self.is_focused(&stop.id) {
+        if !self.has_focus(&stop.id) {
             self.keyboard = false;
             self.set_focus(frame, &stop.id);
         }

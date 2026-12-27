@@ -1146,8 +1146,10 @@ fn focus_ring_shows_for_the_keyboard_only() {
     };
     d.click("first");
     assert!(!ring(&d));
+    assert!(!d.ui.is_focused("first"));
     d.key(KeyCode::Tab);
     assert!(ring(&d));
+    assert!(d.ui.is_focused("open-modal"));
     assert!(
         d.frame
             .ui_tree
@@ -1155,6 +1157,11 @@ fn focus_ring_shows_for_the_keyboard_only() {
             .unwrap()
             .focused
     );
+    let mut f = Driver::new(App::default(), field_view);
+    f.click("text");
+    assert!(f.ui.is_focused("text"));
+    assert!(f.ui.shows_text_focus());
+    assert!(!ring(&f));
 }
 
 fn late_field_view(app: &App, ui: &Interaction, tokens: &ResolvedTokens) -> Element {

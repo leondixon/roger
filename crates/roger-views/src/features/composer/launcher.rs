@@ -383,7 +383,7 @@ fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
 
 fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -> Element {
     let tokens = ctx.tokens;
-    let active = on || ctx.is_hovered(id) || ctx.is_focused(id);
+    let active = on || ctx.is_hovered(id) || ctx.ui.is_focused(id);
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(id)
         .with_label(name)

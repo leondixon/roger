@@ -75,7 +75,7 @@ pub fn render_view_with(
             .focus
             .focused_test_id
             .as_deref()
-            .filter(|_| !ui.shows_ring()),
+            .filter(|_| ui.shows_text_focus()),
         hovered_test_id: ui.focus.hovered_test_id.as_deref(),
         hot_reload_generation,
     };

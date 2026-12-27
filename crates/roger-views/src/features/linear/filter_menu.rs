@@ -77,7 +77,7 @@ fn entry(ctx: &RenderCtx<'_>, entry: Entry<'_>) -> Element {
             tokens.text_muted,
         ));
     }
-    if !disabled && (ctx.is_hovered(&entry.id) || ctx.is_focused(&entry.id)) {
+    if !disabled && (ctx.is_hovered(&entry.id) || ctx.ui.is_focused(&entry.id)) {
         row = row.with_background(tokens.text_primary.with_alpha(0.08));
     }
     match entry.action {

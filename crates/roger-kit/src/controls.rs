@@ -1,7 +1,7 @@
-use crate::primitives::{badge, hstack, kbd_chip, label, paragraph, Tone};
+use crate::primitives::{badge, hstack, label, paragraph, Tone};
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, IconKind, Rect, ResolvedTokens, Role, ThemeMode,
-    UiAction,
+    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Rect, ResolvedTokens, Role,
+    TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use serde::{Deserialize, Serialize};
@@ -572,7 +572,38 @@ pub fn button_with_kbd(
         el = el.child(Element::icon(trailing, fg, 13.0));
     }
     if let Some(k) = kbd {
-        el = el.child(kbd_chip(k, variant == ButtonVariant::Primary, tokens));
+        let kbd_bg = if variant == ButtonVariant::Primary {
+            tokens.text_on_accent.with_alpha(0.18)
+        } else {
+            tokens.bg_selected
+        };
+        el = el.child(
+            Element::row(Role::Region)
+                .with_label(k)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(18.0)
+                        .padding(Edges::xy(5.0, 1.0))
+                        .margin(Edges::new(0.0, 0.0, 0.0, 5.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_background(kbd_bg)
+                .with_radius(4.0)
+                .child(Element::text(
+                    k,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 10.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.6,
+                        color: fg.with_alpha(0.85),
+                        align: TextAlign::Center,
+                        wrap: false,
+                    },
+                )),
+        );
     }
     el
 }
