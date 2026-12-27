@@ -7,6 +7,7 @@ use super::failed::build_failed_card;
 use super::head::{head_text_style, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use super::hold::hold_bar;
 use super::mcp::build_mcp_setup_card;
+use super::note::make_card_text_selectable;
 use super::permission::build_permission_card;
 use super::plan::build_plan_card;
 use super::plan_side_chats::shown_side_chat;
@@ -60,6 +61,8 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());
             crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
+            let region = active_card.map_or("empty-deck-card", |card| card.id.as_str());
+            make_card_text_selectable(&mut card, &format!("card-text:{region}"));
             card
         })
         .children(crate::features::shell::deck_toasts(ctx));
@@ -769,6 +772,7 @@ pub(super) fn build_card_head(
     );
 
     Element::row(Role::Region)
+        .with_test_id("card-head")
         .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
@@ -791,6 +795,7 @@ pub(super) fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Ele
 fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
+        .selection_region("empty-deck-card")
         .with_test_id("active-deck-card")
         .with_label("All caught up")
         .with_style(

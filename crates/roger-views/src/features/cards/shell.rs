@@ -76,6 +76,7 @@ pub(super) fn head_with_controls(
     right = right.child(pos);
 
     Element::row(Role::Region)
+        .with_test_id("card-head")
         .with_style(
             LayoutStyle::row()
                 .w_full()

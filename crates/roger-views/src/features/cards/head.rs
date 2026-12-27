@@ -398,6 +398,7 @@ pub(super) fn request_head(
     );
 
     Element::row(roger_core::Role::Region)
+        .with_test_id("request-head")
         .with_normal_tracking()
         .with_style(
             LayoutStyle::row()
