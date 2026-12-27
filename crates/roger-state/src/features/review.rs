@@ -634,12 +634,14 @@ impl AppState {
         let task = self.task_by_id(task_id)?;
         if self.connection.is_demo() {
             let title = task.title.clone();
+            self.fold_catch_up(task_id);
             self.merge_demo_thread(task_id);
             self.set_info_toast(format!("Merged: {title}"));
             self.sync_task_to_selected_deck();
             return None;
         }
         let body = merge_body(task, choice);
+        self.fold_catch_up(task_id);
         let reading = ReviewCommand::Diff {
             task_id: task_id.to_string(),
         };
@@ -662,6 +664,7 @@ impl AppState {
         body: Option<AcceptTaskBody>,
     ) -> Option<BackendEffect> {
         self.task_by_id(task_id)?;
+        self.fold_catch_up(task_id);
         if self.connection.is_demo() {
             self.acknowledge_task(task_id);
             self.sync_task_to_selected_deck();
@@ -713,6 +716,7 @@ impl AppState {
             return None;
         }
         self.task_by_id(task_id)?;
+        self.fold_catch_up(task_id);
         if self.connection.is_demo() {
             self.set_info_toast("Demo: nothing was sent");
             return None;
@@ -725,6 +729,7 @@ impl AppState {
                 requested_node_id: None,
             },
         };
+        self.fold_catch_up(task_id);
         self.run_review(task_id, ReviewBusy::Followup, command)
     }
 

@@ -185,6 +185,7 @@ impl RogerAppHandler {
         };
         let mut state = opts.state;
         state.read_only = opts.read_only;
+        state.native.window_focused = true;
         let live_client = opts
             .live_client
             .map(|client| client.with_read_only(opts.read_only));
@@ -957,6 +958,21 @@ impl RogerAppHandler {
     }
 
     fn send_input(&mut self, event: InputEvent) -> bool {
+        if matches!(
+            event,
+            InputEvent::PointerMove(_)
+                | InputEvent::PointerDown { .. }
+                | InputEvent::PointerUp { .. }
+                | InputEvent::Scroll { .. }
+                | InputEvent::KeyDown { .. }
+                | InputEvent::TextInput(_)
+                | InputEvent::Ime(_)
+        ) {
+            if self.state.now_ms == 0 {
+                self.state.tick(now_ms());
+            }
+            self.state.note_user_activity();
+        }
         if let InputEvent::PointerMove(at) = event {
             if self.last_viewport.width > 0.0 && self.last_viewport.height > 0.0 {
                 let nx = ((at.x / self.last_viewport.width) * 2.0 - 1.0).clamp(-1.0, 1.0);

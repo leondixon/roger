@@ -380,6 +380,8 @@ impl AppState {
                 .or_else(|| self.tasks.first().map(|t| t.id.clone()));
         }
         self.reconcile_card_inputs();
+        self.prune_thread_last_seen();
+        self.sync_front_card_catch_up(0);
         self.bump_rev();
     }
 }

@@ -468,6 +468,7 @@ impl AppState {
             "Revising plan from feedback".to_string()
         };
         let task_id = decision.task_id.clone();
+        self.fold_catch_up(&task_id);
         self.edit_task(&task_id, |task| {
             if matches!(
                 task.status,

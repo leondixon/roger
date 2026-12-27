@@ -581,6 +581,7 @@ impl AppState {
                 self.set_info_toast(notice);
             }
         }
+        self.fold_catch_up(&card.task_id);
         self.plan_step = 0;
         self.close_card_menus();
         self.sync_task_to_selected_deck();

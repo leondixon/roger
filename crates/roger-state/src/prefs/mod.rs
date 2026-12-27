@@ -33,6 +33,7 @@ pub struct UiPrefs {
     pub linear_pane: LinearPanePrefs,
     pub last_announced_resume: Option<String>,
     pub last_active_at_ms: Option<i64>,
+    pub thread_last_seen_ms: BTreeMap<String, i64>,
     pub setup_seen: bool,
 }
 
@@ -55,6 +56,7 @@ impl Default for UiPrefs {
             linear_pane: LinearPanePrefs::default(),
             last_announced_resume: None,
             last_active_at_ms: None,
+            thread_last_seen_ms: BTreeMap::new(),
             setup_seen: false,
         }
     }

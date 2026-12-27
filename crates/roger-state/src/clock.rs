@@ -51,6 +51,7 @@ impl AppState {
             | self.expire_clear_confirm(elapsed)
             | self.announce_restart_resume()
             | self.evaluate_catch_up(previous_now_ms, elapsed)
+            | self.evaluate_card_catch_up(elapsed)
             | self.reconnect_notice_appears(elapsed)
             | self.refresh_search();
         if self.connection.is_connected() {
@@ -80,6 +81,7 @@ impl AppState {
             .chain(self.clear_confirm_due_in())
             .chain(self.error_report_due_in())
             .chain(self.reconnect_notice_due_in())
+            .chain(self.catch_up_tick_due_in())
             .min()
     }
 

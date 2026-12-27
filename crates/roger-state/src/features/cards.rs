@@ -2,6 +2,7 @@ pub mod approval;
 #[cfg(test)]
 mod attach_tests;
 mod blocked;
+pub mod catch_up;
 pub mod hold;
 pub mod mcp;
 pub mod reply;
@@ -134,6 +135,7 @@ pub struct CardsState {
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
     pub results: ResultsState,
+    pub catch_up: catch_up::CatchUpState,
     pub(crate) on_success: HashMap<String, OnSuccess>,
 }
 
@@ -287,6 +289,9 @@ impl AppState {
             CardsAction::ToggleTicketContext(decision_id) => {
                 self.toggle_ticket_context(&decision_id)
             }
+            CardsAction::OpenCatchUp(task_id) => return self.toggle_catch_up(task_id),
+            CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
+            CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
         }
         None

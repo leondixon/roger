@@ -163,6 +163,9 @@ impl AppState {
             ResultsAction::SendNote { decision_id } => return self.send_results_note(&decision_id),
             ResultsAction::CloseKeep { decision_id } => {
                 let title = self.results_title(&decision_id)?;
+                if let Some(task_id) = self.decision_by_id(&decision_id).map(|d| d.task_id.clone()) {
+                    self.fold_catch_up(&task_id);
+                }
                 return self.request_then(
                     DecisionCommand::Dismiss { decision_id },
                     OnSuccess::notice(format!("Closed “{title}”. Everything is kept in History.")),
@@ -236,19 +239,24 @@ impl AppState {
             self.set_warning_toast(blocker);
             return None;
         }
+        let task_id = decision.task_id.clone();
         let body = ContinueResultsBody {
             picked_ids,
             note: self.decision_note(&decision_id).trim().to_string(),
             attachments: self.ready_attachments(&draft),
             mode: mode.map(str::to_string),
         };
-        self.request_then(
+        let effect = self.request_then(
             DecisionCommand::Continue {
                 decision_id: decision_id.clone(),
                 body,
             },
             OnSuccess::notice(notice).clearing(decision_id),
-        )
+        );
+        if effect.is_some() {
+            self.fold_catch_up(&task_id);
+        }
+        effect
     }
 
     fn plan_results_in_repo(
