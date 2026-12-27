@@ -1,13 +1,13 @@
-use super::head::{artifacts_footer, request_head};
+use super::head::{
+    artifacts_footer, request_action_button, request_head, request_mono_pill, RequestButtonTone,
+};
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, FontKind, FontWeight, IconKind, PermissionTier, Role, SettingsSection,
-    TextAlign, TextStyle, UiAction,
+    Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, PermissionTier,
+    RichText, Role, SettingsSection, TextAlign, TextSpan, TextStyle, UiAction,
 };
-use roger_kit::{
-    badge, button_with_kbd, diff_view, divider, hstack, label, paragraph, ButtonVariant, Tone,
-};
+use roger_kit::{diff_view, divider, hstack, paragraph};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{PermissionOption, PermissionRequestEvent, StreamTarget, ToolCallRecord};
 use roger_state::approvals::{classify_permission_option, option_for_tier, pick_rule_option};
@@ -94,25 +94,34 @@ fn preview(ctx: &RenderCtx<'_>, request: &PermissionRequestEvent) -> Option<Elem
         };
         block = block.child(
             Element::column(Role::Region)
-                .with_test_id("perm-preview-code")
-                .with_label("Requested action")
-                .with_value(shown.clone())
-                .with_style(LayoutStyle::column().w_full().p(10.0).shrink(0.0).clip())
-                .with_background(tokens.bg_surface_hover)
-                .with_border(Border::new(1.0, tokens.border_subtle))
-                .with_radius(8.0)
-                .child(Element::text(
-                    shown,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 12.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.45,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                )),
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(divider(tokens))
+                .child(
+                    Element::column(Role::Region)
+                        .with_test_id("perm-preview-code")
+                        .with_label("Requested action")
+                        .with_value(shown.clone())
+                        .with_style(
+                            LayoutStyle::column()
+                                .w_full()
+                                .py(10.0)
+                                .shrink(0.0)
+                                .clip(),
+                        )
+                        .child(Element::text(
+                            shown,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.5,
+                                weight: FontWeight::Regular,
+                                line_height: 1.5,
+                                color: tokens.text_primary,
+                                align: TextAlign::Left,
+                                wrap: true,
+                            },
+                        )),
+                )
+                .child(divider(tokens)),
         );
         if lines > PREVIEW_MAX_LINES {
             let toggle_label = if expanded {
@@ -120,18 +129,34 @@ fn preview(ctx: &RenderCtx<'_>, request: &PermissionRequestEvent) -> Option<Elem
             } else {
                 format!("Show all {lines} lines")
             };
-            block = block.child(hstack(0.0).child(button_with_kbd(
-                "perm-preview-toggle",
-                toggle_label,
-                ButtonVariant::Ghost,
-                None,
-                None,
-                None,
-                CardsAction::TogglePreview(request.id.clone()).into(),
-                ctx.is_hovered("perm-preview-toggle"),
-                ctx.is_focused("perm-preview-toggle"),
-                tokens,
-            )));
+            let hovered = ctx.is_hovered("perm-preview-toggle");
+            let focused = ctx.is_focused("perm-preview-toggle");
+            let toggle_style = TextStyle {
+                font: FontKind::Sans,
+                size: 11.5,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.accent_text,
+                align: TextAlign::Left,
+                wrap: false,
+            };
+            let mut span = TextSpan::new(toggle_label.clone(), &toggle_style);
+            span.underline = hovered;
+            let mut toggle = Element::row(Role::Button)
+                .with_test_id("perm-preview-toggle")
+                .with_label(toggle_label)
+                .with_action(CardsAction::TogglePreview(request.id.clone()).into())
+                .with_focusable(true)
+                .with_focused(focused)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(LayoutStyle::row().py(2.0).align(Align::Center).shrink(0.0))
+                .child(Element::rich_text(RichText::new(&toggle_style, vec![span])));
+            if focused {
+                toggle = toggle
+                    .with_border(Border::new(1.0, tokens.focus_ring))
+                    .with_radius(4.0);
+            }
+            block = block.child(hstack(0.0).child(toggle));
         }
     }
     if let Some(diff) = diff {
@@ -143,9 +168,10 @@ fn preview(ctx: &RenderCtx<'_>, request: &PermissionRequestEvent) -> Option<Elem
 struct Choice<'a> {
     id: String,
     label: &'a str,
-    variant: ButtonVariant,
-    icon: IconKind,
+    tone: RequestButtonTone,
+    icon: (IconKind, f32),
     kbd: Option<&'a str>,
+    pill_badge: Option<&'a str>,
     tooltip: Option<String>,
     tier: PermissionTier,
     option_id: Option<&'a str>,
@@ -162,27 +188,20 @@ fn choice_button(
         tier: choice.tier,
         option_id: choice.option_id.map(str::to_string),
     };
-    let button = button_with_kbd(
+    let button = request_action_button(
+        ctx,
         &choice.id,
         choice.label,
-        choice.variant,
+        choice.tone,
         Some(choice.icon),
-        None,
         choice.kbd,
+        choice.pill_badge,
         action.into(),
-        ctx.is_hovered(&choice.id),
-        ctx.is_focused(&choice.id),
-        ctx.tokens,
-    )
-    .with_disabled(busy);
-    let button = match choice.tooltip {
+        busy,
+    );
+    match choice.tooltip {
         Some(tooltip) => button.with_tooltip(tooltip),
         None => button,
-    };
-    if busy {
-        button.with_effects(0.5, 0.0, 0.0)
-    } else {
-        button
     }
 }
 
@@ -210,9 +229,10 @@ fn choices(
         main.push(Choice {
             id: "perm-allow-once".into(),
             label: "Allow once",
-            variant: ButtonVariant::Primary,
-            icon: IconKind::Check,
-            kbd: Some("↵"),
+            tone: RequestButtonTone::Primary,
+            icon: (IconKind::Check, 13.0),
+            kbd: Some("⏎"),
+            pill_badge: None,
             tooltip: provider_name(once, "Allow once"),
             tier: PermissionTier::Once,
             option_id: Some(&option.option_id),
@@ -223,13 +243,14 @@ fn choices(
         main.push(Choice {
             id: "perm-allow-session".into(),
             label: "Allow for this session",
-            variant: if primary {
-                ButtonVariant::Primary
+            tone: if primary {
+                RequestButtonTone::Primary
             } else {
-                ButtonVariant::Secondary
+                RequestButtonTone::Secondary
             },
-            icon: IconKind::Clock,
-            kbd: primary.then_some("↵"),
+            icon: (IconKind::Clock, 12.0),
+            kbd: primary.then_some("⏎"),
+            pill_badge: None,
             tooltip: Some("Don’t ask again for this exact action until Roger restarts".into()),
             tier: PermissionTier::Session,
             option_id: None,
@@ -237,12 +258,13 @@ fn choices(
         main.push(Choice {
             id: "perm-always".into(),
             label: "Always allow",
-            variant: ButtonVariant::Secondary,
-            icon: IconKind::Repeat,
-            kbd: Some(if project.is_some() {
-                "always"
+            tone: RequestButtonTone::Secondary,
+            icon: (IconKind::Repeat, 12.0),
+            kbd: None,
+            pill_badge: Some(if project.is_some() {
+                "⟳ always"
             } else {
-                "session"
+                "⟳ session"
             }),
             tooltip: None,
             tier: PermissionTier::Always,
@@ -273,17 +295,18 @@ fn choices(
             Choice {
                 id: format!("perm-option-{}", option.option_id),
                 label: &option.name,
-                variant: if kind == PermissionTier::Deny {
-                    ButtonVariant::Danger
+                tone: if kind == PermissionTier::Deny {
+                    RequestButtonTone::QuietDanger
                 } else {
-                    ButtonVariant::Secondary
+                    RequestButtonTone::Secondary
                 },
                 icon: match kind {
-                    PermissionTier::Deny => IconKind::X,
-                    PermissionTier::Always => IconKind::Repeat,
-                    PermissionTier::Once | PermissionTier::Session => IconKind::Check,
+                    PermissionTier::Deny => (IconKind::X, 13.0),
+                    PermissionTier::Always => (IconKind::Repeat, 12.0),
+                    PermissionTier::Once | PermissionTier::Session => (IconKind::Check, 13.0),
                 },
                 kbd: None,
+                pill_badge: None,
                 tooltip: Some("Provider option".into()),
                 tier: if kind == PermissionTier::Deny {
                     PermissionTier::Deny
@@ -298,20 +321,17 @@ fn choices(
     main.push(Choice {
         id: "perm-deny".into(),
         label: if deny.is_some() { "Deny" } else { "Cancel" },
-        variant: if ctx.is_hovered("perm-deny") {
-            ButtonVariant::Danger
-        } else {
-            ButtonVariant::Ghost
-        },
-        icon: IconKind::X,
+        tone: RequestButtonTone::QuietDanger,
+        icon: (IconKind::X, 13.0),
         kbd: Some("⎋"),
+        pill_badge: None,
         tooltip: provider_name(deny, "Deny"),
         tier: PermissionTier::Deny,
         option_id: deny.map(|option| option.option_id.as_str()),
     });
 
     let row = |choices: Vec<Choice<'_>>| {
-        hstack(8.0).children(
+        hstack(6.0).children(
             choices
                 .into_iter()
                 .map(|choice| choice_button(ctx, request, choice, busy)),
@@ -320,7 +340,13 @@ fn choices(
     let mut group = Element::column(Role::Region)
         .with_test_id("perm-choices")
         .with_label("Permission choices")
-        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(6.0)
+                .margin(Edges::new(2.0, 0.0, 0.0, 0.0))
+                .shrink(0.0),
+        );
     if !extra.is_empty() {
         group = group.child(row(extra));
     }
@@ -329,40 +355,83 @@ fn choices(
 
 fn scope_note(ctx: &RenderCtx<'_>, project: Option<&str>) -> Element {
     let tokens = ctx.tokens;
-    let Some(project) = project else {
-        return paragraph(
-            "No project is set here, so Always allow only lasts for this session.",
-            11.5,
-            tokens.text_muted,
-            1.4,
-        );
+    let base = TextStyle {
+        font: FontKind::Sans,
+        size: 11.5,
+        weight: FontWeight::Regular,
+        line_height: 1.4,
+        color: tokens.text_muted,
+        align: TextAlign::Left,
+        wrap: true,
     };
+    let strong = TextStyle {
+        weight: FontWeight::Medium,
+        color: tokens.text_secondary,
+        ..base
+    };
+    let Some(project) = project else {
+        return Element::rich_text(RichText::new(
+            &base,
+            vec![
+                TextSpan::new("No project is set here, so ", &base),
+                TextSpan::new("Always allow", &strong),
+                TextSpan::new(" only lasts for this session.", &base),
+            ],
+        ));
+    };
+    let hovered = ctx.is_hovered("perm-settings-link");
+    let focused = ctx.is_focused("perm-settings-link");
+    let link_style = TextStyle {
+        font: FontKind::Sans,
+        size: 11.5,
+        weight: FontWeight::Regular,
+        line_height: 1.4,
+        color: if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    let mut link_span = TextSpan::new("Settings → Approvals", &link_style);
+    link_span.underline = true;
+    let mut link = Element::row(Role::Button)
+        .with_test_id("perm-settings-link")
+        .with_label("Settings → Approvals")
+        .with_action(UiAction::OpenSettings(SettingsSection::Approvals))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(Element::rich_text(RichText::new(
+            &link_style,
+            vec![link_span],
+        )));
+    if focused {
+        link = link
+            .with_border(Border::new(1.0, tokens.focus_ring))
+            .with_radius(3.0);
+    }
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .align(Align::Center)
-                .gap(6.0)
                 .shrink(0.0),
         )
-        .child(label(
-            format!("Always allow saves this exact action for {project}. Revoke it anytime in"),
-            11.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ))
-        .child(
-            label(
-                "Settings → Approvals.",
-                11.5,
-                FontWeight::Medium,
-                tokens.accent_text,
-            )
-            .with_role(Role::Button)
-            .with_test_id("perm-settings-link")
-            .with_action(UiAction::OpenSettings(SettingsSection::Approvals))
-            .with_focusable(true),
-        )
+        .child(Element::rich_text(RichText::new(
+            &TextStyle { wrap: false, ..base },
+            vec![
+                TextSpan::new("Always allow", &TextStyle { wrap: false, ..strong }),
+                TextSpan::new(
+                    format!(" saves this exact action for {project}. Revoke it anytime in "),
+                    &TextStyle { wrap: false, ..base },
+                ),
+            ],
+        )))
+        .child(link)
+        .child(Element::text(".", TextStyle { wrap: false, ..base }))
 }
 
 pub fn build_permission_card(
@@ -390,10 +459,10 @@ pub fn build_permission_card(
 
     let mut badges = hstack(6.0);
     if !request.kind.is_empty() {
-        badges = badges.child(badge(request.kind.as_str(), Tone::Muted, tokens));
+        badges = badges.child(request_mono_pill(tokens, request.kind.as_str()));
     }
     if !request.agent_id.is_empty() {
-        badges = badges.child(badge(request.agent_id.as_str(), Tone::Muted, tokens));
+        badges = badges.child(request_mono_pill(tokens, request.agent_id.as_str()));
     }
 
     let mut body = roger_kit::scroll_area(ctx.ui, "perm-body", tokens)
@@ -403,8 +472,8 @@ pub fn build_permission_card(
                 .shrink(1.0)
                 .min_h(0.0)
                 .px(22.0)
-                .py(18.0)
-                .gap(14.0)
+                .py(20.0)
+                .gap(12.0)
                 .clip(),
         )
         .child(badges)
@@ -415,7 +484,7 @@ pub fn build_permission_card(
                     font: FontKind::Sans,
                     size: 15.0,
                     weight: FontWeight::Medium,
-                    line_height: 1.4,
+                    line_height: 1.45,
                     color: tokens.text_strong,
                     align: TextAlign::Left,
                     wrap: true,
