@@ -943,7 +943,7 @@ fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) ->
         );
     }
 
-    let interactive = item.kind == "linear" || item.url.is_some();
+    let interactive = item.kind == "linear" || item.kind == "doc_comments" || item.url.is_some();
     if interactive {
         info = info
             .with_role(Role::Button)
@@ -962,6 +962,9 @@ fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) ->
         if let Some(card) = hover_preview(ctx, &id, item) {
             info = info.child(card);
         }
+    }
+    if !item.snippet.is_empty() {
+        info = info.with_tooltip(item.snippet.clone());
     }
 
     let remove = chip_remove_button(
@@ -1064,6 +1067,9 @@ fn file_chip(
         )
         .with_background(bg)
         .with_radius(8.0);
+    if let UploadState::Failed(err) = &file.state {
+        chip = chip.with_tooltip(format!("Upload failed: {err}"));
+    }
     if uploading {
         chip = chip.with_effects(0.72, 0.0, 0.0);
     }

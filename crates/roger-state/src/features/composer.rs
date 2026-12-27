@@ -372,7 +372,7 @@ impl AppState {
         let composer = &mut self.features.composer;
         composer.echo = Some(launch_echo(&draft, &extras, checking));
         composer.loop_config = None;
-        let node_id = composer.node_id.take();
+        let node_id = composer.node_id.clone();
         let turn = PendingReplyTurn {
             target_reply_card_id: card_id,
             submitted_at_ms: self.now_ms,
@@ -723,8 +723,11 @@ impl AppState {
 
     fn apply_loop(&mut self) -> Option<BackendEffect> {
         let config = self.loop_draft_config()?;
+        let was_off = self.features.composer.loop_config.is_none();
         self.features.composer.loop_config = Some(config);
-        self.autonomous_mode = true;
+        if was_off {
+            self.autonomous_mode = true;
+        }
         Some(close_loop_settings())
     }
 

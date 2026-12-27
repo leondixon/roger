@@ -12,8 +12,6 @@ use roger_state::features::composer::LAUNCHER_DRAFT;
 use roger_state::logic::integrations::linear_mentions::truncate_preview_text;
 use roger_state::logic::integrations::slash_skills::filter_slash_skills;
 
-const MENTION_LIMIT: usize = 8;
-
 const PLACEMENT: Placement = Placement {
     side: Side::Top,
     align: Align::Center,
@@ -360,12 +358,8 @@ fn found_issues<'a>(ctx: &RenderCtx<'a>, query: &str) -> Vec<Found<'a>> {
     };
     let mut found: Vec<Found<'a>> = assigned
         .filter(|issue| matches(issue.code, issue.title))
-        .take(MENTION_LIMIT)
         .collect();
     for issue in searched {
-        if found.len() >= MENTION_LIMIT {
-            break;
-        }
         if found.iter().all(|known| known.id != issue.id) {
             found.push(Found {
                 id: &issue.id,
@@ -388,7 +382,15 @@ fn linear_menu(
     let field = props.field;
     let width = menu_width(ctx, props);
     let error = ctx.state.features.linear.error.as_ref();
-    let needs_setup = error.is_some_and(|error| error.code == LinearErrorCode::NotConfigured);
+    let unconfigured = ctx
+        .state
+        .features
+        .settings
+        .external
+        .as_ref()
+        .is_some_and(|ext| !ext.linear.configured);
+    let needs_setup =
+        error.is_some_and(|error| error.code == LinearErrorCode::NotConfigured) || unconfigured;
     let found = if needs_setup {
         Vec::new()
     } else {
@@ -593,17 +595,21 @@ fn linear_menu(
         } else {
             format!("No matching Linear issues for \"@{query}\"")
         };
-        Element::row(Role::Region)
+        let mut row = Element::row(Role::Region)
             .with_test_id(format!("{field}-menu-empty"))
             .with_label(empty.clone())
             .with_style(
                 LayoutStyle::row()
                     .w_full()
                     .padding(Edges::xy(8.0, 14.0))
+                    .gap(6.0)
                     .justify(Justify::Center)
                     .align(Align::Center),
-            )
-            .child(label(empty, 12.5, FontWeight::Regular, tokens.text_muted))
+            );
+        if searching || loading {
+            row = row.child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0));
+        }
+        row.child(label(empty, 12.5, FontWeight::Regular, tokens.text_muted))
     } else {
         let stacked = width < 520.0;
         let highlighted = ctx.ui.popovers.highlighted();

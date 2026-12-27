@@ -392,8 +392,16 @@ impl Card<'_, '_> {
             .child(field)
     }
 
+    fn working_row(&self, text: impl Into<String>) -> Element {
+        let tokens = self.ctx.tokens;
+        Element::row(Role::Status)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+            .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 13.0))
+            .child(self.text(text))
+    }
+
     fn lookup(&self) -> Step {
-        let parts = vec![self.title(format!("Looking for {}…", self.name))];
+        let parts = vec![self.working_row(format!("Looking for {}…", self.name))];
         (parts, vec![self.not_now()], Vec::new())
     }
 
@@ -714,12 +722,12 @@ impl Card<'_, '_> {
         }
 
         match view {
-            ConnectView::Contacting => parts.push(self.text(format!("Contacting {host}…"))),
+            ConnectView::Contacting => parts.push(self.working_row(format!("Contacting {host}…"))),
             ConnectView::Testing => {
-                parts.push(self.text("Checking the connection and listing tools…"));
+                parts.push(self.working_row("Checking the connection and listing tools…"));
             }
             ConnectView::Waiting => {
-                parts.push(self.text("Waiting for you to finish in the browser"));
+                parts.push(self.working_row("Waiting for you to finish in the browser"));
                 parts.push(row().child(self.button(
                     "mcp-open-again",
                     "Open again",
@@ -947,7 +955,7 @@ impl Card<'_, '_> {
             } else {
                 ""
             };
-            parts.push(self.option(
+            parts.push(self.checkbox_option(
                 &format!("mcp-repo-{}", repo.path),
                 &repo.label,
                 hint,
@@ -956,7 +964,7 @@ impl Card<'_, '_> {
                 McpCardAction::ToggleRepo(repo.path.clone()),
             ));
         }
-        parts.push(self.option(
+        parts.push(self.checkbox_option(
             "mcp-all-repos",
             "All repos",
             "Including ones you add later",
@@ -1154,11 +1162,14 @@ impl Card<'_, '_> {
             ];
             return (parts, vec![question], right);
         }
-        let left = vec![self.ghost(
+        let left = vec![CardButton::new(
             "mcp-remove",
             format!("Remove {name}"),
-            McpCardAction::AskRemove,
-        )];
+            self.action(McpCardAction::AskRemove),
+        )
+        .variant(ButtonVariant::Danger)
+        .enabled(self.busy.is_none())
+        .build(ctx)];
         let right = vec![
             CardButton::new(
                 "mcp-test",
