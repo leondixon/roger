@@ -1,7 +1,10 @@
 use super::forms::field;
 use crate::client::{validate_hub_address, HubProbeOutcome};
 use crate::effect::HubEffect;
+use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
+use roger_core::SettingsSection;
+use roger_protocol::{SyncState, SyncStatus};
 use serde::{Deserialize, Serialize};
 
 pub const ACTION_TEST: &str = "hub:test";
@@ -10,6 +13,8 @@ pub const ACTION_DISCONNECT: &str = "hub:disconnect";
 
 pub const HUB_CHECK_INTERVAL_SECS: u64 = 30;
 pub const HUB_CHECK_MAX_BACKOFF_SECS: u64 = 300;
+pub const HUB_SYNC_VISIBLE_INTERVAL_SECS: u64 = 5;
+pub const HUB_SYNC_BACKGROUND_INTERVAL_SECS: u64 = 60;
 
 pub fn hub_check_delay_secs(consecutive_failures: u32) -> u64 {
     if consecutive_failures == 0 {
@@ -33,6 +38,161 @@ pub fn format_last_seen(elapsed_ms: i64) -> String {
     } else {
         format!("{}d ago", secs / 86_400)
     }
+}
+
+pub fn format_sync_ago(elapsed_ms: i64) -> String {
+    let secs = (elapsed_ms.max(0)) / 1_000;
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3_600 {
+        let mins = secs / 60;
+        if mins == 1 {
+            "1 minute ago".to_string()
+        } else {
+            format!("{mins} minutes ago")
+        }
+    } else if secs < 86_400 {
+        let hours = secs / 3_600;
+        if hours == 1 {
+            "1 hour ago".to_string()
+        } else {
+            format!("{hours} hours ago")
+        }
+    } else {
+        let days = secs / 86_400;
+        if days == 1 {
+            "1 day ago".to_string()
+        } else {
+            format!("{days} days ago")
+        }
+    }
+}
+
+fn changes_phrase(count: u64) -> String {
+    if count == 1 {
+        "1 change".to_string()
+    } else {
+        format!("{count} changes")
+    }
+}
+
+fn append_clashes(text: &mut String, clashes: u64) {
+    if clashes == 0 {
+        return;
+    }
+    if !text.is_empty() && !text.ends_with(['.', '?', '!', '…']) {
+        text.push('.');
+    }
+    if clashes == 1 {
+        text.push_str(" 1 thread needs you to choose a version.");
+    } else {
+        text.push_str(&format!(" {clashes} threads need you to choose a version."));
+    }
+}
+
+pub fn sync_status_line(
+    sync: &SyncStatus,
+    fallback_name: Option<&str>,
+    now_ms: i64,
+) -> (HubStatusTone, String) {
+    let name = sync
+        .hub_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_name.map(str::trim).filter(|s| !s.is_empty()));
+    let (mut tone, mut text) = match sync.state {
+        SyncState::UpToDate => {
+            let target = name.unwrap_or("the hub");
+            if sync.waiting > 0 {
+                (
+                    HubStatusTone::Neutral,
+                    format!("Sending {} to {target}", changes_phrase(sync.waiting)),
+                )
+            } else {
+                (HubStatusTone::Success, format!("In step with {target}"))
+            }
+        }
+        SyncState::Syncing => {
+            let target = name.unwrap_or("the hub");
+            if sync.waiting > 0 {
+                (
+                    HubStatusTone::Neutral,
+                    format!("Sending {} to {target}", changes_phrase(sync.waiting)),
+                )
+            } else {
+                (HubStatusTone::Neutral, format!("Syncing with {target}…"))
+            }
+        }
+        SyncState::Connecting => {
+            let target = name.unwrap_or("the hub");
+            (HubStatusTone::Neutral, format!("Connecting to {target}…"))
+        }
+        SyncState::Unreachable => {
+            let mut parts = match name {
+                Some(n) => format!("{n} can't be reached."),
+                None => "Hub can't be reached.".to_string(),
+            };
+            if sync.waiting == 1 {
+                parts.push_str(" 1 change is waiting and will sync later.");
+            } else if sync.waiting > 1 {
+                parts.push_str(&format!(
+                    " {} changes are waiting and will sync later.",
+                    sync.waiting
+                ));
+            }
+            if let Some(synced_ms) = sync.last_synced_at.as_deref().and_then(parse_iso_ms) {
+                let age = format_sync_ago((now_ms - synced_ms).max(0));
+                parts.push_str(&format!(" Last synced {age}."));
+            }
+            (HubStatusTone::Warning, parts)
+        }
+        SyncState::Refused => {
+            let detail = sync
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Hub refused the connection.");
+            (HubStatusTone::Danger, detail.to_string())
+        }
+        SyncState::NeedsUpdate => {
+            let detail = sync
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Update Roger to sync.");
+            (HubStatusTone::Warning, detail.to_string())
+        }
+        SyncState::Off => (HubStatusTone::Neutral, "Not connected".to_string()),
+        SyncState::Unknown => {
+            let detail = sync
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(detail) = detail {
+                (HubStatusTone::Neutral, detail.to_string())
+            } else if sync.waiting > 0 {
+                let target = name.unwrap_or("the hub");
+                (
+                    HubStatusTone::Neutral,
+                    format!("Sending {} to {target}", changes_phrase(sync.waiting)),
+                )
+            } else {
+                let target = name.unwrap_or("the hub");
+                (HubStatusTone::Neutral, format!("Connected to {target}"))
+            }
+        }
+    };
+    if sync.clashes > 0 {
+        append_clashes(&mut text, sync.clashes);
+        if matches!(tone, HubStatusTone::Success | HubStatusTone::Neutral) {
+            tone = HubStatusTone::Warning;
+        }
+    }
+    (tone, text)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +243,9 @@ pub struct HubState {
     pub status: HubStatus,
     /// why: tracks which address owns the typed or saved token so changing the address clears it.
     pub token_for_address: Option<String>,
+    pub sync_status: Option<SyncStatus>,
+    pub sync_unsupported: bool,
+    pub sync_refused_non_loopback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +268,11 @@ pub enum HubEvent {
         outcome: HubProbeOutcome,
         at_ms: i64,
     },
+    SyncStatusUpdated {
+        status: SyncStatus,
+    },
+    SyncUnsupported,
+    SyncRefusedNonLoopback,
 }
 
 impl HubState {
@@ -114,6 +282,31 @@ impl HubState {
         }
         if self.busy == Some(HubBusy::Connecting) {
             return (HubStatusTone::Neutral, "Connecting…".to_string());
+        }
+        if self.connected
+            && !matches!(
+                self.status,
+                HubStatus::InvalidAddress(_)
+                    | HubStatus::KeychainError
+                    | HubStatus::WrongToken
+                    | HubStatus::NotAHub { .. }
+                    | HubStatus::OlderBackend
+            )
+        {
+            if self.sync_unsupported {
+                return (HubStatusTone::Warning, "Update Roger to sync.".to_string());
+            }
+            if self.sync_refused_non_loopback {
+                return (
+                    HubStatusTone::Warning,
+                    "Syncing requires a local Roger backend.".to_string(),
+                );
+            }
+            if let Some(sync) = &self.sync_status {
+                if sync.on || sync.state != SyncState::Off {
+                    return sync_status_line(sync, self.hub_name.as_deref(), now_ms);
+                }
+            }
         }
         match &self.status {
             HubStatus::NotConnected => (HubStatusTone::Neutral, "Not connected".to_string()),
@@ -206,7 +399,24 @@ impl AppState {
             busy: None,
             status,
             token_for_address: saved.address.clone(),
+            sync_status: None,
+            sync_unsupported: false,
+            sync_refused_non_loopback: false,
         };
+    }
+
+    pub fn is_hub_section_visible(&self) -> bool {
+        if !self.settings_open {
+            return false;
+        }
+        let query = self.settings_search_text.trim();
+        if query.is_empty() {
+            return self.settings_section == SettingsSection::Workers;
+        }
+        let haystack = "hub keeps this mac's threads in step with a roger that is always on each thread still runs on the mac it was started on sync remote tailscale address token connect disconnect status workers";
+        query
+            .split_whitespace()
+            .all(|term| haystack.contains(&term.to_ascii_lowercase()))
     }
 
     pub(crate) fn apply_hub_action(&mut self, action: &str) -> Option<BackendEffect> {
@@ -248,6 +458,9 @@ impl AppState {
             hub.version = None;
             hub.last_seen_ms = None;
             hub.status = HubStatus::NotConnected;
+            hub.sync_status = None;
+            hub.sync_unsupported = false;
+            hub.sync_refused_non_loopback = false;
             if was_connected {
                 let next_addr = (!text.trim().is_empty()).then(|| text.trim().to_string());
                 self.edit_prefs(|prefs| {
@@ -348,6 +561,9 @@ impl AppState {
         hub.token_for_address = None;
         hub.busy = None;
         hub.status = HubStatus::NotConnected;
+        hub.sync_status = None;
+        hub.sync_unsupported = false;
+        hub.sync_refused_non_loopback = false;
         self.edit_prefs(|prefs| {
             prefs.hub.connected = false;
             prefs.hub.hub_name = None;
@@ -424,6 +640,9 @@ impl AppState {
                         hub.status = HubStatus::Connected {
                             name: info.name.clone(),
                         };
+                        hub.sync_status = None;
+                        hub.sync_unsupported = false;
+                        hub.sync_refused_non_loopback = false;
                         self.edit_prefs(|prefs| {
                             prefs.hub.address = Some(address);
                             prefs.hub.connected = true;
@@ -465,6 +684,49 @@ impl AppState {
                     }
                 }
             }
+            HubEvent::SyncStatusUpdated { status } => {
+                if !self.features.settings.hub.connected {
+                    return;
+                }
+                let hub = &mut self.features.settings.hub;
+                hub.sync_unsupported = false;
+                hub.sync_refused_non_loopback = false;
+                if let Some(name) = status
+                    .hub_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    hub.hub_name = Some(name.to_string());
+                    if matches!(
+                        status.state,
+                        SyncState::UpToDate | SyncState::Syncing | SyncState::Connecting
+                    ) {
+                        hub.status = HubStatus::Connected {
+                            name: name.to_string(),
+                        };
+                    }
+                }
+                hub.sync_status = Some(status);
+            }
+            HubEvent::SyncUnsupported => {
+                if !self.features.settings.hub.connected {
+                    return;
+                }
+                let hub = &mut self.features.settings.hub;
+                hub.sync_status = None;
+                hub.sync_refused_non_loopback = false;
+                hub.sync_unsupported = true;
+            }
+            HubEvent::SyncRefusedNonLoopback => {
+                if !self.features.settings.hub.connected {
+                    return;
+                }
+                let hub = &mut self.features.settings.hub;
+                hub.sync_status = None;
+                hub.sync_unsupported = false;
+                hub.sync_refused_non_loopback = true;
+            }
         }
         self.bump_rev();
     }
@@ -474,9 +736,18 @@ impl AppState {
             return false;
         }
         let hub = &self.features.settings.hub;
-        if !hub.connected
-            || !matches!(hub.status, HubStatus::Unreachable | HubStatus::TimedOut)
-        {
+        if !hub.connected {
+            return false;
+        }
+        if let Some(sync) = &hub.sync_status {
+            if sync.state == SyncState::Unreachable {
+                if let Some(synced_ms) = sync.last_synced_at.as_deref().and_then(parse_iso_ms) {
+                    return format_sync_ago((previous_now_ms - synced_ms).max(0))
+                        != format_sync_ago((self.now_ms - synced_ms).max(0));
+                }
+            }
+        }
+        if !matches!(hub.status, HubStatus::Unreachable | HubStatus::TimedOut) {
             return false;
         }
         let Some(last_seen) = hub.last_seen_ms else {
@@ -732,5 +1003,255 @@ mod tests {
             "Not connected"
         );
         assert!(state.take_effects().contains(&BackendEffect::SavePrefs));
+    }
+
+    #[test]
+    fn sync_status_texts_cover_every_state_singular_plural_and_clashes() {
+        let mut state = live();
+        let synced_ms = parse_iso_ms("2026-12-27T10:00:00Z").unwrap();
+        state.now_ms = synced_ms + 5 * 60_000;
+        state.apply_hub_event(HubEvent::ConnectFinished {
+            address: "http://127.0.0.1:48331".into(),
+            outcome: HubProbeOutcome::Connected(hub_info("mini")),
+            saved_token: true,
+            at_ms: synced_ms,
+        });
+
+        let apply = |state: &mut AppState, status: SyncStatus| {
+            state.apply_hub_event(HubEvent::SyncStatusUpdated { status });
+            state.features.settings.hub.status_line(state.now_ms)
+        };
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::UpToDate,
+                    ..SyncStatus::default()
+                },
+            ),
+            (HubStatusTone::Success, "In step with mini".to_string())
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::UpToDate,
+                    waiting: 3,
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Neutral,
+                "Sending 3 changes to mini".to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Syncing,
+                    waiting: 1,
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Neutral,
+                "Sending 1 change to mini".to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Syncing,
+                    waiting: 0,
+                    ..SyncStatus::default()
+                },
+            ),
+            (HubStatusTone::Neutral, "Syncing with mini…".to_string())
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Connecting,
+                    ..SyncStatus::default()
+                },
+            ),
+            (HubStatusTone::Neutral, "Connecting to mini…".to_string())
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Unreachable,
+                    waiting: 3,
+                    last_synced_at: Some("2026-12-27T10:00:00Z".into()),
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Warning,
+                "mini can't be reached. 3 changes are waiting and will sync later. Last synced 5 minutes ago."
+                    .to_string()
+            )
+        );
+
+        state.now_ms = synced_ms + 60_000;
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Unreachable,
+                    waiting: 1,
+                    last_synced_at: Some("2026-12-27T10:00:00Z".into()),
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Warning,
+                "mini can't be reached. 1 change is waiting and will sync later. Last synced 1 minute ago."
+                    .to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Refused,
+                    detail: Some("Token was revoked on mini.".into()),
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Danger,
+                "Token was revoked on mini.".to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::NeedsUpdate,
+                    detail: Some("Update Roger on this Mac to sync with mini.".into()),
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Warning,
+                "Update Roger on this Mac to sync with mini.".to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::UpToDate,
+                    clashes: 2,
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Warning,
+                "In step with mini. 2 threads need you to choose a version.".to_string()
+            )
+        );
+
+        assert_eq!(
+            apply(
+                &mut state,
+                SyncStatus {
+                    on: true,
+                    hub_name: Some("mini".into()),
+                    state: SyncState::Unreachable,
+                    waiting: 3,
+                    last_synced_at: Some("2026-12-27T10:00:00Z".into()),
+                    clashes: 1,
+                    ..SyncStatus::default()
+                },
+            ),
+            (
+                HubStatusTone::Warning,
+                "mini can't be reached. 3 changes are waiting and will sync later. Last synced 1 minute ago. 1 thread needs you to choose a version."
+                    .to_string()
+            )
+        );
+
+        state.apply_hub_event(HubEvent::SyncUnsupported);
+        assert_eq!(
+            state.features.settings.hub.status_line(state.now_ms),
+            (HubStatusTone::Warning, "Update Roger to sync.".to_string())
+        );
+        assert_eq!(state.status_toast, None);
+
+        state.apply_hub_event(HubEvent::SyncRefusedNonLoopback);
+        assert_eq!(
+            state.features.settings.hub.status_line(state.now_ms),
+            (
+                HubStatusTone::Warning,
+                "Syncing requires a local Roger backend.".to_string()
+            )
+        );
+        assert_eq!(state.status_toast, None);
+    }
+
+    #[test]
+    fn demo_mode_ignores_sync_events_and_hub_visibility_tracks_section_and_search() {
+        let mut demo = AppState::demo();
+        demo.apply_hub_event(HubEvent::SyncStatusUpdated {
+            status: SyncStatus {
+                on: true,
+                hub_name: Some("mini".into()),
+                state: SyncState::UpToDate,
+                ..SyncStatus::default()
+            },
+        });
+        demo.apply_hub_event(HubEvent::SyncUnsupported);
+        assert_eq!(
+            demo.features.settings.hub.status_line(demo.now_ms),
+            (HubStatusTone::Neutral, "Not connected".to_string())
+        );
+
+        let mut state = live();
+        assert!(!state.is_hub_section_visible());
+        state.settings_open = true;
+        state.settings_section = SettingsSection::General;
+        assert!(!state.is_hub_section_visible());
+        state.settings_section = SettingsSection::Workers;
+        assert!(state.is_hub_section_visible());
+        state.settings_section = SettingsSection::General;
+        state.settings_search_text = "hub".into();
+        assert!(state.is_hub_section_visible());
+        state.settings_search_text = "shortcuts".into();
+        assert!(!state.is_hub_section_visible());
     }
 }
