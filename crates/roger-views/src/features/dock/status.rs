@@ -1,11 +1,11 @@
 use super::{link_button, small_button, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
+    AnchorTo, Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
     PerfDisplayStyle, PerfProcessUsage, Role, SettingsSection, Shadow, TextAlign, TextStyle,
     ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, divider, label, paragraph, popover, spacer, switch_sm, ButtonVariant};
+use roger_kit::{button, divider, label, paragraph, popover, spacer, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{ComputeSnapshot, WorkerNodeStatus, WorkerNodeView};
 use roger_state::logic::integrations::provider_usage::{
@@ -80,6 +80,7 @@ fn text_lh(
 
 fn track(
     ctx: &RenderCtx<'_>,
+    motion_key: &str,
     width: f32,
     height: f32,
     pct: f32,
@@ -87,6 +88,7 @@ fn track(
     mark: Option<(f32, bool)>,
 ) -> Element {
     let pct = pct.clamp(0.0, 100.0);
+    let anim_pct = ctx.ui.motion.value(motion_key, pct);
     let radius = height * 0.5;
     let mut bar = Element::container(Role::Region)
         .with_style(LayoutStyle::default().w_full().h(height).shrink(0.0))
@@ -96,11 +98,12 @@ fn track(
             Element::container(Role::Region)
                 .with_style(
                     LayoutStyle::default()
-                        .width(Dim::Percent(pct))
+                        .width(Dim::Percent(anim_pct))
                         .h(height),
                 )
                 .with_background(color)
-                .with_radius(radius),
+                .with_radius(radius)
+                .with_motion(motion_key, pct, pct, 180, Ease::Out),
         );
     if let Some((mark_pct, active)) = mark {
         let left = (width * mark_pct.clamp(0.0, 100.0) / 100.0 - 0.75)
@@ -129,8 +132,10 @@ fn track(
     bar
 }
 
+#[allow(clippy::too_many_arguments)]
 fn usage_track(
     ctx: &RenderCtx<'_>,
+    motion_key: &str,
     width: f32,
     height: f32,
     pct: f32,
@@ -139,6 +144,8 @@ fn usage_track(
     pacing: Option<&UsagePacing>,
 ) -> Element {
     let pct = pct.clamp(0.0, 100.0);
+    let fill_key = format!("usage-fill:{motion_key}");
+    let anim_pct = ctx.ui.motion.value(&fill_key, pct);
     let radius = height * 0.5;
     let color = tone_fill_color(ctx, provider, tone);
     let mut bar = Element::container(Role::Region)
@@ -149,18 +156,21 @@ fn usage_track(
             Element::container(Role::Region)
                 .with_style(
                     LayoutStyle::default()
-                        .width(Dim::Percent(pct))
+                        .width(Dim::Percent(anim_pct))
                         .h(height),
                 )
                 .with_background(color)
-                .with_radius(radius),
+                .with_radius(radius)
+                .with_motion(fill_key, pct, pct, 180, Ease::Out),
         );
     if let Some(pace) = pacing {
         let mark_pct = (pace.expected_remaining_pct as f32).clamp(0.0, 100.0);
+        let mark_key = format!("usage-pace:{motion_key}");
+        let anim_mark_pct = ctx.ui.motion.value(&mark_key, mark_pct);
         let over = pace.status == PacingStatus::Over;
-        if over && mark_pct > pct {
-            let left_px = (width * pct / 100.0).clamp(0.0, width);
-            let gap_w = (width * (mark_pct - pct) / 100.0).clamp(0.0, width - left_px);
+        if over && anim_mark_pct > anim_pct {
+            let left_px = (width * anim_pct / 100.0).clamp(0.0, width);
+            let gap_w = (width * (anim_mark_pct - anim_pct) / 100.0).clamp(0.0, width - left_px);
             let gap_color = if tone == UsageTone::Danger {
                 ctx.tokens.danger.with_alpha(0.30)
             } else {
@@ -183,7 +193,7 @@ fn usage_track(
                     .with_radius(radius),
             );
         }
-        let left = (width * mark_pct / 100.0 - 0.75).clamp(0.0, (width - 1.5).max(0.0));
+        let left = (width * anim_mark_pct / 100.0 - 0.75).clamp(0.0, (width - 1.5).max(0.0));
         bar = bar.child(
             Element::container(Role::Region)
                 .with_style(
@@ -202,7 +212,8 @@ fn usage_track(
                         .text_strong
                         .with_alpha(if over { 1.0 } else { 0.90 }),
                 )
-                .with_radius(1.0),
+                .with_radius(1.0)
+                .with_motion(mark_key, mark_pct, mark_pct, 180, Ease::Out),
         );
     }
     bar
@@ -308,6 +319,7 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
                 )
                 .child(usage_track(
                     ctx,
+                    &format!("chip:{key}:{}", split.label),
                     inner,
                     3.0,
                     split.remaining_pct as f32,
@@ -319,6 +331,7 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     } else {
         chip = chip.child(usage_track(
             ctx,
+            &format!("chip:{key}:headline"),
             inner,
             3.0,
             item.headline_pct.unwrap_or(0) as f32,
@@ -462,6 +475,7 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                         )
                         .child(usage_track(
                             ctx,
+                            &format!("pop:{key}:{}:{}", group.name, bucket.name),
                             244.0,
                             3.0,
                             bucket.remaining_pct as f32,
@@ -903,6 +917,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                     )
                     .child(track(
                         ctx,
+                        &format!("perf-strip:{}", metric.label),
                         (chip_width - 14.0).max(0.0),
                         3.0,
                         f32::from(metric.pct.unwrap_or(0)),
@@ -1053,7 +1068,9 @@ fn switch_row(
                 .justify(Justify::SpaceBetween),
         )
         .child(left)
-        .child(switch_sm(on, tokens))
+        .child(crate::features::settings::widgets::switch_sm_animated(
+            ctx.ui, id, on, tokens,
+        ))
 }
 
 fn compute_panel(
@@ -1205,6 +1222,7 @@ fn compute_panel(
                 )
                 .child(track(
                     ctx,
+                    &format!("perf-pop:{}", metric.label),
                     248.0,
                     4.0,
                     f32::from(metric.pct.unwrap_or(0)),

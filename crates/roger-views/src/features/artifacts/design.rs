@@ -3,9 +3,9 @@ use crate::features::composer::{composer, Composer};
 use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, Color, CornerRadii, CursorKind, DesignViewport, DocumentAction, Edges,
-    FontWeight, IconKind, PaintCommand, Rect, Role, SandboxStep, SubmitKey, ThemeMode, UiAction,
-    WebAuth, WebContent,
+    ArtifactsAction, Border, Color, CornerRadii, CursorKind, DesignViewport, DocumentAction, Ease,
+    Edges, FontWeight, IconKind, PaintCommand, Rect, Role, SandboxStep, SubmitKey, ThemeMode,
+    UiAction, WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -598,10 +598,28 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         .min_w(0.0)
         .min_h(0.0)
         .clip();
-    shell_style.width = match view.map_or_else(DesignViewport::default, |view| view.viewport) {
-        DesignViewport::Desktop => Dim::Percent(100.0),
-        DesignViewport::Tablet => Dim::Px(768.0),
-        DesignViewport::Mobile => Dim::Px(390.0),
+    let viewport = view.map_or_else(DesignViewport::default, |view| view.viewport);
+    let mut stage_w = ctx.viewport.width - 32.0;
+    if ctx.state.features.artifacts.rail {
+        stage_w -= 284.0;
+    }
+    if ctx.state.comments_shown(&artifact.id) {
+        stage_w -= 296.0;
+    }
+    if view.is_some_and(|view| view.live_edit) {
+        stage_w *= 0.5;
+    }
+    let stage_w = stage_w.max(320.0);
+    let target_w = match viewport {
+        DesignViewport::Desktop => stage_w,
+        DesignViewport::Tablet => 768.0_f32.min(stage_w),
+        DesignViewport::Mobile => 390.0_f32.min(stage_w),
+    };
+    let anim_w = ctx.ui.motion.value("design:frame-width", target_w);
+    shell_style.width = if viewport == DesignViewport::Desktop && (anim_w - stage_w).abs() < 0.5 {
+        Dim::Percent(100.0)
+    } else {
+        Dim::Px(anim_w)
     };
     shell_style.max_width = Dim::Percent(100.0);
     let shell = Element::column(Role::Region)
@@ -610,6 +628,7 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         .with_background(Color::WHITE)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
+        .with_motion("design:frame-width", target_w, target_w, 160, Ease::Out)
         .child(page);
     stage.child(shell)
 }

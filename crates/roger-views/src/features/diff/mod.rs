@@ -1,9 +1,9 @@
 use crate::features::widgets::{empty_state, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, BlockBreak, Border, Color, CornerRadii, CursorKind, DiffAction, Edges, FontKind,
-    FontWeight, IconKind, ResolvedTokens, RichText, Role, ScrollAxis, Selectable, SpanChip,
-    TextAlign, TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
+    AnchorTo, BlockBreak, Border, Color, CornerRadii, CursorKind, DiffAction, Ease, Edges,
+    FontKind, FontWeight, IconKind, ResolvedTokens, RichText, Role, ScrollAxis, Selectable,
+    SpanChip, TextAlign, TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{badge, code, label, menu, mono_line, virtual_list, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
@@ -409,7 +409,8 @@ fn toolbar(
 fn progress(ctx: &RenderCtx<'_>, done: usize, total: usize) -> Element {
     const WIDTH: f32 = 96.0;
     let tokens = ctx.tokens;
-    let filled = WIDTH * done as f32 / total.max(1) as f32;
+    let target = WIDTH * done as f32 / total.max(1) as f32;
+    let filled = ctx.ui.motion.value("diff:review-progress", target);
     Element::row(Role::Region)
         .with_test_id("diff-progress")
         .with_label("Files reviewed")
@@ -420,7 +421,8 @@ fn progress(ctx: &RenderCtx<'_>, done: usize, total: usize) -> Element {
         .child(
             Element::container(Role::Region)
                 .with_style(LayoutStyle::default().w(filled).h(4.0).shrink(0.0))
-                .with_background(tokens.success),
+                .with_background(tokens.success)
+                .with_motion("diff:review-progress", target, target, 160, Ease::Out),
         )
 }
 

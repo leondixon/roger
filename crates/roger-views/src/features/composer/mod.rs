@@ -8,8 +8,8 @@ pub use tray::{hover_preview, tray};
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, ComposerAction, CursorKind, EditorSpan, IconKind, ResolvedTokens, Role, Shadow,
-    SubmitKey, UiAction, UiCommand,
+    Border, Color, ComposerAction, CursorKind, Ease, EditorSpan, IconKind, ResolvedTokens, Role,
+    Shadow, SubmitKey, UiAction, UiCommand,
 };
 use roger_kit::{composer_spans, send_button, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -162,6 +162,23 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let has_content = props.has_content(ctx);
     if let Some(stop) = props.stop.as_ref().filter(|_| !has_content) {
         let id = format!("{}-stop", prefix(props));
+        let is_launcher = props.draft == LAUNCHER_DRAFT;
+        let hovered = ctx.is_hovered(&id);
+        let (fill, icon_color, icon_size) = if is_launcher {
+            (tokens.danger.with_alpha(0.14), tokens.danger, 11.0)
+        } else {
+            let bg = if hovered {
+                Color::rgba(
+                    (tokens.danger.r * 1.08).min(1.0),
+                    (tokens.danger.g * 1.08).min(1.0),
+                    (tokens.danger.b * 1.08).min(1.0),
+                    tokens.danger.a,
+                )
+            } else {
+                tokens.danger
+            };
+            (bg, Color::WHITE, 12.0)
+        };
         return Element::row(Role::Button)
             .with_test_id(id)
             .with_label(stop.label)
@@ -170,7 +187,7 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .with_radius(15.0)
-            .with_background(tokens.danger.with_alpha(0.14))
+            .with_background(fill)
             .with_style(
                 LayoutStyle::row()
                     .w(30.0)
@@ -179,7 +196,7 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
                     .justify(Justify::Center)
                     .shrink(0.0),
             )
-            .child(Element::icon(IconKind::Stop, tokens.danger, 11.0));
+            .child(Element::icon(IconKind::Stop, icon_color, icon_size));
     }
     let id = format!("{}-send", prefix(props));
     let key = if ctx.state.send_with_cmd_enter {
@@ -225,6 +242,9 @@ pub fn composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         .child(field(ctx, props))
         .child(send(ctx, props));
     let is_launcher = props.draft == LAUNCHER_DRAFT;
+    let radius_key = format!("composer-radius:{surface}");
+    let target_radius = if has_chips { 18.0 } else { 24.0 };
+    let radius = ctx.ui.motion.value(&radius_key, target_radius);
     let mut pill = Element::column(Role::Region)
         .with_test_id(surface)
         .with_style(
@@ -251,7 +271,8 @@ pub fn composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
                 tokens.border_medium
             },
         ))
-        .with_radius(if has_chips { 18.0 } else { 24.0 });
+        .with_radius(radius)
+        .with_motion(radius_key, target_radius, target_radius, 100, Ease::Out);
     if is_launcher {
         pill = pill.with_shadow(Shadow {
             offset_x: 0.0,
