@@ -60,6 +60,7 @@ impl AppState {
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
         self.sync_impact();
+        self.sync_orbit_state();
         self.bump_rev();
     }
 

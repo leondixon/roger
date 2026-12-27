@@ -4,6 +4,7 @@ pub mod image;
 pub mod offscreen;
 pub mod orbit25;
 mod path;
+pub mod robot_faces;
 pub mod sprites;
 
 pub use atlas::{CachedGlyph, GlyphAtlas, GlyphKey, ATLAS_SIZE};

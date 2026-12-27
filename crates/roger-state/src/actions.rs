@@ -287,11 +287,7 @@ impl AppState {
                         CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
                     )
                 {
-                    self.canvas_style = if self.theme == ThemeMode::Light {
-                        CanvasStyle::Orbit25Light
-                    } else {
-                        CanvasStyle::Orbit25
-                    };
+                    self.canvas_style = CanvasStyle::Orbit25;
                 }
                 self.remember_canvas();
                 None
@@ -299,19 +295,8 @@ impl AppState {
             UiAction::SetCanvasStyle(style) => {
                 self.canvas_style = style;
                 match style {
-                    CanvasStyle::Orbit25Light => {
+                    CanvasStyle::Orbit25Light | CanvasStyle::Orbit25 => {
                         self.canvas_mode = CanvasMode::Orbit25;
-                        self.theme = ThemeMode::Light;
-                        self.theme_system = false;
-                        self.remember_canvas();
-                        return self.save_look(json!({ "theme": self.theme_setting() }));
-                    }
-                    CanvasStyle::Orbit25 => {
-                        self.canvas_mode = CanvasMode::Orbit25;
-                        self.theme = ThemeMode::Dark;
-                        self.theme_system = false;
-                        self.remember_canvas();
-                        return self.save_look(json!({ "theme": self.theme_setting() }));
                     }
                     CanvasStyle::Classic => {
                         self.canvas_mode = CanvasMode::Cards;
@@ -740,6 +725,11 @@ impl AppState {
                 } else {
                     self.orbit_focused_planet = idx;
                 }
+                let world = self.orbit_world();
+                self.selected_project = self
+                    .orbit_focused_planet
+                    .and_then(|i| world.planets.get(i))
+                    .map(|p| p.id.clone());
                 None
             }
             UiAction::ToggleReposPopover => {
@@ -825,6 +815,7 @@ impl AppState {
                     self.threads_dock_view = ThreadsDockView::Recent;
                 } else if self.orbit_focused_planet.is_some() {
                     self.orbit_focused_planet = None;
+                    self.selected_project = None;
                 }
                 None
             }

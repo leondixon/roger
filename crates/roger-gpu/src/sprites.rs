@@ -282,6 +282,19 @@ pub fn emit_pixel_art(
                 emit_roger_grid(out, clip_rect, ox, oy, s, false, false, 1.0);
             }
         }
+        PixelSpriteKind::OrbitRoger => {
+            crate::robot_faces::emit_orbit_roger(
+                out,
+                clip_rect,
+                ox,
+                oy,
+                s,
+                crate::robot_faces::RobotFaceState::Idle,
+                0,
+                true,
+                1.0,
+            );
+        }
         PixelSpriteKind::CrewBot(idx) => {
             emit_crew_bot_grid(out, clip_rect, ox, oy, s, idx, false, 1.0);
         }

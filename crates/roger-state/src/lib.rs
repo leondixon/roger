@@ -895,17 +895,14 @@ impl AppState {
 
     pub fn planet_names(&self) -> Vec<String> {
         if !self.projects.is_empty() {
-            return self
-                .projects
-                .iter()
-                .take(5)
-                .map(|p| p.name.clone())
-                .collect();
+            let mut projects: Vec<_> = self.projects.iter().collect();
+            projects.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            return projects.into_iter().map(|p| p.name.clone()).collect();
         }
         if self.connection.is_demo() {
             return PLANET_NAMES.iter().map(|s| (*s).to_string()).collect();
         }
-        vec!["Workspace".to_string()]
+        Vec::new()
     }
 
     pub fn project_index_for_task(&self, task: &OrchTask) -> usize {
@@ -1073,6 +1070,10 @@ impl AppState {
             .filter(|t| t.status.is_active())
             .map(|t| t.unfinished_subthreads.max(1) as u32)
             .sum()
+    }
+
+    pub fn running_orbit_count(&self) -> usize {
+        self.tasks.iter().filter(|t| t.status.is_live()).count()
     }
 }
 

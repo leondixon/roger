@@ -1,11 +1,14 @@
 use roger_core::{
     compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
-    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, OrbitBotInput, OrbitPose, OrbitSceneParams, OrbitSign,
-    PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection, SetupStep, Shadow, Size,
-    TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView, UiAction,
+    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight,
+    IconKind, InspectorTab, OrbitBotInput, OrbitMood, OrbitPlanetInput, OrbitPose,
+    OrbitSceneParams, PixelSpriteKind, Rect, ResolvedTokens, Role, SettingsSection,
+    SetupStep, Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode, ThreadsDockView,
+    UiAction,
 };
-use roger_core::orbit::{OrbitBotEffect, ARRIVAL_MS, DEPARTURE_MS, NOD_MS};
+use roger_core::orbit::{
+    OrbitBotEffect, ARRIVAL_MS, DEPARTURE_MS, FLIGHT_MS, NOD_MS, QUIET_REST,
+};
 use roger_kit::{
     autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
     paragraph, rich::MarkdownView, scroll_area, spacer, tooltip_layer, ButtonVariant,
@@ -198,25 +201,6 @@ fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
     }
 }
 
-fn orbit_planet_count(state: &AppState) -> usize {
-    if !state.connection.is_demo() || !state.projects.is_empty() {
-        return state.planet_names().len().clamp(1, 5);
-    }
-    let mut unique_projects: Vec<&str> = Vec::new();
-    for task in &state.tasks {
-        if let Some(proj) = task.project_id.as_deref().filter(|s| !s.is_empty()) {
-            if !unique_projects.contains(&proj) {
-                unique_projects.push(proj);
-            }
-        }
-    }
-    if unique_projects.len() <= 1 && !state.tasks.is_empty() {
-        1
-    } else {
-        5
-    }
-}
-
 fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let dock_expanded = is_dock_expanded(ctx);
@@ -262,7 +246,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
         }
         CanvasMode::Orbit25 => {
             let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
-            let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
+            let orbit_dark = tokens.theme == ThemeMode::Dark;
             let stage_bounds = Rect::new(
                 0.0,
                 0.0,
@@ -270,14 +254,13 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
             );
             if !plain {
-                let (orbit_params, bot_meta, planet_counts) =
-                    build_orbit_scene_data(ctx, false, is_quiet_light);
+                let orbit_data = build_orbit_scene_data(ctx, false, is_quiet_light);
                 let mut orbit_canvas = Element::orbit25_with_scene(
                     ctx.time_sec,
-                    ctx.state.active_worker_count(),
+                    ctx.state.running_orbit_count() as u32,
                     orbit_dark,
                     tokens.accent_color,
-                    orbit_params.clone(),
+                    orbit_data.params.clone(),
                 )
                 .with_test_id("orbit-ambient")
                 .with_label("Orbit 2.5D")
@@ -287,7 +270,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     Some(1.0),
                     Some(1.0),
                 )));
-                orbit_canvas = with_orbit_motions(ctx, orbit_canvas)
+                orbit_canvas = with_orbit_motions(ctx, orbit_canvas, &orbit_data.motions)
                     .draggable(ORBIT_TURN)
                     .with_cursor(CursorKind::Grab);
                 if ctx.state.orbit_focused_planet.is_some() {
@@ -298,9 +281,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                     .child(build_orbit_interactive_layer(
                         ctx,
                         stage_bounds,
-                        &orbit_params,
-                        &bot_meta,
-                        &planet_counts,
+                        &orbit_data,
                     ));
             }
             frame = frame.child(build_orbit_toolbar(ctx));
@@ -315,14 +296,14 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
             );
             if orbit_style && !plain {
                 let is_quiet_light = ctx.state.canvas_style == CanvasStyle::Orbit25Light;
-                let orbit_dark = tokens.theme == ThemeMode::Dark && !is_quiet_light;
-                let (orbit_params, _, _) = build_orbit_scene_data(ctx, true, is_quiet_light);
+                let orbit_dark = tokens.theme == ThemeMode::Dark;
+                let orbit_data = build_orbit_scene_data(ctx, true, is_quiet_light);
                 let orbit_canvas = Element::orbit25_with_scene(
                     ctx.time_sec,
-                    ctx.state.active_worker_count(),
+                    ctx.state.running_orbit_count() as u32,
                     orbit_dark,
                     tokens.accent_color,
-                    orbit_params,
+                    orbit_data.params,
                 )
                 .with_test_id("orbit-ambient")
                 .with_label("Orbit 2.5D")
@@ -394,17 +375,21 @@ const ORBIT_TURN: &str = "orbit-turn";
 
 fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let active_workers = ctx.state.active_worker_count();
     let is_quiet_light = is_quiet_light_orbit(ctx);
     let repos_label = match ctx.state.repo_indexes.len() {
         1 => "Indexed · 1 repo".to_string(),
         count => format!("Indexed · {count} repos"),
     };
 
+    let glass_bg = if tokens.theme == ThemeMode::Light {
+        Color::WHITE
+    } else {
+        tokens.bg_surface
+    };
     let pill_bg = if is_quiet_light {
         Color::TRANSPARENT
     } else {
-        tokens.bg_surface
+        glass_bg
     };
     let pill_border = if is_quiet_light {
         Color::TRANSPARENT
@@ -425,60 +410,63 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(9.0)
+                .px(10.0)
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
-        .child(Element::icon(IconKind::Layers, tokens.text_muted, 11.0))
+        .with_radius(999.0)
+        .child(Element::icon(IconKind::EyeOff, tokens.text_secondary, 11.0))
         .child(label(
             "Plain",
             11.0,
             FontWeight::Medium,
-            if plain_hovered {
+            if plain {
+                tokens.accent_text
+            } else if plain_hovered {
                 tokens.text_primary
-            } else {
+            } else if is_quiet_light {
                 tokens.text_muted
+            } else {
+                tokens.text_secondary
             },
         ));
     if plain {
-        plain_btn = plain_btn.with_background(tokens.bg_surface_active);
+        plain_btn = plain_btn
+            .with_background(tokens.accent_soft)
+            .with_border(Border::new(1.0, tokens.accent_border));
     } else if plain_hovered {
-        plain_btn = plain_btn.with_background(tokens.bg_surface_hover);
-    } else if pill_bg.a > 0.0 {
-        plain_btn = plain_btn.with_background(pill_bg);
-    }
-    if pill_border.a > 0.0 {
-        plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
+        plain_btn = plain_btn
+            .with_background(tokens.bg_surface_hover)
+            .with_border(Border::new(1.0, tokens.border_medium));
+    } else {
+        if pill_bg.a > 0.0 {
+            plain_btn = plain_btn.with_background(pill_bg);
+        }
+        if pill_border.a > 0.0 {
+            plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
+        }
     }
 
-    let mut seg_orbit = Element::row(Role::Button)
+    let seg_orbit = Element::row(Role::Button)
         .with_test_id("orbit-mode-orbit")
         .with_label("Orbit")
         .with_selected(true)
         .with_style(
             LayoutStyle::row()
-                .h(24.0)
-                .px(8.0)
+                .h(22.0)
+                .px(9.0)
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(if is_quiet_light {
-            Color::rgba(1.0, 1.0, 1.0, 0.82)
-        } else {
-            tokens.bg_surface_active
-        })
-        .with_radius(6.0)
+        .with_background(tokens.bg_surface_active)
+        .with_radius(999.0)
         .with_action(UiAction::SetCanvasMode(CanvasMode::Orbit25))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(IconKind::Orbit, tokens.text_strong, 11.0))
         .child(label("Orbit", 11.0, FontWeight::SemiBold, tokens.text_strong));
-    if is_quiet_light {
-        seg_orbit = seg_orbit.with_border(Border::new(1.0, Color::rgba(0.0, 0.0, 0.0, 0.08)));
-    }
 
     let mut segmented = Element::row(Role::Region)
         .with_style(
@@ -489,7 +477,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .child(seg_orbit);
     if pill_bg.a > 0.0 {
         segmented = segmented.with_background(pill_bg);
@@ -510,18 +498,32 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .with_action(UiAction::OpenSettings(SettingsSection::General))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Settings, tokens.text_muted, 12.0));
+        .child(Element::icon(
+            IconKind::Settings,
+            if gear_hovered {
+                tokens.text_primary
+            } else if is_quiet_light {
+                tokens.text_muted
+            } else {
+                tokens.text_secondary
+            },
+            13.0,
+        ));
     if gear_hovered {
-        gear_btn = gear_btn.with_background(tokens.bg_surface_hover);
-    } else if pill_bg.a > 0.0 {
-        gear_btn = gear_btn.with_background(pill_bg);
-    }
-    if pill_border.a > 0.0 {
-        gear_btn = gear_btn.with_border(Border::new(1.0, pill_border));
+        gear_btn = gear_btn
+            .with_background(tokens.bg_surface_hover)
+            .with_border(Border::new(1.0, tokens.border_subtle));
+    } else {
+        if pill_bg.a > 0.0 {
+            gear_btn = gear_btn.with_background(pill_bg);
+        }
+        if pill_border.a > 0.0 {
+            gear_btn = gear_btn.with_border(Border::new(1.0, pill_border));
+        }
     }
 
     let repos_active = ctx.state.repos_popover_open;
@@ -536,17 +538,25 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             LayoutStyle::row()
                 .h(28.0)
                 .px(10.0)
-                .gap(6.0)
+                .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .child(Element::icon(IconKind::Database, tokens.text_muted, 11.0))
         .child(label(
             repos_label,
             11.0,
             FontWeight::Medium,
-            tokens.text_secondary,
+            if repos_active {
+                tokens.accent_text
+            } else if repos_hovered {
+                tokens.text_primary
+            } else if is_quiet_light {
+                tokens.text_muted
+            } else {
+                tokens.text_secondary
+            },
         ))
         .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
     if repos_active {
@@ -554,10 +564,9 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             .with_background(tokens.accent_soft)
             .with_border(Border::new(1.0, tokens.accent_border));
     } else if repos_hovered {
-        repos_pill = repos_pill.with_background(tokens.bg_surface_hover);
-        if pill_border.a > 0.0 {
-            repos_pill = repos_pill.with_border(Border::new(1.0, pill_border));
-        }
+        repos_pill = repos_pill
+            .with_background(tokens.bg_surface_hover)
+            .with_border(Border::new(1.0, tokens.border_medium));
     } else {
         if pill_bg.a > 0.0 {
             repos_pill = repos_pill.with_background(pill_bg);
@@ -586,7 +595,24 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         );
 
     if !is_quiet_light {
-        let status_pill = Element::row(Role::Region)
+        let running = ctx.state.running_orbit_count();
+        let forging = ctx.state.is_roger_replying();
+        let pill_surface = if tokens.theme == ThemeMode::Light {
+            Color::WHITE
+        } else {
+            tokens.bg_surface
+        };
+        let (pill_border, text_col) = if forging {
+            (
+                Color::rgba(0.851, 0.608, 0.322, 0.42),
+                tokens.text_primary,
+            )
+        } else if running > 0 {
+            (tokens.border_medium, tokens.text_primary)
+        } else {
+            (tokens.border_subtle, tokens.text_secondary)
+        };
+        let mut status_pill = Element::row(Role::Region)
             .with_test_id("orbit-status-pill")
             .with_label("Orbit status")
             .with_style(
@@ -597,16 +623,32 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_background(tokens.bg_surface)
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(999.0)
-            .child(dot_el(tokens.success, 6.0))
-            .child(label(
-                format!("{active_workers} active · 2.5D Orbit"),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_secondary,
-            ));
+            .with_background(pill_surface)
+            .with_border(Border::new(1.0, pill_border))
+            .with_radius(999.0);
+        if forging {
+            status_pill = status_pill
+                .child(Element::pixel_art(PixelSpriteKind::OrbitRoger, 16.0))
+                .child(label("Roger dispatching…", 11.0, FontWeight::Medium, text_col));
+        } else if running > 0 {
+            status_pill = status_pill
+                .child(dot_el(tokens.success, 6.0))
+                .child(label(
+                    format!("{running} active · 2.5D Orbit"),
+                    11.0,
+                    FontWeight::Medium,
+                    text_col,
+                ));
+        } else {
+            status_pill = status_pill
+                .child(Element::pixel_art(PixelSpriteKind::OrbitRoger, 16.0))
+                .child(label(
+                    "Roger standing by · 2.5D Orbit",
+                    11.0,
+                    FontWeight::Medium,
+                    text_col,
+                ));
+        }
         bar = bar.child(status_pill);
     } else {
         bar = bar.child(spacer());
@@ -643,13 +685,30 @@ struct OrbitBotMeta {
     task_id: String,
     title: String,
     bot_name: &'static str,
-    status_label: &'static str,
+    status_label: String,
+}
+
+struct OrbitPlanetMeta {
+    name: String,
+    thread_count: usize,
+}
+
+struct OrbitMotionEntry {
+    key: String,
+    from: f32,
+    target: f32,
+    ms: u32,
+    ease: Ease,
+}
+
+struct OrbitSceneData {
+    params: OrbitSceneParams,
+    planets: Vec<OrbitPlanetMeta>,
+    bots: Vec<OrbitBotMeta>,
+    motions: Vec<OrbitMotionEntry>,
 }
 
 const MAX_DEV_ERROR_CHARS: usize = 90;
-const CREW_BOT_NAMES: [&str; 8] = [
-    "Pip", "Milo", "Nova", "Chip", "Bramble", "Kiko", "Tally", "Sora",
-];
 
 fn reply_card(cards: &[DeckCard]) -> Option<usize> {
     cards
@@ -665,53 +724,38 @@ fn orbit_progress(ctx: &RenderCtx<'_>, seq: u32) -> u16 {
     (ctx.ui.motion.value(&effect_key(seq), 0.0) * 1000.0) as u16
 }
 
-fn with_orbit_motions(ctx: &RenderCtx<'_>, mut canvas: Element) -> Element {
+fn with_orbit_motions(
+    ctx: &RenderCtx<'_>,
+    mut canvas: Element,
+    motions: &[OrbitMotionEntry],
+) -> Element {
     let events = &ctx.state.features.canvas.orbit_events;
     let timed = events
         .arrived
         .iter()
         .map(|event| (event.seq, ARRIVAL_MS))
         .chain(events.merged.iter().map(|event| (event.seq, DEPARTURE_MS)))
+        .chain(events.moved.iter().map(|event| (event.seq, FLIGHT_MS)))
         .chain(events.nod.map(|seq| (seq, NOD_MS)));
     for (seq, ms) in timed {
         canvas = canvas.with_motion(effect_key(seq), 0.0, 1.0, ms, Ease::Linear);
     }
-    canvas
-}
-
-fn orbit_crew<'a>(ctx: &'a RenderCtx<'_>) -> Vec<(&'a OrchTask, OrbitBotEffect)> {
-    let events = &ctx.state.features.canvas.orbit_events;
-    let mut crew: Vec<_> = ctx
-        .state
-        .tasks
-        .iter()
-        .map(|task| {
-            let arriving = events.arrived.iter().find(|event| event.task_id == task.id);
-            let effect = arriving.map_or(OrbitBotEffect::None, |event| {
-                OrbitBotEffect::Arriving(orbit_progress(ctx, event.seq))
-            });
-            (task, effect)
-        })
-        .collect();
-    for event in &events.merged {
-        let progress = orbit_progress(ctx, event.seq);
-        let finished = ctx.state.history_tasks.iter();
-        let task = finished.into_iter().find(|task| task.id == event.task_id);
-        if let Some(task) = task.filter(|_| progress < 1000 && !ctx.ui.motion.reduced) {
-            let slot = event.slot.min(crew.len());
-            crew.insert(slot, (task, OrbitBotEffect::Leaving(progress)));
-        }
+    for m in motions {
+        canvas = canvas.with_motion(m.key.clone(), m.from, m.target, m.ms, m.ease);
     }
-    crew
+    canvas
 }
 
 fn build_orbit_scene_data(
     ctx: &RenderCtx<'_>,
     is_card_open: bool,
     is_quiet_light: bool,
-) -> (OrbitSceneParams, Vec<OrbitBotMeta>, [usize; 5]) {
+) -> OrbitSceneData {
     let cards = ctx.state.deck_cards();
-    let planet_count = orbit_planet_count(ctx.state);
+    let world = ctx.state.orbit_world();
+    let events = &ctx.state.features.canvas.orbit_events;
+    let is_still = ctx.ui.motion.reduced;
+
     let hovered_planet = if is_card_open {
         None
     } else {
@@ -731,120 +775,353 @@ fn build_orbit_scene_data(
             })
             .or_else(|| tabbed_to.and_then(|tid| tid.strip_prefix("task-row-")))
     };
+    let focused_planet = if is_card_open {
+        None
+    } else {
+        ctx.state
+            .orbit_focused_planet
+            .filter(|&fp| fp < world.planets.len())
+    };
 
-    let mut bots = Vec::with_capacity(ctx.state.tasks.len());
-    let mut meta = Vec::with_capacity(ctx.state.tasks.len());
-    let mut planet_counts = [0usize; 5];
+    let mut motions = Vec::with_capacity(world.planets.len() * 4 + world.bots.len() * 3);
 
-    for (idx, (task, effect)) in orbit_crew(ctx).into_iter().enumerate() {
-        let leaving = matches!(effect, OrbitBotEffect::Leaving(_));
-        let card = cards.iter().find(|c| c.task_id == task.id);
-        let sign = card.and_then(|c| match c.kind {
-            DeckCardKind::Plan => Some(OrbitSign::Plan),
-            DeckCardKind::Decision => Some(OrbitSign::Decision),
-            DeckCardKind::Permission | DeckCardKind::Approval => Some(OrbitSign::Permission),
-            DeckCardKind::Review | DeckCardKind::Audit => Some(OrbitSign::Review),
-            DeckCardKind::Blocked
-            | DeckCardKind::Chat
-            | DeckCardKind::Reply
-            | DeckCardKind::McpSetup => None,
-            DeckCardKind::Results => Some(OrbitSign::Review),
+    let mut planet_needs_you = vec![false; world.planets.len()];
+    let mut planet_working = vec![0usize; world.planets.len()];
+    let mut hovered_bot_planet: Option<usize> = None;
+    for b in &world.bots {
+        if let Some(p_idx) = b.planet_idx {
+            if b.sign.is_some() {
+                planet_needs_you[p_idx] = true;
+            }
+            if b.pose == OrbitPose::Orbit {
+                planet_working[p_idx] += 1;
+            }
+            if hovered_bot_task == Some(b.task_id.as_str()) {
+                hovered_bot_planet = Some(p_idx);
+            }
+        }
+    }
+
+    let mut planet_inputs = Vec::with_capacity(world.planets.len());
+    let mut planet_meta = Vec::with_capacity(world.planets.len());
+    for (i, p) in world.planets.iter().enumerate() {
+        let is_focused = focused_planet == Some(i);
+        let is_hot = is_focused || hovered_planet == Some(i) || hovered_bot_planet == Some(i);
+        let target_focus = if is_focused { 1.0 } else { 0.0 };
+        let target_hot = if is_hot { 1.0 } else { 0.0 };
+        let target_dim = if let Some(fp) = focused_planet {
+            if fp == i { 0.0 } else { 1.0 }
+        } else if is_quiet_light && !is_hot && !planet_needs_you[i] {
+            QUIET_REST
+        } else {
+            0.0
+        };
+        let target_activity = (planet_working[i] as f32 * 0.5).min(1.0);
+
+        let fk = format!("orbit-pf-{}", p.id);
+        let hk = format!("orbit-ph-{}", p.id);
+        let dk = format!("orbit-pd-{}", p.id);
+        let ak = format!("orbit-pa-{}", p.id);
+        let focus_t = ctx.ui.motion.value(&fk, target_focus);
+        let hot_t = ctx.ui.motion.value(&hk, target_hot);
+        let dim_t = ctx.ui.motion.value(&dk, target_dim);
+        let activity_t = ctx.ui.motion.value(&ak, target_activity);
+        motions.push(OrbitMotionEntry {
+            key: fk,
+            from: target_focus,
+            target: target_focus,
+            ms: 280,
+            ease: Ease::Out,
         });
-        let pose = if leaving || task.status.is_active() {
-            OrbitPose::Orbit
-        } else if matches!(
-            sign,
-            Some(OrbitSign::Plan | OrbitSign::Decision | OrbitSign::Permission)
-        ) {
-            OrbitPose::Park
-        } else {
-            OrbitPose::Stand
-        };
-        let planet_idx = if planet_count == 1 {
-            0
-        } else {
-            ctx.state
-                .project_index_for_task(task)
-                .min(planet_count.saturating_sub(1))
-        };
-        planet_counts[planet_idx] += usize::from(!leaving);
-
-        let hovered = hovered_bot_task == Some(task.id.as_str());
-        let selected = !is_card_open
-            && ctx.state.canvas_mode == CanvasMode::Cards
-            && ctx.state.selected_task_id.as_deref() == Some(task.id.as_str());
-        let status_label = if task.status.is_active() {
-            "Building"
-        } else if !task.blocked_by.is_empty() {
-            "Blocked"
-        } else {
-            task.status.label()
-        };
-
-        bots.push(OrbitBotInput {
-            bot_idx: (idx % 8) as u8,
-            planet_idx,
-            pose,
-            sign,
-            hovered,
-            selected,
-            effect: match effect {
-                OrbitBotEffect::Arriving(_) if pose != OrbitPose::Orbit => OrbitBotEffect::None,
-                effect => effect,
-            },
+        motions.push(OrbitMotionEntry {
+            key: hk,
+            from: target_hot,
+            target: target_hot,
+            ms: 180,
+            ease: Ease::Out,
         });
-        meta.push(OrbitBotMeta {
-            task_id: task.id.clone(),
-            title: task.title.clone(),
-            bot_name: CREW_BOT_NAMES[idx % CREW_BOT_NAMES.len()],
-            status_label,
+        motions.push(OrbitMotionEntry {
+            key: dk,
+            from: target_dim,
+            target: target_dim,
+            ms: 280,
+            ease: Ease::Out,
+        });
+        motions.push(OrbitMotionEntry {
+            key: ak,
+            from: target_activity,
+            target: target_activity,
+            ms: 350,
+            ease: Ease::Out,
+        });
+
+        planet_inputs.push(OrbitPlanetInput {
+            style: p.style,
+            ring: p.ring,
+            base_angle: p.angle,
+            base_scale: p.scale,
+            focus_t,
+            hot_t,
+            dim_t,
+            activity_t,
+        });
+        planet_meta.push(OrbitPlanetMeta {
+            name: p.name.clone(),
+            thread_count: p.thread_count,
         });
     }
 
-    let side_inset = if is_dock_expanded(ctx) { 142.0 } else { 0.0 };
+    let planet_index_by_id: std::collections::HashMap<&str, usize> = world
+        .planets
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id.as_str(), i))
+        .collect();
+
+    let host_buckets = world.planets.len() + 1;
+    let mut orbit_totals = vec![0usize; host_buckets];
+    for b in &world.bots {
+        if b.pose == OrbitPose::Orbit {
+            let bucket = b.planet_idx.unwrap_or(world.planets.len());
+            orbit_totals[bucket] += 1;
+        }
+    }
+    let mut orbit_seen = vec![0usize; host_buckets];
+    let mut pose_slots = vec![[0usize; 3]; host_buckets];
+
+    let mut bots = Vec::with_capacity(world.bots.len() + events.merged.len());
+    let mut bot_meta = Vec::with_capacity(world.bots.len() + events.merged.len());
+
+    for b in &world.bots {
+        let bucket = b.planet_idx.unwrap_or(world.planets.len());
+        let pose_i = match b.pose {
+            OrbitPose::Orbit => 0,
+            OrbitPose::Park => 1,
+            OrbitPose::Stand => 2,
+        };
+        let raw_slot = pose_slots[bucket][pose_i];
+        pose_slots[bucket][pose_i] += 1;
+
+        let lap_offset = if b.pose == OrbitPose::Orbit {
+            let crew_i = orbit_seen[bucket];
+            orbit_seen[bucket] += 1;
+            let total_crew = orbit_totals[bucket].max(1);
+            let target_lap = if is_still {
+                (crew_i as f32 + 0.5) / (total_crew as f32 + 0.5) * std::f32::consts::PI
+            } else {
+                (crew_i as f32 / total_crew as f32) * std::f32::consts::TAU
+            };
+            let lk = format!("orbit-lap-{}", b.task_id);
+            let cur = ctx.ui.motion.value(&lk, target_lap);
+            motions.push(OrbitMotionEntry {
+                key: lk,
+                from: target_lap,
+                target: target_lap,
+                ms: 1200,
+                ease: Ease::Out,
+            });
+            Some(cur)
+        } else {
+            None
+        };
+
+        let slot_override = if b.pose != OrbitPose::Orbit {
+            let sk = format!("orbit-slot-{}", b.task_id);
+            let target_slot = raw_slot as f32;
+            let cur = ctx.ui.motion.value(&sk, target_slot);
+            motions.push(OrbitMotionEntry {
+                key: sk,
+                from: target_slot,
+                target: target_slot,
+                ms: 450,
+                ease: Ease::Out,
+            });
+            Some(cur)
+        } else {
+            Some(raw_slot as f32)
+        };
+
+        let arriving = events.arrived.iter().find(|e| e.task_id == b.task_id);
+        let moving = events.moved.iter().find(|e| e.task_id == b.task_id);
+        let effect = if let Some(ev) = arriving.filter(|_| b.pose == OrbitPose::Orbit) {
+            let p = orbit_progress(ctx, ev.seq);
+            if p < 1000 {
+                OrbitBotEffect::Arriving(p)
+            } else {
+                OrbitBotEffect::None
+            }
+        } else if let Some(mv) = moving {
+            let p = orbit_progress(ctx, mv.seq);
+            if p < 1000 && !is_still {
+                let from_planet = mv
+                    .from_planet_id
+                    .as_deref()
+                    .and_then(|id| planet_index_by_id.get(id).copied());
+                OrbitBotEffect::Flying {
+                    from_planet,
+                    from_pose: mv.from_pose,
+                    from_slot: mv.from_slot,
+                    from_lap: mv.from_lap,
+                    permille: p,
+                }
+            } else {
+                OrbitBotEffect::None
+            }
+        } else {
+            OrbitBotEffect::None
+        };
+
+        let hovered = hovered_bot_task == Some(b.task_id.as_str());
+        let selected = !is_card_open
+            && ctx.state.canvas_mode == CanvasMode::Cards
+            && ctx.state.selected_task_id.as_deref() == Some(b.task_id.as_str());
+        let target_hot = if hovered || selected { 1.0 } else { 0.0 };
+        let bhk = format!("orbit-bh-{}", b.task_id);
+        let hot_t = ctx.ui.motion.value(&bhk, target_hot);
+        motions.push(OrbitMotionEntry {
+            key: bhk,
+            from: target_hot,
+            target: target_hot,
+            ms: 160,
+            ease: Ease::Out,
+        });
+
+        let settled = matches!(effect, OrbitBotEffect::None);
+        let tucked = is_quiet_light
+            && b.mood != OrbitMood::Awake
+            && settled
+            && !hovered
+            && !selected
+            && (focused_planet.is_none() || b.planet_idx != focused_planet);
+
+        bots.push(OrbitBotInput {
+            bot_idx: b.bot_idx,
+            palette_idx: b.palette_idx,
+            planet_idx: b.planet_idx.unwrap_or(0),
+            host_is_roger: b.planet_idx.is_none(),
+            pose: b.pose,
+            mood: b.mood,
+            sign: b.sign,
+            hovered,
+            selected,
+            hot_t,
+            lap_offset,
+            slot_override,
+            phase: Some(b.phase),
+            tucked,
+            effect,
+        });
+        bot_meta.push(OrbitBotMeta {
+            task_id: b.task_id.clone(),
+            title: b.title.clone(),
+            bot_name: b.bot_name,
+            status_label: b.status_label.clone(),
+        });
+    }
+
+    for event in &events.merged {
+        let progress = orbit_progress(ctx, event.seq);
+        if progress >= 1000 || is_still {
+            continue;
+        }
+        let Some(task) = ctx
+            .state
+            .history_tasks
+            .iter()
+            .find(|t| t.id == event.task_id)
+        else {
+            continue;
+        };
+        let p_idx = task
+            .project_id
+            .as_deref()
+            .and_then(|id| planet_index_by_id.get(id).copied());
+        let id = roger_state::logic::threads::crew::resolve_crew_identities(
+            &[task.id.as_str()],
+            &std::collections::HashMap::new(),
+        )[&task.id];
+        bots.push(OrbitBotInput {
+            bot_idx: id.bot as u8,
+            palette_idx: id.palette as u8,
+            planet_idx: p_idx.unwrap_or(0),
+            host_is_roger: p_idx.is_none(),
+            pose: OrbitPose::Orbit,
+            mood: OrbitMood::Awake,
+            sign: None,
+            hovered: false,
+            selected: false,
+            hot_t: 0.0,
+            lap_offset: None,
+            slot_override: None,
+            phase: None,
+            tucked: false,
+            effect: OrbitBotEffect::Leaving(progress),
+        });
+        bot_meta.push(OrbitBotMeta {
+            task_id: task.id.clone(),
+            title: task.title.clone(),
+            bot_name: id.bot.name(),
+            status_label: "Completed".to_string(),
+        });
+    }
+
+    let dock_open = is_dock_expanded(ctx);
+    let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
+    let right_dock_w: f32 = if dock_open {
+        if elevated_dock || crate::features::slack::is_open(ctx) {
+            308.0
+        } else {
+            264.0
+        }
+    } else {
+        0.0
+    };
+    let linear_w: f32 = if crate::features::linear::pane_shown(ctx) {
+        268.0
+    } else {
+        0.0
+    };
+    let max_side = right_dock_w.max(linear_w);
+    let side_inset = if max_side > 0.0 { max_side + 32.0 } else { 0.0 };
+    let lifted_chrome = !dock_open && ctx.viewport.width < 1160.0;
+
     let params = OrbitSceneParams {
         side_inset,
-        focused_planet: if is_card_open {
-            None
-        } else {
-            ctx.state.orbit_focused_planet
-        },
+        lifted_chrome,
+        focused_planet,
         hovered_planet,
+        planets: Some(planet_inputs),
         bots,
         is_card_open,
         is_quiet_light,
-        planet_count,
-        is_still: ctx.ui.motion.reduced,
+        planet_count: world.planets.len(),
+        is_still,
         turn: ctx.state.features.canvas.orbit_turn,
+        parallax: ctx.state.features.canvas.orbit_parallax,
         has_reply: reply_card(&cards).is_some(),
         forging: ctx.state.is_roger_replying(),
-        nod: ctx
-            .state
-            .features
-            .canvas
-            .orbit_events
-            .nod
-            .map_or(0, |seq| orbit_progress(ctx, seq)),
+        nod: events.nod.map_or(0, |seq| orbit_progress(ctx, seq)),
+        beat_tick: 0,
+        flare: 0.0,
     };
-    (params, meta, planet_counts)
+    OrbitSceneData {
+        params,
+        planets: planet_meta,
+        bots: bot_meta,
+        motions,
+    }
 }
 
 fn build_orbit_interactive_layer(
     ctx: &RenderCtx<'_>,
     stage_bounds: Rect,
-    params: &OrbitSceneParams,
-    bot_meta: &[OrbitBotMeta],
-    planet_counts: &[usize; 5],
+    data: &OrbitSceneData,
 ) -> Element {
     let tokens = ctx.tokens;
-    let scene = compute_orbit_scene(
-        stage_bounds,
-        ctx.time_sec,
-        params,
-    );
+    let params = &data.params;
+    let scene = compute_orbit_scene(stage_bounds, ctx.time_sec, params);
 
-    let light_canvas = ctx.state.canvas_style == CanvasStyle::Orbit25Light
-        || ctx.state.theme == ThemeMode::Light;
+    let light_canvas = ctx.state.theme == ThemeMode::Light;
     let any_overlay_open = ctx.state.settings_open
         || ctx.state.setup_open
         || ctx.state.inspector_open()
@@ -855,31 +1132,19 @@ fn build_orbit_interactive_layer(
         || ctx.state.perf_popover_open
         || ctx.state.slack_panel_open
         || crate::features::linear::pane_shown(ctx);
-    let stage_right = if is_dock_expanded(ctx) {
-        (stage_bounds.width - 316.0).max(16.0)
-    } else {
-        stage_bounds.width
-    };
-    let visible_planets = if params.planet_count == 0 {
-        5
-    } else {
-        params.planet_count.min(5)
-    };
 
     let mut layer = Element::container(Role::Region)
         .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 
-    let planet_names = ctx.state.planet_names();
-
-    for (i, p) in scene.planets.iter().enumerate().take(visible_planets) {
-        let hit_size = (p.radius_px * 2.0 + 10.0).max(36.0);
+    for (i, p) in scene.planets.iter().enumerate() {
+        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0);
         let hx = (p.x - hit_size * 0.5).clamp(4.0, (stage_bounds.width - hit_size - 4.0).max(4.0));
         let hy = (p.y - hit_size * 0.5).clamp(4.0, (stage_bounds.height - hit_size - 4.0).max(4.0));
-        let name = planet_names
+        let (name, count) = data
+            .planets
             .get(i)
-            .map(String::as_str)
-            .unwrap_or("Workspace");
-        let count = planet_counts[i];
+            .map(|pm| (pm.name.as_str(), pm.thread_count))
+            .unwrap_or(("Workspace", 0));
         let thread_word = if count == 1 { "thread" } else { "threads" };
         let planet_tid = format!("orbit-planet-{i}");
 
@@ -895,30 +1160,24 @@ fn build_orbit_interactive_layer(
         layer = layer.child(planet_hit);
 
         if p.dim < 0.5 {
-            let label_w = 160.0;
+            let label_w = 180.0;
             let lx = (p.x - label_w * 0.5).clamp(8.0, (stage_bounds.width - label_w - 8.0).max(8.0));
-            let ly = (p.y + p.radius_px + 5.0).clamp(46.0, (stage_bounds.height - 68.0).max(46.0));
+            let ly = (p.y + p.radius_px + 4.0).clamp(46.0, (stage_bounds.height - 68.0).max(46.0));
             let name_color = if light_canvas {
-                if p.hovered || p.focused {
-                    Color::from_rgba8(0x0d, 0x10, 0x17, 0xff)
-                } else {
-                    Color::from_rgba8(0x1f, 0x24, 0x30, 0xff)
-                }
-            } else if p.hovered || p.focused {
-                Color::from_rgba8(0xf7, 0xf8, 0xf8, 0xff)
+                Color::from_rgba8(0x17, 0x18, 0x1c, 0xff)
             } else {
                 Color::from_rgba8(0xee, 0xf0, 0xf2, 0xff)
             };
             let count_color = if light_canvas {
-                Color::from_rgba8(0x6b, 0x72, 0x80, 0xff)
+                Color::from_rgba8(0x4f, 0x53, 0x5a, 0xff)
             } else {
                 Color::from_rgba8(0x9a, 0xa0, 0xa9, 0xff)
             };
             // why: stands in for Svelte's text-shadow halo, so robots never show through the name.
             let halo = if light_canvas {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0xdc)
+                Color::from_rgba8(0xe9, 0xeb, 0xf1, 0xdc)
             } else {
-                Color::from_rgba8(0x0f, 0x10, 0x13, 0xdc)
+                Color::from_rgba8(0x10, 0x10, 0x12, 0xdc)
             };
             let pill = Element::row(Role::Region)
                 .with_style(
@@ -934,7 +1193,7 @@ fn build_orbit_interactive_layer(
                 .with_shadow(Shadow {
                     offset_x: 0.0,
                     offset_y: 0.0,
-                    blur: 6.0,
+                    blur: 4.0,
                     spread: 0.0,
                     color: halo,
                 })
@@ -943,7 +1202,7 @@ fn build_orbit_interactive_layer(
                     format!("{count}"),
                     TextStyle {
                         font: FontKind::Mono,
-                        size: 10.5,
+                        size: 11.0,
                         weight: FontWeight::Medium,
                         line_height: 1.3,
                         color: count_color,
@@ -964,7 +1223,7 @@ fn build_orbit_interactive_layer(
     }
 
     if let Some(index) = reply_card(&ctx.state.deck_cards()).filter(|_| params.has_reply) {
-        let size = (16.0 * roger_core::orbit::ROGER_PIXEL * scene.stage.unit).max(28.0);
+        let size = (84.0 * scene.stage.unit).max(28.0);
         let (x, y) = (scene.stage.center_x, scene.stage.center_y);
         let roger = Element::container(Role::Button)
             .with_test_id("orbit-roger")
@@ -985,8 +1244,11 @@ fn build_orbit_interactive_layer(
     let mut hovered_tooltip: Option<Element> = None;
 
     for b in &scene.bots {
+        if b.tucked {
+            continue;
+        }
         let flying_home = matches!(params.bots[b.input_idx].effect, OrbitBotEffect::Leaving(_));
-        let Some(meta) = bot_meta.get(b.input_idx).filter(|_| !flying_home) else {
+        let Some(meta) = data.bots.get(b.input_idx).filter(|_| !flying_home) else {
             continue;
         };
         let bot_tid = format!("orbit-bot-{}", meta.task_id);
@@ -995,7 +1257,7 @@ fn build_orbit_interactive_layer(
         let by = (b.y - hit * 0.5).clamp(4.0, (stage_bounds.height - hit - 4.0).max(4.0));
 
         let bot_hit = Element::container(Role::Button)
-            .with_test_id(bot_tid)
+            .with_test_id(bot_tid.clone())
             .draggable(ORBIT_TURN)
             .on_shift_click(roger_core::DockAction::Attach(meta.task_id.clone()).into())
             .with_label(format!(
@@ -1010,45 +1272,59 @@ fn build_orbit_interactive_layer(
         layer = layer.child(bot_hit);
 
         if b.hovered && !any_overlay_open {
-            let tip_w = 280.0;
-            let tip_h = 46.0;
-            let max_tx = (stage_right - tip_w - 16.0).max(16.0);
-            let tx = (b.x - tip_w * 0.5).clamp(16.0, max_tx);
-            let ty = if b.y + hit * 0.5 + 10.0 + tip_h < stage_bounds.height - 76.0 {
-                b.y + hit * 0.5 + 10.0
+            let subtitle = format!("{} · {}", meta.bot_name, meta.status_label);
+            let tip_bg = if light_canvas {
+                Color::WHITE
             } else {
-                (b.y - hit * 0.5 - tip_h - 10.0).max(52.0)
+                tokens.bg_surface
             };
-            let tip = Element::column(Role::Region)
+            let tip = Element::column(Role::Tooltip)
                 .with_test_id("orbit-bot-tooltip")
                 .with_label(meta.title.clone())
+                .with_layer(roger_layout::LayerSpec {
+                    kind: roger_core::LayerKind::Tooltip,
+                    anchor: Some(roger_core::Anchor::Node(bot_tid)),
+                    placement: roger_layout::Placement {
+                        side: roger_layout::Side::Bottom,
+                        align: Align::Center,
+                        offset: 8.0,
+                    },
+                    dismiss: None,
+                    takes_focus: false,
+                    autofocus: None,
+                    inert: true,
+                })
                 .with_style(
                     LayoutStyle::column()
-                        .absolute(Rect::new(tx, ty, tip_w, tip_h))
+                        .max_w(230.0)
                         .padding(Edges::xy(10.0, 6.0))
-                        .gap(2.0)
-                        .justify(Justify::Center)
-                        .clip(),
+                        .gap(2.0),
                 )
-                .with_background(tokens.bg_elevated)
-                .with_border(Border::new(1.0, tokens.border_medium))
+                .with_background(tip_bg)
+                .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(8.0)
                 .with_shadow(Shadow {
                     offset_x: 0.0,
-                    offset_y: 8.0,
-                    blur: 20.0,
+                    offset_y: 10.0,
+                    blur: 28.0,
                     spread: 0.0,
                     color: tokens.shadow_pop,
                 })
-                .child(label(
-                    truncate_chars(&meta.title, 46),
-                    11.5,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
+                .child(Element::text(
+                    meta.title.clone(),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.35,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
                 ))
                 .child(label(
-                    format!("{} · {}", meta.bot_name, meta.status_label),
-                    10.5,
+                    subtitle,
+                    11.0,
                     FontWeight::Regular,
                     tokens.text_secondary,
                 ));
@@ -1062,6 +1338,13 @@ fn build_orbit_interactive_layer(
 
     if ctx.state.orbit_focused_planet.is_some() {
         let hovered = ctx.is_hovered("orbit-whole-system");
+        let whole_bg = if hovered {
+            tokens.bg_surface_hover
+        } else if light_canvas {
+            Color::WHITE
+        } else {
+            tokens.bg_surface
+        };
         let whole_btn = Element::row(Role::Button)
             .with_test_id("orbit-whole-system")
             .with_label("Whole system")
@@ -1070,22 +1353,27 @@ fn build_orbit_interactive_layer(
             .with_cursor(CursorKind::Pointer)
             .with_style(
                 LayoutStyle::row()
-                    .pos_absolute(AbsoluteInset::tl(50.0, 16.0))
+                    .pos_absolute(AbsoluteInset::tl(50.0, 18.0))
                     .h(28.0)
                     .px(11.0)
                     .gap(6.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_background(if hovered {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            })
+            .with_background(whole_bg)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(999.0)
             .child(Element::icon(IconKind::RotateCcw, tokens.text_secondary, 11.0))
-            .child(label("Whole system", 11.0, FontWeight::Medium, tokens.text_primary));
+            .child(label(
+                "Whole system",
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            ));
         layer = layer.child(whole_btn);
     }
 

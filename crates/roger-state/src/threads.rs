@@ -232,11 +232,6 @@ impl AppState {
 
     pub(crate) fn show_theme(&mut self, mode: ThemeMode) {
         self.theme = mode;
-        self.canvas_style = match (mode, self.canvas_style) {
-            (ThemeMode::Light, CanvasStyle::Orbit25) => CanvasStyle::Orbit25Light,
-            (ThemeMode::Dark, CanvasStyle::Orbit25Light) => CanvasStyle::Orbit25,
-            (_, style) => style,
-        };
     }
 
     pub(crate) fn theme_setting(&self) -> &'static str {

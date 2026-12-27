@@ -12,10 +12,9 @@ use anyhow::Result;
 use effects::{Arrival, BackendLink};
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{
-    ShellAction,
-    compute_orbit_scene, CanvasMode, Color, CursorKind, FrameOutput, InputEvent, KeyCode, Modifiers,
-    PaintCommand, Point, PointerButton, Rect, Role, Size, ThemeMode, UiAction, UiCommand, UiTree,
-    ViewMode,
+    compute_orbit_scene, CanvasMode, CanvasStyle, Color, CursorKind, FrameOutput, InputEvent,
+    KeyCode, Modifiers, PaintCommand, Point, PointerButton, Rect, Role, ShellAction, Size,
+    ThemeMode, UiAction, UiCommand, UiTree, ViewMode, QUIET_PACE,
 };
 use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_kit::interaction::cursor_at;
@@ -146,6 +145,9 @@ struct RogerAppHandler {
     last_dark_mode: bool,
     started_at: Instant,
     orbit_time_sec: f32,
+    orbit_flow: f32,
+    orbit_pointer: [f32; 2],
+    orbit_parallax: [f32; 2],
     last_anim_tick: Instant,
     next_anim_frame: Instant,
     window_focused: bool,
@@ -217,6 +219,9 @@ impl RogerAppHandler {
             last_dark_mode,
             started_at: Instant::now(),
             orbit_time_sec: 0.0,
+            orbit_flow: 1.0,
+            orbit_pointer: [0.0, 0.0],
+            orbit_parallax: [0.0, 0.0],
             last_anim_tick: Instant::now(),
             next_anim_frame: Instant::now(),
             window_focused: true,
@@ -610,6 +615,7 @@ impl RogerAppHandler {
             } = cmd
             {
                 *cmd_time = time_sec;
+                scene.parallax = self.orbit_parallax;
                 orbit_info = Some((*bounds, scene.clone()));
                 break;
             }
@@ -618,14 +624,11 @@ impl RogerAppHandler {
             return true;
         };
 
-        let orbit = compute_orbit_scene(bounds, time_sec, &scene_params);
+        let local_bounds = Rect::new(0.0, 0.0, bounds.width, bounds.height);
+        let orbit = compute_orbit_scene(local_bounds, time_sec, &scene_params);
         let stage_w = bounds.width;
         let stage_h = bounds.height;
-        let visible_planets = if scene_params.planet_count == 0 {
-            5
-        } else {
-            scene_params.planet_count.min(5)
-        };
+        let visible_planets = orbit.planets.len();
 
         let mut moved_label = self.last_orbit_planet_pos.len() != visible_planets;
         if !moved_label {
@@ -654,7 +657,7 @@ impl RogerAppHandler {
             if let Some(rest) = tid.strip_prefix("orbit-planet-") {
                 if let Ok(idx) = rest.parse::<usize>() {
                     if let Some(p) = orbit.planets.get(idx) {
-                        let hit_size = (p.radius_px * 2.0 + 10.0).max(36.0);
+                        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0);
                         let hx =
                             (p.x - hit_size * 0.5).clamp(4.0, (stage_w - hit_size - 4.0).max(4.0));
                         let hy =
@@ -758,6 +761,13 @@ impl RogerAppHandler {
     }
 
     fn send_input(&mut self, event: InputEvent) -> bool {
+        if let InputEvent::PointerMove(at) = event {
+            if self.last_viewport.width > 0.0 && self.last_viewport.height > 0.0 {
+                let nx = ((at.x / self.last_viewport.width) * 2.0 - 1.0).clamp(-1.0, 1.0);
+                let ny = ((at.y / self.last_viewport.height) * 2.0 - 1.0).clamp(-1.0, 1.0);
+                self.orbit_pointer = [nx, ny];
+            }
+        }
         let moving = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
         if self.layout_dirty && !moving && self.last_viewport.width > 0.0 {
             // why: a click or key must act on what the previous one led to, even when both
@@ -858,12 +868,21 @@ impl RogerAppHandler {
             .min(0.05);
         self.last_anim_tick = now;
         if animating {
-            let flow = if self.pointing_at_bot() {
-                0.15
+            let pace = if self.state.canvas_style == CanvasStyle::Orbit25Light {
+                QUIET_PACE
             } else {
                 1.0
             };
-            self.orbit_time_sec += dt * flow;
+            let target_flow = if self.pointing_at_bot() { 0.15 } else { pace };
+            self.orbit_flow += (target_flow - self.orbit_flow) * (dt * 6.0).min(1.0);
+            self.orbit_time_sec += dt * self.orbit_flow;
+            let follow = (dt * 1.2).min(1.0);
+            self.orbit_parallax[0] += (self.orbit_pointer[0] - self.orbit_parallax[0]) * follow;
+            self.orbit_parallax[1] += (self.orbit_pointer[1] - self.orbit_parallax[1]) * follow;
+            self.state.features.canvas.orbit_parallax = self.orbit_parallax;
+        } else if self.input.ui.motion.reduced {
+            self.orbit_parallax = [0.0, 0.0];
+            self.state.features.canvas.orbit_parallax = [0.0, 0.0];
         }
         let time_sec = self.view_time();
 

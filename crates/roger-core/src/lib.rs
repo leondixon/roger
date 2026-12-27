@@ -23,10 +23,13 @@ pub use native::{
     PickedFile, QuickEntryStatus,
 };
 pub use orbit::{
-    compute_orbit_scene, compute_orbit_stage, lap_point_for, OrbitBotGeom,
-    OrbitBotInput, OrbitPlanetGeom, OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign,
-    OrbitStageGeom, BOT_PIXEL, FIRST_ANGLE, INNER_RING, ORBIT_EDGE, ORBIT_TILT, PLANET_NAMES,
-    PLANET_PIXEL, PLANET_RADII, PLANET_RINGED, PLANET_TOP_GEAR, ROGER_PIXEL,
+    compute_orbit_scene, compute_orbit_stage, compute_orbit_stage_ex, lap_point_for,
+    OrbitBotEffect, OrbitBotGeom, OrbitBotInput, OrbitMood, OrbitPlanetGeom, OrbitPlanetInput,
+    OrbitPose, OrbitSceneGeom, OrbitSceneParams, OrbitSign, OrbitStageGeom, ARRIVAL_MS, BOT_PIXEL,
+    CROWDED_PLANETS, DEPARTURE_MS, FIRST_ANGLE, FLIGHT_MS, FORGE_MS, INNER_RING, NOD_MS,
+    ORBIT_EDGE, ORBIT_FILL_PLANETS, ORBIT_TILT, PLANET_NAMES, PLANET_PIXEL, PLANET_RADII,
+    PLANET_RINGED, PLANET_STYLE_COUNT, PLANET_TOP_GEAR, QUIET_LAP_SCALE, QUIET_PACE, QUIET_REST,
+    ROBOT_TICK_MS, ROGER_NOD_TICKS, ROGER_PIXEL, ROGER_RADIUS,
 };
 pub use web::{
     occluders_after, DiagramColors, PageExit, WebAuth, WebContent, WebEvent, WebEventKind,
@@ -587,6 +590,7 @@ pub enum IconKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PixelSpriteKind {
     RogerAppIcon,
+    OrbitRoger,
     CrewBot(u8),
 }
 
