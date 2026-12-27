@@ -110,12 +110,14 @@ impl AppState {
             }
             let task = task_map.get(decision.task_id.as_str()).copied();
             // why: stale pending plan/decision cards must not pull live or blocked threads into the deck.
-            if task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live()) {
+            if !decision.is_version_choice()
+                && task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live())
+            {
                 continue;
             }
             let kind = match decision.kind.as_str() {
                 "plan" => DeckCardKind::Plan,
-                "decision" => DeckCardKind::Decision,
+                "decision" | "versions" => DeckCardKind::Decision,
                 // why: a question or plan from the same thread is answered before its results.
                 "results" if task.is_some() && !self.has_other_decision(&decision.task_id) => {
                     DeckCardKind::Results
@@ -428,7 +430,10 @@ impl AppState {
 
     fn has_other_decision(&self, task_id: &str) -> bool {
         self.decisions.iter().any(|other| {
-            other.task_id == task_id && other.status == "pending" && other.kind != "results"
+            other.task_id == task_id
+                && other.status == "pending"
+                && other.kind != "results"
+                && !other.is_version_choice()
         })
     }
 
@@ -491,7 +496,9 @@ impl AppState {
                 continue;
             }
             let task = self.task_by_id(&decision.task_id);
-            if task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live()) {
+            if !decision.is_version_choice()
+                && task.is_some_and(|t| is_thread_blocked(t) || t.status.is_live())
+            {
                 continue;
             }
             push_unique(decision.task_id.clone());
@@ -519,7 +526,13 @@ impl AppState {
                 && d.status == "pending"
                 && Some(&d.id) != card.decision_id.as_ref()
         });
+        let picks_version = card
+            .decision_id
+            .as_deref()
+            .and_then(|id| self.decision_by_id(id))
+            .is_some_and(|decision| decision.is_version_choice());
         let notice = match card.kind {
+            _ if picks_version => "Card dismissed — nothing was changed",
             DeckCardKind::Plan if !waiting => "Plan dismissed — thread closed",
             DeckCardKind::Decision if !waiting => "Decision dismissed — thread cancelled",
             _ => "Card dismissed",

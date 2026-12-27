@@ -63,6 +63,13 @@ pub struct OrchDecision {
     pub resolved_at: Option<String>,
 }
 
+impl OrchDecision {
+    /// why: raised by syncing and not by the thread's agent, so it is open whatever the thread is doing.
+    pub fn is_version_choice(&self) -> bool {
+        self.kind == "versions"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct OrchDecisionChatMessage {
     pub id: String,

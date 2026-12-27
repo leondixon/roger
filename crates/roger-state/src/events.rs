@@ -300,17 +300,20 @@ impl AppState {
             } => {
                 let task_id = decision.task_id.clone();
                 self.carry_plan_draft(&decision);
-                if decision.kind != "results" {
+                let picks_version = decision.is_version_choice();
+                if decision.kind != "results" && !picks_version {
                     self.supersede_results(&task_id, &decision.id);
                 }
                 self.receive_decision(decision);
                 for artifact in artifacts {
                     self.receive_artifact(artifact);
                 }
-                self.edit_task(&task_id, |task| {
-                    task.status = OrchTaskStatus::NeedsDecision;
-                    task.current_activity = None;
-                });
+                if !picks_version {
+                    self.edit_task(&task_id, |task| {
+                        task.status = OrchTaskStatus::NeedsDecision;
+                        task.current_activity = None;
+                    });
+                }
                 self.mark_catch_up_updated(&task_id);
             }
             OrchEvent::DecisionUpdated { decision, .. } => {

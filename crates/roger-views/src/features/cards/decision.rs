@@ -45,7 +45,8 @@ pub(super) fn build_decision_card(
         .filter(|s| !s.is_empty())
         .unwrap_or(card.subtitle.as_str());
 
-    if ctx.state.decision_discuss_open {
+    let picks_version = decision.is_some_and(OrchDecision::is_version_choice);
+    if ctx.state.decision_discuss_open && !picks_version {
         return base.child(decision_chat(ctx, &decision_id));
     }
 
@@ -61,10 +62,14 @@ pub(super) fn build_decision_card(
                 .shrink(0.0),
         )
         .child(
-            label("Mid-flight decision", 11.0, FontWeight::SemiBold, tokens.warning)
-                .with_letter_spacing_em(0.02),
+            label(
+                if picks_version { "Two Macs" } else { "Mid-flight decision" },
+                11.0, FontWeight::SemiBold,
+                tokens.warning,
+            )
+            .with_letter_spacing_em(0.02),
         )
-        .child(discuss_btn);
+        .children((!picks_version).then_some(discuss_btn));
 
     let title_text = decision
         .map(|d| d.title.as_str())
@@ -200,7 +205,7 @@ pub(super) fn build_decision_card(
         .child(top_body)
         .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
         .child(radio_list)
-        .child(dec_note);
+        .children((!picks_version).then_some(dec_note));
 
     let artifact_count = ctx
         .state

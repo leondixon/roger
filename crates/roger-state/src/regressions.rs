@@ -530,3 +530,32 @@ fn a_change_that_failed_is_shown_and_the_state_is_read_again() {
     );
     assert_eq!(state.take_effects(), [BackendEffect::RefreshBootstrap]);
 }
+
+#[test]
+fn a_choice_between_two_macs_shows_while_its_thread_works_and_changes_only_itself() {
+    for status in [
+        OrchTaskStatus::Running,
+        OrchTaskStatus::Queued,
+        OrchTaskStatus::Failed,
+    ] {
+        let mut state = with_decisions(Vec::new());
+        state.tasks.push(OrchTask {
+            id: "otask_v".into(),
+            status,
+            ..Default::default()
+        });
+        let card = decision("v", "versions", Vec::new());
+        state.apply_orch_event(OrchEvent::DecisionRequested {
+            decision: card,
+            task_title: "Shared".into(),
+            artifacts: Vec::new(),
+        });
+        assert!(state.deck_cards().iter().any(|card| card.id == "v"));
+        assert!(state
+            .needs_attention_task_ids()
+            .contains(&"otask_v".to_string()));
+        assert_eq!(state.task_by_id("otask_v").unwrap().status, status);
+        state.resolve_pending_decisions_for_new_turn("otask_v", Some("carry on"));
+        assert_eq!(state.decision_by_id("v").unwrap().status, "pending");
+    }
+}

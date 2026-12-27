@@ -470,6 +470,9 @@ impl AppState {
         let task_id = decision.task_id.clone();
         self.fold_catch_up(&task_id);
         self.edit_task(&task_id, |task| {
+            if decision.is_version_choice() {
+                return;
+            }
             if matches!(
                 task.status,
                 OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval
@@ -541,7 +544,10 @@ impl AppState {
         let answer = answer.map(str::trim).filter(|answer| !answer.is_empty());
         let mut closed = Vec::new();
         for decision in &mut self.decisions {
-            if decision.task_id != task_id || decision.status != "pending" {
+            if decision.task_id != task_id
+                || decision.status != "pending"
+                || decision.is_version_choice()
+            {
                 continue;
             }
             decision.status = "resolved".to_string();
