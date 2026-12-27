@@ -172,7 +172,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                 .w_full()
                 .h(43.0)
                 .shrink(0.0)
-                .padding(Edges::new(0.0, 12.0, 0.0, 16.0))
+                .padding(Edges::new(0.0, 12.0, 0.0, 88.0))
                 .gap(10.0)
                 .align(Align::Center),
         );

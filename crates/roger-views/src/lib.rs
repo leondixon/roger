@@ -1480,4 +1480,135 @@ mod tests {
             bg_of(&press_other, "dock-collapse-btn")
         );
     }
+
+    #[test]
+    fn empty_state_launcher_keeps_project_picker_to_add_first_project() {
+        let mut state = AppState::empty_live("http://127.0.0.1:48322", false);
+        state.apply_bootstrap(roger_protocol::StateSnapshotBundle::default());
+        assert!(state.projects.is_empty());
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let initial = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(
+            initial.ui_tree.find_by_test_id("repo-chip").is_some(),
+            "repo-chip should remain visible with no projects so users can add their first project"
+        );
+
+        state.apply_action(UiAction::ToggleRepoPopover);
+        let opened = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        assert!(
+            opened.ui_tree.find_by_test_id("repo-add-project").is_some(),
+            "opening repo-chip with no projects should offer Add project"
+        );
+    }
+
+    #[test]
+    fn thread_inspector_header_leaves_clearance_for_window_traffic_lights() {
+        let mut state = AppState::demo();
+        let task_id = state.tasks[0].id.clone();
+        state.apply_action(UiAction::OpenInspector {
+            task_id,
+            tab: roger_core::InspectorTab::Activity,
+        });
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        for viewport in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
+            let frame =
+                render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+            let switcher = frame
+                .ui_tree
+                .find_by_test_id("inspector-thread-switcher")
+                .expect("inspector thread switcher");
+            assert!(
+                switcher.bounds.x >= 88.0,
+                "inspector-thread-switcher at x={} overlaps macOS traffic lights (viewport={}x{})",
+                switcher.bounds.x,
+                viewport.width,
+                viewport.height
+            );
+            let close = frame
+                .ui_tree
+                .find_by_test_id("inspector-close")
+                .expect("inspector close button");
+            assert_in_viewport(close.bounds, viewport, "inspector-close");
+        }
+    }
+
+    #[test]
+    fn orbit_card_strip_stays_clear_of_right_dock_and_slack_at_1100x760() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+
+        let wide = Size::new(1440.0, 900.0);
+        let wide_frame =
+            render_view(&state, &tokens, wide, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let wide_strip = wide_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("wide strip")
+            .bounds;
+        let wide_slack = wide_frame
+            .ui_tree
+            .find_by_test_id("slack-panel")
+            .expect("wide slack")
+            .bounds;
+        assert!(
+            wide_strip.right() <= wide_slack.x,
+            "1440x900 strip right {} overlaps slack x {}",
+            wide_strip.right(),
+            wide_slack.x
+        );
+        assert!(
+            ((wide_strip.x + wide_strip.right()) * 0.5 - wide.width * 0.5).abs() < 1.0,
+            "1440x900 strip should stay centered, got {}..{}",
+            wide_strip.x,
+            wide_strip.right()
+        );
+
+        let narrow = Size::new(1100.0, 760.0);
+        let collapsed_frame =
+            render_view(&state, &tokens, narrow, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let strip = collapsed_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("narrow strip")
+            .bounds;
+        let dock = collapsed_frame
+            .ui_tree
+            .find_by_test_id("threads-sidebar")
+            .expect("narrow dock")
+            .bounds;
+        assert!(
+            strip.right() <= dock.x,
+            "1100x760 strip right {} overlaps threads-sidebar x {}",
+            strip.right(),
+            dock.x
+        );
+
+        state.apply_action(UiAction::ToggleSlackPanel);
+        let slack_frame =
+            render_view(&state, &tokens, narrow, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let strip = slack_frame
+            .ui_tree
+            .find_by_test_id("orbit-card-strip")
+            .expect("narrow strip with slack")
+            .bounds;
+        let slack = slack_frame
+            .ui_tree
+            .find_by_test_id("slack-panel")
+            .expect("narrow slack panel")
+            .bounds;
+        assert!(
+            strip.right() <= slack.x,
+            "1100x760 strip right {} overlaps slack-panel x {}",
+            strip.right(),
+            slack.x
+        );
+    }
 }

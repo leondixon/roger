@@ -1130,10 +1130,8 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
                 .with_background(ctx.tokens.border_subtle),
         )
         .child(autonomous_group(ctx))
-        .child(loop_chip(ctx));
-    if !ctx.state.projects.is_empty() {
-        options = options.child(repo_chip(ctx));
-    }
+        .child(loop_chip(ctx))
+        .child(repo_chip(ctx));
     if !ctx.state.workers.is_empty() {
         options = options.child(node_chip(ctx));
     }
