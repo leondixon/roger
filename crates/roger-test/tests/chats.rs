@@ -5,11 +5,13 @@ use roger_core::{
 };
 use roger_kit::Interaction;
 use roger_protocol::{
-    ApiCommand, AttachedContextItem, ChatCommand, OrchArtifact, OrchDecision, OrchDecisionOption,
-    OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus,
-    OrchTask, OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand,
-    StreamCommand, StreamEvent, StreamTarget,
+    ApiCommand, AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand, OrchArtifact,
+    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
+    OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand, StreamCommand,
+    StreamEvent, StreamTarget, ThreadCatchUp,
 };
+use roger_state::features::cards::catch_up::CardCatchUpEntry;
 use roger_state::{AppState, BackendEffect};
 use roger_test::{point_on, FnViewRenderer, TestHarness};
 use roger_tokens::TokenStore;
@@ -799,7 +801,7 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
     drag_between(
         &mut harness,
         Point::new(bullet.x + 2.0, bullet.y + 8.0),
-        Point::new(last_bullet.x + 20.0, last_bullet.bottom() + 30.0),
+        Point::new(last_bullet.right() + 20.0, last_bullet.y + last_bullet.height * 0.5),
     );
     let spanned = harness
         .ui()
@@ -819,7 +821,7 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
     );
     assert!(
         spanned.text.contains("passed."),
-        "dragging past bottom should reach end of last bullet: {:?}",
+        "dragging to end of last bullet should include it: {:?}",
         spanned.text
     );
 
@@ -828,6 +830,21 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
         .find_by_test_id("active-deck-card")
         .expect("active deck card")
         .bounds;
+    drag_between(
+        &mut harness,
+        Point::new(bullet.x + 2.0, bullet.y + 8.0),
+        Point::new(last_bullet.x + 20.0, card.bottom() + 30.0),
+    );
+    let past_bottom = harness
+        .ui()
+        .selection()
+        .expect("past-bottom selection should exist")
+        .clone();
+    assert!(
+        past_bottom.text.contains("passed."),
+        "dragging past card bottom should reach end of last bullet: {:?}",
+        past_bottom.text
+    );
     let title = frame(&mut harness)
         .ui_tree
         .find_by_test_id("review-title")
@@ -1001,4 +1018,268 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
         tip_sel.bounds,
         tip_body
     );
+}
+
+#[test]
+fn catch_up_card_text_is_selectable_at_its_own_bounds_without_chrome() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-cu".into(),
+        title: "Proactive load balancing".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec-cu".into(),
+        task_id: "task-cu".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Placement Scoring & Routing Modes".into(),
+        question: "How should local and remote nodes be scored?".into(),
+        summary: "Score nodes by slot ratios and headroom.".into(),
+        ..Default::default()
+    }];
+    state.now_ms = 1_766_862_000_000;
+    let since = state.now_ms - 3_600_000;
+    state.features.cards.catch_up.entries.insert(
+        "task-cu".into(),
+        CardCatchUpEntry {
+            open: true,
+            loading: false,
+            since_ms: Some(since),
+            updated_since: true,
+            content: Some(ThreadCatchUp {
+                purpose: "Plan proactive load balancing across this Mac and paired worker nodes."
+                    .into(),
+                points: vec![
+                    CatchUpPoint {
+                        text: "Version 1 proposes scoring local and remote nodes together.".into(),
+                    },
+                    CatchUpPoint {
+                        text: "It also covers queue draining and routing mode settings.".into(),
+                    },
+                ],
+                generated_at: String::new(),
+                model: Some("claude".into()),
+                source: CatchUpSource::Model,
+            }),
+            requested_at_ms: None,
+        },
+    );
+
+    let mut harness = harness(state);
+    dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut harness);
+    harness.take_effects();
+
+    let header = node_bounds_containing(&mut harness, "Catch up");
+    let last_seen = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("catch-up-last-seen")
+        .expect("catch-up last seen")
+        .bounds;
+    let updated = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("catch-up-updated")
+        .expect("catch-up updated")
+        .bounds;
+    let purpose = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("catch-up-purpose")
+        .expect("catch-up purpose")
+        .bounds;
+    let first_point = node_bounds_containing(&mut harness, "Version 1 proposes scoring");
+    let second_point = node_bounds_containing(&mut harness, "It also covers queue draining");
+    let needs = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("catch-up-needs")
+        .expect("catch-up needs")
+        .bounds;
+
+    for (label, bounds, expected) in [
+        ("header", header, "Catch up"),
+        ("last seen", last_seen, "Last seen"),
+        ("updated", updated, "Updated since"),
+        ("purpose", purpose, "Plan proactive load balancing"),
+        ("point 1", first_point, "Version 1"),
+        ("point 2", second_point, "queue draining"),
+        ("needs", needs, "Needs your decision"),
+    ] {
+        drag_between(
+            &mut harness,
+            Point::new(bounds.x + 2.0, bounds.y + bounds.height * 0.5),
+            Point::new(bounds.right() - 2.0, bounds.y + bounds.height * 0.5),
+        );
+        let sel = harness
+            .ui()
+            .selection()
+            .unwrap_or_else(|| panic!("{label} should be selectable"))
+            .clone();
+        assert!(
+            sel.text.contains(expected),
+            "{label}: expected {:?} in {:?}",
+            expected,
+            sel.text
+        );
+        assert!(
+            sel.bounds.y >= bounds.y - 4.0 && sel.bounds.bottom() <= bounds.bottom() + 4.0,
+            "{label}: highlight {:?} should stay within {:?}",
+            sel.bounds,
+            bounds
+        );
+    }
+
+    drag_between(
+        &mut harness,
+        Point::new(header.x + 2.0, header.y + header.height * 0.5),
+        Point::new(needs.right() - 2.0, needs.y + needs.height * 0.5),
+    );
+    let spanned = harness
+        .ui()
+        .selection()
+        .expect("multi-row catch-up selection")
+        .clone();
+    for expected in [
+        "Catch up",
+        "Last seen",
+        "Plan proactive load balancing",
+        "Version 1 proposes scoring",
+        "It also covers queue draining",
+        "Needs your decision",
+    ] {
+        assert!(
+            spanned.text.contains(expected),
+            "spanned selection missing {:?}: {:?}",
+            expected,
+            spanned.text
+        );
+    }
+    for forbidden in ["·", "•", "Refresh"] {
+        assert!(
+            !spanned.text.contains(forbidden),
+            "spanned selection must not include {:?}: {:?}",
+            forbidden,
+            spanned.text
+        );
+    }
+
+    let refresh = frame(&mut harness)
+        .ui_tree
+        .find_by_test_id("catch-up-refresh")
+        .expect("refresh button")
+        .bounds;
+    drag_between(
+        &mut harness,
+        Point::new(refresh.x + 4.0, refresh.y + refresh.height * 0.5),
+        Point::new(refresh.right() - 4.0, refresh.y + refresh.height * 0.5),
+    );
+    assert!(
+        harness.ui().selection().is_none(),
+        "dragging over the Refresh button must not select its label"
+    );
+}
+
+#[test]
+fn card_eyebrows_unblocked_strip_and_empty_card_are_selectable() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-unb".into(),
+        title: "Wire worker placement".into(),
+        blocked_by: vec![OrchTaskBlocker {
+            task_id: "otask_prev".into(),
+            title: "Add node metrics".into(),
+            kind: "thread".into(),
+            outcome: Some("merged".into()),
+            created_at: String::new(),
+            resolved_at: Some("2026-12-27T18:00:00Z".into()),
+        }],
+        block_note: Some("Resume once metrics land.".into()),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec-unb".into(),
+        task_id: "task-unb".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Choose weight curve".into(),
+        question: "Linear or quadratic penalty?".into(),
+        summary: "Quadratic avoids overloading hot nodes.".into(),
+        ..Default::default()
+    }];
+    let mut active_harness = harness(state);
+    dispatch(&mut active_harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut active_harness);
+    active_harness.take_effects();
+
+    let eyebrow = node_bounds_containing(&mut active_harness, "Mid-flight decision");
+    drag_between(
+        &mut active_harness,
+        Point::new(eyebrow.x + 1.0, eyebrow.y + eyebrow.height * 0.5),
+        Point::new(eyebrow.right() - 1.0, eyebrow.y + eyebrow.height * 0.5),
+    );
+    assert!(active_harness
+        .ui()
+        .selection()
+        .expect("eyebrow selection")
+        .text
+        .contains("Mid-flight decision"));
+
+    let unblocked = node_bounds_containing(&mut active_harness, "Unblocked.");
+    drag_between(
+        &mut active_harness,
+        Point::new(unblocked.x + 1.0, unblocked.y + unblocked.height * 0.5),
+        Point::new(unblocked.x + 140.0, unblocked.y + unblocked.height * 0.5),
+    );
+    assert!(active_harness
+        .ui()
+        .selection()
+        .expect("unblocked selection")
+        .text
+        .contains("Unblocked."));
+
+    let note = node_bounds_containing(&mut active_harness, "Resume once metrics land.");
+    drag_between(
+        &mut active_harness,
+        Point::new(note.x + 1.0, note.y + note.height * 0.5),
+        Point::new(note.right() - 1.0, note.y + note.height * 0.5),
+    );
+    assert!(active_harness
+        .ui()
+        .selection()
+        .expect("unblocked note selection")
+        .text
+        .contains("Resume once metrics land."));
+
+    let mut empty = live();
+    empty.tasks.clear();
+    empty.decisions.clear();
+    let mut empty_harness = harness(empty);
+    dispatch(&mut empty_harness, UiAction::SetCanvasMode(CanvasMode::Cards));
+    frame(&mut empty_harness);
+    empty_harness.take_effects();
+
+    let caught_up = node_bounds_containing(&mut empty_harness, "All caught up");
+    drag_between(
+        &mut empty_harness,
+        Point::new(caught_up.x + 1.0, caught_up.y + caught_up.height * 0.5),
+        Point::new(caught_up.right() - 1.0, caught_up.y + caught_up.height * 0.5),
+    );
+    assert!(empty_harness
+        .ui()
+        .selection()
+        .expect("empty card heading selection")
+        .text
+        .contains("All caught up"));
+
+    let body = node_bounds_containing(&mut empty_harness, "Every active thread is running");
+    drag_between(
+        &mut empty_harness,
+        Point::new(body.x + 1.0, body.y + body.height * 0.5),
+        Point::new(body.right() - 1.0, body.y + body.height * 0.5),
+    );
+    assert!(empty_harness
+        .ui()
+        .selection()
+        .expect("empty card body selection")
+        .text
+        .contains("Every active thread"));
 }

@@ -3,12 +3,14 @@ use crate::features::composer::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, CardsAction, Color, Edges, RichText, Role, Selectable, Shadow, SubmitKey,
-    TextSpan, ThemeMode, UiAction, UiCommand,
+    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, RichText, Role, Selectable, Shadow,
+    SubmitKey, TextSpan, ThemeMode, UiAction, UiCommand,
 };
-use roger_layout::{AbsoluteInset, Align, Element, ElementKind, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Direction, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::{decision_draft_key, decision_question_draft_key};
 use roger_state::fields::{note_field, step_note_field};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
@@ -179,6 +181,139 @@ pub(super) fn make_selectable(el: Element, key: String) -> Element {
         }
         _ => el,
     }
+}
+
+pub(super) fn make_card_text_selectable(root: &mut Element, prefix: &str) {
+    let mut path = vec![prefix.to_string()];
+    let mut used = HashSet::new();
+    select_card_text(root, false, BlockBreak::Paragraph, &mut path, &mut used);
+}
+
+fn is_non_selectable_control(el: &Element) -> bool {
+    el.action.is_some()
+        || el.focusable
+        || matches!(
+            el.role,
+            Role::Button
+                | Role::Tab
+                | Role::Switch
+                | Role::MenuItem
+                | Role::TextBox
+                | Role::CheckBox
+                | Role::TabList
+                | Role::Menu
+                | Role::Tooltip
+        )
+        || matches!(el.test_id.as_deref(), Some("card-head" | "request-head"))
+}
+
+fn is_decorative_glyph(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.is_empty() || matches!(trimmed, "·" | "•")
+}
+
+fn unique_key(candidate: String, used: &mut HashSet<String>) -> String {
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+    let mut n = 1;
+    loop {
+        let next = format!("{candidate}#{n}");
+        if used.insert(next.clone()) {
+            return next;
+        }
+        n += 1;
+    }
+}
+
+fn select_card_text(
+    el: &mut Element,
+    in_region: bool,
+    brk: BlockBreak,
+    path: &mut Vec<String>,
+    used: &mut HashSet<String>,
+) -> bool {
+    if el.interact.as_ref().is_some_and(|i| i.layer.is_some()) {
+        return false;
+    }
+    let in_region = in_region || el.interact.as_ref().is_some_and(|i| i.text_region.is_some());
+    if !in_region {
+        let mut any = false;
+        for (i, child) in el.children.iter_mut().enumerate() {
+            let segment = child
+                .test_id
+                .clone()
+                .unwrap_or_else(|| i.to_string());
+            path.push(segment);
+            any |= select_card_text(child, false, brk, path, used);
+            path.pop();
+        }
+        return any;
+    }
+    if is_non_selectable_control(el) {
+        return false;
+    }
+    match &mut el.kind {
+        ElementKind::RichText {
+            select: Some(select),
+            ..
+        } => {
+            used.insert(select.key.clone());
+            return true;
+        }
+        ElementKind::RichText { text, select } => {
+            if is_decorative_glyph(&text.plain_text()) {
+                return false;
+            }
+            let key = unique_key(path.join("/"), used);
+            *select = Some(Arc::new(Selectable {
+                key,
+                brk,
+                ..Selectable::default()
+            }));
+            el.cursor = CursorKind::Text;
+            return true;
+        }
+        ElementKind::Text { text, style } => {
+            if is_decorative_glyph(text) {
+                return false;
+            }
+            let key = unique_key(path.join("/"), used);
+            let rich = RichText::new(style, vec![TextSpan::new(text.as_str(), style)]);
+            el.kind = ElementKind::RichText {
+                text: Arc::new(rich),
+                select: Some(Arc::new(Selectable {
+                    key,
+                    brk,
+                    ..Selectable::default()
+                })),
+            };
+            el.cursor = CursorKind::Text;
+            return true;
+        }
+        _ => {}
+    }
+
+    let is_row = el.style.direction == Direction::Row;
+    let is_list = el.role == Role::List;
+    let mut seen_text = false;
+    for (i, child) in el.children.iter_mut().enumerate() {
+        let child_brk = if !seen_text {
+            brk
+        } else if is_row || is_list {
+            BlockBreak::Line
+        } else {
+            BlockBreak::Paragraph
+        };
+        let segment = child
+            .test_id
+            .clone()
+            .unwrap_or_else(|| i.to_string());
+        path.push(segment);
+        seen_text |= select_card_text(child, true, child_brk, path, used);
+        path.pop();
+    }
+    seen_text
 }
 
 pub(crate) const FLOATING_NOTE_CLEARANCE: f32 = 72.0;
