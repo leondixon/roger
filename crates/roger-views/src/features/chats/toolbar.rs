@@ -7,7 +7,7 @@ use roger_core::{
 };
 use roger_kit::{ButtonVariant, Selected};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
-use roger_protocol::{OrchDecision, StreamTarget};
+use roger_protocol::{OrchDecision, OrchStandaloneChatStatus, StreamTarget};
 use roger_state::features::cards::reply::reply_field;
 use roger_state::features::chats::discussion_target;
 use roger_state::features::diff::DIFF_LIST;
@@ -22,9 +22,14 @@ pub fn card_passage_region(card_id: &str) -> String {
     format!("card-passage:{card_id}")
 }
 
+enum SideChatSource {
+    Plan(String),
+    Chat(String),
+}
+
 struct Targets {
     follow_up: Option<String>,
-    plan: Option<String>,
+    side_chat: Option<SideChatSource>,
 }
 
 fn inspector_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
@@ -38,7 +43,7 @@ fn inspector_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
         ctx.state.inspector_tab != InspectorTab::Run && ctx.state.task_by_id(task_id).is_some();
     inside.then(|| Targets {
         follow_up: steers.then(|| "inspector-input".to_string()),
-        plan: None,
+        side_chat: None,
     })
 }
 
@@ -119,13 +124,16 @@ fn card_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
     if !inside {
         return None;
     }
-    let pending_plan = card
-        .decision_id
-        .clone()
-        .filter(|_| card.kind == DeckCardKind::Plan);
+    let side_chat = match card.kind {
+        DeckCardKind::Plan => card.decision_id.clone().map(SideChatSource::Plan),
+        DeckCardKind::Chat => chat
+            .filter(|chat| chat.status == OrchStandaloneChatStatus::Open)
+            .map(|chat| SideChatSource::Chat(chat.id.clone())),
+        _ => None,
+    };
     Some(Targets {
         follow_up: card_field(ctx, &card),
-        plan: pending_plan,
+        side_chat,
     })
 }
 
@@ -243,12 +251,17 @@ pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
     } else {
         card_targets(ctx, region)?
     };
-    let side_chat = targets.plan.map(|decision_id| {
-        ChatsAction::SideChatOnPassage {
+    let side_chat = targets.side_chat.map(|source| match source {
+        SideChatSource::Plan(decision_id) => ChatsAction::SideChatOnPassage {
             decision_id,
             text: text.to_string(),
         }
-        .into()
+        .into(),
+        SideChatSource::Chat(chat_id) => ChatsAction::SideChatFromChat {
+            chat_id,
+            text: text.to_string(),
+        }
+        .into(),
     });
     let buttons = quote_buttons(ctx, targets.follow_up.as_deref(), text, side_chat);
     Some(floating_bar(ctx, selected, buttons))

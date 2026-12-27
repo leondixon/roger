@@ -59,6 +59,10 @@ pub enum ChatsAction {
         decision_id: String,
         text: String,
     },
+    SideChatFromChat {
+        chat_id: String,
+        text: String,
+    },
     SelectPlanSideChat {
         decision_id: String,
         chat_id: Option<String>,

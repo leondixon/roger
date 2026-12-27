@@ -5,11 +5,11 @@ use roger_core::{
 };
 use roger_kit::Interaction;
 use roger_protocol::{
-    ApiCommand, AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand, OrchArtifact,
-    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
-    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
-    OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand, StreamCommand,
-    StreamEvent, StreamTarget, ThreadCatchUp,
+    ApiCommand, ApiResponse, AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand,
+    ChatReply, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
+    OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask,
+    OrchTaskBlocker, OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand,
+    StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, ThreadCatchUp,
 };
 use roger_state::features::cards::catch_up::CardCatchUpEntry;
 use roger_state::{AppState, BackendEffect};
@@ -483,6 +483,94 @@ fn text_picked_from_a_chat_is_quoted_into_it_or_into_the_launcher() {
     click(&mut harness, "selection-to-launcher");
     frame(&mut harness);
     assert!(harness.state().composer_text.contains('“'));
+}
+
+#[test]
+fn text_picked_from_a_chat_opens_a_side_chat_with_the_highlighted_excerpt() {
+    let mut harness = opened();
+    {
+        let source = &mut harness.state_mut().standalone_chats[0];
+        source.project_id = Some("proj-1".into());
+        source.model_override = Some("claude::sonnet".into());
+        source.context_items = vec![
+            AttachedContextItem {
+                kind: "thread".into(),
+                ref_id: "t1".into(),
+                title: "Existing thread".into(),
+                ..Default::default()
+            },
+            AttachedContextItem {
+                kind: "quote".into(),
+                ref_id: "older".into(),
+                title: "Older chat".into(),
+                snippet: "stale quote".into(),
+                ..Default::default()
+            },
+        ];
+    }
+    frame(&mut harness);
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    assert!(shown(&mut harness, "selection-side-chat"));
+    click(&mut harness, "selection-side-chat");
+    let created_cmd = harness
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command)
+                if matches!(*command, ApiCommand::Chat(ChatCommand::CreateStandalone { .. })) =>
+            {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .expect("clicking Side chat emits CreateStandalone");
+    let ApiCommand::Chat(ChatCommand::CreateStandalone { ref body }) = created_cmd else {
+        unreachable!();
+    };
+    assert_eq!(body.project_id.as_deref(), Some("proj-1"));
+    assert_eq!(body.model_override.as_deref(), Some("claude::sonnet"));
+    assert!(body.seed_messages.is_empty());
+    assert_eq!(body.context_items.len(), 2);
+    assert_eq!(body.context_items[0].kind, "thread");
+    assert_eq!(body.context_items[0].ref_id, "t1");
+    let quote = &body.context_items[1];
+    assert_eq!(quote.kind, "quote");
+    assert_eq!(quote.ref_id, "a");
+    assert!(!quote.snippet.trim().is_empty());
+
+    let branched = OrchStandaloneChat {
+        id: "side-1".into(),
+        title: body.title.clone().unwrap_or_default(),
+        status: OrchStandaloneChatStatus::Open,
+        project_id: body.project_id.clone(),
+        model_override: body.model_override.clone(),
+        context_items: body.context_items.clone(),
+        position: 2,
+        ..Default::default()
+    };
+    harness.state_mut().apply_response(
+        &created_cmd,
+        ApiResponse::Chat(ChatReply::CreateStandalone(Box::new(
+            StandaloneChatResponse {
+                side_chat: branched,
+            },
+        ))),
+    );
+    frame(&mut harness);
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("side-1")
+    );
+    assert!(shown(&mut harness, "standalone-quote-banner"));
+    assert!(shown(&mut harness, "standalone-quote-source"));
+    shoot(&mut harness, "selection-chat-side-chat");
+
+    click(&mut harness, "standalone-quote-source");
+    frame(&mut harness);
+    assert_eq!(
+        harness.state().active_standalone_chat_id.as_deref(),
+        Some("a")
+    );
 }
 
 const PLAN: &str = "Add a flush before the writer closes the file, then cover it with a test.";
