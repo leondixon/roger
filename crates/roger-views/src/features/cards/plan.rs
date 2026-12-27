@@ -1,4 +1,4 @@
-use super::artifacts::build_plan_artifact_stage;
+use super::artifacts::build_plan_artifact_stage_content;
 use super::catch_up::catch_up_block;
 use super::deck::{
     build_card_head, card_relations, deck_insets, deck_max_width, plan_side_chat,
@@ -319,29 +319,7 @@ pub(super) fn build_plan_card(
         base = base.child(divider(tokens));
     }
 
-    let artifacts = decision.and_then(|decision| {
-        build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
-    });
-    let stage_content = if let Some(artifacts) = artifacts {
-        Element::column(Role::Region)
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .grow(1.0)
-                    .shrink(1.0)
-                    .min_h(0.0)
-                    .clip(),
-            )
-            .child(body)
-            .child(artifacts)
-    } else {
-        body
-    };
-    let base = base.child(floating_note_layer(
-        "plan-note-dock",
-        stage_content,
-        floating_note,
-    ));
+    let base = base.child(floating_note_layer("plan-note-dock", body, floating_note));
     let base = base.child(divider(tokens));
     let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
         Some(bar) => base.child(bar),
@@ -838,6 +816,12 @@ fn build_plan_step_doc(
                 .with_style(LayoutStyle::column().w_full().shrink(0.0))
                 .child(markdown.view(summary, tokens)),
         );
+    }
+
+    if let Some(artifacts) =
+        decision.and_then(|dec| build_plan_artifact_stage_content(ctx, dec, &card.task_id, true))
+    {
+        body = body.child(divider(tokens)).child(artifacts);
     }
 
     if let Some(dec) = decision.filter(|d| !ctx.state.plan_has_stepper(d)) {

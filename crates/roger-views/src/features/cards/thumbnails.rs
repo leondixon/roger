@@ -149,9 +149,14 @@ pub(crate) fn review_thumbnail_strip(
                 .with_radius(5.0)
                 .with_style(
                     LayoutStyle::default()
-                        .w(REVIEW_THUMB_W)
-                        .h(REVIEW_THUMB_H)
-                        .pos_absolute(AbsoluteInset::fill()),
+                        .w(REVIEW_THUMB_W - 2.0)
+                        .h(REVIEW_THUMB_H - 2.0)
+                        .pos_absolute(AbsoluteInset::new(
+                            Some(1.0),
+                            Some(1.0),
+                            Some(1.0),
+                            Some(1.0),
+                        )),
                 ),
         );
         strip = strip.child(tile);

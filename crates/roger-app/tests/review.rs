@@ -1281,6 +1281,86 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
 }
 
 #[test]
+fn plan_attachment_thumbnails_and_pills_clear_the_floating_note_dock() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        status: OrchTaskStatus::NeedsDecision,
+        changed_code: false,
+        ..task()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "d1".into(),
+        task_id: "t1".into(),
+        kind: "plan".into(),
+        title: "Plan with design mockup".into(),
+        status: "pending".into(),
+        questions: vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "Looks good?".into(),
+            section_heading: None,
+            options: vec![OrchDecisionOption {
+                id: "yes".into(),
+                label: "Yes".into(),
+                description: None,
+                recommended: true,
+            }],
+            allow_custom: true,
+        }],
+        ..Default::default()
+    }];
+    let spec = OrchArtifact {
+        content: Some("# Overview\n\nShort plan summary.".into()),
+        decision_id: Some("d1".into()),
+        ..artifact("s1", "spec", "Plan spec")
+    };
+    let design = OrchArtifact {
+        content: Some(
+            "<template data-variant=\"A\"><div>Variant A</div></template>".into(),
+        ),
+        decision_id: Some("d1".into()),
+        ..artifact("m1", "design", "Minimal Inline New Thread variants")
+    };
+    state.artifacts = vec![spec, design];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state.clone());
+    shots(&mut app, "plan-design-attachment");
+    let frame = app.render_frame().unwrap();
+    let dock = frame
+        .ui_tree
+        .find_by_test_id("plan-note-dock")
+        .expect("floating note dock");
+    let thumb = frame
+        .ui_tree
+        .find_by_test_id("review-thumb-m1")
+        .expect("design thumbnail");
+    let pill = frame
+        .ui_tree
+        .find_by_test_id("artifact-pill-m1")
+        .expect("design artifact pill");
+    assert!(
+        thumb.bounds.bottom() <= dock.bounds.y,
+        "thumbnail {:?} overlaps floating note dock {:?}",
+        thumb.bounds,
+        dock.bounds
+    );
+    assert!(
+        pill.bounds.bottom() <= dock.bounds.y,
+        "artifact pill {:?} overlaps floating note dock {:?}",
+        pill.bounds,
+        dock.bounds
+    );
+    assert_eq!(
+        app.click_test_id("review-thumb-m1").unwrap(),
+        Some(InspectorAction::ShowArtifact("m1".into()).into())
+    );
+    let mut app = harness(state);
+    assert_eq!(
+        app.click_test_id("artifact-pill-m1").unwrap(),
+        Some(InspectorAction::ShowArtifact("m1".into()).into())
+    );
+}
+
+#[test]
 fn the_model_on_a_review_card_opens_the_wrong_model_dialog_for_that_thread() {
     let mut reviewed = task();
     reviewed.model = "claude-sonnet-4-5".into();

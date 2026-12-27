@@ -1,3 +1,4 @@
+use super::artifacts::build_plan_artifact_stage;
 use super::catch_up::catch_up_block_padded;
 use super::decision::decision_option_list_with;
 use super::note::{make_selectable, FLOATING_NOTE_CLEARANCE};
@@ -304,6 +305,9 @@ pub(super) fn build_plan_step_decision(
             container = container.child(anchored_context).child(divider(tokens));
         }
         container = container.child(list);
+        if let Some(artifacts) = build_plan_artifact_stage(ctx, dec, &card.task_id, false) {
+            container = container.child(artifacts);
+        }
     }
 
     container
@@ -595,6 +599,12 @@ pub(super) fn build_plan_step_approve(
         body = body
             .child(decision_option_list_with(ctx, dec, "Plan options", false, false))
             .child(divider(tokens));
+    }
+
+    if let Some(artifacts) =
+        decision.and_then(|dec| build_plan_artifact_stage(ctx, dec, &card.task_id, false))
+    {
+        body = body.child(artifacts);
     }
 
     if let Some(row) = decision.and_then(|dec| plan_build_model_row(ctx, dec, true)) {

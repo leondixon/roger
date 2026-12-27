@@ -68,7 +68,7 @@ fn padded(stage: Element) -> Element {
         .child(stage)
 }
 
-pub fn build_plan_artifact_stage(
+pub fn build_plan_artifact_stage_content(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
     task_id: &str,
@@ -78,18 +78,27 @@ pub fn build_plan_artifact_stage(
     let document = spec.filter(|spec| ctx.state.artifact_text(&spec.id).is_some());
     match document {
         Some(_) if !on_document_step => None,
-        _ => pills_of_decision(ctx, decision, document.map(|spec| spec.id.as_str())),
+        _ => pills_of_decision_stage(ctx, decision, document.map(|spec| spec.id.as_str())),
     }
+}
+
+pub fn build_plan_artifact_stage(
+    ctx: &RenderCtx<'_>,
+    decision: &OrchDecision,
+    task_id: &str,
+    on_document_step: bool,
+) -> Option<Element> {
+    build_plan_artifact_stage_content(ctx, decision, task_id, on_document_step).map(padded)
 }
 
 pub fn build_decision_artifact_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
 ) -> Option<Element> {
-    pills_of_decision(ctx, decision, None)
+    pills_of_decision_stage(ctx, decision, None).map(padded)
 }
 
-fn pills_of_decision(
+fn pills_of_decision_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
     excluded: Option<&str>,
@@ -103,7 +112,7 @@ fn pills_of_decision(
         .filter_map(|id| state.artifact_by_id(id))
         .collect();
     let explainers = &state.features.cards.explainers_by_decision;
-    let stage = build_artifact_stage(
+    build_artifact_stage(
         ctx,
         ArtifactStage {
             artifacts,
@@ -116,8 +125,7 @@ fn pills_of_decision(
                 .map(|id| InspectorAction::OpenAllArtifacts(id).into()),
             ..ArtifactStage::default()
         },
-    )?;
-    Some(padded(stage))
+    )
 }
 
 pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Option<Element> {
