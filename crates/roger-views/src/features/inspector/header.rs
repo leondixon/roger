@@ -6,7 +6,7 @@ use roger_core::{
     UiAction, UiCommand,
 };
 use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
+use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus, StatusRefTone};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
@@ -373,7 +373,7 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .h(28.0)
-                    .padding(Edges::new(0.0, 6.0, 0.0, 8.0))
+                    .padding(Edges::new(0.0, 14.0, 0.0, 8.0))
                     .gap(0.0)
                     .align(Align::Center)
                     .shrink(1.0)
@@ -395,7 +395,16 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_focused(focused)
             .with_cursor(CursorKind::Pointer)
             .child(sizers)
-            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0))
+            .child(
+                Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0).with_style(
+                    LayoutStyle::default().pos_absolute(AbsoluteInset::new(
+                        Some(7.0),
+                        Some(3.0),
+                        None,
+                        None,
+                    )),
+                ),
+            )
     } else {
         label(
             title.as_str(),
