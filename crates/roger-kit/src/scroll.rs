@@ -89,6 +89,8 @@ pub struct ScrollState {
     pin_key: Option<String>,
     glide: Option<Point>,
     #[serde(skip)]
+    followed: Option<String>,
+    #[serde(skip)]
     reveal: f32,
     rows: RowHeights,
 }
@@ -103,6 +105,7 @@ impl Default for ScrollState {
             sticks: false,
             pin_key: None,
             glide: None,
+            followed: None,
             reveal: 0.0,
             rows: RowHeights::default(),
         }
@@ -191,6 +194,31 @@ impl ScrollState {
         self.reveal(min.y, max.y);
         let x = self.offset.x.max(max.x - self.viewport.width).min(min.x);
         self.scroll_to(Point::new(x, self.offset.y));
+    }
+
+    pub(crate) fn reveal_rect_smooth(&mut self, min: Point, max: Point, smooth: bool) -> bool {
+        let y = self.offset.y.max(max.y - self.viewport.height).min(min.y);
+        let x = self.offset.x.max(max.x - self.viewport.width).min(min.x);
+        let target = self.clamp(Point::new(x, y));
+        if target == self.offset {
+            return false;
+        }
+        if smooth {
+            self.reveal = 0.85;
+            self.glide = Some(target);
+            true
+        } else {
+            self.glide = None;
+            self.scroll_to(target)
+        }
+    }
+
+    pub(crate) fn follow_target(&self) -> Option<&str> {
+        self.followed.as_deref()
+    }
+
+    pub(crate) fn set_follow_target(&mut self, target: Option<String>) {
+        self.followed = target;
     }
 
     pub(crate) fn is_moving(&self) -> bool {
@@ -335,6 +363,8 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             offset: state.map_or(Point::default(), |s| s.offset),
             pinned: false,
             pin_key: None,
+            follow: None,
+            follow_smooth: false,
             thumb: ink,
             rows: None,
         })
@@ -358,6 +388,20 @@ fn spec_mut(area: &mut Element) -> &mut ScrollSpec {
 
 pub fn scroll_axis(mut area: Element, axis: ScrollAxis) -> Element {
     spec_mut(&mut area).axis = axis;
+    area
+}
+
+pub fn scroll_into_view(mut area: Element, child_id: impl Into<String>) -> Element {
+    let spec = spec_mut(&mut area);
+    spec.follow = Some(child_id.into());
+    spec.follow_smooth = false;
+    area
+}
+
+pub fn scroll_into_view_smooth(mut area: Element, child_id: impl Into<String>) -> Element {
+    let spec = spec_mut(&mut area);
+    spec.follow = Some(child_id.into());
+    spec.follow_smooth = true;
     area
 }
 

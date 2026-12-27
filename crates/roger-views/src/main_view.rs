@@ -11,7 +11,8 @@ use roger_core::orbit::{
 };
 use roger_kit::{
     autonomy_toggle, button_with_kbd, divider, flat_radio_option, hstack, label,
-    paragraph, rich::MarkdownView, scroll_area, scroll_axis, spacer, tooltip_layer, ButtonVariant,
+    paragraph, rich::MarkdownView, scroll_area, scroll_axis, scroll_into_view, spacer,
+    tooltip_layer, ButtonVariant,
     Interaction,
 };
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
@@ -54,6 +55,19 @@ impl<'a> RenderCtx<'a> {
 }
 
 pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
+    let issues = ctx
+        .state
+        .features
+        .linear
+        .workspace
+        .as_ref()
+        .filter(|ws| !ws.url_key.is_empty() && !ws.team_keys.is_empty())
+        .map(|ws| (ws.url_key.as_str(), ws.team_keys.as_slice()));
+    let marks = crate::features::status_chips::status_marks(ctx);
+    roger_kit::rich::with_markdown_defaults(issues, Some(&marks), || build_main_view_inner(ctx))
+}
+
+fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
 
     let mut root = Element::column(Role::Window)
@@ -67,8 +81,11 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     if ctx.state.inspector_open() {
         let shown = ctx.ui.motion.value("inspector-open", 0.0);
+        let mut inspector = crate::features::inspector::build(ctx);
+        let thread = ctx.state.inspector_task_id.as_deref().unwrap_or("");
+        crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
         root = root.child(
-            crate::features::inspector::build(ctx)
+            inspector
                 .with_motion("inspector-open", 0.0, 1.0, 140, Ease::Out)
                 .with_effects(shown, 0.0, 0.0),
         );
@@ -82,6 +99,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     root = root.children(crate::features::shell::toast_stack(ctx));
     root = root.children(crate::features::chats::selection_toolbar(ctx));
+    root = root.children(crate::features::status_chips::inline_preview(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -311,7 +329,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     frame = frame.children(crate::features::linear::elements(ctx));
 
     frame = frame.children(crate::features::dock::readout(ctx));
-    frame = frame.children(crate::features::status_chips::inline_preview(ctx));
 
 
     if ctx.state.repos_popover_open {
@@ -1524,7 +1541,7 @@ fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     } else {
         0.0
     };
-    let left_dock_w = if crate::features::linear::pane_shown(ctx) {
+    let left_dock_w = if crate::features::linear::pane_inline(ctx) {
         264.0
     } else {
         0.0
@@ -1631,7 +1648,11 @@ fn build_deck_tab_pill(
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
     let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
-    let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal)
+    let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal);
+    if !cards.is_empty() {
+        pills = scroll_into_view(pills, format!("deck-tab-{active_idx}"));
+    }
+    let mut pills = pills
         .with_role(Role::TabList)
         .with_label("Pending cards")
         .arrow_navigation(true)
@@ -1919,7 +1940,20 @@ fn build_card_head(
         let is_issue_key = task.and_then(assigned_issue_key).is_some();
         let width = ticket.chars().count() as f32 * if is_issue_key { 5.8 } else { 6.2 };
         let ticket_el = if is_issue_key {
-            label(ticket, 11.0, FontWeight::SemiBold, tokens.text_primary)
+            crate::features::status_chips::issue_linked_text(
+                ctx,
+                &ticket,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+                false,
+            )
         } else {
             Element::text(
                 ticket,
@@ -1949,11 +1983,19 @@ fn build_card_head(
     let body_heading = decision.map(|d| d.title.as_str()).filter(|s| !s.is_empty());
     if let Some(t) = task {
         if should_show_card_header_title(Some(t.title.as_str()), body_heading) {
-            let mut title_el = label(
+            let mut title_el = crate::features::status_chips::issue_linked_text(
+                ctx,
                 t.title.as_str(),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+                false,
             )
             .ellipsis();
             title_el.style.max_width = Dim::Px(260.0);
@@ -2537,8 +2579,6 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.0,
-            line_height: 1.55,
             statuses: Some(&marks),
             ..MarkdownView::new("plan-doc-summary")
         };
@@ -2723,8 +2763,6 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.5,
-            line_height: 1.45,
             statuses: Some(&marks),
             ..MarkdownView::new("plan-summary")
         };
@@ -2911,11 +2949,24 @@ fn build_plan_step_decision(
             {
                 let marks = crate::features::status_chips::status_marks(ctx);
                 let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
+                let doc_view = ctx.state.features.documents.view(&excerpt_key);
+                let doc_key = excerpt_key.clone();
+                let doc_task = card.task_id.clone();
+                let events = move |event| {
+                    Some(
+                        roger_core::DocumentsAction::Event {
+                            document: doc_key.clone(),
+                            task_id: Some(doc_task.clone()),
+                            event,
+                        }
+                        .into(),
+                    )
+                };
                 let md = MarkdownView {
                     options: crate::features::status_chips::md_options(ctx),
-                    size: 12.0,
-                    line_height: 1.55,
                     statuses: Some(&marks),
+                    events: Some(&events),
+                    state: Some(&doc_view),
                     ..MarkdownView::new(&excerpt_key)
                 };
                 let excerpt_body = Element::column(Role::Region)
@@ -3271,8 +3322,6 @@ fn build_decision_card(
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
             options: crate::features::status_chips::md_options(ctx),
-            size: 13.5,
-            line_height: 1.45,
             statuses: Some(&marks),
             ..MarkdownView::new("decision-summary")
         };
@@ -3653,8 +3702,13 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
 
     let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
     if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
+        let top = if crate::features::composer::launcher::has_echo(ctx) {
+            4.0
+        } else {
+            28.0
+        };
         launcher.style.inset = None;
-        launcher.style.margin = Edges::new(0.0, 0.0, 10.0, pill_left);
+        launcher.style.margin = Edges::new(top, 0.0, 10.0, pill_left);
     }
     launcher
 }

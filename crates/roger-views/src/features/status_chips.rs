@@ -3,10 +3,10 @@ use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, InspectorTab, MdEvent,
-    NativeAction, ResolvedTokens, RichText, Role, SpanChip, TextSpan, TextStyle, UiAction,
+    NativeAction, ResolvedTokens, RichText, Role, TextSpan, TextStyle, UiAction,
 };
 use std::sync::Arc;
-use roger_kit::rich::{hovered_reference, reference_hover, StatusMark};
+use roger_kit::rich::{apply_status_mark, hovered_reference, reference_hover, StatusMark};
 use roger_kit::{divider, focus_ringed, hstack, label};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_protocol::{OrchTask, StatusRefTone};
@@ -17,6 +17,7 @@ use roger_state::logic::integrations::linear_issue_links::{
 use roger_state::logic::integrations::linear_relations::BlockingIssue;
 use roger_state::logic::threads::assignments::assigned_issue_key;
 use roger_state::logic::threads::status_ref_text::is_thread_ref;
+use roger_state::logic::threads::ticket_status::{linear_ticket_status, ticket_status_label};
 
 const SHOWN_PER_GROUP: usize = 4;
 
@@ -84,14 +85,18 @@ pub(crate) fn status_chip(
             .min_w(0.0)
             .shrink(1.0),
     )
-    .with_border(Border::new(
-        1.0,
-        if hovered {
-            tokens.text_muted
-        } else {
-            tokens.border_medium
-        },
-    ))
+    .with_border(if chip.gone {
+        Border::dashed(1.0, tokens.border_medium)
+    } else {
+        Border::new(
+            1.0,
+            if hovered {
+                tokens.text_muted
+            } else {
+                tokens.border_medium
+            },
+        )
+    })
     .with_radius(6.0);
     if chip.ticket.is_some() {
         element = element.child(Element::icon(status_icon(chip.ticket), ink, 11.0));
@@ -220,17 +225,13 @@ fn reference_span(
     let mut span = TextSpan::new(segment.text.as_str(), base);
     if let Some(reference) = segment.status_ref {
         if let Some(mark) = status_marks(ctx)(&reference, &segment.text) {
-            span.text = mark.text;
-            span.color = tokens.text_primary;
-            span.chip = Some(SpanChip {
-                fill: mark.tone.with_alpha(0.14),
-                border: Some(Border::new(1.0, mark.tone.with_alpha(0.55))),
-                radius: 6.0,
-                pad_x: 6.0,
-            });
+            let gone = mark.gone;
+            apply_status_mark(&mut span, mark, tokens);
             if !inert {
                 span.hover = Some(reference_hover(&reference));
-                span.action = Some(event(MdEvent::OpenStatus(reference)));
+                if !gone {
+                    span.action = Some(event(MdEvent::OpenStatus(reference)));
+                }
             }
         }
     } else if let Some(artifact) = segment.artifact.filter(|_| !inert) {
@@ -240,14 +241,36 @@ fn reference_span(
     span
 }
 
-fn issue_link_span(segment: TextSegment, base: &TextStyle, ink: Color) -> TextSpan {
+fn issue_link_span(segment: TextSegment, base: &TextStyle, ink: Color, inert: bool) -> TextSpan {
     let mut span = TextSpan::new(segment.text, base);
     if let Some(url) = segment.href {
         span.color = ink;
-        span.action = Some(UiAction::Native(NativeAction::OpenExternal(url.clone())));
-        span.href = Some(url);
+        if !inert {
+            span.action = Some(UiAction::Native(NativeAction::OpenExternal(url.clone())));
+            span.href = Some(url);
+        }
     }
     span
+}
+
+pub(crate) fn issue_linked_text(
+    ctx: &RenderCtx<'_>,
+    text: &str,
+    style: TextStyle,
+    inert: bool,
+) -> Element {
+    let workspace = ctx.state.features.linear.workspace.as_ref();
+    if workspace.is_some() {
+        let segments = split_issue_keys(text, workspace);
+        if segments.iter().any(|segment| segment.href.is_some()) {
+            let spans = segments
+                .into_iter()
+                .map(|segment| issue_link_span(segment, &style, ctx.tokens.accent_text, inert))
+                .collect();
+            return Element::rich_text(RichText::new(&style, spans));
+        }
+    }
+    Element::text(text, style)
 }
 
 pub(crate) fn chip_references(
@@ -270,7 +293,7 @@ pub(crate) fn chip_references(
             let linked = segments.iter().any(|segment| segment.href.is_some());
             let spans = segments
                 .into_iter()
-                .map(|segment| issue_link_span(segment, style, ctx.tokens.accent_text));
+                .map(|segment| issue_link_span(segment, style, ctx.tokens.accent_text, inert));
             linked.then(|| spans.collect())
         } else {
             None
@@ -328,11 +351,36 @@ pub(crate) fn status_marks<'a>(
     ctx: &'a RenderCtx<'_>,
 ) -> impl Fn(&str, &str) -> Option<StatusMark> + 'a {
     |reference, written| {
+        let hovered = ctx
+            .hovered_test_id
+            .and_then(hovered_reference)
+            .is_some_and(|hovered| hovered.eq_ignore_ascii_case(reference));
         let chip = ctx.state.reference_chip(reference, written);
-        let status = chip.status.as_deref()?;
-        Some(StatusMark {
-            text: format!("{} · {status}", chip.name),
-            tone: tone_color(&chip, ctx.tokens),
-        })
+        if let Some(status) = chip.status.clone() {
+            return Some(StatusMark {
+                text: chip.name.clone(),
+                status: Some(status),
+                tone: tone_color(&chip, ctx.tokens),
+                icon: chip.ticket.map(|t| status_icon(Some(t))),
+                gone: chip.gone,
+                hovered,
+            });
+        }
+        if !is_thread_ref(reference) {
+            if let Some(issue) = ctx.state.linear_issue(reference) {
+                let ticket =
+                    linear_ticket_status(issue.status_type.as_deref(), &issue.status);
+                let status = ticket_status_label(ticket, &issue.status).to_string();
+                return Some(StatusMark {
+                    text: written.to_string(),
+                    status: Some(status),
+                    tone: status_color(ticket, ctx.tokens),
+                    icon: ticket.map(|t| status_icon(Some(t))),
+                    gone: false,
+                    hovered,
+                });
+            }
+        }
+        None
     }
 }

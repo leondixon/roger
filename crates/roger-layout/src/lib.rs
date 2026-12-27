@@ -1137,11 +1137,21 @@ fn walk_and_emit<'a>(
             ctx.paint_list.push(PaintCommand::PopTransform);
         }
         ElementKind::Icon { icon, color, .. } => {
-            ctx.paint_list.push(PaintCommand::Icon {
-                bounds: content_bounds,
-                icon: *icon,
-                color: *color,
+            let visible = active_clip.is_none_or(|clip| {
+                let on_screen = to_screen.apply_rect(content_bounds);
+                clip.bottom() > on_screen.y
+                    && on_screen.bottom() > clip.y
+                    && clip.right() > on_screen.x
+                    && on_screen.right() > clip.x
             });
+            if visible && color.a > 0.0 {
+                ctx.paint_list.push(PaintCommand::Icon {
+                    bounds: content_bounds,
+                    icon: *icon,
+                    color: *color,
+                    rotation: 0.0,
+                });
+            }
         }
         ElementKind::PixelArt { sprite, .. } => {
             ctx.paint_list.push(PaintCommand::PixelArt {
@@ -1240,6 +1250,8 @@ fn walk_and_emit<'a>(
             thumb_v: None,
             thumb_h: None,
             pin_key: spec.pin_key.clone(),
+            follow: spec.follow.clone(),
+            follow_smooth: spec.follow_smooth,
             rows: spec.rows.as_ref().map(|window| RowWindow {
                 heights: layout_node.children[1..layout_node.children.len() - 1]
                     .iter()
@@ -1313,8 +1325,30 @@ fn walk_and_emit<'a>(
         ctx.paint_list.push(PaintCommand::PopClip);
     }
     if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
-        for command in &mut ctx.paint_list.commands[first_command..] {
-            fade(command, effects.opacity.max(0.0));
+        let opacity = effects.opacity.max(0.0);
+        let draws = ctx.paint_list.commands[first_command..]
+            .iter()
+            .filter(|cmd| {
+                !matches!(
+                    cmd,
+                    PaintCommand::PushClip { .. }
+                        | PaintCommand::PopClip
+                        | PaintCommand::PushTransform(_)
+                        | PaintCommand::PopTransform
+                        | PaintCommand::PushOpacity(_)
+                        | PaintCommand::PopOpacity
+                )
+            })
+            .count();
+        if opacity <= 0.0 || draws <= 1 {
+            for command in &mut ctx.paint_list.commands[first_command..] {
+                fade(command, opacity);
+            }
+        } else {
+            ctx.paint_list
+                .commands
+                .insert(first_command, PaintCommand::PushOpacity(opacity));
+            ctx.paint_list.push(PaintCommand::PopOpacity);
         }
     }
 
@@ -1361,11 +1395,15 @@ fn emit_span_actions(
             *seen += 1;
             format!("{hover}#{seen}")
         });
+        let label = match span.pill.as_ref().filter(|p| !p.suffix.is_empty()) {
+            Some(pill) => format!("{}, status: {}", span.text, pill.suffix),
+            None => span.text.clone(),
+        };
         ctx.ui_nodes.push(SemanticNode {
             id: node_id,
             test_id: test_id.clone(),
             role: Role::Button,
-            label: span.text.clone(),
+            label,
             value: span.href.clone(),
             bounds: *first,
             focused: false,
@@ -1482,6 +1520,7 @@ fn layout_tree<'a>(
     measurer: &dyn TextMeasurer,
 ) -> (taffy::TaffyTree<LeafMeasure<'a>>, LayoutNode) {
     let mut tree: taffy::TaffyTree<LeafMeasure<'a>> = taffy::TaffyTree::new();
+    tree.disable_rounding();
     let root_node = build_taffy_tree(&mut tree, root, false);
     if size.is_some() || max_height.is_some() {
         let mut style = tree
@@ -2254,6 +2293,47 @@ mod tests {
             _ => None,
         });
         assert_eq!(bounds, Some(Rect::new(0.0, 0.0, 100.0, 50.0)));
+    }
+
+    #[test]
+    fn fractional_text_heights_accumulate_without_per_row_drift() {
+        let style = TextStyle {
+            size: 9.5,
+            line_height: 1.25,
+            wrap: false,
+            ..TextStyle::default()
+        };
+        let mut list = Element::column(Role::List)
+            .with_test_id("list")
+            .with_style(LayoutStyle::column().w(200.0));
+        for i in 0..12 {
+            list = list.child(
+                Element::text(format!("row {i}"), style.clone()).with_test_id(format!("row-{i}")),
+            );
+        }
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(200.0).h(300.0).align(Align::Start))
+            .child(list);
+        let frame = compute_frame(&root, Size::new(200.0, 300.0), &ApproxTextMeasurer);
+        let list_bounds = frame.ui_tree.find_by_test_id("list").unwrap().bounds;
+        assert!((list_bounds.height - 142.5).abs() < 0.01, "got {}", list_bounds.height);
+        let last_bounds = frame.ui_tree.find_by_test_id("row-11").unwrap().bounds;
+        assert!((last_bounds.y - 130.625).abs() < 0.01, "got {}", last_bounds.y);
+    }
+
+    #[test]
+    fn clipped_icons_are_omitted_from_paint_list() {
+        let offscreen = Element::icon(roger_core::IconKind::Loader2, Color::WHITE, 12.0)
+            .with_style(LayoutStyle::default().absolute(Rect::new(0.0, 200.0, 12.0, 12.0)));
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(100.0).clip())
+            .child(offscreen);
+        let frame = compute_frame(&root, Size::new(100.0, 100.0), &ApproxTextMeasurer);
+        assert!(!frame
+            .paint_list
+            .commands
+            .iter()
+            .any(|c| matches!(c, PaintCommand::Icon { .. })));
     }
 
     #[test]

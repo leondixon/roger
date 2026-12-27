@@ -9,8 +9,9 @@ pub mod web;
 
 pub use features::*;
 pub use content::{
-    BlockBreak, FaceGlyph, ObjectFit, PathSegment, RichCluster, RichGlyph, RichLayout, RichLine,
-    RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
+    BlockBreak, FaceGlyph, ObjectFit, PathSegment, PillLead, RichCluster, RichGlyph, RichLayout,
+    RichLine, RichText, Selectable, SpanBox, SpanChip, SpanPill, Stroke, TextSpan, Transform,
+    VectorPath,
 };
 pub use document::{MdEvent, MdViewState};
 pub use image_diff::{decode_image_diff_source, encode_image_diff_source, IMAGE_DIFF_PREFIX};
@@ -309,15 +310,36 @@ impl Color {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BorderStyle {
+    #[default]
+    Solid,
+    Dashed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Border {
     pub width: f32,
     pub color: Color,
+    #[serde(default)]
+    pub style: BorderStyle,
 }
 
 impl Border {
     pub const fn new(width: f32, color: Color) -> Self {
-        Self { width, color }
+        Self {
+            width,
+            color,
+            style: BorderStyle::Solid,
+        }
+    }
+
+    pub const fn dashed(width: f32, color: Color) -> Self {
+        Self {
+            width,
+            color,
+            style: BorderStyle::Dashed,
+        }
     }
 }
 
@@ -430,7 +452,7 @@ impl TextMeasurer for ApproxTextMeasurer {
             FontKind::Mono => style.size * 0.60,
             FontKind::Sans => style.size * 0.54,
         };
-        let line_h = (style.size * style.line_height).ceil();
+        let line_h = (style.size * style.line_height).max(1.0);
         if text.is_empty() {
             return TextMetrics {
                 width: 0.0,
@@ -875,6 +897,8 @@ pub enum PaintCommand {
         bounds: Rect,
         icon: IconKind,
         color: Color,
+        #[serde(default)]
+        rotation: f32,
     },
     PixelArt {
         bounds: Rect,
@@ -912,6 +936,8 @@ pub enum PaintCommand {
     },
     PushTransform(Transform),
     PopTransform,
+    PushOpacity(f32),
+    PopOpacity,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

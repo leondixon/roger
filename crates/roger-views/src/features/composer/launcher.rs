@@ -1050,6 +1050,10 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
         .child(footer)
 }
 
+pub fn has_echo(ctx: &RenderCtx<'_>) -> bool {
+    echo(ctx).is_some()
+}
+
 pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     let replying = ctx.state.is_roger_replying();
     let props = Composer {

@@ -16,8 +16,8 @@ pub use wgpu;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use roger_core::{
-    Color, CornerRadii, GlyphRasterizer, ObjectFit, PaintCommand, PaintList, Point, Rect,
-    RichText, Transform,
+    BorderStyle, Color, CornerRadii, GlyphRasterizer, ObjectFit, PaintCommand, PaintList, Point,
+    Rect, RichText, Stroke, Transform, VectorPath,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -118,6 +118,27 @@ impl GpuDevice {
     }
 }
 
+struct GroupLayer {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+}
+
+enum BatchBind {
+    Image(wgpu::BindGroup),
+    Group(usize),
+    Blank,
+}
+
+struct PassSegment {
+    target: Option<usize>,
+    clear: bool,
+    start: u32,
+    end: u32,
+}
+
 pub struct UiRenderer {
     shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -140,7 +161,10 @@ pub struct UiRenderer {
     instance_capacity: usize,
     atlas: GlyphAtlas,
     images: ImageStore,
-    image_batches: Vec<(u32, wgpu::BindGroup)>,
+    image_batches: Vec<(u32, BatchBind)>,
+    group_layers: Vec<GroupLayer>,
+    max_group_depth: usize,
+    pass_segments: Vec<PassSegment>,
     transform_stack: Vec<Transform>,
     instances: Vec<QuadInstance>,
     clip_stack: Vec<[f32; 4]>,
@@ -279,6 +303,9 @@ impl UiRenderer {
             atlas,
             images,
             image_batches: Vec::new(),
+            group_layers: Vec::new(),
+            max_group_depth: 0,
+            pass_segments: Vec::new(),
             transform_stack: Vec::new(),
             instances: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY),
             clip_stack: Vec::with_capacity(16),
@@ -445,6 +472,7 @@ impl UiRenderer {
 
         self.ensure_pipeline(device, target_format, false);
         self.ensure_pipeline(device, target_format, self.has_content);
+        self.ensure_group_layers(device, w, h, target_format);
 
         let clear = color_to_wgpu(clear_color, is_srgb);
 
@@ -481,15 +509,30 @@ impl UiRenderer {
             }
         }
 
-        {
+        let pipeline = &self.pipelines[&(target_format, self.has_content)];
+        let mut batch_cursor = 0usize;
+        for seg in &self.pass_segments {
+            let target_view = match seg.target {
+                None => view,
+                Some(depth) => &self.group_layers[depth].view,
+            };
+            let load = if seg.clear {
+                wgpu::LoadOp::Clear(if seg.target.is_none() {
+                    clear
+                } else {
+                    wgpu::Color::TRANSPARENT
+                })
+            } else {
+                wgpu::LoadOp::Load
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("roger_ui_render_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: target_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -499,23 +542,61 @@ impl UiRenderer {
                 multiview_mask: None,
             });
 
-            if !self.instances.is_empty() {
-                let pipeline = &self.pipelines[&(target_format, self.has_content)];
+            if seg.end > seg.start {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_bind_group(1, self.images.blank(), &[]);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                let mut start = 0;
-                for (first, bind_group) in &self.image_batches {
-                    pass.draw(0..6, start..*first);
-                    pass.set_bind_group(1, bind_group, &[]);
-                    start = *first;
+                let mut start = seg.start;
+                while batch_cursor < self.image_batches.len()
+                    && self.image_batches[batch_cursor].0 < seg.start
+                {
+                    batch_cursor += 1;
                 }
-                pass.draw(0..6, start..self.instances.len() as u32);
+                while batch_cursor < self.image_batches.len()
+                    && self.image_batches[batch_cursor].0 < seg.end
+                {
+                    let (first, bind) = &self.image_batches[batch_cursor];
+                    if *first > start {
+                        pass.draw(0..6, start..*first);
+                    }
+                    let bg = match bind {
+                        BatchBind::Image(bg) => bg,
+                        BatchBind::Group(depth) => &self.group_layers[*depth].bind_group,
+                        BatchBind::Blank => self.images.blank(),
+                    };
+                    pass.set_bind_group(1, bg, &[]);
+                    start = *first;
+                    batch_cursor += 1;
+                }
+                if seg.end > start {
+                    pass.draw(0..6, start..seg.end);
+                }
             }
         }
 
         queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn ensure_group_layers(
+        &mut self,
+        device: &wgpu::Device,
+        w: u32,
+        h: u32,
+        format: wgpu::TextureFormat,
+    ) {
+        if self.max_group_depth == 0 {
+            return;
+        }
+        for layer in &mut self.group_layers {
+            if layer.size != (w, h) || layer.format != format {
+                *layer = create_group_layer(device, &self.images, w, h, format);
+            }
+        }
+        while self.group_layers.len() < self.max_group_depth {
+            self.group_layers
+                .push(create_group_layer(device, &self.images, w, h, format));
+        }
     }
 
     fn ensure_pipeline(
@@ -599,10 +680,12 @@ impl UiRenderer {
         let shown = (rect.width * scale / (uv_rect[2] - uv_rect[0]))
             .max(rect.height * scale / (uv_rect[3] - uv_rect[1]) * (tw / th));
         let lod = (tw / shown).log2().max(0.0);
-        self.image_batches
-            .push((self.instances.len() as u32, texture.bind_group.clone()));
+        self.image_batches.push((
+            self.instances.len() as u32,
+            BatchBind::Image(texture.bind_group.clone()),
+        ));
         self.instances.push(QuadInstance {
-            bounds: rect.to_array().map(|v| v * scale),
+            bounds: snap_rect_px(rect, scale),
             clip_rect: clip,
             corner_radii: [radii.tl, radii.tr, radii.br, radii.bl].map(|r| r * scale),
             bg_color: [1.0; 4],
@@ -623,23 +706,116 @@ impl UiRenderer {
     ) {
         let layout = rasterizer.layout_rich_glyphs(text, bounds.width);
         let to_px = |r: Rect| {
-            [
-                (bounds.x + r.x) * scale,
-                (bounds.y + r.y) * scale,
-                r.width * scale,
-                r.height * scale,
-            ]
+            snap_rect_px(
+                Rect::new(bounds.x + r.x, bounds.y + r.y, r.width, r.height),
+                scale,
+            )
         };
         for b in &layout.boxes {
-            if let Some(chip) = text.spans[b.span as usize].chip {
-                let border = chip.border.map(|b| (b.width * scale, b.color));
-                self.instances.push(box_quad(
-                    to_px(b.rect),
-                    chip.radius * scale,
-                    chip.fill,
-                    border,
-                    clip,
-                ));
+            let span = &text.spans[b.span as usize];
+            if let Some(chip) = span.chip {
+                let rect = to_px(b.rect);
+                let radius = chip.radius * scale;
+                let dashed = chip.border.filter(|b| {
+                    b.style == BorderStyle::Dashed && b.width > 0.0 && b.color.a > 0.0
+                });
+                let solid = chip
+                    .border
+                    .filter(|b| b.style == BorderStyle::Solid && b.width > 0.0 && b.color.a > 0.0)
+                    .map(|b| ((b.width * scale).round().max(1.0), b.color));
+                if chip.fill.a > 0.0 || solid.is_some() {
+                    self.instances.push(box_quad(rect, radius, chip.fill, solid, clip));
+                }
+                if let Some(b) = dashed {
+                    let bw = (b.width * scale).round().max(1.0);
+                    emit_dashed_border(&mut self.instances, clip, rect, [radius; 4], bw, b.color);
+                }
+            }
+            if let Some(pill) = &span.pill {
+                let pad_x = span.chip.map_or(0.0, |c| c.pad_x);
+                if let Some(lead) = pill.lead {
+                    match lead {
+                        roger_core::PillLead::Icon { kind, color, size } => {
+                            let side = (size * scale).round().clamp(4.0, 256.0);
+                            if let Some(cached) = self.atlas.get_or_insert_icon(
+                                queue,
+                                kind,
+                                side as u16,
+                                icons::rasterize_icon,
+                            ) {
+                                let ox = (bounds.x + b.rect.x + pad_x) * scale;
+                                let oy = (bounds.y + b.rect.y + (b.rect.height - size) * 0.5)
+                                    * scale;
+                                self.instances.push(glyph_quad(
+                                    &cached,
+                                    [ox, oy],
+                                    clip,
+                                    color.to_array(),
+                                ));
+                            }
+                        }
+                        roger_core::PillLead::Dot { color, size } => {
+                            let dot = Rect::new(
+                                b.rect.x + pad_x,
+                                b.rect.y + (b.rect.height - size) * 0.5,
+                                size,
+                                size,
+                            );
+                            let rect = to_px(dot);
+                            self.instances.push(box_quad(
+                                rect,
+                                size * 0.5 * scale,
+                                color,
+                                None,
+                                clip,
+                            ));
+                        }
+                    }
+                }
+                if !pill.suffix.is_empty() {
+                    let suffix_style = roger_core::TextStyle {
+                        font: roger_core::FontKind::Sans,
+                        size: pill.suffix_size,
+                        weight: roger_core::FontWeight::Medium,
+                        line_height: 1.0,
+                        color: pill.suffix_color,
+                        align: roger_core::TextAlign::Left,
+                        wrap: false,
+                    };
+                    let suffix_rt = RichText::new(
+                        &suffix_style,
+                        vec![roger_core::TextSpan::new(pill.suffix.as_str(), &suffix_style)],
+                    );
+                    let suffix_layout = rasterizer.layout_rich_glyphs(&suffix_rt, f32::INFINITY);
+                    let suffix_w = suffix_layout
+                        .lines
+                        .first()
+                        .map_or(suffix_layout.width, |l| l.width);
+                    let suffix_base = suffix_layout
+                        .glyphs
+                        .first()
+                        .map_or(pill.suffix_size, |g| g.y);
+                    let sx = bounds.x + b.rect.right() - pad_x - suffix_w;
+                    let sy = bounds.y + b.baseline - suffix_base;
+                    for glyph in &suffix_layout.glyphs {
+                        let key = GlyphKey {
+                            ch: glyph.ch,
+                            font: roger_core::FontKind::Sans,
+                            weight: roger_core::FontWeight::Medium,
+                            px_size: (pill.suffix_size * scale).round().clamp(8.0, 256.0) as u16,
+                            shaped: glyph.shaped,
+                        };
+                        if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
+                            let origin = [(sx + glyph.x) * scale, (sy + glyph.y) * scale];
+                            self.instances.push(glyph_quad(
+                                &cached,
+                                origin,
+                                clip,
+                                pill.suffix_color.to_array(),
+                            ));
+                        }
+                    }
+                }
             }
         }
 
@@ -693,9 +869,15 @@ impl UiRenderer {
     ) {
         self.instances.clear();
         self.image_batches.clear();
+        self.pass_segments.clear();
+        self.max_group_depth = 0;
         self.transform_stack.clear();
         self.clip_stack.clear();
         self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
+
+        let mut group_stack: Vec<(usize, f32, bool)> = Vec::new();
+        let mut main_cleared = false;
+        let mut seg_start = 0u32;
 
         let root_scale = scale;
         for cmd in &paint_list.commands {
@@ -711,10 +893,10 @@ impl UiRenderer {
             let current_clip = *self.clip_stack.last().unwrap_or(&[0.0, 0.0, phys_w, phys_h]);
             match cmd {
                 PaintCommand::PushClip { bounds } => {
-                    let bx0 = bounds.x * scale;
-                    let by0 = bounds.y * scale;
-                    let bx1 = (bounds.x + bounds.width) * scale;
-                    let by1 = (bounds.y + bounds.height) * scale;
+                    let bx0 = (bounds.x * scale).round();
+                    let by0 = (bounds.y * scale).round();
+                    let bx1 = ((bounds.x + bounds.width) * scale).round();
+                    let by1 = ((bounds.y + bounds.height) * scale).round();
                     let x0 = current_clip[0].max(bx0);
                     let y0 = current_clip[1].max(by0);
                     let x1 = (current_clip[0] + current_clip[2]).min(bx1);
@@ -758,12 +940,24 @@ impl UiRenderer {
                         }
                     }
 
+                    let dashed_border = border.filter(|b| {
+                        b.style == BorderStyle::Dashed && b.width > 0.0 && b.color.a > 0.0
+                    });
                     let (border_w, border_col) = match border {
-                        Some(b) if b.width > 0.0 && b.color.a > 0.0 => {
-                            (b.width * scale, b.color.to_array())
+                        Some(b)
+                            if b.style == BorderStyle::Solid && b.width > 0.0 && b.color.a > 0.0 =>
+                        {
+                            ((b.width * scale).round().max(1.0), b.color.to_array())
                         }
                         _ => (0.0, [0.0; 4]),
                     };
+                    let rect_px = snap_rect_px(*bounds, scale);
+                    let radii_px = [
+                        radii.tl * scale,
+                        radii.tr * scale,
+                        radii.br * scale,
+                        radii.bl * scale,
+                    ];
 
                     if fill.a > 0.0 || border_w > 0.0 {
                         let sharp_solid = border_w == 0.0
@@ -772,24 +966,25 @@ impl UiRenderer {
                             && radii.br == 0.0
                             && radii.bl == 0.0;
                         self.instances.push(QuadInstance {
-                            bounds: [
-                                bounds.x * scale,
-                                bounds.y * scale,
-                                bounds.width * scale,
-                                bounds.height * scale,
-                            ],
+                            bounds: rect_px,
                             clip_rect: current_clip,
-                            corner_radii: [
-                                radii.tl * scale,
-                                radii.tr * scale,
-                                radii.br * scale,
-                                radii.bl * scale,
-                            ],
+                            corner_radii: radii_px,
                             bg_color: fill.to_array(),
                             border_color: border_col,
                             params: [border_w, 0.0, if sharp_solid { 4.0 } else { 0.0 }, 0.0],
                             uv_rect: [0.0; 4],
                         });
+                    }
+                    if let Some(b) = dashed_border {
+                        let bw = (b.width * scale).round().max(1.0);
+                        emit_dashed_border(
+                            &mut self.instances,
+                            current_clip,
+                            rect_px,
+                            radii_px,
+                            bw,
+                            b.color,
+                        );
                     }
                 }
                 PaintCommand::RadialGlow {
@@ -881,10 +1076,70 @@ impl UiRenderer {
                 PaintCommand::PopTransform => {
                     self.transform_stack.pop();
                 }
+                PaintCommand::PushOpacity(opacity) => {
+                    let end = self.instances.len() as u32;
+                    if end > seg_start {
+                        match group_stack.last_mut() {
+                            None => {
+                                self.pass_segments.push(PassSegment {
+                                    target: None,
+                                    clear: !main_cleared,
+                                    start: seg_start,
+                                    end,
+                                });
+                                main_cleared = true;
+                            }
+                            Some((depth, _, cleared)) => {
+                                self.pass_segments.push(PassSegment {
+                                    target: Some(*depth),
+                                    clear: !*cleared,
+                                    start: seg_start,
+                                    end,
+                                });
+                                *cleared = true;
+                            }
+                        }
+                    }
+                    let depth = group_stack.len();
+                    self.max_group_depth = self.max_group_depth.max(depth + 1);
+                    group_stack.push((depth, opacity.clamp(0.0, 1.0), false));
+                    seg_start = end;
+                }
+                PaintCommand::PopOpacity => {
+                    if let Some((depth, opacity, cleared)) = group_stack.pop() {
+                        let end = self.instances.len() as u32;
+                        let drew = cleared || end > seg_start;
+                        if end > seg_start {
+                            self.pass_segments.push(PassSegment {
+                                target: Some(depth),
+                                clear: !cleared,
+                                start: seg_start,
+                                end,
+                            });
+                        }
+                        seg_start = end;
+                        if drew && opacity > 0.0 {
+                            let blit_idx = self.instances.len() as u32;
+                            self.image_batches.push((blit_idx, BatchBind::Group(depth)));
+                            self.instances.push(QuadInstance {
+                                bounds: [0.0, 0.0, phys_w, phys_h],
+                                clip_rect: current_clip,
+                                corner_radii: [0.0; 4],
+                                bg_color: [1.0, 1.0, 1.0, opacity],
+                                border_color: [0.0; 4],
+                                params: [0.0, 1.0, 7.0, 0.0],
+                                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            });
+                            self.image_batches
+                                .push((self.instances.len() as u32, BatchBind::Blank));
+                        }
+                    }
+                }
                 PaintCommand::Icon {
                     bounds,
                     icon,
                     color,
+                    rotation,
                 } => {
                     if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a <= 0.0 {
                         continue;
@@ -899,12 +1154,14 @@ impl UiRenderer {
                     {
                         let ox = bounds.x * scale + (bw - side) * 0.5;
                         let oy = bounds.y * scale + (bh - side) * 0.5;
-                        self.instances.push(glyph_quad(
+                        let mut quad = glyph_quad(
                             &cached,
                             [ox, oy],
                             current_clip,
                             color.to_array(),
-                        ));
+                        );
+                        quad.params[3] = *rotation;
+                        self.instances.push(quad);
                     }
                 }
                 PaintCommand::PixelArt { bounds, sprite } => {
@@ -965,6 +1222,47 @@ impl UiRenderer {
                 }
             }
         }
+        let end = self.instances.len() as u32;
+        if end > seg_start || !main_cleared {
+            self.pass_segments.push(PassSegment {
+                target: None,
+                clear: !main_cleared,
+                start: seg_start,
+                end,
+            });
+        }
+    }
+}
+
+fn create_group_layer(
+    device: &wgpu::Device,
+    images: &ImageStore,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> GroupLayer {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("roger_ui_group_layer"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = images.bind_view(device, &view);
+    GroupLayer {
+        _texture: texture,
+        view,
+        bind_group,
+        size: (w, h),
+        format,
     }
 }
 
@@ -998,6 +1296,101 @@ fn fit_image(bounds: Rect, aspect: f32, fit: ObjectFit) -> (Rect, [f32; 4]) {
     }
 }
 
+fn emit_dashed_border(
+    instances: &mut Vec<QuadInstance>,
+    clip: [f32; 4],
+    rect_px: [f32; 4],
+    radii_px: [f32; 4],
+    border_w: f32,
+    color: Color,
+) {
+    let half = border_w * 0.5;
+    let x0 = rect_px[0] + half;
+    let y0 = rect_px[1] + half;
+    let x1 = rect_px[0] + rect_px[2] - half;
+    let y1 = rect_px[1] + rect_px[3] - half;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let max_r = ((x1 - x0).min(y1 - y0) * 0.5).max(0.0);
+    let r = [
+        (radii_px[0] - half).clamp(0.0, max_r),
+        (radii_px[1] - half).clamp(0.0, max_r),
+        (radii_px[2] - half).clamp(0.0, max_r),
+        (radii_px[3] - half).clamp(0.0, max_r),
+    ];
+    const K: f32 = 0.552_284_8;
+    let mut p = VectorPath::default().move_to(Point::new(x0 + r[0], y0));
+    p = p.line_to(Point::new(x1 - r[1], y0));
+    if r[1] > 0.0 {
+        let k = r[1] * K;
+        p = p.cubic_to(
+            Point::new(x1 - r[1] + k, y0),
+            Point::new(x1, y0 + r[1] - k),
+            Point::new(x1, y0 + r[1]),
+        );
+    }
+    p = p.line_to(Point::new(x1, y1 - r[2]));
+    if r[2] > 0.0 {
+        let k = r[2] * K;
+        p = p.cubic_to(
+            Point::new(x1, y1 - r[2] + k),
+            Point::new(x1 - r[2] + k, y1),
+            Point::new(x1 - r[2], y1),
+        );
+    }
+    p = p.line_to(Point::new(x0 + r[3], y1));
+    if r[3] > 0.0 {
+        let k = r[3] * K;
+        p = p.cubic_to(
+            Point::new(x0 + r[3] - k, y1),
+            Point::new(x0, y1 - r[3] + k),
+            Point::new(x0, y1 - r[3]),
+        );
+    }
+    p = p.line_to(Point::new(x0, y0 + r[0]));
+    if r[0] > 0.0 {
+        let k = r[0] * K;
+        p = p.cubic_to(
+            Point::new(x0, y0 + r[0] - k),
+            Point::new(x0 + r[0] - k, y0),
+            Point::new(x0 + r[0], y0),
+        );
+    }
+    p = p.close();
+    let dash = (border_w * 3.0).max(2.0);
+    path::emit_path(
+        instances,
+        clip,
+        Transform::IDENTITY,
+        &p,
+        None,
+        Some(Stroke {
+            width: border_w,
+            color,
+            dash: Some((dash, dash)),
+        }),
+    );
+}
+
+fn snap_rect_px(bounds: Rect, scale: f32) -> [f32; 4] {
+    let x0 = (bounds.x * scale).round();
+    let y0 = (bounds.y * scale).round();
+    let x1 = ((bounds.x + bounds.width) * scale).round();
+    let y1 = ((bounds.y + bounds.height) * scale).round();
+    let w = if bounds.width > 0.0 {
+        (x1 - x0).max(1.0)
+    } else {
+        0.0
+    };
+    let h = if bounds.height > 0.0 {
+        (y1 - y0).max(1.0)
+    } else {
+        0.0
+    };
+    [x0, y0, w, h]
+}
+
 fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
     let mut out = cmd.clone();
     match &mut out {
@@ -1020,7 +1413,9 @@ fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
         PaintCommand::PopClip
         | PaintCommand::Path { .. }
         | PaintCommand::PushTransform(_)
-        | PaintCommand::PopTransform => {}
+        | PaintCommand::PopTransform
+        | PaintCommand::PushOpacity(_)
+        | PaintCommand::PopOpacity => {}
     }
     out
 }
@@ -1234,6 +1629,7 @@ mod tests {
             bounds: Rect::new(56.0, 56.0, 20.0, 20.0),
             icon: IconKind::Sparkle,
             color: Color::WHITE,
+            rotation: 0.0,
         });
         list.push(PaintCommand::Text {
             bounds: Rect::new(84.0, 56.0, 80.0, 24.0),
@@ -1490,6 +1886,7 @@ mod tests {
                 bounds: Rect::new(10.0 + col * 24.0, 110.0 + row * 24.0, 18.0, 18.0),
                 icon: *icon,
                 color: card,
+                rotation: 0.0,
             });
         }
 
@@ -1919,5 +2316,258 @@ mod tests {
         assert_eq!(pixel_at(&rgba, w, 5, 62)[..3], [255, 0, 0]);
         assert_eq!(pixel_at(&rgba, w, 75, 75)[..3], [0, 0, 0]);
         assert!(offscreen.images_mut().has_failed("/etc/passwd"));
+    }
+
+    #[test]
+    fn fractional_hairline_snaps_crisply_without_blur() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Rect {
+                bounds: Rect::new(4.0, 10.375, 40.0, 1.0),
+                radii: CornerRadii::zero(),
+                fill: Color::WHITE,
+                border: None,
+                shadow: None,
+            }],
+            1.0,
+        );
+        assert_eq!(pixel_at(&rgba, w, 20, 9)[0], 0);
+        assert_eq!(pixel_at(&rgba, w, 20, 10)[0], 255);
+        assert_eq!(pixel_at(&rgba, w, 20, 11)[0], 0);
+    }
+
+    #[test]
+    fn opacity_group_composites_overlapping_shapes_without_bleed() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let surface = Color::from_rgba8(236, 238, 242, 255);
+        let track = Color::from_rgba8(217, 221, 229, 255);
+        let thumb = Color::from_rgba8(79, 83, 90, 255);
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![
+                PaintCommand::Rect {
+                    bounds: Rect::new(0.0, 0.0, 80.0, 40.0),
+                    radii: CornerRadii::zero(),
+                    fill: surface,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::PushOpacity(0.5),
+                PaintCommand::Rect {
+                    bounds: Rect::new(10.0, 10.0, 32.0, 18.0),
+                    radii: CornerRadii::all(9.0),
+                    fill: track,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::Rect {
+                    bounds: Rect::new(13.0, 13.0, 12.0, 12.0),
+                    radii: CornerRadii::all(6.0),
+                    fill: thumb,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::PopOpacity,
+            ],
+            1.0,
+        );
+        let px = pixel_at(&rgba, w, 19, 19);
+        assert!((i32::from(px[0]) - 157).abs() <= 1, "thumb red {:?}", px);
+        assert!((i32::from(px[1]) - 160).abs() <= 1, "thumb green {:?}", px);
+        assert!((i32::from(px[2]) - 166).abs() <= 1, "thumb blue {:?}", px);
+    }
+
+    #[test]
+    fn dashed_border_alternates_painted_and_gap_pixels() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Rect {
+                bounds: Rect::new(10.0, 10.0, 60.0, 30.0),
+                radii: CornerRadii::all(6.0),
+                fill: Color::TRANSPARENT,
+                border: Some(Border::dashed(1.0, Color::WHITE)),
+                shadow: None,
+            }],
+            1.0,
+        );
+        let top_edge: Vec<u8> = (18..62).map(|x| pixel_at(&rgba, w, x, 10)[0]).collect();
+        let lit = top_edge.iter().filter(|&&v| v > 180).count();
+        let dark = top_edge.iter().filter(|&&v| v < 30).count();
+        assert!(lit >= 12 && dark >= 12, "expected alternating dashes: {top_edge:?}");
+    }
+
+    #[test]
+    fn rotated_loader_icon_moves_the_arc_gap_clockwise() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w0, rgba0) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Icon {
+                bounds: Rect::new(10.0, 10.0, 32.0, 32.0),
+                icon: IconKind::Loader2,
+                color: Color::WHITE,
+                rotation: 0.0,
+            }],
+            1.0,
+        );
+        let (w1, rgba1) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Icon {
+                bounds: Rect::new(10.0, 10.0, 32.0, 32.0),
+                icon: IconKind::Loader2,
+                color: Color::WHITE,
+                rotation: std::f32::consts::PI,
+            }],
+            1.0,
+        );
+        let quad_sum = |rgba: &[u8], w: u32, x0: u32, y0: u32| -> u32 {
+            let mut sum = 0u32;
+            for y in y0..y0 + 16 {
+                for x in x0..x0 + 16 {
+                    sum += u32::from(pixel_at(rgba, w, x, y)[0]);
+                }
+            }
+            sum
+        };
+        let tr0 = quad_sum(&rgba0, w0, 26, 10);
+        let bl0 = quad_sum(&rgba0, w0, 10, 26);
+        let tr1 = quad_sum(&rgba1, w1, 26, 10);
+        let bl1 = quad_sum(&rgba1, w1, 10, 26);
+        assert!(tr0 < bl0, "unrotated Loader2 gap should be in top-right: tr={tr0} bl={bl0}");
+        assert!(bl1 < tr1, "180-deg rotated Loader2 gap should be in bottom-left: tr={tr1} bl={bl1}");
+    }
+
+    #[test]
+    fn inline_status_pill_draws_border_icon_key_and_suffix() {
+        struct PillRasterizer;
+        impl GlyphRasterizer for PillRasterizer {
+            fn layout_text(
+                &self,
+                text: &str,
+                style: &TextStyle,
+                bounds: Rect,
+                scale_factor: f32,
+            ) -> Vec<PositionedGlyph> {
+                TestBlockRasterizer.layout_text(text, style, bounds, scale_factor)
+            }
+            fn layout_rich_glyphs(&self, text: &RichText, _max_width: f32) -> Arc<roger_core::RichLayout> {
+                let mut x = 0.0f32;
+                let mut glyphs = Vec::new();
+                let mut boxes = Vec::new();
+                let line_h = text.line_height_px();
+                for (i, span) in text.spans.iter().enumerate() {
+                    let start_x = x;
+                    let pad = span.chip.map_or(0.0, |c| c.pad_x);
+                    let lead = span.pill.as_ref().and_then(|p| p.lead).map_or(0.0, |l| match l {
+                        roger_core::PillLead::Icon { size, .. }
+                        | roger_core::PillLead::Dot { size, .. } => size + 5.0,
+                    });
+                    let suffix = span.pill.as_ref().map_or(0.0, |p| {
+                        if p.suffix.is_empty() {
+                            0.0
+                        } else {
+                            5.0 + p.suffix.len() as f32 * p.suffix_size * 0.65
+                        }
+                    });
+                    x += pad + lead;
+                    for ch in span.text.chars() {
+                        glyphs.push(roger_core::RichGlyph {
+                            ch,
+                            shaped: None,
+                            span: i as u32,
+                            x,
+                            y: span.size,
+                        });
+                        x += span.size * 0.65;
+                    }
+                    x += suffix + pad;
+                    if let Some(pill) = &span.pill {
+                        boxes.push(roger_core::SpanBox {
+                            span: i as u32,
+                            rect: Rect::new(start_x, (line_h - pill.height) * 0.5, x - start_x, pill.height),
+                            baseline: span.size,
+                        });
+                    }
+                }
+                Arc::new(roger_core::RichLayout {
+                    width: x,
+                    height: line_h,
+                    line_height: line_h,
+                    lines: vec![roger_core::RichLine {
+                        range: 0..text.plain_text().len(),
+                        top: 0.0,
+                        width: x,
+                        clusters: Vec::new(),
+                    }],
+                    glyphs,
+                    boxes,
+                })
+            }
+            fn rasterize_glyph(
+                &self,
+                ch: char,
+                font: FontKind,
+                weight: FontWeight,
+                px_size: u16,
+            ) -> Option<RasterizedGlyph> {
+                TestBlockRasterizer.rasterize_glyph(ch, font, weight, px_size)
+            }
+        }
+
+        let mut offscreen = OffscreenRenderer::new().expect("offscreen");
+        let bg = Color::rgb(0.06, 0.06, 0.07);
+        let border = Color::rgb(0.45, 0.45, 0.50);
+        let accent = Color::rgb(0.25, 0.72, 0.95);
+        let style = TextStyle {
+            size: 14.0,
+            line_height: 1.62,
+            color: Color::WHITE,
+            ..TextStyle::default()
+        };
+        let span = roger_core::TextSpan {
+            size: 12.5,
+            weight: FontWeight::Medium,
+            color: Color::WHITE,
+            chip: Some(roger_core::SpanChip {
+                fill: Color::TRANSPARENT,
+                border: Some(Border::new(1.0, border)),
+                radius: 6.0,
+                pad_x: 7.0,
+            }),
+            pill: Some(roger_core::SpanPill {
+                lead: Some(roger_core::PillLead::Icon {
+                    kind: IconKind::TicketInProgress,
+                    color: accent,
+                    size: 13.0,
+                }),
+                suffix: "In progress".into(),
+                suffix_color: accent,
+                suffix_size: 11.5,
+                height: 21.0,
+            }),
+            ..roger_core::TextSpan::new("RETD-28", &style)
+        };
+        let rich = RichText::new(&style, vec![span]);
+        let mut list = PaintList::default();
+        list.push(PaintCommand::RichText {
+            bounds: Rect::new(10.0, 10.0, 240.0, 30.0),
+            text: std::sync::Arc::new(rich),
+            select: None,
+        });
+        let (w, _h, rgba) = offscreen
+            .render_rgba(&list, &PillRasterizer, Size::new(260.0, 50.0), 1.0, bg)
+            .expect("render");
+
+        let has_blue_in = |x0: u32, x1: u32| -> bool {
+            (10..34).any(|y| {
+                (x0..x1).any(|x| {
+                    let px = pixel_at(&rgba, w, x, y);
+                    px[2] > 140 && i32::from(px[2]) > i32::from(px[0]) + 40
+                })
+            })
+        };
+        assert!(has_blue_in(16, 34), "leading ticket icon should render on the left");
+        assert!(has_blue_in(85, 220), "trailing status suffix should render on the right");
     }
 }

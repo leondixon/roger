@@ -6,14 +6,14 @@ use crate::primitives::{hstack, label, spacer};
 use crate::table::table;
 use roger_core::{
     BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ObjectFit,
-    ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, TextAlign, TextSpan, TextStyle,
-    ThemeMode, UiAction,
+    PillLead, ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, SpanPill, TextAlign,
+    TextSpan, TextStyle, ThemeMode, UiAction,
 };
 use roger_layout::{ElementKind, Align, Element, Justify, LayoutStyle};
 use roger_text::highlight::Language;
-use roger_text::md::{self, is_tight, Block, CellAlign, Inline, LinkTarget, ListItem, MdOptions, Slide};
+use roger_text::md::{self, is_tight, Block, CellAlign, Inline, IssueLinks, LinkTarget, ListItem, MdOptions, Slide};
 use roger_text::AlertKind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 pub use roger_core::{MdEvent, MdViewState};
 
@@ -23,10 +23,114 @@ pub type DiagramHost<'a> = &'a dyn Fn(&str) -> Option<Element>;
 
 pub struct StatusMark {
     pub text: String,
+    pub status: Option<String>,
     pub tone: Color,
+    pub icon: Option<IconKind>,
+    pub gone: bool,
+    pub hovered: bool,
+}
+
+pub fn apply_status_mark(span: &mut TextSpan, mark: StatusMark, tokens: &ResolvedTokens) {
+    span.text = mark.text;
+    span.size = 12.5;
+    span.weight = FontWeight::Medium;
+    span.color = if mark.gone {
+        tokens.text_secondary
+    } else {
+        tokens.text_primary
+    };
+    let border_color = if !mark.gone && mark.hovered {
+        tokens.text_muted
+    } else {
+        tokens.border_medium
+    };
+    let border = if mark.gone {
+        Border::dashed(1.0, border_color)
+    } else {
+        Border::new(1.0, border_color)
+    };
+    span.chip = Some(SpanChip {
+        fill: Color::TRANSPARENT,
+        border: Some(border),
+        radius: 6.0,
+        pad_x: 7.0,
+    });
+    span.pill = Some(SpanPill {
+        lead: Some(match mark.icon {
+            Some(kind) => PillLead::Icon {
+                kind,
+                color: mark.tone,
+                size: 13.0,
+            },
+            None => PillLead::Dot {
+                color: mark.tone,
+                size: 6.0,
+            },
+        }),
+        suffix: mark.status.unwrap_or_default(),
+        suffix_color: mark.tone,
+        suffix_size: 11.5,
+        height: 21.0,
+    });
 }
 
 pub type StatusMarks<'a> = &'a dyn Fn(&str, &str) -> Option<StatusMark>;
+
+type ErasedStatusMarks = *const (dyn Fn(&str, &str) -> Option<StatusMark> + 'static);
+
+thread_local! {
+    static DEFAULT_ISSUES: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
+    static DEFAULT_STATUSES: Cell<Option<ErasedStatusMarks>> = const { Cell::new(None) };
+}
+
+pub fn with_markdown_defaults<R>(
+    issues: Option<(&str, &[String])>,
+    statuses: Option<StatusMarks<'_>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard {
+        prev_issues: Option<(String, Vec<String>)>,
+        prev_statuses: Option<ErasedStatusMarks>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            DEFAULT_ISSUES.with(|slot| *slot.borrow_mut() = self.prev_issues.take());
+            DEFAULT_STATUSES.with(|slot| slot.set(self.prev_statuses));
+        }
+    }
+    let owned_issues = issues.map(|(url_key, team_keys)| (url_key.to_string(), team_keys.to_vec()));
+    let prev_issues = DEFAULT_ISSUES.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), owned_issues));
+    let erased = statuses.map(|s| {
+        let raw: *const dyn Fn(&str, &str) -> Option<StatusMark> = s;
+        // SAFETY: `Guard` restores `prev_statuses` before `statuses` goes out of scope.
+        unsafe { std::mem::transmute::<*const dyn Fn(&str, &str) -> Option<StatusMark>, ErasedStatusMarks>(raw) }
+    });
+    let prev_statuses = DEFAULT_STATUSES.with(|slot| slot.replace(erased));
+    let _guard = Guard {
+        prev_issues,
+        prev_statuses,
+    };
+    f()
+}
+
+fn with_default_issues<R>(f: impl FnOnce(Option<IssueLinks<'_>>) -> R) -> R {
+    DEFAULT_ISSUES.with(|slot| {
+        let borrow = slot.borrow();
+        let links = borrow.as_ref().map(|(url_key, team_keys)| IssueLinks {
+            url_key: url_key.as_str(),
+            team_keys: team_keys.as_slice(),
+        });
+        f(links)
+    })
+}
+
+fn lookup_default_status(reference: &str, written: &str) -> Option<StatusMark> {
+    DEFAULT_STATUSES.with(|slot| {
+        let raw = slot.get()?;
+        // SAFETY: `with_markdown_defaults` keeps the target alive for the duration of the scope.
+        unsafe { (&*raw)(reference, written) }
+    })
+}
 
 const REFERENCE_HOVER: &str = "inline-ref:";
 
@@ -163,14 +267,34 @@ impl<'a> MarkdownView<'a> {
     }
 
     pub fn view(&self, text: &str, tokens: &ResolvedTokens) -> Element {
-        self.build(md::parse_cached(text, &self.options).iter(), tokens)
+        if self.options.issues.is_some() {
+            return self.build(md::parse_cached(text, &self.options).iter(), tokens);
+        }
+        with_default_issues(|issues| {
+            let options = MdOptions {
+                issues,
+                ..self.options
+            };
+            self.build(md::parse_cached(text, &options).iter(), tokens)
+        })
     }
 
     /// why: for text that is still arriving, only its last block is parsed again.
     pub fn streaming(&self, text: &str, tokens: &ResolvedTokens) -> Element {
-        let parts = md::parse_streaming(text, &self.options);
-        let blocks: Vec<&Block> = parts.iter().flat_map(|p| p.iter()).collect();
-        self.build(blocks, tokens)
+        if self.options.issues.is_some() {
+            let parts = md::parse_streaming(text, &self.options);
+            let blocks: Vec<&Block> = parts.iter().flat_map(|p| p.iter()).collect();
+            return self.build(blocks, tokens);
+        }
+        with_default_issues(|issues| {
+            let options = MdOptions {
+                issues,
+                ..self.options
+            };
+            let parts = md::parse_streaming(text, &options);
+            let blocks: Vec<&Block> = parts.iter().flat_map(|p| p.iter()).collect();
+            self.build(blocks, tokens)
+        })
     }
 
     fn build<'b>(
@@ -316,11 +440,9 @@ impl Builder<'_, '_> {
         let mut prev: Option<&Block> = None;
         for (i, block) in blocks.into_iter().enumerate() {
             let mut el = self.block(block, &format!("{key}/{i}"), base);
-            let top = match (prev, block) {
-                (None, _) => 0.0,
-                (_, Block::Heading { level: 1..=3, .. }) => gap * 1.8,
-                (Some(Block::Heading { .. }), _) => gap * 0.6,
-                _ => gap,
+            let top = match prev {
+                None => 0.0,
+                Some(prev) => block_margins(prev, gap).1.max(block_margins(block, gap).0),
             };
             el.style.margin.top += top;
             column = column.child(el);
@@ -330,7 +452,7 @@ impl Builder<'_, '_> {
     }
 
     fn container(&self, body: &[Block], key: &str, base: &TextStyle) -> Element {
-        let gap = if is_tight(body) { 4.0 } else { self.view.gap * 0.8 };
+        let gap = if is_tight(body) { 4.0 } else { self.view.gap };
         self.stack(body, key, base, gap)
     }
 
@@ -362,7 +484,7 @@ impl Builder<'_, '_> {
             Block::Rule => Element::container(Role::Separator)
                 .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
                 .with_background(tokens.border_medium),
-            Block::Code { lang, code } => self.code(lang, code, key),
+            Block::Code { lang, code } => self.code(lang, code, key, base),
             Block::Mermaid { source, closed } => self.mermaid(source, *closed, key),
             Block::Carousel(slides) => self.carousel(slides, key, base),
             Block::Table { align, head, rows } => self.table(align, head, rows, key, base),
@@ -404,8 +526,9 @@ impl Builder<'_, '_> {
                 start,
                 items,
             } => {
+                let item_gap = if self.view.gap <= 5.0 { 2.0 } else { 4.0 };
                 let mut list = Element::column(Role::List)
-                    .with_style(LayoutStyle::column().w_full().gap(4.0));
+                    .with_style(LayoutStyle::column().w_full().gap(item_gap));
                 for (i, item) in items.iter().enumerate() {
                     let number = ordered.then(|| *start as usize + i);
                     let nested = !self.copy.borrow().prefix.rest.is_empty();
@@ -431,7 +554,7 @@ impl Builder<'_, '_> {
         base: &TextStyle,
     ) -> Element {
         let tokens = self.tokens;
-        let line = (base.size * base.line_height).ceil();
+        let line = base.size * base.line_height;
         let marker = number.map_or_else(|| "- ".to_string(), |n| format!("{n}. "));
         let task = match item.task {
             Some(true) => "[x] ",
@@ -581,10 +704,11 @@ impl Builder<'_, '_> {
                 Inline::Text(text) => push(out, TextSpan { text: text.clone(), ..style.clone() }),
                 Inline::Break => push(out, TextSpan { text: "\n".into(), ..style.clone() }),
                 Inline::Code(code) => {
+                    let code_size = if style.size <= 12.0 { 11.0 } else { 12.0 };
                     let mut span = TextSpan {
                         text: code.clone(),
                         font: FontKind::Mono,
-                        size: style.size.min(style.size * 0.86 + 0.5),
+                        size: style.size.min(code_size),
                         ..style.clone()
                     };
                     if style.chip.is_none() {
@@ -650,29 +774,36 @@ impl Builder<'_, '_> {
                         href: Some(href),
                         ..style.clone()
                     };
-                    let mark = match (target, self.view.statuses) {
-                        (LinkTarget::Status(reference), Some(marks)) => {
-                            marks(reference, &plain_text(content))
-                        }
+                    let ref_key = match target {
+                        LinkTarget::Status(reference) => Some(reference.as_str()),
+                        LinkTarget::Issue { key, .. } => Some(key.as_str()),
                         _ => None,
                     };
+                    let mark = ref_key.and_then(|reference| {
+                        let written = plain_text(content);
+                        match self.view.statuses {
+                            Some(marks) => marks(reference, &written),
+                            None => lookup_default_status(reference, &written),
+                        }
+                    });
                     if let Some(mark) = mark {
-                        if let LinkTarget::Status(reference) = target {
+                        if let Some(reference) = ref_key {
                             span.hover = Some(reference_hover(reference));
                         }
-                        span.text = mark.text;
-                        span.size = style.size * 0.94;
-                        span.weight = FontWeight::Medium;
-                        span.color = tokens.text_primary;
-                        let border = mark.tone.with_alpha(0.55);
-                        span.chip = chip(mark.tone.with_alpha(0.14), Some(border), 6.0, 6.0);
+                        if mark.gone {
+                            span.action = None;
+                            span.href = None;
+                        }
+                        apply_status_mark(&mut span, mark, tokens);
                         push(out, span);
                         continue;
                     }
                     match target {
                         LinkTarget::Url(_) => span.underline = true,
+                        LinkTarget::Issue { key, .. } => {
+                            span.hover = Some(reference_hover(key));
+                        }
                         LinkTarget::Anchor(_)
-                        | LinkTarget::Issue { .. }
                         | LinkTarget::Status(_)
                         | LinkTarget::Artifact(_) => {}
                         LinkTarget::DomainChip(_) => {
@@ -714,14 +845,19 @@ impl Builder<'_, '_> {
         })
     }
 
-    fn code(&self, lang: &str, code: &str, key: &str) -> Element {
+    fn code(&self, lang: &str, code: &str, key: &str, base: &TextStyle) -> Element {
         let state = self.state();
+        let font_size = if base.size <= 12.0 { 11.0 } else { 12.5 };
+        let base_line = if base.size <= 12.0 { 1.4 } else { 1.55 };
+        let line_height = ((base.size * base.line_height) / font_size).max(base_line);
         CodeBlock {
             lang,
             code,
             expanded: state.expanded.contains(key),
             copied: state.copied.as_deref() == Some(key),
             scroll_x: state.scroll.get(key).copied().unwrap_or(0.0),
+            font_size,
+            line_height,
             on_copy: self.copy_action(key, code),
             on_toggle: self.action(MdEvent::ToggleBlock(key.to_string())),
             copy_prefix: self.take_copy().prefix,
@@ -831,8 +967,8 @@ impl Builder<'_, '_> {
                 .enumerate()
                 .map(|(c, content)| {
                     let style = TextStyle {
-                        size: base.size * 0.9,
-                        line_height: 1.5,
+                        size: if base.size <= 12.0 { 11.0 } else { 12.5 },
+                        line_height: base.line_height,
                         align: match align[c] {
                             CellAlign::Left => TextAlign::Left,
                             CellAlign::Center => TextAlign::Center,
@@ -981,6 +1117,18 @@ impl Builder<'_, '_> {
     }
 }
 
+fn block_margins(block: &Block, gap: f32) -> (f32, f32) {
+    match block {
+        Block::Paragraph(_) | Block::List { .. } => (0.0, gap),
+        Block::Heading { level: 2 | 3, .. } => (gap * 1.8, gap * 0.6),
+        Block::Heading { .. } => (gap, gap * 0.4),
+        Block::Code { .. } | Block::Mermaid { .. } | Block::Quote(_) | Block::Table { .. } => {
+            (gap * 0.4, gap * 1.2)
+        }
+        Block::Rule | Block::Alert { .. } | Block::Carousel(_) => (gap * 0.8, gap * 0.8),
+    }
+}
+
 fn link_event(target: &LinkTarget) -> (MdEvent, String) {
     match target {
         LinkTarget::Url(href) | LinkTarget::DomainChip(href) => {
@@ -1009,5 +1157,87 @@ fn link_event(target: &LinkTarget) -> (MdEvent, String) {
         LinkTarget::Artifact(target) => {
             (MdEvent::OpenArtifact(target.clone()), format!("artifact:{target}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_block_margins_and_list_gaps_match_css() {
+        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
+        let src = "# Title\n\n## Overview\n\nFirst paragraph.\n\n## Steps\n\n1. One `code`\n2. Two\n\n```js\nlet x = 1;\n```\n\n## End\n\nDone.\n";
+        let root = MarkdownView::new("doc").view(src, &tokens);
+        assert_eq!(root.children.len(), 8);
+        assert_eq!(root.children[0].style.margin.top, 0.0);
+        assert_eq!(root.children[1].style.margin.top, 18.0);
+        assert_eq!(root.children[2].style.margin.top, 6.0);
+        assert_eq!(root.children[3].style.margin.top, 18.0);
+        assert_eq!(root.children[4].style.margin.top, 6.0);
+        assert_eq!(root.children[4].style.gap, 4.0);
+        assert_eq!(root.children[5].style.margin.top, 10.0);
+        assert_eq!(root.children[6].style.margin.top, 18.0);
+        assert_eq!(root.children[7].style.margin.top, 6.0);
+
+        let compact = MarkdownView {
+            size: 12.0,
+            line_height: 1.45,
+            gap: 5.0,
+            ..MarkdownView::new("compact")
+        }
+        .view("- A\n- B\n", &tokens);
+        assert_eq!(compact.children[0].style.gap, 2.0);
+    }
+
+    #[test]
+    fn issue_link_renders_inline_status_pill_and_falls_back_to_accent_link() {
+        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
+        let teams = vec!["RETD".to_string()];
+        let marks = |reference: &str, written: &str| -> Option<StatusMark> {
+            (reference == "RETD-28").then(|| StatusMark {
+                text: written.to_string(),
+                status: Some("In progress".into()),
+                tone: tokens.ticket_in_progress,
+                icon: Some(IconKind::TicketInProgress),
+                gone: false,
+                hovered: false,
+            })
+        };
+        let root = with_markdown_defaults(Some(("acme", &teams)), Some(&marks), || {
+            MarkdownView::new("doc").view("See RETD-28 and RETD-99.", &tokens)
+        });
+        let roger_layout::ElementKind::RichText { text, .. } = &root.children[0].kind else {
+            panic!("expected rich text paragraph");
+        };
+        let known = text
+            .spans
+            .iter()
+            .find(|s| s.text == "RETD-28")
+            .expect("RETD-28 span");
+        assert_eq!(known.hover.as_deref(), Some("inline-ref:RETD-28"));
+        assert!(known.href.as_deref().is_some_and(|u| u.ends_with("/issue/RETD-28")));
+        let pill = known.pill.as_ref().expect("inline status pill");
+        assert_eq!(pill.suffix, "In progress");
+        assert_eq!(
+            pill.lead,
+            Some(PillLead::Icon {
+                kind: IconKind::TicketInProgress,
+                color: tokens.ticket_in_progress,
+                size: 13.0,
+            })
+        );
+        let chip = known.chip.expect("pill border chip");
+        assert_eq!(chip.fill, Color::TRANSPARENT);
+        assert_eq!(chip.border, Some(Border::new(1.0, tokens.border_medium)));
+
+        let unknown = text
+            .spans
+            .iter()
+            .find(|s| s.text == "RETD-99")
+            .expect("RETD-99 span");
+        assert!(unknown.pill.is_none());
+        assert_eq!(unknown.color, tokens.accent_text);
+        assert_eq!(unknown.hover.as_deref(), Some("inline-ref:RETD-99"));
     }
 }

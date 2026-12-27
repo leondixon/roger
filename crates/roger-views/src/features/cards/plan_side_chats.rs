@@ -11,8 +11,8 @@ use roger_core::{
     ScrollAxis, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer,
-    ButtonVariant,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_into_view,
+    spacer, ButtonVariant,
 };
 use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
@@ -693,7 +693,10 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         &chat.decision_id,
     );
     let area = scroll_area(ctx.ui, "plan-side-tabs", tokens);
-    let mut tabs = scroll_axis(area, ScrollAxis::Horizontal)
+    let mut tabs = scroll_into_view(
+        scroll_axis(area, ScrollAxis::Horizontal),
+        format!("plan-side-tab-{}", chat.id),
+    )
         .with_role(Role::TabList)
         .with_label("Plan side chats")
         .with_style(

@@ -1665,3 +1665,44 @@ fn dock_row_hover_uses_short_leave_grace_and_switches_immediately() {
     d.send(InputEvent::PointerMove(beta));
     assert_eq!(d.ui.hovered_dock_task(), Some("beta"));
 }
+
+#[test]
+fn scroll_into_view_follows_active_tab_without_fighting_manual_scroll() {
+    let view = |app: &App, ui: &Interaction, tokens: &ResolvedTokens| {
+        let mut strip = crate::scroll_into_view(
+            crate::scroll_axis(
+                scroll_area(ui, "tabs", tokens),
+                roger_core::ScrollAxis::Horizontal,
+            ),
+            format!("tab-{}", app.rows),
+        )
+        .with_style(LayoutStyle::row().w(120.0).h(28.0).gap(4.0).clip());
+        for i in 0..8 {
+            strip = strip.child(
+                Element::row(Role::Tab)
+                    .with_test_id(format!("tab-{i}"))
+                    .with_style(LayoutStyle::row().w(50.0).h(24.0).shrink(0.0)),
+            );
+        }
+        root().child(strip)
+    };
+    let mut d = Driver::new(App::default(), view);
+    assert_eq!(d.ui.scroll.get("tabs").unwrap().offset().x, 0.0);
+
+    d.app.rows = 6;
+    d.wait(0.0);
+    let offset = d.ui.scroll.get("tabs").unwrap().offset().x;
+    let tab6 = d.bounds("tab-6");
+    let strip = d.bounds("tabs");
+    assert!(offset > 0.0);
+    assert!(tab6.x >= strip.x && tab6.right() <= strip.right() + 0.5);
+
+    d.ui.scroll.entry("tabs").scroll_to(Point::new(0.0, 0.0));
+    d.wait(0.0);
+    assert_eq!(d.ui.scroll.get("tabs").unwrap().offset().x, 0.0);
+
+    d.app.rows = 7;
+    d.wait(0.0);
+    let tab7 = d.bounds("tab-7");
+    assert!(tab7.right() <= strip.right() + 0.5);
+}

@@ -139,7 +139,7 @@ fn a_thread_named_in_a_plan_reads_as_a_chip_with_its_title_and_status() {
         .unwrap()
         .final_tree;
     shot(&mut app, "inline-chip");
-    assert!(tree.contains("Price the basket · "), "{tree}");
+    assert!(tree.contains("Price the basket, status: "), "{tree}");
 }
 
 #[test]
@@ -154,12 +154,16 @@ fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
         .unwrap()
         .final_tree;
     shot(&mut app, "review-chip");
-    assert!(tree.contains("Price the basket · "), "{tree}");
+    assert!(tree.contains("Price the basket, status: "), "{tree}");
 }
 
 #[test]
 fn a_thread_chip_inside_text_previews_on_hover() {
     let mut app = harness(planning());
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "plan-document", "dy": 60.0 }]),
+    );
     let frame = app.render_frame().unwrap();
     let chip = frame
         .hit_regions
@@ -192,7 +196,7 @@ fn a_question_and_its_options_show_references_as_chips() {
     }];
     let mut app = harness(state);
     let frame = app.render_frame().unwrap();
-    let spans: Vec<String> = frame
+    let spans: Vec<(String, String)> = frame
         .paint_list
         .commands
         .iter()
@@ -201,11 +205,19 @@ fn a_question_and_its_options_show_references_as_chips() {
             _ => None,
         })
         .flat_map(|text| &text.spans)
-        .filter(|span| span.chip.is_some())
-        .map(|span| span.text.clone())
+        .filter_map(|span| {
+            let pill = span.pill.as_ref()?;
+            Some((span.text.clone(), pill.suffix.clone()))
+        })
         .collect();
-    assert!(spans.contains(&"Price the basket · Building".to_string()), "{spans:?}");
-    assert!(spans.contains(&"ENG-9 · In progress".to_string()), "{spans:?}");
+    assert!(
+        spans.contains(&("Price the basket".into(), "Building".into())),
+        "{spans:?}"
+    );
+    assert!(
+        spans.contains(&("ENG-9".into(), "In progress".into())),
+        "{spans:?}"
+    );
     let ids: Vec<&str> = frame
         .hit_regions
         .iter()

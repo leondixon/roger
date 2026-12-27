@@ -1,6 +1,6 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle, UiAction,
+    Color, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{button, label, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -56,21 +56,40 @@ pub fn banner(
     actions: Vec<Element>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let (background, border, foreground) = tone.colors(tokens);
+    let (background, _border, foreground) = tone.colors(tokens);
+    let icon = match tone {
+        Tone::Danger => IconKind::CircleAlert,
+        Tone::Warning => IconKind::AlertTriangle,
+        Tone::Success => IconKind::CircleCheck,
+        Tone::Accent | Tone::Neutral | Tone::Muted | Tone::Merged => IconKind::Info,
+    };
+    let leading = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::new(1.0, 0.0, 0.0, 0.0))
+                .shrink(0.0),
+        )
+        .child(Element::icon(icon, foreground, 16.0));
     let mut words = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0).gap(2.0));
     if !title.is_empty() {
-        words = words.child(label(
+        words = words.child(Element::text(
             title,
-            tokens.size_sm,
-            FontWeight::SemiBold,
-            foreground,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_base,
+                weight: FontWeight::SemiBold,
+                line_height: 1.45,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: true,
+            },
         ));
     }
     if !message.is_empty() {
-        words = words.child(wrapped(message, tokens.size_sm, tokens.text_secondary));
+        words = words.child(wrapped(message, tokens.size_base, tokens.text_primary));
     }
-    Element::row(Role::Alert)
+    let mut row = Element::row(Role::Alert)
         .with_test_id(test_id)
         .with_label(if title.is_empty() { message } else { title })
         .with_value(message)
@@ -79,14 +98,26 @@ pub fn banner(
                 .w_full()
                 .shrink(0.0)
                 .gap(10.0)
-                .padding(Edges::xy(12.0, 8.0))
-                .align(Align::Center),
+                .padding(Edges::xy(12.0, 10.0))
+                .align(Align::Start),
         )
         .with_background(background)
-        .with_border(Border::new(1.0, border))
         .with_radius(tokens.radius_md)
-        .child(words)
-        .children(actions)
+        .child(leading)
+        .child(words);
+    if !actions.is_empty() {
+        row = row.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .children(actions),
+        );
+    }
+    row
 }
 
 pub fn wrapped(text: impl Into<String>, size: f32, color: Color) -> Element {

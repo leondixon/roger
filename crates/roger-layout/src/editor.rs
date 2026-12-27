@@ -248,7 +248,9 @@ pub fn emit(
     };
     let content = Size::new(content_w, lines.len() as f32 * lh);
     let mut scroll = spec.scroll;
-    if spec.reveal_caret {
+    if !spec.multiline && !spec.focused {
+        scroll.x = 0.0;
+    } else if spec.reveal_caret {
         let top = caret_line as f32 * lh;
         scroll.y = scroll.y.min(top).max(top + lh - viewport.height);
         scroll.x = scroll
@@ -475,5 +477,58 @@ mod tests {
         assert_eq!(line_of(&lines, 3, false), 1);
         assert_eq!(line_of(&lines, 3, true), 0);
         assert_eq!(line_of(&lines, 6, false), 1);
+    }
+
+    #[test]
+    fn unfocused_single_line_field_shows_start_of_long_text() {
+        let text = "/private/tmp/claude-501/s/782295458245/scratchpad/lc/stubs/agy";
+        let mut spec = EditorSpec {
+            value: None,
+            text: text.into(),
+            placeholder: String::new(),
+            style: TextStyle::default(),
+            placeholder_color: Color::WHITE,
+            selection_color: Color::WHITE,
+            caret_color: Color::WHITE,
+            spans: Vec::new(),
+            spellcheck: false,
+            misspelled: Vec::new(),
+            misspelled_color: Color::WHITE,
+            selection: (text.len(), text.len()),
+            upstream: false,
+            marked: None,
+            focused: false,
+            scroll: Point::new(120.0, 0.0),
+            reveal_caret: true,
+            multiline: false,
+            min_lines: 1,
+            max_lines: 1,
+            submit_key: roger_core::SubmitKey::Enter,
+            on_submit: None,
+            catch_all: false,
+            secrecy: Secrecy::Open,
+        };
+        let mut paint = PaintList::default();
+        let region = emit(
+            &spec,
+            "cli-path",
+            NodeId(1),
+            Rect::new(0.0, 0.0, 140.0, 20.0),
+            &ApproxTextMeasurer,
+            &mut paint,
+        );
+        assert_eq!(region.scroll.x, 0.0);
+
+        spec.focused = true;
+        let mut paint = PaintList::default();
+        let focused_region = emit(
+            &spec,
+            "cli-path",
+            NodeId(1),
+            Rect::new(0.0, 0.0, 140.0, 20.0),
+            &ApproxTextMeasurer,
+            &mut paint,
+        );
+        assert!(focused_region.scroll.x > 0.0);
     }
 }

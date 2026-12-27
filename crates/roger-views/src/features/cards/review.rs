@@ -648,23 +648,19 @@ impl Card<'_, '_> {
                 let mark =
                     reference.and_then(|reference| Some((reference, marks(reference, text)?)));
                 if let Some((reference, mark)) = mark {
-                    span.text = mark.text;
+                    let gone = mark.gone;
+                    roger_kit::rich::apply_status_mark(&mut span, mark, tokens);
                     span.hover = Some(reference_hover(reference));
-                    span.color = tokens.text_primary;
-                    span.chip = Some(SpanChip {
-                        fill: mark.tone.with_alpha(0.14),
-                        border: Some(Border::new(1.0, mark.tone.with_alpha(0.55))),
-                        radius: 6.0,
-                        pad_x: 6.0,
-                    });
-                    span.action = Some(
-                        DocumentsAction::Event {
-                            document: format!("review-outcome:{}", self.task.id),
-                            task_id: Some(self.id()),
-                            event: MdEvent::OpenStatus(reference.to_string()),
-                        }
-                        .into(),
-                    );
+                    if !gone {
+                        span.action = Some(
+                            DocumentsAction::Event {
+                                document: format!("review-outcome:{}", self.task.id),
+                                task_id: Some(self.id()),
+                                event: MdEvent::OpenStatus(reference.to_string()),
+                            }
+                            .into(),
+                        );
+                    }
                 }
                 span
             })

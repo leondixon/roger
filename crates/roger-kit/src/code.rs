@@ -117,7 +117,22 @@ pub fn code_lines(
     copy: &CopyPrefix,
     tokens: &ResolvedTokens,
 ) -> Element {
-    let style = mono(12.5, 1.55, tokens.text_primary, false);
+    code_lines_sized(key, code, lines, language, fence, copy, 12.5, 1.55, tokens)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn code_lines_sized(
+    key: &str,
+    code: &str,
+    lines: Range<usize>,
+    language: Option<Language>,
+    fence: &str,
+    copy: &CopyPrefix,
+    size: f32,
+    line_height: f32,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let style = mono(size, line_height, tokens.text_primary, false);
     let colors = language.map(|l| highlight(code, l));
     let source: Vec<&str> = code.split('\n').collect();
     let end = lines.end.min(source.len());
@@ -168,7 +183,13 @@ pub fn code_lines(
 pub(crate) fn text_button(text: &str, action: UiAction, tokens: &ResolvedTokens) -> Element {
     Element::row(Role::Button)
         .with_label(text)
-        .with_style(LayoutStyle::row().padding(Edges::xy(8.0, 3.0)).shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .min_h(24.0)
+                .padding(Edges::xy(10.0, 2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
         .with_background(pick(tokens, hex_a(0xffffff, 0.08), hex_a(0, 0.06)))
         .with_radius(6.0)
         .with_action(action)
@@ -195,25 +216,34 @@ pub(crate) fn code_panel(
         .with_background(pick(tokens, hex(0x141414), hex(0xf4f4f5)))
         .with_radius(9.0)
         .child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .min_h(30.0)
-                        .padding(Edges::xy(8.0, 3.0))
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
                 .with_background(pick(tokens, hex_a(0xffffff, 0.04), hex(0xe4e4e7)))
                 .with_radii(CornerRadii {
                     tl: 9.0,
                     tr: 9.0,
                     ..CornerRadii::zero()
                 })
-                .child(pill)
-                .child(spacer())
-                .children(actions),
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .min_h(30.0)
+                                .padding(Edges::new(3.0, 6.0, 3.0, 10.0))
+                                .gap(6.0)
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .child(pill)
+                        .child(spacer())
+                        .children(actions),
+                )
+                .child(
+                    Element::container(Role::Separator)
+                        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                        .with_background(pick(tokens, hex_a(0xffffff, 0.07), hex_a(0, 0.08))),
+                ),
         )
         .child(body)
 }
@@ -225,6 +255,8 @@ pub struct CodeBlock<'a> {
     pub expanded: bool,
     pub copied: bool,
     pub scroll_x: f32,
+    pub font_size: f32,
+    pub line_height: f32,
     pub on_copy: Option<UiAction>,
     pub on_toggle: Option<UiAction>,
     pub copy_prefix: CopyPrefix,
@@ -239,6 +271,8 @@ impl<'a> CodeBlock<'a> {
             expanded: false,
             copied: false,
             scroll_x: 0.0,
+            font_size: 12.5,
+            line_height: 1.55,
             on_copy: None,
             on_toggle: None,
             copy_prefix: CopyPrefix::default(),
@@ -253,13 +287,15 @@ impl<'a> CodeBlock<'a> {
         } else {
             total
         };
-        let lines = code_lines(
+        let lines = code_lines_sized(
             self.key,
             self.code,
             0..shown,
             Language::from_fence(self.lang),
             self.lang,
             &self.copy_prefix,
+            self.font_size,
+            self.line_height,
             tokens,
         );
         let copy = self.on_copy.map(|action| {

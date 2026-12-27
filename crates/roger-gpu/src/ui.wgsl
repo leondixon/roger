@@ -77,6 +77,14 @@ fn vs_main(
     var pos = quad_origin + corner * quad_size;
     var uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
 
+    if kind > 1.5 && kind < 2.5 && abs(inst.params.w) > 0.0001 {
+        let c = inst.bounds.xy + inst.bounds.zw * 0.5;
+        let d = pos - c;
+        let cs = cos(inst.params.w);
+        let sn = sin(inst.params.w);
+        pos = c + vec2<f32>(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+    }
+
     if HAS_CONTENT && kind > 8.5 {
         pos = inst.corner_radii.xy;
         uv.x = inst.border_color.z;
@@ -189,6 +197,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if HAS_CONTENT && kind > 6.5 {
+        if in.params.y > 0.5 {
+            let texel = textureSampleLevel(image_tex, image_sampler, in.uv, 0.0);
+            let out_a = texel.a * in.bg_color.a;
+            if out_a <= 0.001 {
+                discard;
+            }
+            let rgb = texel.rgb / max(texel.a, 0.0001);
+            return vec4<f32>(rgb, out_a);
+        }
         let image_half = in.bounds.zw * 0.5;
         let edge = sd_rounded_box(in.pos - in.bounds.xy - image_half, image_half, in.corner_radii);
         let texel = textureSampleLevel(image_tex, image_sampler, in.uv, in.params.x);
