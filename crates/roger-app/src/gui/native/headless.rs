@@ -34,6 +34,7 @@ pub(super) fn is_allowed(request: &NativeRequest) -> bool {
             | NativeRequest::Notify(_)
             | NativeRequest::HideQuickEntry
             | NativeRequest::SavePrefs
+            | NativeRequest::Hub(_)
             | NativeRequest::Close
     )
 }

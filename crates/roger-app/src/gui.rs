@@ -1,4 +1,5 @@
 mod effects;
+mod hub;
 mod images;
 mod native;
 mod prefs;
@@ -725,6 +726,7 @@ impl RogerAppHandler {
                 self.native_requests.push(NativeRequest::Action(action));
             }
             BackendEffect::SavePrefs => self.native_requests.push(NativeRequest::SavePrefs),
+            BackendEffect::Hub(effect) => self.native_requests.push(NativeRequest::Hub(effect)),
             effect => match &mut self.link {
                 Some(link) => link.run(effect, &mut self.state),
                 None => self

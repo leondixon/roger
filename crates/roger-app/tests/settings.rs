@@ -332,6 +332,11 @@ fn secrets_are_typed_without_reaching_the_accessibility_tree() {
             "settings-field-worker-token",
             "hunter5",
         ),
+        (
+            SettingsSection::Workers,
+            "settings-field-hub-token",
+            "hunter7",
+        ),
     ];
     for (section, field, secret) in secrets {
         open_at(app.state_mut(), section);
@@ -455,4 +460,66 @@ fn a_worker_on_an_older_build_offers_the_update() {
     assert!(app.state().is_loading(WorkerCommand::Upgrade {
         id: "studio".into()
     }));
+}
+
+#[test]
+fn hub_section_shows_not_connected_in_demo_and_renders_live_states() {
+    use roger_protocol::HubInfo;
+    use roger_state::{HubEvent, HubProbeOutcome};
+
+    let mut demo = AppState::demo();
+    open_at(&mut demo, SettingsSection::Workers);
+    let mut app = harness(demo);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workers-hub" },
+            { "op": "assert_node", "test_id": "hub-status", "label_contains": "Not connected" }
+        ]),
+    );
+
+    let mut state = live();
+    state.now_ms = 1_000_000;
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+    app.state_mut().apply_hub_event(HubEvent::ConnectFinished {
+        address: "http://100.64.1.2:47821".into(),
+        outcome: HubProbeOutcome::Connected(HubInfo {
+            hub: true,
+            name: "Mac Mini".into(),
+            machine_id: "m-1".into(),
+            version: "0.1.0".into(),
+            commit: Some("abc1234".into()),
+        }),
+        saved_token: true,
+        at_ms: 1_000_000,
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-status", "label_contains": "Connected to Mac Mini" }
+        ]),
+    );
+    app.state_mut().now_ms = 1_180_000;
+    app.state_mut().apply_hub_event(HubEvent::HealthCheck {
+        outcome: HubProbeOutcome::Unreachable,
+        at_ms: 1_180_000,
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-status", "label_contains": "Can't reach Mac Mini, last seen 3m ago" }
+        ]),
+    );
+    app.state_mut().apply_hub_event(HubEvent::HealthCheck {
+        outcome: HubProbeOutcome::WrongToken,
+        at_ms: 1_240_000,
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "hub-status", "label_contains": "Wrong token" }
+        ]),
+    );
+    assert_eq!(app.state().status_toast, None);
 }

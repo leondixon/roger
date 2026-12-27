@@ -11,6 +11,7 @@ mod updates;
 pub use headless::HeadlessOptions;
 pub(super) use quick_entry::quick_entry_request;
 
+use super::hub::{HubManager, HubMessage};
 use super::prefs::SharedPrefs;
 use super::{AppUserEvent, Correction, GuiLaunchOptions, Offscreen, RogerAppHandler};
 use crate::instance::InstanceLock;
@@ -31,6 +32,7 @@ use roger_shell::dialogs::{
     pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
 };
 use roger_shell::files::{describe_picked_file, BackendFile};
+use roger_shell::keychain::hub_secret_store;
 use roger_shell::menu::{
     application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
     KEYBOARD_SHORTCUTS,
@@ -49,7 +51,7 @@ use roger_shell::{
     toggle_macos_fullscreen, DockClicks, Swipes,
 };
 use roger_state::features::shell::QuickMessage;
-use roger_state::{AppState, BackendClient, ChatNotification};
+use roger_state::{AppState, BackendClient, ChatNotification, HubEffect, HubEvent, HubProbeOutcome};
 use roger_test::TestStep;
 use roger_tokens::TokenStore;
 use session::picked_events;
@@ -93,6 +95,7 @@ pub(super) enum NativeRequest {
     ContextMenu,
     SubmitQuickEntry(QuickMessage),
     SavePrefs,
+    Hub(HubEffect),
     Close,
 }
 
@@ -110,6 +113,7 @@ pub(super) enum NativeAppEvent {
     AppUpdate(AppUpdateStatus),
     UpdateChecked(AppUpdateStatus),
     UpdateDialogAnswered(NativeAction),
+    Hub(HubMessage),
     Step(Result<Option<TestStep>>),
     ImageFetched {
         session: SessionId,
@@ -157,6 +161,7 @@ struct NativeApp {
     save_window_at: Option<Instant>,
     window_state: Option<WindowState>,
     perf_watcher: Option<(SessionId, Instant)>,
+    hub: HubManager,
     runtime: Runtime,
     /// why: the backend is then kept for the next run of the app.
     is_restarting: bool,
@@ -200,6 +205,10 @@ impl NativeApp {
         let updater = Updater::from_environment(env!("CARGO_PKG_VERSION"), move |status| {
             send(&status_proxy, NativeAppEvent::AppUpdate(status));
         })?;
+        let hub = HubManager::new(
+            hub_secret_store(native.headless.is_some()),
+            native.data_dir.as_deref(),
+        );
         Ok(Self {
             // why: an unattended run must not import or change the user's saved approvals.
             prefs: SharedPrefs::open(
@@ -233,6 +242,7 @@ impl NativeApp {
             save_window_at: None,
             window_state: None,
             perf_watcher: None,
+            hub,
             runtime: Runtime::new().context("failed to start the runtime for native work")?,
             proxy,
             is_restarting: false,
@@ -242,7 +252,17 @@ impl NativeApp {
         })
     }
 
+    fn hub_sender(&self) -> std::sync::Arc<dyn Fn(HubMessage) + Send + Sync> {
+        let proxy = self.proxy.clone();
+        std::sync::Arc::new(move |message| send(&proxy, NativeAppEvent::Hub(message)))
+    }
+
     fn start(&mut self) -> Result<()> {
+        if !self.template.state.connection.is_demo() {
+            let sender = self.hub_sender();
+            self.hub
+                .start_from_prefs(&self.runtime, &self.prefs.prefs.hub, sender);
+        }
         if let Some(headless) = &self.native.headless {
             if headless.reads_steps {
                 self.next_step = Some(headless::read_steps(self.proxy.clone()));
@@ -575,6 +595,13 @@ impl NativeApp {
                 self.submit_quick_entry(event_loop, message)
             }
             NativeRequest::SavePrefs => self.save_prefs(id),
+            NativeRequest::Hub(effect) => {
+                if !self.template.state.connection.is_demo() {
+                    let sender = self.hub_sender();
+                    self.hub.handle(&self.runtime, effect, sender);
+                }
+                Ok(())
+            }
             NativeRequest::Close => self.close(event_loop, id),
         }
     }
@@ -819,6 +846,27 @@ impl NativeApp {
             NativeAppEvent::UpdateDialogAnswered(action) => {
                 let id = self.focus_main_window(event_loop);
                 self.perform_action(event_loop, id, action)?;
+            }
+            NativeAppEvent::Hub(message) => {
+                if !self.hub.accept(&message) {
+                    return Ok(());
+                }
+                let start_poll = match &message.event {
+                    HubEvent::ConnectFinished {
+                        address,
+                        outcome: HubProbeOutcome::Connected(_),
+                        ..
+                    } => Some(address.clone()),
+                    _ => None,
+                };
+                for session in self.sessions.values_mut() {
+                    session.apply_hub_event(message.event.clone());
+                }
+                if let Some(address) = start_poll {
+                    let sender = self.hub_sender();
+                    self.hub
+                        .start_polling(&self.runtime, address, false, sender);
+                }
             }
             NativeAppEvent::Step(step) => self.step_received(event_loop, step),
             NativeAppEvent::ImageFetched { session, bytes } => {

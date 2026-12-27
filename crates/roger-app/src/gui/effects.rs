@@ -135,6 +135,7 @@ impl BackendLink {
             BackendEffect::RefreshBootstrap => self.load(),
             BackendEffect::Reconnect => self.reconnect(),
             BackendEffect::SavePrefs
+            | BackendEffect::Hub(_)
             | BackendEffect::ReloadTokens
             | BackendEffect::ReloadViews
             | BackendEffect::ReloadDevBackend
