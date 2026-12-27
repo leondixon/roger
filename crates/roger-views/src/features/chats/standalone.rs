@@ -2,14 +2,14 @@ use super::brand::{brand_logo, side_chat_model_popover};
 use super::{transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
-use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
+use crate::features::widgets::{icon_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{divider, label, popover, scroll_area, scroll_axis, spacer, ButtonVariant};
-use roger_layout::{Align, Dim, Element, LayoutStyle, Placement, Side};
+use roger_kit::{button, divider, label, popover, scroll_area, scroll_axis, spacer, ButtonVariant};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::features::chats::ARCHIVED_CHATS_POPOVER;
 use roger_state::fields::{chat_field, standalone_tab};
@@ -56,16 +56,41 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
         .child(footer(ctx, chat, replying))
 }
 
-fn row(height: f32) -> Element {
-    Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .h(height)
-            .shrink(0.0)
-            .px(12.0)
-            .gap(4.0)
-            .align(Align::Center),
-    )
+fn xs_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: impl Into<String>,
+    variant: ButtonVariant,
+    icon: Option<IconKind>,
+    action: UiAction,
+) -> Element {
+    let mut el = button(
+        test_id,
+        text,
+        variant,
+        icon,
+        action,
+        ctx.is_hovered(test_id),
+        ctx.is_focused(test_id),
+        ctx.tokens,
+    );
+    el.style.height = Dim::Px(22.0);
+    el.style.padding = Edges::xy(8.0, 0.0);
+    el.style.gap = 4.0;
+    el = el.with_radius(6.0);
+    for child in &mut el.children {
+        match &mut child.kind {
+            ElementKind::Text { style, .. } => {
+                style.size = 11.0;
+                style.line_height = 14.0 / 11.0;
+            }
+            ElementKind::Icon { size, .. } => {
+                *size = 13.0;
+            }
+            _ => {}
+        }
+    }
+    el
 }
 
 fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
@@ -176,20 +201,51 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0));
     if !archived.is_empty() {
         let count = archived.len();
+        let open = ctx.ui.popovers.anchor(ARCHIVED_CHATS_POPOVER).is_some();
+        let hovered = ctx.is_hovered(ARCHIVED_BUTTON);
+        let focused = ctx.is_focused(ARCHIVED_BUTTON);
+        let active = open || hovered;
+        let fg = if active {
+            tokens.text_strong
+        } else {
+            tokens.text_muted
+        };
+        let border = if focused {
+            tokens.focus_ring
+        } else if active {
+            tokens.border_medium
+        } else {
+            tokens.border_subtle
+        };
         controls = controls.child(
-            small_button(
-                ctx,
-                ARCHIVED_BUTTON,
-                count.to_string(),
-                ButtonVariant::Ghost,
-                Some(IconKind::Archive),
-                UiAction::Ui(UiCommand::TogglePopover {
+            Element::row(Role::Button)
+                .with_test_id(ARCHIVED_BUTTON)
+                .with_label(format!("Archived chats ({count})"))
+                .with_tooltip("View archived chats")
+                .with_action(UiAction::Ui(UiCommand::TogglePopover {
                     id: ARCHIVED_CHATS_POPOVER.into(),
                     anchor: AnchorTo::Node(ARCHIVED_BUTTON.into()),
-                }),
-            )
-            .with_label(format!("Archived chats ({count})"))
-            .with_tooltip("View archived chats"),
+                }))
+                .with_focusable(true)
+                .with_focused(focused)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(24.0)
+                        .px(7.0)
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if active {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_border(Border::new(1.0, border))
+                .with_radius(6.0)
+                .child(Element::icon(IconKind::Archive, fg, 12.0))
+                .child(label(count.to_string(), 11.0, FontWeight::Medium, fg)),
         );
         let placement = Placement {
             side: Side::Bottom,
@@ -725,8 +781,16 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             element
         }
     };
-    let mut footer = row(42.0)
-        .child(blocked(small_button(
+    let mut footer = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(18.0, 11.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(blocked(xs_button(
             ctx,
             "standalone-close-tab",
             "Close tab",
@@ -736,7 +800,7 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         )))
         .child(spacer());
     if !chat.messages.is_empty() {
-        footer = footer.child(blocked(small_button(
+        footer = footer.child(blocked(xs_button(
             ctx,
             "standalone-start-thread",
             "Start thread",
