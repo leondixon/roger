@@ -1710,9 +1710,9 @@ pub(crate) fn deck_card_inner_width(
     wide: bool,
     compare_wide: bool,
 ) -> f32 {
-    let (_, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
+    let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let max_w = deck_max_width(ctx, wide, compare_wide);
-    let card_w = (canvas_w - right_inset * 2.0).max(280.0).min(max_w);
+    let card_w = (canvas_w - left_inset - right_inset).max(280.0).min(max_w);
     (card_w - 46.0).max(220.0)
 }
 
