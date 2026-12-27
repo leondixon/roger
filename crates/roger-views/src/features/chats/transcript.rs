@@ -109,7 +109,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
     };
     let count = rows.len();
     let marks = crate::features::status_chips::status_marks(ctx);
-    let mut list = virtual_list(ctx.ui, &props.id, count, 96.0, ctx.tokens, |index| {
+    let mut list = virtual_list(ctx.ui, &props.id, count, 180.0, ctx.tokens, |index| {
         let (user, content) = match rows[index] {
             Row::Entry(at) => {
                 let entry = &props.entries[at];

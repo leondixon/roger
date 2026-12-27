@@ -332,9 +332,22 @@ pub fn select_threads_hud_state<'a>(
         all.group_mut(classify_thread_group(task, card_key))
             .push(task);
     }
-    for group in [&mut all.paused, &mut all.completed, &mut all.ended] {
-        group.sort_by_cached_key(|task| Reverse(thread_timestamp_ms(task)));
-    }
+    all.paused
+        .sort_by_cached_key(|task| Reverse(thread_timestamp_ms(task)));
+    let mut completed_ts: Vec<(Option<i64>, &OrchTask)> = all
+        .completed
+        .iter()
+        .map(|task| (thread_timestamp_ms(task), *task))
+        .collect();
+    completed_ts.sort_by_key(|(ts, _)| Reverse(*ts));
+    all.completed = completed_ts.iter().map(|(_, task)| *task).collect();
+    let mut ended_ts: Vec<(Option<i64>, &OrchTask)> = all
+        .ended
+        .iter()
+        .map(|task| (thread_timestamp_ms(task), *task))
+        .collect();
+    ended_ts.sort_by_key(|(ts, _)| Reverse(*ts));
+    all.ended = ended_ts.iter().map(|(_, task)| *task).collect();
 
     let active_count = all.attention.len()
         + all.working.len()
@@ -351,14 +364,13 @@ pub fn select_threads_hud_state<'a>(
         ..Default::default()
     };
 
-    let mut terminal: Vec<_> = all
-        .completed
-        .iter()
-        .map(|task| (thread_timestamp_ms(task), ThreadHudGroup::Completed, *task))
+    let mut terminal: Vec<_> = completed_ts
+        .into_iter()
+        .map(|(ts, task)| (ts, ThreadHudGroup::Completed, task))
         .chain(
-            all.ended
-                .iter()
-                .map(|task| (thread_timestamp_ms(task), ThreadHudGroup::Ended, *task)),
+            ended_ts
+                .into_iter()
+                .map(|(ts, task)| (ts, ThreadHudGroup::Ended, task)),
         )
         .collect();
     terminal.sort_by_key(|(updated, ..)| Reverse(*updated));
