@@ -606,7 +606,13 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_shadow(shadow(tokens));
     } else if ctx.state.canvas_mode == CanvasMode::Orbit25 {
-        card = card.with_background(tokens.bg_chat.with_alpha(0.86));
+        card = card.with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 8.0,
+            color: tokens.bg_chat.with_alpha(0.86),
+        });
     }
     let usage = status::usage(&dock);
     let has_usage = !usage.is_empty();
