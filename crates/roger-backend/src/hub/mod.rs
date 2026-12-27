@@ -1,3 +1,5 @@
+pub mod backup;
+
 use crate::http::AppState;
 use crate::mcp::secrets::write_private;
 use axum::{extract::State, routing::get, Json, Router};
