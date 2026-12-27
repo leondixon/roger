@@ -509,3 +509,105 @@ fn a_new_thread_is_built_above_roger_before_it_flies_to_its_planet() {
     let landed = centre_of(&mut harness, "orbit-bot-otask_1").expect("the robot");
     assert!((landed.0 - built.0).hypot(landed.1 - built.1) > 40.0);
 }
+
+#[test]
+fn sibling_robot_glides_instead_of_snapping_when_another_arrives() {
+    let mut state = live();
+    state.projects = vec![roger_protocol::Project {
+        id: "p1".into(),
+        name: "atlas".into(),
+        ticket_prefix: "AT".into(),
+        path: "/work/atlas".into(),
+        ..Default::default()
+    }];
+    let mut first = running_thread();
+    first.project_id = Some("p1".into());
+    let mut second = running_thread();
+    second.id = "otask_2".into();
+    second.title = "Check the shelves".into();
+    second.project_id = Some("p1".into());
+    state.tasks = vec![first, second];
+    state.sync_orbit_state();
+
+    let mut harness = harness(state);
+    harness.allow_motion();
+    let before = centre_of(&mut harness, "orbit-bot-otask_2").expect("second robot");
+
+    let mut third = running_thread();
+    third.id = "otask_3".into();
+    third.title = "Label the jars".into();
+    third.project_id = Some("p1".into());
+    harness
+        .state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskCreated {
+            task: third,
+        }));
+
+    let immediate = centre_of(&mut harness, "orbit-bot-otask_2").expect("second robot right after");
+    assert!((immediate.0 - before.0).hypot(immediate.1 - before.1) < 12.0);
+
+    run(&mut harness, r#"[{"op":"wait","seconds":1.5}]"#);
+    let settled = centre_of(&mut harness, "orbit-bot-otask_2").expect("second robot settled");
+    assert!((settled.0 - before.0).hypot(settled.1 - before.1) > 12.0);
+}
+
+#[test]
+fn a_robot_flies_when_it_changes_planet_or_pose() {
+    let mut state = live();
+    state.projects = vec![
+        roger_protocol::Project {
+            id: "p1".into(),
+            name: "alpha".into(),
+            ticket_prefix: "AL".into(),
+            path: "/work/alpha".into(),
+            ..Default::default()
+        },
+        roger_protocol::Project {
+            id: "p2".into(),
+            name: "beta".into(),
+            ticket_prefix: "BE".into(),
+            path: "/work/beta".into(),
+            ..Default::default()
+        },
+    ];
+    let mut task = running_thread();
+    task.project_id = Some("p1".into());
+    state.tasks = vec![task.clone()];
+    state.sync_orbit_state();
+
+    let mut harness = harness(state);
+    harness.allow_motion();
+    let start = centre_of(&mut harness, "orbit-bot-otask_1").expect("at planet 1");
+
+    task.project_id = Some("p2".into());
+    task.status = OrchTaskStatus::Completed;
+    harness
+        .state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskUpdated {
+            task,
+        }));
+    frame(&mut harness);
+
+    run(&mut harness, r#"[{"op":"wait","seconds":0.75}]"#);
+    let mid = centre_of(&mut harness, "orbit-bot-otask_1").expect("mid-flight");
+    run(&mut harness, r#"[{"op":"wait","seconds":1.0}]"#);
+    let end = centre_of(&mut harness, "orbit-bot-otask_1").expect("at planet 2");
+
+    assert!((end.0 - start.0).hypot(end.1 - start.1) > 80.0);
+    assert!((mid.0 - start.0).hypot(mid.1 - start.1) > 20.0);
+    assert!((mid.0 - end.0).hypot(mid.1 - end.1) > 20.0);
+}
+
+#[test]
+fn empty_orbit_renders_roger_with_no_planets() {
+    let mut harness = harness(live());
+    run(
+        &mut harness,
+        r#"[
+            {"op":"assert_node","test_id":"orbit-ambient"},
+            {"op":"assert_node","test_id":"orbit-repos-btn","label_contains":"0 repos"},
+            {"op":"assert_absent","test_id":"orbit-planet-0"}
+        ]"#,
+    );
+    shoot(&mut harness, "orbit-empty");
+}

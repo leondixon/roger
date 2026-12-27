@@ -105,6 +105,7 @@ impl AppState {
         self.reconcile_card_inputs();
         self.close_offscreen_script();
         self.sync_impact();
+        self.sync_orbit_state();
         self.bump_rev();
     }
 
@@ -446,6 +447,7 @@ impl AppState {
         }
         self.clamp_deck_selection();
         self.reconcile_card_inputs();
+        self.sync_orbit_state();
         self.bump_rev();
     }
 

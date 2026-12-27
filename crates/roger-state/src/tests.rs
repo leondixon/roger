@@ -595,9 +595,12 @@ fn multi_input_routing_and_lifecycle_and_overlay_exclusion_work() {
         .any(|c| c.task_id == "otask_fruit_4"));
 
     state.apply_action(UiAction::SetCanvasStyle(CanvasStyle::Orbit25Light));
-    assert_eq!(state.theme, ThemeMode::Light);
     assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
     state.apply_action(UiAction::SetTheme(ThemeMode::Dark));
+    assert_eq!(state.theme, ThemeMode::Dark);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
+    state.apply_action(UiAction::SetCanvasStyle(CanvasStyle::Orbit25));
     assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
 
     state.apply_action(UiAction::ToggleSlackPanel);
