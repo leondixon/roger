@@ -77,6 +77,14 @@ fn vs_main(
     var pos = quad_origin + corner * quad_size;
     var uv = mix(inst.uv_rect.xy, inst.uv_rect.zw, corner);
 
+    if kind > 1.5 && kind < 2.5 && abs(inst.params.w) > 0.0001 {
+        let c = inst.bounds.xy + inst.bounds.zw * 0.5;
+        let d = pos - c;
+        let cs = cos(inst.params.w);
+        let sn = sin(inst.params.w);
+        pos = c + vec2<f32>(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+    }
+
     if HAS_CONTENT && kind > 8.5 {
         pos = inst.corner_radii.xy;
         uv.x = inst.border_color.z;

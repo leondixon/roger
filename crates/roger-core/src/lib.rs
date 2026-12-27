@@ -896,6 +896,8 @@ pub enum PaintCommand {
         bounds: Rect,
         icon: IconKind,
         color: Color,
+        #[serde(default)]
+        rotation: f32,
     },
     PixelArt {
         bounds: Rect,

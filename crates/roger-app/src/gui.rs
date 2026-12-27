@@ -240,7 +240,7 @@ impl RogerAppHandler {
         }
     }
 
-    fn is_animating(&self) -> bool {
+    fn orbit_is_animating(&self) -> bool {
         orbit_moves(
             self.state.view_mode == ViewMode::Main
                 && self.state.canvas_mode == CanvasMode::Orbit25
@@ -248,6 +248,49 @@ impl RogerAppHandler {
             self.input.ui.motion.reduced,
             self.window_focused && !self.window_occluded,
         )
+    }
+
+    fn has_visible_spinner(&self) -> bool {
+        self.last_frame.paint_list.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Icon {
+                    icon: roger_core::IconKind::Loader2,
+                    color,
+                    ..
+                } if color.a > 0.0
+            )
+        })
+    }
+
+    fn spinner_is_animating(&self) -> bool {
+        orbit_moves(
+            self.has_visible_spinner(),
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
+    }
+
+    fn is_animating(&self) -> bool {
+        self.orbit_is_animating() || self.spinner_is_animating()
+    }
+
+    fn advance_spinners_in_place(&mut self) {
+        let angle = if self.input.ui.motion.reduced {
+            0.0
+        } else {
+            self.started_at.elapsed().as_secs_f32().rem_euclid(1.0) * std::f32::consts::TAU
+        };
+        for cmd in &mut self.last_frame.paint_list.commands {
+            if let PaintCommand::Icon {
+                icon: roger_core::IconKind::Loader2,
+                rotation,
+                ..
+            } = cmd
+            {
+                *rotation = angle;
+            }
+        }
     }
 
     fn pointing_at_bot(&self) -> bool {
@@ -709,8 +752,11 @@ impl RogerAppHandler {
                 break;
             }
         }
-        if self.is_animating() {
+        if self.orbit_is_animating() {
             let _ = self.advance_orbit_in_place(time_sec);
+        }
+        if self.has_visible_spinner() {
+            self.advance_spinners_in_place();
         }
         self.report_inline_errors();
         self.sync_cursor();
@@ -835,7 +881,8 @@ impl RogerAppHandler {
     }
 
     fn render_now(&mut self) {
-        let animating = self.is_animating();
+        let orbit_animating = self.orbit_is_animating();
+        let spinner_animating = self.spinner_is_animating();
         let (viewport, scale) = if let Some(offscreen) = &self.offscreen {
             (offscreen.viewport, offscreen.scale)
         } else {
@@ -867,7 +914,7 @@ impl RogerAppHandler {
             .as_secs_f32()
             .min(0.05);
         self.last_anim_tick = now;
-        if animating {
+        if orbit_animating {
             let pace = if self.state.canvas_style == CanvasStyle::Orbit25Light {
                 QUIET_PACE
             } else {
@@ -886,7 +933,7 @@ impl RogerAppHandler {
         }
         let time_sec = self.view_time();
 
-        if animating
+        if orbit_animating
             && !self.layout_dirty
             && !self.last_frame.paint_list.commands.is_empty()
             && self.advance_orbit_in_place(time_sec)
@@ -901,6 +948,9 @@ impl RogerAppHandler {
         } else {
             self.input.ui.advance(self.input.now());
             self.input.ui.blink(&mut self.last_frame, &tokens);
+            if spinner_animating {
+                self.advance_spinners_in_place();
+            }
         }
 
         if self.measure_offscreen_lightbox() {

@@ -1052,6 +1052,7 @@ impl UiRenderer {
                     bounds,
                     icon,
                     color,
+                    rotation,
                 } => {
                     if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a <= 0.0 {
                         continue;
@@ -1066,12 +1067,14 @@ impl UiRenderer {
                     {
                         let ox = bounds.x * scale + (bw - side) * 0.5;
                         let oy = bounds.y * scale + (bh - side) * 0.5;
-                        self.instances.push(glyph_quad(
+                        let mut quad = glyph_quad(
                             &cached,
                             [ox, oy],
                             current_clip,
                             color.to_array(),
-                        ));
+                        );
+                        quad.params[3] = *rotation;
+                        self.instances.push(quad);
                     }
                 }
                 PaintCommand::PixelArt { bounds, sprite } => {
@@ -1539,6 +1542,7 @@ mod tests {
             bounds: Rect::new(56.0, 56.0, 20.0, 20.0),
             icon: IconKind::Sparkle,
             color: Color::WHITE,
+            rotation: 0.0,
         });
         list.push(PaintCommand::Text {
             bounds: Rect::new(84.0, 56.0, 80.0, 24.0),
@@ -1795,6 +1799,7 @@ mod tests {
                 bounds: Rect::new(10.0 + col * 24.0, 110.0 + row * 24.0, 18.0, 18.0),
                 icon: *icon,
                 color: card,
+                rotation: 0.0,
             });
         }
 
@@ -2304,5 +2309,45 @@ mod tests {
         let lit = top_edge.iter().filter(|&&v| v > 180).count();
         let dark = top_edge.iter().filter(|&&v| v < 30).count();
         assert!(lit >= 12 && dark >= 12, "expected alternating dashes: {top_edge:?}");
+    }
+
+    #[test]
+    fn rotated_loader_icon_moves_the_arc_gap_clockwise() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w0, rgba0) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Icon {
+                bounds: Rect::new(10.0, 10.0, 32.0, 32.0),
+                icon: IconKind::Loader2,
+                color: Color::WHITE,
+                rotation: 0.0,
+            }],
+            1.0,
+        );
+        let (w1, rgba1) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Icon {
+                bounds: Rect::new(10.0, 10.0, 32.0, 32.0),
+                icon: IconKind::Loader2,
+                color: Color::WHITE,
+                rotation: std::f32::consts::PI,
+            }],
+            1.0,
+        );
+        let quad_sum = |rgba: &[u8], w: u32, x0: u32, y0: u32| -> u32 {
+            let mut sum = 0u32;
+            for y in y0..y0 + 16 {
+                for x in x0..x0 + 16 {
+                    sum += u32::from(pixel_at(rgba, w, x, y)[0]);
+                }
+            }
+            sum
+        };
+        let tr0 = quad_sum(&rgba0, w0, 26, 10);
+        let bl0 = quad_sum(&rgba0, w0, 10, 26);
+        let tr1 = quad_sum(&rgba1, w1, 26, 10);
+        let bl1 = quad_sum(&rgba1, w1, 10, 26);
+        assert!(tr0 < bl0, "unrotated Loader2 gap should be in top-right: tr={tr0} bl={bl0}");
+        assert!(bl1 < tr1, "180-deg rotated Loader2 gap should be in bottom-left: tr={tr1} bl={bl1}");
     }
 }

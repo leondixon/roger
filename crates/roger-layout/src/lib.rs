@@ -1137,11 +1137,21 @@ fn walk_and_emit<'a>(
             ctx.paint_list.push(PaintCommand::PopTransform);
         }
         ElementKind::Icon { icon, color, .. } => {
-            ctx.paint_list.push(PaintCommand::Icon {
-                bounds: content_bounds,
-                icon: *icon,
-                color: *color,
+            let visible = active_clip.is_none_or(|clip| {
+                let on_screen = to_screen.apply_rect(content_bounds);
+                clip.bottom() > on_screen.y
+                    && on_screen.bottom() > clip.y
+                    && clip.right() > on_screen.x
+                    && on_screen.right() > clip.x
             });
+            if visible && color.a > 0.0 {
+                ctx.paint_list.push(PaintCommand::Icon {
+                    bounds: content_bounds,
+                    icon: *icon,
+                    color: *color,
+                    rotation: 0.0,
+                });
+            }
         }
         ElementKind::PixelArt { sprite, .. } => {
             ctx.paint_list.push(PaintCommand::PixelArt {
@@ -2303,6 +2313,21 @@ mod tests {
         assert!((list_bounds.height - 142.5).abs() < 0.01, "got {}", list_bounds.height);
         let last_bounds = frame.ui_tree.find_by_test_id("row-11").unwrap().bounds;
         assert!((last_bounds.y - 130.625).abs() < 0.01, "got {}", last_bounds.y);
+    }
+
+    #[test]
+    fn clipped_icons_are_omitted_from_paint_list() {
+        let offscreen = Element::icon(roger_core::IconKind::Loader2, Color::WHITE, 12.0)
+            .with_style(LayoutStyle::default().absolute(Rect::new(0.0, 200.0, 12.0, 12.0)));
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(100.0).clip())
+            .child(offscreen);
+        let frame = compute_frame(&root, Size::new(100.0, 100.0), &ApproxTextMeasurer);
+        assert!(!frame
+            .paint_list
+            .commands
+            .iter()
+            .any(|c| matches!(c, PaintCommand::Icon { .. })));
     }
 
     #[test]
