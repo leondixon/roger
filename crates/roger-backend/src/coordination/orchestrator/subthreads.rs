@@ -17,6 +17,7 @@ use super::ticket_manager::start_new_thread;
 use super::types::{
     AutonomyMode,
     compact_single_line, OrchDecision, OrchDecisionOption, OrchEvent, OrchTask, OrchTaskStatus,
+    RoutingSlot,
 };
 use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
@@ -48,8 +49,11 @@ pub struct SubthreadSpec {
     pub prompt: String,
     pub agent_id: String,
     pub model: String,
-    pub task_class: Option<String>,
-    pub model_tier: Option<String>,
+    pub work_type: Option<String>,
+    pub routing_slot: Option<RoutingSlot>,
+    pub base_routing_slot: Option<RoutingSlot>,
+    pub slot_escalation_reason: Option<String>,
+    pub is_writer: bool,
 }
 
 pub(super) fn is_finished(status: OrchTaskStatus) -> bool {
@@ -172,10 +176,7 @@ pub async fn spawn_subthreads(
 ) -> Result<Vec<OrchTask>, String> {
     let mut parent = store::get_task(&state.db, parent_id)?
         .ok_or_else(|| format!("Task '{parent_id}' not found"))?;
-    let is_writers = !specs.is_empty()
-        && specs
-            .iter()
-            .all(|spec| build_teams::is_writer_class(spec.task_class.as_deref()));
+    let is_writers = !specs.is_empty() && specs.iter().all(|spec| spec.is_writer);
     check_can_add_with_limit(
         &state.db,
         &parent,
@@ -244,8 +245,11 @@ async fn create_subthread(
             worktree_path: None,
             agent_id: spec.agent_id,
             model: spec.model,
-            task_class: spec.task_class,
-            model_tier: spec.model_tier,
+            work_type: spec.work_type,
+            routing_slot: spec.routing_slot,
+            base_routing_slot: spec.base_routing_slot,
+            slot_escalation_reason: spec.slot_escalation_reason,
+            is_writer: spec.is_writer,
             work_key: None,
             allow_duplicate_work_key: false,
             parent_task_id: Some(parent.id.clone()),

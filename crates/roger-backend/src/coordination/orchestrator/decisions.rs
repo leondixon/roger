@@ -1,7 +1,6 @@
 use super::artifacts::{append_new_attachments, build_plan_approval_artifact_context};
 use super::blockers;
-use super::bus::{infer_model_tier_for_task, resolve_agent_for_model_switch};
-use super::fallback;
+use super::bus::{infer_slot_for_task, resolve_agent_for_model_switch};
 use super::plan_replies;
 use super::plan_side_chat;
 use super::runner::{continue_task_turn, ensure_task_worktree};
@@ -238,9 +237,20 @@ pub(super) async fn resolve_decision_locked(
         return Ok(resolved);
     }
 
-    // When a Plan Card is approved (not revised), apply any opted-in Stage-2 build model
-    // override (e.g. `gemini-pro-orchestrator-neon`) and persist it on the task so all
-    // remaining build turns and follow-ups continue on the switched model.
+    if let Some(ref t) = task {
+        if super::work_types::handle_evolution_decision_resolved(
+            state,
+            t,
+            &resolved,
+            option_id,
+            &final_answer,
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        {
+            return Ok(resolved);
+        }
+    }
+
     if is_plan && !is_plan_revise {
         subthreads::close_open_subthreads_for_transition(state, &resolved.task_id)
             .await
@@ -250,22 +260,19 @@ pub(super) async fn resolve_decision_locked(
                 if t.status != OrchTaskStatus::Cancelled {
                     let next_agent =
                         resolve_agent_for_model_switch(&t.agent_id, agent_id, requested_model);
-                    let (next_agent, requested_model) =
-                        fallback::approved_build_choice(&state.db, next_agent, requested_model);
-                    let requested_model = requested_model.as_str();
                     let agent_changed = next_agent != t.agent_id;
                     let model_changed = requested_model != t.model;
-                    let next_tier = infer_model_tier_for_task(&state.db, requested_model, None)
-                        .unwrap_or_else(|| "orchestrator_neon".to_string());
-                    let tier_changed = t.model_tier.as_deref() != Some(next_tier.as_str());
-                    if agent_changed || model_changed || tier_changed {
+                    let next_slot = infer_slot_for_task(&state.db, requested_model, t.routing_slot)
+                        .or(t.routing_slot);
+                    let slot_changed = t.routing_slot != next_slot;
+                    if agent_changed || model_changed || slot_changed {
                         let updated = store::update_task(
                             &state.db,
                             &t.id,
                             UpdateOrchTaskParams {
                                 agent_id: Some(next_agent),
                                 model: Some(requested_model.to_string()),
-                                model_tier: Some(Some(next_tier)),
+                                routing_slot: Some(next_slot),
                                 ..Default::default()
                             },
                         )

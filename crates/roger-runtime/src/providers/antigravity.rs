@@ -132,10 +132,31 @@ pub(super) fn match_acp_available_model(session_resp: &Value, desired: &str) -> 
             "flash" | "flash_lite" | "flash-lite" => find_matching_acp_model_id(arr, "helium-low")
                 .or_else(|| find_matching_acp_model_id(arr, "helium"))
                 .or_else(|| find_matching_acp_model_id(arr, "hydrogen")),
-            "helium-low" | "gemini-4-helium-low" => find_matching_acp_model_id(arr, "helium-low")
-                .or_else(|| find_matching_acp_model_id(arr, "helium-medium"))
-                .or_else(|| find_matching_acp_model_id(arr, "helium"))
-                .or_else(|| find_matching_acp_model_id(arr, "hydrogen")),
+            "helium-low" | "gemini-helium-low" | "gemini-4-helium-low" => {
+                find_matching_acp_model_id(arr, "helium-low")
+                    .or_else(|| find_matching_acp_model_id(arr, "helium-medium"))
+                    .or_else(|| find_matching_acp_model_id(arr, "helium"))
+                    .or_else(|| find_matching_acp_model_id(arr, "hydrogen"))
+            }
+            "helium-medium" | "gemini-helium-medium" | "gemini-4-helium-medium" => {
+                find_matching_acp_model_id(arr, "helium-medium")
+                    .or_else(|| find_matching_acp_model_id(arr, "helium-high"))
+                    .or_else(|| find_matching_acp_model_id(arr, "helium"))
+            }
+            "neon-medium" | "gemini-neon-medium" | "gemini-4-neon-medium" => {
+                find_matching_acp_model_id(arr, "neon-medium")
+                    .or_else(|| find_matching_acp_model_id(arr, "neon-high"))
+                    .or_else(|| find_matching_acp_model_id(arr, "neon"))
+            }
+            "neon-high" | "gemini-neon-high" | "gemini-4-neon-high" => {
+                find_matching_acp_model_id(arr, "neon-high")
+                    .or_else(|| find_matching_acp_model_id(arr, "neon"))
+            }
+            "neon-xhigh" | "gemini-neon-xhigh" | "gemini-4-neon-xhigh" => {
+                find_matching_acp_model_id(arr, "neon-xhigh")
+                    .or_else(|| find_matching_acp_model_id(arr, "neon-high"))
+                    .or_else(|| find_matching_acp_model_id(arr, "neon"))
+            }
             _ => None,
         }
     })?;

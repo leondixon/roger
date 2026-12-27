@@ -256,7 +256,15 @@ pub fn point_on(frame: &FrameOutput, test_id: &str) -> Result<Point> {
         .ok_or_else(|| anyhow!("no hit region found for test_id '{test_id}'"))?;
     let b = region.bounds;
     // why: the middle of an element may be covered by a child with its own click target.
-    let spots = [(0.5, 0.5), (0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.02, 0.02)];
+    let spots = [
+        (0.5, 0.5),
+        (0.1, 0.5),
+        (0.9, 0.5),
+        (0.5, 0.1),
+        (0.5, 0.15),
+        (0.5, 0.9),
+        (0.02, 0.02),
+    ];
     spots
         .iter()
         .map(|(x, y)| Point::new(b.x + b.width * x, b.y + b.height * y))

@@ -513,14 +513,14 @@ impl AppState {
         let limits = self.features.settings.provider_limits.as_ref();
         let fallback_build = limits
             .filter(|limits| limits.active_profile != "all")
-            .map(|limits| &limits.effective.build);
+            .map(|limits| &limits.effective.medium);
         let settings = self.settings.as_ref();
         let build_agent = fallback_build
             .map(|choice| choice.agent.trim())
             .filter(|agent| !agent.is_empty())
             .or_else(|| {
                 settings
-                    .map(|s| s.orchestration_build_agent.trim())
+                    .map(|s| s.orchestration_medium_agent.trim())
                     .filter(|agent| !agent.is_empty())
             })
             .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT);
@@ -529,7 +529,7 @@ impl AppState {
             .filter(|model| !model.is_empty())
             .or_else(|| {
                 settings
-                    .map(|s| s.orchestration_build_model.trim())
+                    .map(|s| s.orchestration_medium_model.trim())
                     .filter(|model| !model.is_empty())
             })
             .unwrap_or(DEFAULT_STAGE2_BUILD_MODEL);

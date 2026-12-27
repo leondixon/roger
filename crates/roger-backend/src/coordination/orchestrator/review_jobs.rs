@@ -182,13 +182,12 @@ mod tests {
                 worktree_path: Some(repo.to_string_lossy().to_string()),
                 agent_id: "claude".into(),
                 model: String::new(),
-                task_class: None,
-                model_tier: None,
                 work_key: None,
                 allow_duplicate_work_key: false,
                 parent_task_id: None,
                 source_task_ids: Vec::new(),
                 requested_node_id: None,
+                ..Default::default()
             },
         )
         .unwrap();

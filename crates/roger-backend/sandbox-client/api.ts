@@ -39,6 +39,7 @@ import type {
   Project,
   ProjectRepoIndex,
   ProviderLimitsStatus,
+  RoutingSlot,
   OrchLiveTaskTelemetry,
   SetupStatus,
   SkillsResponse,
@@ -979,7 +980,8 @@ export const api = {
       start_in_plan_mode?: boolean;
       project_id?: string | null;
       source_task_ids?: string[];
-      model_tier?: 'main' | 'sub' | 'orchestrator_neon' | 'chat';
+      work_type?: string;
+      routing_slot?: RoutingSlot;
       model?: string;
       attachments?: Attachment[];
     }

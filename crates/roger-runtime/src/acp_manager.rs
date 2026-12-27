@@ -1182,7 +1182,7 @@ impl AcpSessionManager {
     ) -> Result<(), String> {
         let is_orchestration = req.agent_id.eq_ignore_ascii_case("orchestration");
         let resolved_agent_id = if is_orchestration {
-            let main = req.settings.orchestration_main_agent.trim();
+            let main = req.settings.orchestration_hard_agent.trim();
             if main.is_empty() { "claude" } else { main }
         } else {
             req.agent_id.as_str()
@@ -1231,7 +1231,7 @@ impl AcpSessionManager {
         };
 
         let effective_model = if is_orchestration {
-            let main_model = req.settings.orchestration_main_model.trim();
+            let main_model = req.settings.orchestration_hard_model.trim();
             if !main_model.is_empty() {
                 main_model.to_string()
             } else {
@@ -1249,12 +1249,7 @@ impl AcpSessionManager {
             .map(str::to_string)
             .unwrap_or(effective_model);
         let team_model = if is_orchestration { "" } else { effective_model.as_str() };
-        let saved_build_model = req
-            .chat_id
-            .starts_with("otask_")
-            .then_some(req.settings.orchestration_build_model.as_str())
-            .filter(|_| !is_orchestration);
-        let builder = build_team::claude_builder_for(team_model, saved_build_model);
+        let builder = build_team::claude_builder_for(team_model, None);
         let team_model = team_model.to_string();
         let effective_model = build_team::lead_model(&effective_model);
         let orchestration_note = if is_orchestration {
@@ -2579,9 +2574,9 @@ pub fn build_orchestration_note(
     main_model: &str,
     settings: &AppSettings,
 ) -> String {
-    let sub_agent = settings.orchestration_sub_agent.trim();
+    let sub_agent = settings.orchestration_medium_agent.trim();
     let sub_agent = if sub_agent.is_empty() { "claude" } else { sub_agent };
-    let sub_model = settings.orchestration_sub_model.trim();
+    let sub_model = settings.orchestration_medium_model.trim();
     let sub_model = if sub_model.is_empty() {
         "sonnet-medium"
     } else {
@@ -3487,8 +3482,8 @@ mod tests {
         assert_eq!(haiku["effort"], "low");
 
         let agy_settings = AppSettings {
-            orchestration_sub_agent: "agy".to_string(),
-            orchestration_sub_model: "gemini-4-helium-high".to_string(),
+            orchestration_medium_agent: "agy".to_string(),
+            orchestration_medium_model: "gemini-4-helium-high".to_string(),
             ..Default::default()
         };
         let note = build_orchestration_note("agy", "gemini-4-neon-high", &agy_settings);

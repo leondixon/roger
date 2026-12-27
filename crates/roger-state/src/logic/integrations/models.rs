@@ -214,6 +214,42 @@ fn static_claude_family(alias: &str, label: &str, agent_id: &str) -> ModelFamily
     }
 }
 
+const DEFAULT_GEMINI_PRO_EFFORTS: [EffortLevel; 4] = [
+    EffortLevel::Low,
+    EffortLevel::Medium,
+    EffortLevel::High,
+    EffortLevel::Xhigh,
+];
+
+const DEFAULT_GEMINI_FAST_EFFORTS: [EffortLevel; 3] = [
+    EffortLevel::Low,
+    EffortLevel::Medium,
+    EffortLevel::High,
+];
+
+fn static_antigravity_family(
+    prefix: &str,
+    label: &str,
+    efforts: &[EffortLevel],
+    fallback_effort: &str,
+    is_default: bool,
+) -> ModelFamily {
+    ModelFamily {
+        key: slugify(label),
+        label: label.to_string(),
+        agent_id: Some(ANTIGRAVITY_AGENT.to_string()),
+        is_default,
+        supported_efforts: efforts
+            .iter()
+            .map(|&id| EffortVariant {
+                id,
+                model_id: format!("{prefix}-{}", id.as_str()),
+            })
+            .collect(),
+        fallback_model_id: format!("{prefix}-{fallback_effort}"),
+    }
+}
+
 fn single_model_family(agent_id: &str, label: &str, model: &str, is_default: bool) -> ModelFamily {
     ModelFamily {
         key: slugify(label),
@@ -506,9 +542,27 @@ pub fn build_model_families_for_agent(
         let live = provider_models.map_or(&[][..], |p| &p.antigravity.models);
         if live.is_empty() {
             return vec![
-                single_model_family(ANTIGRAVITY_AGENT, "Gemini 4 Carbon", "carbon", false),
-                single_model_family(ANTIGRAVITY_AGENT, "Gemini 4 Neon", "neon", true),
-                single_model_family(ANTIGRAVITY_AGENT, "Gemini 4 Helium", "helium", false),
+                static_antigravity_family(
+                    "gemini-4-carbon",
+                    "Gemini 4 Carbon",
+                    &DEFAULT_GEMINI_PRO_EFFORTS,
+                    "high",
+                    false,
+                ),
+                static_antigravity_family(
+                    "gemini-4-neon",
+                    "Gemini 4 Neon",
+                    &DEFAULT_GEMINI_PRO_EFFORTS,
+                    "high",
+                    true,
+                ),
+                static_antigravity_family(
+                    "gemini-4-helium",
+                    "Gemini 4 Helium",
+                    &DEFAULT_GEMINI_FAST_EFFORTS,
+                    "medium",
+                    false,
+                ),
             ];
         }
         let mut families = group_options_into_families(live, Some(ANTIGRAVITY_AGENT));
@@ -702,7 +756,19 @@ pub fn find_family_for_model<'a>(
     }
 
     // why: "claude-opus-5-5-high" from another provider still belongs to the listed Claude Opus.
-    CLAUDE_TIERS
+    let claude = CLAUDE_TIERS
+        .iter()
+        .filter(|tier| contains_ignore_case(&base, tier))
+        .find_map(|tier| {
+            ordered
+                .iter()
+                .find(|family| contains_ignore_case(&family.label, tier))
+        })
+        .copied();
+    if claude.is_some() {
+        return claude;
+    }
+    ["carbon", "neon", "helium", "hydrogen", "argon"]
         .iter()
         .filter(|tier| contains_ignore_case(&base, tier))
         .find_map(|tier| {

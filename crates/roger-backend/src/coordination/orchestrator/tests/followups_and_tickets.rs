@@ -473,10 +473,10 @@ async fn run_actions_start_directly_and_only_when_the_saved_action_says_so() {
     let kinds: Vec<_> = source.suggested_actions.iter().map(|a| a.kind.as_str()).collect();
     assert_eq!(kinds, ["run", "plan", "plan"]);
 
-    for (action_id, plan_mode, class, tier, runs, plans) in [
-        ("push", json!(false), "run", "main", true, false),
-        ("typo", json!(null), "spec", "main", false, true),
-        ("plan", json!(false), "audit", "sub", false, false),
+    for (action_id, plan_mode, work_type, slot, runs, plans) in [
+        ("push", json!(false), "mechanical_edit", RoutingSlot::Easy, true, false),
+        ("typo", json!(null), "feature_spec", RoutingSlot::Hard, false, true),
+        ("plan", json!(false), "codebase_research", RoutingSlot::Medium, false, false),
     ] {
         let resp = client
             .post(format!(
@@ -490,8 +490,8 @@ async fn run_actions_start_directly_and_only_when_the_saved_action_says_so() {
         assert_eq!(resp.status(), StatusCode::OK, "{action_id}");
         let spawned: OrchTask = resp.json().await.unwrap();
         state.orchestrator.stop_active_task(&spawned.id).await;
-        assert_eq!(spawned.task_class.as_deref(), Some(class), "{action_id}");
-        assert_eq!(spawned.model_tier.as_deref(), Some(tier), "{action_id}");
+        assert_eq!(spawned.work_type.as_deref(), Some(work_type), "{action_id}");
+        assert_eq!(spawned.routing_slot, Some(slot), "{action_id}");
         let prompt = &store::list_task_messages(&state.db, &spawned.id).unwrap()[0].content;
         assert_eq!(prompt.contains("## Run This Directly"), runs, "{action_id}");
         assert_eq!(prompt.contains("Permission and approval prompts still apply"), runs);

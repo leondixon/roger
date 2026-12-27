@@ -138,7 +138,7 @@ fn resolve_standalone_chat_target(db: &Database, model_override: Option<&str>) -
     let resolved = if let Some(raw) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
         if raw.eq_ignore_ascii_case("fast") {
             let choices = fallback::effective_choices(db);
-            Some((choices.sub.agent, choices.sub.model))
+            Some((choices.easy.agent, choices.easy.model))
         } else if let Some((agent_id, model)) = raw.split_once("::") {
             let agent = agent_id.trim();
             let model = model.trim();
@@ -152,10 +152,10 @@ fn resolve_standalone_chat_target(db: &Database, model_override: Option<&str>) -
 
     let (agent_id, model) = resolved.unwrap_or_else(|| {
         let choices = fallback::effective_choices(db);
-        if !choices.chat.agent.trim().is_empty() && !choices.chat.model.trim().is_empty() {
-            (choices.chat.agent, choices.chat.model)
+        if !choices.hard.agent.trim().is_empty() && !choices.hard.model.trim().is_empty() {
+            (choices.hard.agent, choices.hard.model)
         } else {
-            (choices.main.agent, choices.main.model)
+            (choices.medium.agent, choices.medium.model)
         }
     });
 

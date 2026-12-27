@@ -1,5 +1,8 @@
 use super::super::Database;
-use roger_backend_models::models::{CreateChatReq, CreateProjectReq, PatchSettingsReq, UpdateChatReq, UpdateProjectReq};
+use roger_backend_models::models::{
+    builtin_preset_binding, CreateChatReq, CreateProjectReq, PatchSettingsReq, RoutingSlot,
+    TierModelChoice, UpdateChatReq, UpdateProjectReq,
+};
 use rusqlite::Connection;
 use std::fs;
 use uuid::Uuid;
@@ -217,19 +220,18 @@ fn claude_56_defaults_migration_upgrades_unchanged_defaults_and_preserves_overri
     let s = db.get_settings().unwrap();
     assert_eq!(s.user_name, "Leon");
     assert_eq!(s.claude_model, "sonnet-high");
-    assert_eq!(s.orchestration_dispatcher_agent, "claude");
-    assert_eq!(s.orchestration_dispatcher_model, "sonnet-low");
-    assert_eq!(s.orchestration_main_agent, "claude");
-    assert_eq!(s.orchestration_main_model, "opus-high");
-    assert_eq!(s.orchestration_build_agent, "claude");
-    assert_eq!(s.orchestration_build_model, "opus-orchestrator-high");
-    assert_eq!(s.orchestration_sub_agent, "agy");
-    assert_eq!(s.orchestration_sub_model, "gemini-4-carbon-high");
+    assert_eq!(s.orchestration_dispatch_agent, "claude");
+    assert_eq!(s.orchestration_dispatch_model, "sonnet-low");
+    assert_eq!(s.orchestration_hard_agent, "claude");
+    assert_eq!(s.orchestration_hard_model, "opus-high");
+    assert_eq!(s.orchestration_medium_agent, "claude");
+    assert_eq!(s.orchestration_medium_model, "opus-high");
+    assert_eq!(s.orchestration_easy_agent, "agy");
+    assert_eq!(s.orchestration_easy_model, "gemini-4-carbon-high");
 
-    // User explicitly switches main back to Gemini 4 Neon (High); reopen must NOT re-migrate.
     db.patch_settings(PatchSettingsReq {
-        orchestration_main_agent: Some("agy".into()),
-        orchestration_main_model: Some("gemini-4-neon-high".into()),
+        orchestration_hard_agent: Some("agy".into()),
+        orchestration_hard_model: Some("gemini-4-neon-high".into()),
         ..Default::default()
     })
     .unwrap();
@@ -237,17 +239,15 @@ fn claude_56_defaults_migration_upgrades_unchanged_defaults_and_preserves_overri
 
     let db2 = Database::open(&tmp).unwrap();
     let s2 = db2.get_settings().unwrap();
-    assert_eq!(s2.orchestration_main_agent, "agy");
-    assert_eq!(s2.orchestration_main_model, "gemini-4-neon-high");
-    assert_eq!(s2.orchestration_build_model, "opus-orchestrator-high");
+    assert_eq!(s2.orchestration_hard_agent, "agy");
+    assert_eq!(s2.orchestration_hard_model, "gemini-4-neon-high");
+    assert_eq!(s2.orchestration_medium_model, "opus-high");
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn claude_56_build_default_migration_upgrades_opus_medium_and_preserves_custom_build() {
-    // 1. Existing DB after v1 migration with unchanged claude/opus-medium upgrades once to Orchestrator (Opus)
-    //    while preserving unrelated custom overrides.
     let tmp = std::env::temp_dir().join(format!("roger-migrate-c56-build-{}", Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
     let db_path = tmp.join("clankers.db");
@@ -265,36 +265,33 @@ fn claude_56_build_default_migration_upgrades_opus_medium_and_preserves_custom_b
     }
     let db = Database::open(&tmp).unwrap();
     let s = db.get_settings().unwrap();
-    assert_eq!(s.orchestration_build_agent, "claude");
-    assert_eq!(s.orchestration_build_model, "opus-orchestrator-high");
-    assert_eq!(s.orchestration_sub_agent, "agy");
-    assert_eq!(s.orchestration_sub_model, "gemini-4-carbon-high");
+    assert_eq!(s.orchestration_medium_agent, "claude");
+    assert_eq!(s.orchestration_medium_model, "opus-high");
+    assert_eq!(s.orchestration_easy_agent, "agy");
+    assert_eq!(s.orchestration_easy_model, "gemini-4-carbon-high");
 
-    // User explicitly switches build back to opus-medium; reopen must NOT re-migrate.
     db.patch_settings(PatchSettingsReq {
-        orchestration_build_agent: Some("claude".into()),
-        orchestration_build_model: Some("opus-medium".into()),
+        orchestration_medium_agent: Some("claude".into()),
+        orchestration_medium_model: Some("opus-medium".into()),
         ..Default::default()
     })
     .unwrap();
     drop(db);
     let db2 = Database::open(&tmp).unwrap();
     let s2 = db2.get_settings().unwrap();
-    assert_eq!(s2.orchestration_build_agent, "claude");
-    assert_eq!(s2.orchestration_build_model, "opus-medium");
+    assert_eq!(s2.orchestration_medium_agent, "claude");
+    assert_eq!(s2.orchestration_medium_model, "opus-medium");
 
-    // Going back to plain Sonnet High also sticks.
     db2.patch_settings(PatchSettingsReq {
-        orchestration_build_model: Some("sonnet-high".into()),
+        orchestration_medium_model: Some("sonnet-high".into()),
         ..Default::default()
     })
     .unwrap();
     drop(db2);
     let s3 = Database::open(&tmp).unwrap().get_settings().unwrap();
-    assert_eq!(s3.orchestration_build_model, "sonnet-high");
+    assert_eq!(s3.orchestration_medium_model, "sonnet-high");
     let _ = fs::remove_dir_all(&tmp);
 
-    // 2. Custom agy/gemini-pro-orchestrator-neon build override is preserved untouched.
     let tmp_agy =
         std::env::temp_dir().join(format!("roger-migrate-c56-build-agy-{}", Uuid::new_v4()));
     fs::create_dir_all(&tmp_agy).unwrap();
@@ -312,14 +309,10 @@ fn claude_56_build_default_migration_upgrades_opus_medium_and_preserves_custom_b
     }
     let db_agy = Database::open(&tmp_agy).unwrap();
     let s_agy = db_agy.get_settings().unwrap();
-    assert_eq!(s_agy.orchestration_build_agent, "agy");
-    assert_eq!(
-        s_agy.orchestration_build_model,
-        "gemini-pro-orchestrator-neon"
-    );
+    assert_eq!(s_agy.orchestration_medium_agent, "agy");
+    assert_eq!(s_agy.orchestration_medium_model, "gemini-4-neon-medium");
     let _ = fs::remove_dir_all(&tmp_agy);
 
-    // 3. Custom claude/opus-high build override is preserved untouched.
     let tmp_custom =
         std::env::temp_dir().join(format!("roger-migrate-c56-build-opus-{}", Uuid::new_v4()));
     fs::create_dir_all(&tmp_custom).unwrap();
@@ -337,15 +330,13 @@ fn claude_56_build_default_migration_upgrades_opus_medium_and_preserves_custom_b
     }
     let db_custom = Database::open(&tmp_custom).unwrap();
     let s_custom = db_custom.get_settings().unwrap();
-    assert_eq!(s_custom.orchestration_build_agent, "claude");
-    assert_eq!(s_custom.orchestration_build_model, "opus-high");
+    assert_eq!(s_custom.orchestration_medium_agent, "claude");
+    assert_eq!(s_custom.orchestration_medium_model, "opus-high");
     let _ = fs::remove_dir_all(&tmp_custom);
 }
 
 #[test]
 fn claude_56_dispatcher_default_migration_upgrades_haiku_medium_and_preserves_custom_dispatcher() {
-    // 1. Existing DB after v1 migration with unchanged claude/haiku-medium upgrades once to sonnet-low
-    //    while preserving unrelated custom overrides.
     let tmp = std::env::temp_dir().join(format!(
         "roger-migrate-c56-disp-{}",
         Uuid::new_v4()
@@ -366,26 +357,24 @@ fn claude_56_dispatcher_default_migration_upgrades_haiku_medium_and_preserves_cu
     }
     let db = Database::open(&tmp).unwrap();
     let s = db.get_settings().unwrap();
-    assert_eq!(s.orchestration_dispatcher_agent, "claude");
-    assert_eq!(s.orchestration_dispatcher_model, "sonnet-low");
-    assert_eq!(s.orchestration_sub_agent, "agy");
-    assert_eq!(s.orchestration_sub_model, "gemini-4-carbon-high");
+    assert_eq!(s.orchestration_dispatch_agent, "claude");
+    assert_eq!(s.orchestration_dispatch_model, "sonnet-low");
+    assert_eq!(s.orchestration_easy_agent, "agy");
+    assert_eq!(s.orchestration_easy_model, "gemini-4-carbon-high");
 
-    // User explicitly switches dispatcher back to haiku-medium; reopen must NOT re-migrate.
     db.patch_settings(PatchSettingsReq {
-        orchestration_dispatcher_agent: Some("claude".into()),
-        orchestration_dispatcher_model: Some("haiku-medium".into()),
+        orchestration_dispatch_agent: Some("claude".into()),
+        orchestration_dispatch_model: Some("haiku-medium".into()),
         ..Default::default()
     })
     .unwrap();
     drop(db);
     let db2 = Database::open(&tmp).unwrap();
     let s2 = db2.get_settings().unwrap();
-    assert_eq!(s2.orchestration_dispatcher_agent, "claude");
-    assert_eq!(s2.orchestration_dispatcher_model, "haiku-medium");
+    assert_eq!(s2.orchestration_dispatch_agent, "claude");
+    assert_eq!(s2.orchestration_dispatch_model, "haiku-medium");
     let _ = fs::remove_dir_all(&tmp);
 
-    // 2. Custom agy/gemini-4-helium-low dispatcher override is preserved untouched.
     let tmp_agy = std::env::temp_dir().join(format!(
         "roger-migrate-c56-disp-agy-{}",
         Uuid::new_v4()
@@ -405,11 +394,10 @@ fn claude_56_dispatcher_default_migration_upgrades_haiku_medium_and_preserves_cu
     }
     let db_agy = Database::open(&tmp_agy).unwrap();
     let s_agy = db_agy.get_settings().unwrap();
-    assert_eq!(s_agy.orchestration_dispatcher_agent, "agy");
-    assert_eq!(s_agy.orchestration_dispatcher_model, "gemini-4-helium-low");
+    assert_eq!(s_agy.orchestration_dispatch_agent, "agy");
+    assert_eq!(s_agy.orchestration_dispatch_model, "gemini-4-helium-low");
     let _ = fs::remove_dir_all(&tmp_agy);
 
-    // 3. Custom claude/haiku-high dispatcher override is preserved untouched.
     let tmp_custom =
         std::env::temp_dir().join(format!("roger-migrate-c56-disp-haiku-{}", Uuid::new_v4()));
     fs::create_dir_all(&tmp_custom).unwrap();
@@ -427,8 +415,8 @@ fn claude_56_dispatcher_default_migration_upgrades_haiku_medium_and_preserves_cu
     }
     let db_custom = Database::open(&tmp_custom).unwrap();
     let s_custom = db_custom.get_settings().unwrap();
-    assert_eq!(s_custom.orchestration_dispatcher_agent, "claude");
-    assert_eq!(s_custom.orchestration_dispatcher_model, "haiku-high");
+    assert_eq!(s_custom.orchestration_dispatch_agent, "claude");
+    assert_eq!(s_custom.orchestration_dispatch_model, "haiku-high");
     let _ = fs::remove_dir_all(&tmp_custom);
 }
 
@@ -538,6 +526,249 @@ fn ticket_prefix_migration_backfills_unique_prefixes_and_enforces_index() {
     });
     assert!(dup_err.is_err());
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn two_layer_routing_migration_maps_builtin_presets() {
+    let cases = [
+        (
+            "builtin:gemini",
+            r#"{"orchestration_dispatcher_agent":"agy","orchestration_dispatcher_model":"gemini-4-helium-medium","orchestration_main_agent":"agy","orchestration_main_model":"gemini-4-neon-high","orchestration_build_agent":"agy","orchestration_build_model":"gemini-pro-orchestrator-neon","orchestration_sub_agent":"agy","orchestration_sub_model":"gemini-4-helium-high","orchestration_build_writers":{"agy:neon":"gemini-4-carbon-medium"}}"#,
+        ),
+        (
+            "builtin:hybrid",
+            r#"{"orchestration_dispatcher_agent":"agy","orchestration_dispatcher_model":"gemini-4-helium-medium","orchestration_main_agent":"claude","orchestration_main_model":"opus-high","orchestration_build_agent":"agy","orchestration_build_model":"gemini-4-neon-medium","orchestration_sub_agent":"agy","orchestration_sub_model":"gemini-4-helium-medium"}"#,
+        ),
+        (
+            "builtin:claude",
+            r#"{"orchestration_dispatcher_agent":"claude","orchestration_dispatcher_model":"sonnet-low","orchestration_main_agent":"claude","orchestration_main_model":"opus-high","orchestration_build_agent":"claude","orchestration_build_model":"opus-orchestrator-high","orchestration_sub_agent":"claude","orchestration_sub_model":"sonnet-medium"}"#,
+        ),
+    ];
+
+    for (preset_id, app_json) in cases {
+        let tmp = std::env::temp_dir().join(format!("roger-2l-preset-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        {
+            let conn = Connection::open(tmp.join("clankers.db")).unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+                 INSERT INTO settings (key, value_json) VALUES
+                    ('migration_claude_56_defaults_v1', 'true'),
+                    ('migration_claude_56_build_sonnet_v1', 'true'),
+                    ('migration_opus_orchestrator_build_v1', 'true'),
+                    ('migration_claude_56_dispatcher_sonnet_v1', 'true'),
+                    ('app', '{app_json}');"
+            ))
+            .unwrap();
+        }
+        let db = Database::open(&tmp).unwrap();
+        let s = db.get_settings().unwrap();
+        for slot in RoutingSlot::ALL {
+            let expected = builtin_preset_binding(preset_id, slot);
+            let actual = match slot {
+                RoutingSlot::Dispatch => (&s.orchestration_dispatch_agent, &s.orchestration_dispatch_model),
+                RoutingSlot::Easy => (&s.orchestration_easy_agent, &s.orchestration_easy_model),
+                RoutingSlot::Medium => (&s.orchestration_medium_agent, &s.orchestration_medium_model),
+                RoutingSlot::Hard => (&s.orchestration_hard_agent, &s.orchestration_hard_model),
+                RoutingSlot::Hardest => (&s.orchestration_hardest_agent, &s.orchestration_hardest_model),
+                RoutingSlot::Build3d => (&s.orchestration_3d_build_agent, &s.orchestration_3d_build_model),
+                RoutingSlot::Design3d => (&s.orchestration_3d_design_agent, &s.orchestration_3d_design_model),
+            };
+            assert_eq!(actual.0.as_str(), expected.agent, "{preset_id} {:?}", slot);
+            assert_eq!(actual.1.as_str(), expected.model, "{preset_id} {:?}", slot);
+        }
+        let raw: String = db
+            .with_conn(|conn| {
+                conn.query_row("SELECT value_json FROM settings WHERE key = 'app'", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        for removed in [
+            "orchestration_dispatcher_agent",
+            "orchestration_dispatcher_model",
+            "orchestration_main_agent",
+            "orchestration_main_model",
+            "orchestration_build_agent",
+            "orchestration_build_model",
+            "orchestration_build_writers",
+            "orchestration_sub_agent",
+            "orchestration_sub_model",
+            "orchestration_chat_agent",
+            "orchestration_chat_model",
+            "orchestration_modeling_3d_agent",
+            "orchestration_modeling_3d_model",
+        ] {
+            assert!(parsed.get(removed).is_none(), "{preset_id} still has {removed}");
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+#[test]
+fn two_layer_routing_migration_preserves_custom_settings_presets_and_fallbacks() {
+    let tmp = std::env::temp_dir().join(format!("roger-2l-custom-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let app_json = serde_json::json!({
+        "orchestration_dispatcher_agent": "agy",
+        "orchestration_dispatcher_model": "gemini-4-helium-low",
+        "orchestration_sub_agent": "claude",
+        "orchestration_sub_model": "haiku",
+        "orchestration_build_agent": "claude",
+        "orchestration_build_model": "orchestrator:sonnet-high+haiku-low",
+        "orchestration_build_writers": { "claude:opus": "haiku-low" },
+        "orchestration_main_agent": "claude",
+        "orchestration_main_model": "opus-medium",
+        "orchestration_chat_agent": "agy",
+        "orchestration_chat_model": "gemini-4-helium-high",
+        "orchestration_modeling_3d_agent": "agy",
+        "orchestration_modeling_3d_model": "gemini-4-neon-medium",
+        "fallback_on_claude_limit": {
+            "dispatcher": { "agent": "agy", "model": "gemini-4-helium-low" },
+            "sub": { "agent": "agy", "model": "gemini-4-helium-medium" },
+            "build": { "agent": "claude", "model": "orchestrator:sonnet-high+haiku-low" },
+            "main": { "agent": "agy", "model": "gemini-4-neon-high" },
+            "modeling_3d": { "agent": "agy", "model": "gemini-4-neon-medium" }
+        },
+        "model_presets": [
+            {
+                "id": "custom-1",
+                "name": "Custom",
+                "dispatcher": { "agent": "claude", "model": "haiku" },
+                "sub": { "agent": "claude", "model": "sonnet-low" },
+                "build": { "agent": "claude", "model": "orchestrator:opus-medium+sonnet-low" },
+                "main": { "agent": "claude", "model": "opus-medium" },
+                "modeling_3d": { "agent": "claude", "model": "opus-medium" }
+            }
+        ]
+    });
+    {
+        let conn = Connection::open(tmp.join("clankers.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+             INSERT INTO settings (key, value_json) VALUES
+                ('migration_claude_56_defaults_v1', 'true'),
+                ('migration_claude_56_build_sonnet_v1', 'true'),
+                ('migration_opus_orchestrator_build_v1', 'true'),
+                ('migration_claude_56_dispatcher_sonnet_v1', 'true');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value_json) VALUES ('app', ?1)",
+            [app_json.to_string()],
+        )
+        .unwrap();
+    }
+
+    let choice = |agent: &str, model: &str| TierModelChoice {
+        agent: agent.to_string(),
+        model: model.to_string(),
+    };
+
+    let db = Database::open(&tmp).unwrap();
+    let s = db.get_settings().unwrap();
+    assert_eq!(s.orchestration_dispatch_agent, "agy");
+    assert_eq!(s.orchestration_dispatch_model, "gemini-4-helium-low");
+    assert_eq!(s.orchestration_easy_agent, "claude");
+    assert_eq!(s.orchestration_easy_model, "haiku");
+    assert_eq!(s.orchestration_medium_agent, "claude");
+    assert_eq!(s.orchestration_medium_model, "sonnet-high");
+    assert_eq!(s.orchestration_hard_agent, "claude");
+    assert_eq!(s.orchestration_hard_model, "opus-medium");
+    assert_eq!(s.orchestration_hardest_agent, "claude");
+    assert_eq!(s.orchestration_hardest_model, "opus-high");
+    assert_eq!(s.orchestration_3d_build_agent, "agy");
+    assert_eq!(s.orchestration_3d_build_model, "gemini-4-neon-medium");
+    assert_eq!(s.orchestration_3d_design_agent, "agy");
+    assert_eq!(s.orchestration_3d_design_model, "gemini-4-neon-high");
+
+    assert_eq!(s.fallback_on_claude_limit.dispatch, Some(choice("agy", "gemini-4-helium-low")));
+    assert_eq!(s.fallback_on_claude_limit.easy, Some(choice("agy", "gemini-4-helium-medium")));
+    assert_eq!(s.fallback_on_claude_limit.medium, Some(choice("claude", "sonnet-high")));
+    assert_eq!(s.fallback_on_claude_limit.hard, Some(choice("agy", "gemini-4-neon-high")));
+    assert_eq!(s.fallback_on_claude_limit.hardest, Some(choice("agy", "gemini-4-neon-xhigh")));
+    assert_eq!(s.fallback_on_claude_limit.build_3d, Some(choice("agy", "gemini-4-neon-medium")));
+    assert_eq!(s.fallback_on_claude_limit.design_3d, Some(choice("agy", "gemini-4-neon-medium")));
+
+    assert_eq!(s.model_presets.len(), 1);
+    let p = &s.model_presets[0];
+    assert_eq!(p.id, "custom-1");
+    assert_eq!(p.name, "Custom");
+    assert_eq!(p.dispatch, choice("claude", "haiku"));
+    assert_eq!(p.easy, choice("claude", "sonnet-low"));
+    assert_eq!(p.medium, choice("claude", "opus-medium"));
+    assert_eq!(p.hard, choice("claude", "opus-medium"));
+    assert_eq!(p.hardest, choice("claude", "opus-high"));
+    assert_eq!(p.build_3d, choice("claude", "opus-medium"));
+    assert_eq!(p.design_3d, choice("claude", "opus-high"));
+
+    db.patch_settings(PatchSettingsReq {
+        orchestration_medium_model: Some("sonnet-medium".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    drop(db);
+
+    let s2 = Database::open(&tmp).unwrap().get_settings().unwrap();
+    assert_eq!(s2.orchestration_medium_model, "sonnet-medium");
+    assert_eq!(s2.model_presets.len(), 1);
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn two_layer_routing_migration_backfills_tasks_and_feedback() {
+    let tmp = std::env::temp_dir().join(format!("roger-2l-backfill-{}", Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    {
+        let db = Database::open(&tmp).unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO orch_tasks (id, title, agent_id, model, task_class, model_tier, created_at, updated_at) VALUES
+                    ('t-spec', 'Spec', 'claude', 'opus-medium', 'spec', 'main', '', ''),
+                    ('t-query', 'Query', 'claude', 'haiku', 'query', 'sub', '', ''),
+                    ('t-3d', '3D', 'claude', 'opus-medium', '3d', 'modeling_3d', '', ''),
+                    ('t-writer', 'Writer', 'claude', 'sonnet-medium', 'writer', 'build', '', '');
+                 INSERT INTO orch_routing_feedback (id, task_title, actual_agent_id, actual_model, actual_task_class, actual_tier, expected_tier, created_at) VALUES
+                    ('fb-1', 'Lookup', 'claude', 'haiku', 'query', 'sub', 'main', ''),
+                    ('fb-2', 'Mesh', 'claude', 'opus-medium', '3d', 'modeling_3d', 'build', '');
+                 DELETE FROM settings WHERE key = 'migration_two_layer_routing_v1';",
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp).unwrap();
+    let task_row = |id: &str| -> (Option<String>, Option<String>, i64) {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT work_type, routing_slot, is_writer FROM orch_tasks WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap()
+    };
+    assert_eq!(task_row("t-spec"), (Some("feature_spec".into()), Some("hard".into()), 0));
+    assert_eq!(task_row("t-query"), (Some("lookup".into()), Some("easy".into()), 0));
+    assert_eq!(task_row("t-3d"), (Some("3d_build".into()), Some("3d_build".into()), 0));
+    assert_eq!(task_row("t-writer"), (Some("bounded_feature".into()), Some("medium".into()), 1));
+
+    let fb_row = |id: &str| -> (Option<String>, Option<String>, Option<String>) {
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT actual_work_type, actual_slot, expected_slot FROM orch_routing_feedback WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .unwrap()
+    };
+    assert_eq!(fb_row("fb-1"), (Some("lookup".into()), Some("easy".into()), Some("hard".into())));
+    assert_eq!(fb_row("fb-2"), (Some("3d_build".into()), Some("3d_build".into()), Some("medium".into())));
     let _ = fs::remove_dir_all(&tmp);
 }
 

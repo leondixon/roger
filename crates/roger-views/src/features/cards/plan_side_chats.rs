@@ -654,7 +654,7 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
     let fast = state
         .settings
         .as_ref()
-        .map_or("", |settings| settings.orchestration_sub_model.trim());
+        .map_or("", |settings| settings.orchestration_easy_model.trim());
     let task_label = named(task_model, "Default");
     let fast_label = named(fast, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);

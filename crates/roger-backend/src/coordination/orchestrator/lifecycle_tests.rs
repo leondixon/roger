@@ -53,7 +53,7 @@ impl Drop for Fixture {
 
 /// A test stuck behind a session lock must fail instead of blocking the run.
 pub(super) async fn within_deadline(test: impl std::future::Future<Output = ()>) {
-    tokio::time::timeout(Duration::from_secs(60), test)
+    tokio::time::timeout(Duration::from_secs(60), Box::pin(test))
         .await
         .expect("lifecycle test hung");
 }
@@ -111,7 +111,7 @@ pub(super) async fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    pub(super) fn bare_thread(&self, title: &str, task_class: Option<&str>) -> OrchTask {
+    pub(super) fn bare_thread(&self, title: &str, work_type: Option<&str>) -> OrchTask {
         store::create_task(
             &self.state.db,
             CreateOrchTaskParams {
@@ -119,14 +119,14 @@ impl Fixture {
                 goal: title.into(),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
-                task_class: task_class.map(str::to_string),
+                work_type: work_type.map(str::to_string),
                 ..Default::default()
             },
         )
         .unwrap()
     }
 
-    pub(super) async fn thread(&self, title: &str, task_class: Option<&str>) -> (OrchTask, PathBuf) {
+    pub(super) async fn thread(&self, title: &str, work_type: Option<&str>) -> (OrchTask, PathBuf) {
         let wt = crate::workspace::git_diff::create_git_worktree(
             &self.repo,
             &self.state.db.worktrees_dir,
@@ -147,7 +147,7 @@ impl Fixture {
                 worktree_path: Some(wt.path.to_string_lossy().to_string()),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
-                task_class: task_class.map(str::to_string),
+                work_type: work_type.map(str::to_string),
                 ..Default::default()
             },
         )
@@ -588,7 +588,7 @@ async fn threads_with_nothing_to_merge_complete() {
     within_deadline(async {
         let f = fixture().await;
 
-        let (research, _) = f.thread("research only", Some("research")).await;
+        let (research, _) = f.thread("research only", Some("codebase_research")).await;
         f.open_turn(&research.id, "waitcancel research").await;
         assert_eq!(f.task_complete(&research.id).await["status"], "completed");
         assert!(f.state.orchestrator.is_task_active(&research.id).await);
@@ -625,17 +625,17 @@ async fn threads_with_nothing_to_merge_complete() {
 async fn threads_that_change_code_say_so_without_a_worktree() {
     within_deadline(async {
         let f = fixture().await;
-        assert!(f.bare_thread("build", Some("build")).changed_code);
-        assert!(f.bare_thread("fix", Some("Complex_Fix")).changed_code);
-        for class in [None, Some("audit"), Some("ops"), Some("spec")] {
-            assert!(!f.bare_thread("unproven", class).changed_code, "{class:?}");
+        assert!(f.bare_thread("build", Some("bounded_feature")).changed_code);
+        assert!(f.bare_thread("fix", Some("Stateful_Bug")).changed_code);
+        for wt in [None, Some("codebase_research"), Some("ops_status"), Some("feature_spec")] {
+            assert!(!f.bare_thread("unproven", wt).changed_code, "{wt:?}");
         }
 
-        let edited = f.bare_thread("edited", Some("audit"));
+        let edited = f.bare_thread("edited", Some("codebase_research"));
         store::mark_files_changed(&f.state.db, &edited.id).unwrap();
         assert!(f.get(&edited.id).changed_code);
 
-        let planned = f.bare_thread("planned", Some("spec"));
+        let planned = f.bare_thread("planned", Some("feature_spec"));
         let resolve_plan = |action: &'static str| {
             let plan = store::create_decision(
                 &f.state.db,
@@ -666,15 +666,15 @@ async fn work_stage_follows_the_latest_plan_then_the_task_class() {
         let stage = |id: &str| f.get(id).work_stage;
 
         assert_eq!(f.bare_thread("none", None).work_stage, "building");
-        assert_eq!(f.bare_thread("build", Some("build")).work_stage, "building");
-        assert_eq!(f.bare_thread("ops", Some("ops")).work_stage, "building");
-        assert_eq!(f.bare_thread("spec", Some("Spec")).work_stage, "planning");
-        let audit = f.bare_thread("audit", Some("Audit"));
+        assert_eq!(f.bare_thread("build", Some("bounded_feature")).work_stage, "building");
+        assert_eq!(f.bare_thread("ops", Some("ops_status")).work_stage, "research");
+        assert_eq!(f.bare_thread("spec", Some("Feature_Spec")).work_stage, "planning");
+        let audit = f.bare_thread("audit", Some("Codebase_Research"));
         assert_eq!(audit.work_stage, "research");
         assert!(store::mark_files_changed(&f.state.db, &audit.id).unwrap());
         assert_eq!(stage(&audit.id), "building");
 
-        let planned = f.bare_thread("planned", Some("research"));
+        let planned = f.bare_thread("planned", Some("codebase_research"));
         let plan = || {
             store::create_decision(
                 &f.state.db,

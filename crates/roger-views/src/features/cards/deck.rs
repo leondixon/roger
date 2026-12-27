@@ -27,7 +27,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchPlanSideChat, OrchTask};
-use roger_state::logic::integrations::models::format_task_model_label;
+use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
@@ -683,14 +683,9 @@ pub(super) fn build_card_head(
     if let Some(t) = task {
         if let Some(flag) = model_flag(ctx, t) {
             let models = ctx.state.features.settings.models.as_ref();
-            let model_text = format_task_model_label(&t.model, models);
-            let shown = if model_text.is_empty() {
-                t.model.as_str()
-            } else {
-                model_text.as_str()
-            };
+            let shown = format_task_routing_badge(t, models);
             let width =
-                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
+                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
             items.push(HeadItem::new(flag, width));
         }
     }

@@ -604,11 +604,65 @@ fn dispatch_next_iteration<'a>(
     })
 }
 
+fn evaluate_iteration_with_escalation(
+    config: &OrchLoopConfig,
+    state: &mut OrchLoopState,
+    result: OrchLoopCheckResult,
+    escalated: bool,
+) -> LoopDecision {
+    if !escalated {
+        return evaluate_iteration(config, state, result);
+    }
+    state.iteration = state.iteration.max(1);
+    state.last_check = Some(result.clone());
+    state.identical_failure_streak = 0;
+    state.last_failure_fingerprint = None;
+
+    if state.stop_after_current {
+        state.phase = LoopPhase::Stopped;
+        state.stop_reason = Some(LoopStopReason::UserStopped);
+        state.stop_after_current = false;
+        return LoopDecision::StopAndSurface {
+            reason: LoopStopReason::UserStopped,
+        };
+    }
+
+    if state.iteration >= config.max_iterations {
+        let reason = if result.timed_out {
+            LoopStopReason::CheckTimeout
+        } else {
+            LoopStopReason::MaxIterations
+        };
+        state.phase = LoopPhase::Stopped;
+        state.stop_reason = Some(reason);
+        return LoopDecision::StopAndSurface { reason };
+    }
+
+    state.iteration = state.iteration.saturating_add(1);
+    state.phase = LoopPhase::WaitingRetry;
+    LoopDecision::RetryNext {
+        next_iteration: state.iteration,
+    }
+}
+
+fn format_escalation_note(
+    escalation: Option<&(super::types::RoutingSlot, super::types::RoutingSlot, String, String)>,
+) -> Option<String> {
+    escalation.map(|(from_slot, to_slot, _next_agent, next_model)| {
+        format!(
+            "Auto-escalated from `{}` to `{}` (`{next_model}`) after 2 failed verification attempts.",
+            from_slot.as_str(),
+            to_slot.as_str()
+        )
+    })
+}
+
 fn build_shell_retry_prompt(
     config: &OrchLoopConfig,
     next_iteration: u32,
     result: &OrchLoopCheckResult,
     user_note: Option<&str>,
+    escalation_note: Option<&str>,
 ) -> String {
     let cmd = config.verify_command.as_deref().unwrap_or_default();
     let status_line = if result.timed_out {
@@ -624,6 +678,9 @@ fn build_shell_retry_prompt(
          Result: {status_line} ({}ms)",
         config.max_iterations, result.duration_ms
     )];
+    if let Some(esc) = escalation_note.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(esc.to_string());
+    }
     if !result.output_tail.trim().is_empty() {
         parts.push(format!(
             "Verification output (tail):\n```\n{}\n```",
@@ -645,11 +702,15 @@ fn build_self_check_retry_prompt(
     next_iteration: u32,
     last_tail: Option<&str>,
     user_note: Option<&str>,
+    escalation_note: Option<&str>,
 ) -> String {
     let mut parts = vec![format!(
         "Loop iteration {next_iteration}/{} — continuing self-check loop.",
         config.max_iterations
     )];
+    if let Some(esc) = escalation_note.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(esc.to_string());
+    }
     if let Some(criteria) = config.check_criteria.as_deref() {
         parts.push(format!("Check criteria: {criteria}"));
     }
@@ -1095,12 +1156,14 @@ pub async fn handle_loop_stop_decision_resolved(
                         loop_state.iteration,
                         check,
                         note.as_deref(),
+                        None,
                     ),
                     None => build_self_check_retry_prompt(
                         &config,
                         loop_state.iteration,
                         None,
                         note.as_deref(),
+                        None,
                     ),
                 },
                 LoopMode::SelfCheck | LoopMode::Off => build_self_check_retry_prompt(
@@ -1108,6 +1171,7 @@ pub async fn handle_loop_stop_decision_resolved(
                     loop_state.iteration,
                     last_check.as_ref().map(|c| c.output_tail.as_str()),
                     note.as_deref(),
+                    None,
                 ),
             };
             dispatch_next_iteration(state, task_id, prompt, Vec::new()).await?;
@@ -1141,11 +1205,21 @@ pub async fn record_self_check_retry(
         .unwrap_or_else(OrchLoopState::initial_running);
     loop_state.iteration = loop_state.iteration.max(1);
 
+    let escalation = super::work_types::record_verification_failure_and_maybe_escalate(state, task_id)
+        .await
+        .ok()
+        .flatten();
+    let escalation_note = format_escalation_note(escalation.as_ref());
+
     let trimmed_reason = reason.trim();
-    let summary_text = match next_focus.map(str::trim).filter(|s| !s.is_empty()) {
+    let mut summary_text = match next_focus.map(str::trim).filter(|s| !s.is_empty()) {
         Some(focus) => format!("{trimmed_reason}\nNext focus: {focus}"),
         None => trimmed_reason.to_string(),
     };
+    if let Some(note) = escalation_note.as_deref() {
+        summary_text.push_str("\n\n");
+        summary_text.push_str(note);
+    }
     let fp_source = failure_key
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1161,7 +1235,12 @@ pub async fn record_self_check_retry(
         checked_at: store::now_rfc3339(),
     };
 
-    let decision = evaluate_iteration(&config, &mut loop_state, check_result);
+    let decision = evaluate_iteration_with_escalation(
+        &config,
+        &mut loop_state,
+        check_result,
+        escalation.is_some(),
+    );
     state.orchestrator.mark_turn_handed_back(task_id).await;
 
     match decision {
@@ -1182,11 +1261,17 @@ pub async fn record_self_check_retry(
                     .orchestrator
                     .publish_event(state, OrchEvent::TaskUpdated { task: updated });
             }
+            let instruction = match escalation_note.as_deref() {
+                Some(note) => format!(
+                    "{note} End your current turn immediately. Roger will automatically dispatch the next iteration."
+                ),
+                None => "End your current turn immediately. Roger will automatically dispatch the next iteration.".to_string(),
+            };
             Ok(json!({
                 "action": "retry_scheduled",
                 "next_iteration": next_iteration,
                 "max_iterations": config.max_iterations,
-                "instruction": "End your current turn immediately. Roger will automatically dispatch the next iteration."
+                "instruction": instruction
             }))
         }
         LoopDecision::StopAndSurface { reason: stop_reason } => {
@@ -1230,6 +1315,7 @@ pub async fn handle_turn_finished(
         LoopMode::Off => Ok(false),
         LoopMode::SelfCheck => {
             if called_complete {
+                let _ = super::work_types::reset_verification_failures(&state.db, task_id);
                 let summary_tail = if !task.latest_summary.trim().is_empty() {
                     &task.latest_summary
                 } else {
@@ -1268,10 +1354,19 @@ pub async fn handle_turn_finished(
                     loop_state.iteration,
                     loop_state.last_check.as_ref().map(|c| c.output_tail.as_str()),
                     user_note.as_deref(),
+                    None,
                 );
                 dispatch_next_iteration(state, task_id, prompt, attachments).await?;
                 return Ok(true);
             }
+
+            let escalation = super::work_types::record_verification_failure_and_maybe_escalate(
+                state, task_id,
+            )
+            .await
+            .ok()
+            .flatten();
+            let escalation_note = format_escalation_note(escalation.as_ref());
 
             let summary_src = if final_content.trim().is_empty() {
                 "Worker exited without calling task_complete or task_loop_retry"
@@ -1288,7 +1383,12 @@ pub async fn handle_turn_finished(
                 fingerprint: Some(fingerprint_failure(None, summary_src)),
                 checked_at: store::now_rfc3339(),
             };
-            match evaluate_iteration(&config, &mut loop_state, result) {
+            match evaluate_iteration_with_escalation(
+                &config,
+                &mut loop_state,
+                result,
+                escalation.is_some(),
+            ) {
                 LoopDecision::PassAndSettle => {
                     if let Some(updated) = store::update_task(
                         &state.db,
@@ -1327,6 +1427,7 @@ pub async fn handle_turn_finished(
                         next_iteration,
                         loop_state.last_check.as_ref().map(|c| c.output_tail.as_str()),
                         user_note.as_deref(),
+                        escalation_note.as_deref(),
                     );
                     dispatch_next_iteration(state, task_id, prompt, attachments).await?;
                     Ok(true)
@@ -1482,7 +1583,25 @@ pub async fn handle_turn_finished(
                         loop_state.stop_after_current = live_state.stop_after_current;
                     }
 
-                    match evaluate_iteration(&live_config, &mut loop_state, result.clone()) {
+                    let escalation = if result.passed {
+                        let _ = super::work_types::reset_verification_failures(&state.db, task_id);
+                        None
+                    } else {
+                        super::work_types::record_verification_failure_and_maybe_escalate(
+                            state, task_id,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                    };
+                    let escalation_note = format_escalation_note(escalation.as_ref());
+
+                    match evaluate_iteration_with_escalation(
+                        &live_config,
+                        &mut loop_state,
+                        result.clone(),
+                        escalation.is_some(),
+                    ) {
                         LoopDecision::PassAndSettle => {
                             if let Some(updated) = store::update_task(
                                 &state.db,
@@ -1522,6 +1641,7 @@ pub async fn handle_turn_finished(
                                 next_iteration,
                                 &result,
                                 user_note.as_deref(),
+                                escalation_note.as_deref(),
                             );
                             dispatch_next_iteration(state, task_id, prompt, attachments).await?;
                             Ok(true)

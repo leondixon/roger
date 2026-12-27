@@ -292,24 +292,28 @@ fn changes_compute_or_ticket(req: &PatchSettingsReq) -> bool {
 
 fn changes_routing(req: &PatchSettingsReq) -> bool {
     [
-        &req.orchestration_dispatcher_agent,
-        &req.orchestration_dispatcher_model,
-        &req.orchestration_main_agent,
-        &req.orchestration_main_model,
-        &req.orchestration_build_agent,
-        &req.orchestration_build_model,
-        &req.orchestration_sub_agent,
-        &req.orchestration_sub_model,
-        &req.orchestration_chat_agent,
-        &req.orchestration_chat_model,
-        &req.orchestration_modeling_3d_agent,
-        &req.orchestration_modeling_3d_model,
+        &req.orchestration_dispatch_agent,
+        &req.orchestration_dispatch_model,
+        &req.orchestration_easy_agent,
+        &req.orchestration_easy_model,
+        &req.orchestration_medium_agent,
+        &req.orchestration_medium_model,
+        &req.orchestration_hard_agent,
+        &req.orchestration_hard_model,
+        &req.orchestration_hardest_agent,
+        &req.orchestration_hardest_model,
+        &req.orchestration_3d_build_agent,
+        &req.orchestration_3d_build_model,
+        &req.orchestration_3d_design_agent,
+        &req.orchestration_3d_design_model,
     ]
     .iter()
     .any(|field| field.is_some())
+        || req.work_type_index_overrides.is_some()
         || req.auto_switch_on_provider_limit.is_some()
         || req.fallback_on_claude_limit.is_some()
         || req.fallback_on_antigravity_limit.is_some()
+        || req.model_presets.is_some()
 }
 
 async fn provider_limits_status(State(state): State<AppState>) -> Response {

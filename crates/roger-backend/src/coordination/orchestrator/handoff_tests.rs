@@ -5,7 +5,7 @@ use super::store::{
     self, CreateOrchArtifactParams, CreateOrchTaskParams, UpdateOrchTaskParams,
 };
 use super::subthreads::{self, SubthreadSpec};
-use super::types::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
+use super::types::{OrchSuggestedAction, OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
 use crate::app::AppState;
 use crate::models::CreateProjectReq;
@@ -135,7 +135,9 @@ fn seed_research_parent_with_four_subthreads(
             base_branch: Some("stale-base".into()),
             agent_id: "mock".into(),
             model: "mock-default".into(),
-            task_class: Some("audit".into()),
+            work_type: Some("codebase_research".into()),
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
             ..Default::default()
         },
     )
@@ -208,7 +210,9 @@ fn seed_research_parent_with_four_subthreads(
                 parent_task_id: Some(parent.id.clone()),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
-                task_class: Some("audit".into()),
+                work_type: Some("codebase_research".into()),
+                routing_slot: Some(RoutingSlot::Medium),
+                base_routing_slot: Some(RoutingSlot::Medium),
                 ..Default::default()
             },
         )
@@ -287,7 +291,9 @@ async fn repoless_task_and_subthreads_skip_worktree_and_use_scratch_workspace() 
             project_id: None,
             agent_id: "mock".into(),
             model: "mock-default".into(),
-            task_class: Some("audit".into()),
+            work_type: Some("codebase_research".into()),
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
             ..Default::default()
         },
     )
@@ -308,8 +314,11 @@ async fn repoless_task_and_subthreads_skip_worktree_and_use_scratch_workspace() 
             prompt: "Check A".into(),
             agent_id: "mock".into(),
             model: "mock-default".into(),
-            task_class: Some("audit".into()),
-            model_tier: Some("sub".into()),
+            work_type: Some("codebase_research".into()),
+            routing_slot: Some(RoutingSlot::Easy),
+            base_routing_slot: Some(RoutingSlot::Easy),
+            slot_escalation_reason: None,
+            is_writer: false,
         },
         SubthreadSpec {
             title: "Lane B".into(),
@@ -317,8 +326,11 @@ async fn repoless_task_and_subthreads_skip_worktree_and_use_scratch_workspace() 
             prompt: "Check B".into(),
             agent_id: "mock".into(),
             model: "mock-default".into(),
-            task_class: Some("audit".into()),
-            model_tier: Some("sub".into()),
+            work_type: Some("codebase_research".into()),
+            routing_slot: Some(RoutingSlot::Easy),
+            base_routing_slot: Some(RoutingSlot::Easy),
+            slot_escalation_reason: None,
+            is_writer: false,
         },
     ];
     let subs = subthreads::spawn_subthreads(&fx.state, &parent.id, specs)

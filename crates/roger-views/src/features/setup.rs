@@ -14,23 +14,38 @@ use roger_protocol::{
     TierChoices,
 };
 use roger_state::logic::integrations::engine_setup::{engine_catalog, ready_engines, TierId};
-use roger_state::logic::threads::build_copy::describe_build;
 
 const MODAL: &str = "setup-backdrop";
 
 fn tier_copy(tier: TierId) -> (&'static str, &'static str) {
     match tier {
-        TierId::Dispatcher => ("Dispatcher", "Reads each request and starts the right thread."),
-        TierId::Main => ("Specs and planning", "Plans, architecture and difficult fixes."),
-        TierId::Build => ("Build", "Writes the code, with or without a plan."),
-        TierId::Sub => ("Fast and queries", "Lookups, status checks and read-only audits."),
-        TierId::Chat => (
-            "Chat and writing",
-            "Slack questions and writing that people read.",
+        TierId::Dispatch => (
+            "Dispatch",
+            "Reads each request in the launcher and picks the right work type.",
         ),
-        TierId::Modeling3d => (
-            "3D modeling",
-            "3D assets, meshes, geometry, Blender and procedural 3D scenes.",
+        TierId::Easy => (
+            "Easy",
+            "Lookups, status checks, mechanical edits, docs, and ticket admin.",
+        ),
+        TierId::Medium => (
+            "Medium",
+            "Bounded features, contained bugs, tests, UI tweaks, and research.",
+        ),
+        TierId::Hard => (
+            "Hard",
+            "Specs, stateful bugs, multi-file refactors, UI/UX, and security.",
+        ),
+        TierId::Hardest => (
+            "Hardest",
+            "Repo rearchitecture, core engines, and deep root causes.",
+        ),
+        TierId::Build3d => (
+            "3D Build",
+            "3D meshes, UVs, materials, and script execution.",
+        ),
+        TierId::Design3d => (
+            "3D Design",
+            "3D rigs, biomechanics, topology budget, and export design.",
         ),
     }
 }
@@ -511,11 +526,11 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
             .child(fill(2.0).child(title).child(view.detail(description)))
             .child(control)
     };
-    let all = state.model_presets(&choices.chat, &choices.modeling_3d);
+    let all = state.model_presets();
     let apply = |id| SetupAction::ApplyPreset(id).into();
     let mut model_rows = vec![line(
         label("Preset", 13.0, FontWeight::SemiBold, view.tokens.text_primary),
-        "Switch all six models at once, or save your own.",
+        "Switch all seven slots at once, or save your own.",
         presets::picker_w(view, "setup-preset", 288.0, choices, &all, &apply),
     )];
 
@@ -538,14 +553,8 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
         if selections.get(tier).changed {
             title = title.child(changed_badge(view));
         }
-        let description = if tier == TierId::Build {
-            let provider_models = state.features.settings.models.as_ref();
-            describe_build(&choices.build.model, provider_models).window
-        } else {
-            description.to_string()
-        };
         model_rows.push(
-            line(title, &description, tiers.picks(view, tier, name))
+            line(title, description, tiers.picks(view, tier, name))
                 .with_test_id(format!("setup-tier-{}", tier.as_str()))
                 .with_label(name),
         );

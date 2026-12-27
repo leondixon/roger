@@ -1,11 +1,7 @@
 use crate::coordination::orchestrator::autonomy::{self, DecisionPolicy};
-use crate::coordination::orchestrator::blockers;
-use crate::coordination::orchestrator::linear_blockers;
+use crate::coordination::orchestrator::{blockers, linear_blockers};
 use crate::coordination::orchestrator::build_teams;
-use crate::coordination::orchestrator::bus::{
-    infer_model_tier_for_task, normalize_routing_tier, resolve_agent_for_model_switch,
-    resolve_model_for_tier, resolve_tier_for_task_class, STAGE2_BUILD_ORCHESTRATOR_MODEL,
-};
+use crate::coordination::orchestrator::bus::resolve_agent_for_model_switch;
 use crate::coordination::orchestrator::domain_context;
 use crate::coordination::orchestrator::fallback;
 use crate::coordination::orchestrator::handoff;
@@ -31,6 +27,11 @@ use crate::coordination::orchestrator::types::{
     coerce_markdown_mermaid_kind, normalize_artifact_kind, normalize_decision_kind, AutonomyMode,
     ConflictResolution, LoopMode, OrchArtifact, OrchDecisionOption, OrchDecisionQuestion,
     OrchEvent, OrchLoopConfig, OrchLoopState, OrchSuggestedAction, OrchTask, OrchTaskStatus,
+    RoutingSlot,
+};
+use crate::coordination::orchestrator::work_types::{self, ResolvedRouting, UnclassifiedProposal};
+use roger_protocol::{
+    format_routing_badge, is_plan_high_work_type, merged_work_type_index, UNCLASSIFIED_WORK_TYPE,
 };
 use crate::db::Database;
 use crate::events::ServerEvent;
@@ -41,7 +42,6 @@ use crate::mcp::server::protocol::{
 };
 use crate::models::{ModelPreset, PatchSettingsReq, TierFallbackProfile, TierModelChoice};
 use crate::runtime::acp_manager::is_orchestrator_session;
-use crate::runtime::build_team::BuildTeam;
 use crate::runtime::providers;
 use crate::workspace::git_diff;
 use uuid::Uuid;
@@ -217,6 +217,10 @@ fn status_get_tool() -> ToolDef {
     )
 }
 
+fn worker_slot_enum_json() -> Value {
+    json!(["easy", "medium", "hard", "hardest", "3d_build", "3d_design"])
+}
+
 fn subthread_items_schema() -> Value {
     json!({
         "type": "array",
@@ -229,8 +233,12 @@ fn subthread_items_schema() -> Value {
                 "title": { "type": "string", "description": "Short name that tells this result apart from its siblings." },
                 "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
                 "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
-                "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
-                "model_tier": { "type": "string", "enum": ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"] },
+                "work_type": { "type": "string", "description": "Slug from the Work Type Index (or 'unclassified')." },
+                "one_way_door": { "type": "boolean", "description": "Bump the resolved routing slot up by one step when touching contracts, schemas, or borderline complexity." },
+                "fallback_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Fallback worker slot when work_type is 'unclassified'." },
+                "suggested_slug": { "type": "string", "description": "Proposed slug when work_type is 'unclassified'." },
+                "unclassified_reason": { "type": "string", "description": "Why no existing Work Type Index entry fits." },
+                "routing_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Optional explicit worker slot override." },
                 "agent_id": { "type": "string" },
                 "model": { "type": "string" }
             },
@@ -267,7 +275,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "models_get",
-            "Read configured model assignments across all orchestration tiers (dispatcher, main, build, sub, chat, modeling_3d), effective routing under provider limits, fallback overrides, presets, active preset match, and optionally cached available models.",
+            "Read configured model assignments across all 7 orchestration slots (dispatch, easy, medium, hard, hardest, 3d_build, 3d_design), effective routing under provider limits, fallback overrides, presets, active preset match, the Work Type Index, and optionally cached available models.",
             json!({
                 "type": "object",
                 "properties": {
@@ -281,7 +289,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "models_update",
-            "Update configured orchestration models immediately: apply a preset by id/name, override individual tier assignments, toggle auto_switch_on_provider_limit, or update fallback overrides.",
+            "Update configured orchestration models immediately: apply a preset by id/name, override individual slot assignments, toggle auto_switch_on_provider_limit, or update fallback overrides.",
             json!({
                 "type": "object",
                 "properties": {
@@ -289,9 +297,9 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "type": "string",
                         "description": "Built-in or custom preset id or name to apply (e.g. 'builtin:claude', 'Gemini', 'Hybrid')."
                     },
-                    "tiers": {
+                    "slots": {
                         "type": "object",
-                        "description": "Per-tier model overrides. Keys: dispatcher, main, build, sub, chat, modeling_3d (aliases: 3d, 3d_modeling). Values: { model, agent? } or model string."
+                        "description": "Per-slot model overrides. Keys: dispatch, easy, medium, hard, hardest, 3d_build, 3d_design. Values: { model, agent? } or model string."
                     },
                     "auto_switch_on_provider_limit": {
                         "type": "boolean",
@@ -299,11 +307,11 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "fallback_on_claude_limit": {
                         "type": "object",
-                        "description": "Partial update of tier overrides used when Claude hits its limit. Pass null for a tier to clear its override."
+                        "description": "Partial update of slot overrides used when Claude hits its limit. Pass null for a slot to clear its override."
                     },
                     "fallback_on_antigravity_limit": {
                         "type": "object",
-                        "description": "Partial update of tier overrides used when Antigravity hits its limit. Pass null for a tier to clear its override."
+                        "description": "Partial update of slot overrides used when Antigravity hits its limit. Pass null for a slot to clear its override."
                     }
                 },
                 "additionalProperties": false
@@ -327,9 +335,9 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "type": "string",
                         "description": "Custom preset id for update or delete."
                     },
-                    "tiers": {
+                    "slots": {
                         "type": "object",
-                        "description": "Optional per-tier model overrides overlaid onto current choices (create) or existing preset choices (update)."
+                        "description": "Optional per-slot model overrides overlaid onto current choices (create) or existing preset choices (update)."
                     }
                 },
                 "required": ["action"],
@@ -349,15 +357,31 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "branch": { "type": "string", "description": "Optional base branch for the task's git worktree (defaults to the project's default branch or current HEAD; worktrees are used by default whenever enabled on the repo)." },
                     "use_worktree": { "type": "boolean", "description": "Ignored for git repos with worktrees enabled: threads always run in an isolated worktree. Pass true to require one." },
                     "worktree_hint": { "type": "string", "description": "Optional slug hint for worktree branch/directory." },
-                    "task_class": {
+                    "work_type": {
                         "type": "string",
-                        "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"],
-                        "description": "Semantic request classification used to pick the right model tier automatically when model_tier is omitted: 'query'/'audit'/'ops' -> 'sub' (fast model for Linear lookups, status checks, scouting, simple mechanical edits); 'spec'/'complex_fix'/'run' -> 'main' (deep reasoning for plans, architecture, tricky/stateful bugs, and direct user-approved operations needing permission-mode parity); 'build' -> 'orchestrator_neon' (well-specced direct implementation); '3d' -> 'modeling_3d' (3D modeling, meshes, geometry, Blender, CAD, procedural 3D assets, and 3D scenes)."
+                        "description": "Required classification slug from the Work Type Index, or 'unclassified' with fallback_slot, suggested_slug, and unclassified_reason."
                     },
-                    "model_tier": {
+                    "one_way_door": {
+                        "type": "boolean",
+                        "description": "Pass true when borderline or touching public contracts, schemas, wire protocols, or core architectural boundaries to escalate the resolved slot by one step."
+                    },
+                    "fallback_slot": {
                         "type": "string",
-                        "enum": ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"],
-                        "description": "Explicit model routing tier: 'sub' (fast model via orchestration_sub_model for queries, Linear lookups, scouting, audits, and simple ops), 'main' (Stage-1 specs/plans, architecture, and complex/stateful bug fixes via orchestration_main_model), 'orchestrator_neon' (well-specced build/implementation turns on the configured Build model, or Sonnet High when Build is set to Orchestrator (Opus), which only runs approved plans), 'chat' (drafting answers to Slack questions and other human-facing writing via orchestration_chat_model; not for code, planning or research), or 'modeling_3d' (3D modeling, Blender, CAD, and procedural 3D assets via orchestration_modeling_3d_model). Overrides task_class; overridden by explicit agent_id/model."
+                        "enum": worker_slot_enum_json(),
+                        "description": "Worker slot to run immediately when work_type is 'unclassified' (defaults to 'hard')."
+                    },
+                    "suggested_slug": {
+                        "type": "string",
+                        "description": "Proposed snake_case work type slug when work_type is 'unclassified'."
+                    },
+                    "unclassified_reason": {
+                        "type": "string",
+                        "description": "Short explanation of why no existing Work Type Index entry fits."
+                    },
+                    "routing_slot": {
+                        "type": "string",
+                        "enum": worker_slot_enum_json(),
+                        "description": "Optional explicit worker slot override."
                     },
                     "agent_id": { "type": "string", "description": "Optional agent ID override." },
                     "model": { "type": "string", "description": "Optional model override." },
@@ -407,7 +431,12 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does overall, including what happens after the user picks." },
                     "project_id": { "type": "string" },
-                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
+                    "work_type": { "type": "string", "description": "Parent work type slug from the Work Type Index (or 'unclassified')." },
+                    "one_way_door": { "type": "boolean" },
+                    "fallback_slot": { "type": "string", "enum": worker_slot_enum_json() },
+                    "suggested_slug": { "type": "string" },
+                    "unclassified_reason": { "type": "string" },
+                    "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
                     "items": subthread_items_schema()
                 },
@@ -424,7 +453,12 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "task_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": subthreads::MAX_SUBTHREADS },
                     "title": { "type": "string", "description": "Title of the new parent thread." },
                     "goal": { "type": "string", "description": "What the parent thread does after the user picks." },
-                    "task_class": { "type": "string", "enum": ["query", "audit", "ops", "run", "spec", "complex_fix", "build", "3d"] },
+                    "work_type": { "type": "string", "description": "Parent work type slug from the Work Type Index (or 'unclassified')." },
+                    "one_way_door": { "type": "boolean" },
+                    "fallback_slot": { "type": "string", "enum": worker_slot_enum_json() },
+                    "suggested_slug": { "type": "string" },
+                    "unclassified_reason": { "type": "string" },
+                    "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "parent_task_id": { "type": "string" }
                 },
                 "required": ["task_ids"],
@@ -661,7 +695,8 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
                             "type": "object",
                             "properties": {
                                 "title": { "type": "string" },
-                                "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." }
+                                "prompt": { "type": "string", "description": "Everything the writer needs; it sees only this." },
+                                "work_type": { "type": "string", "description": "Optional Work Type Index slug for this slice (defaults to 'bounded_feature')." }
                             },
                             "required": ["title", "prompt"],
                             "additionalProperties": false
@@ -1058,13 +1093,6 @@ fn parse_work_key_input(args: &Value) -> Result<Option<String>, String> {
         .transpose()
 }
 
-struct RequestedModel {
-    agent_id: String,
-    model: String,
-    task_class: Option<String>,
-    model_tier: Option<String>,
-}
-
 const GENERIC_REPLY_TITLES: &[&str] = &[
     "y",
     "yes",
@@ -1117,69 +1145,64 @@ fn validate_task_title(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn is_non_build_tier(tier: &str) -> bool {
-    tier != "orchestrator_neon" && tier != "build"
+fn parse_worker_slot(raw: Option<&str>, field_name: &str) -> Result<Option<RoutingSlot>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match RoutingSlot::parse(raw) {
+        Some(slot) if slot.is_worker_slot() => Ok(Some(slot)),
+        _ => Err(format!(
+            "Invalid {field_name} '{raw}': expected one of easy, medium, hard, hardest, 3d_build, 3d_design"
+        )),
+    }
 }
 
-fn resolve_requested_model(
+fn resolve_requested_routing(
     db: &Database,
     args: &Value,
-    default_tier: &str,
-) -> Result<RequestedModel, String> {
-    let explicit_tier = normalize_routing_tier(arg_str(args, "model_tier").as_deref())?;
-    let task_class = arg_str(args, "task_class");
-    let classified_tier = resolve_tier_for_task_class(task_class.as_deref())?;
-    let effective_tier = explicit_tier.as_deref().or(classified_tier);
-    let resolved_tier = effective_tier.unwrap_or(default_tier);
-    let (tier_agent, tier_model) = resolve_model_for_tier(db, Some(resolved_tier))?;
-    let explicit_model = arg_str(args, "model");
-    let mut model = explicit_model.clone().unwrap_or(tier_model);
-    let mut agent_id = match arg_str(args, "agent_id") {
-        Some(a) => a,
-        None if explicit_model.is_some() => {
-            resolve_agent_for_model_switch(&tier_agent, None, &model)
-        }
-        None => tier_agent,
+    default_work_type: &str,
+) -> Result<(ResolvedRouting, Option<UnclassifiedProposal>), String> {
+    let work_type = arg_str(args, "work_type");
+    let one_way_door = arg_bool(args, "one_way_door").unwrap_or(false);
+    let explicit_slot = parse_worker_slot(arg_str(args, "routing_slot").as_deref(), "routing_slot")?;
+    let fallback_slot_arg = parse_worker_slot(arg_str(args, "fallback_slot").as_deref(), "fallback_slot")?;
+    let suggested_slug = arg_str(args, "suggested_slug").unwrap_or_default();
+    let unclassified_reason = arg_str(args, "unclassified_reason").unwrap_or_default();
+    let is_unclassified = work_type
+        .as_deref()
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .is_some_and(|lower| {
+            lower == UNCLASSIFIED_WORK_TYPE
+                || lower.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"))
+        });
+    let proposal = if is_unclassified
+        || fallback_slot_arg.is_some()
+        || !suggested_slug.is_empty()
+        || !unclassified_reason.is_empty()
+    {
+        Some(UnclassifiedProposal {
+            fallback_slot: fallback_slot_arg.unwrap_or(RoutingSlot::Hard),
+            suggested_slug,
+            reason: unclassified_reason,
+        })
+    } else {
+        None
     };
     let explicit_agent = arg_str(args, "agent_id");
-    if is_non_build_tier(resolved_tier) && explicit_model.is_none() {
-        if let Some(team) = BuildTeam::parse(&model) {
-            if explicit_agent.is_none() {
-                agent_id = team.lead_agent().to_string();
-            }
-            model = team.lead;
-        } else if model.eq_ignore_ascii_case(STAGE2_BUILD_ORCHESTRATOR_MODEL) {
-            let (main_agent, main_model) = resolve_model_for_tier(db, Some("main"))?;
-            if let Some(team) = BuildTeam::parse(&main_model) {
-                if explicit_agent.is_none() {
-                    agent_id = team.lead_agent().to_string();
-                }
-                model = team.lead;
-            } else if !main_model.eq_ignore_ascii_case(STAGE2_BUILD_ORCHESTRATOR_MODEL) {
-                if explicit_agent.is_none() {
-                    agent_id = main_agent;
-                }
-                model = main_model;
-            }
-        }
-    }
-    let model_tier = if explicit_model.is_some() && explicit_tier.is_none() {
-        classified_tier
-            .map(str::to_string)
-            .or_else(|| infer_model_tier_for_task(db, &model, None))
-    } else {
-        Some(resolved_tier.to_string())
-    };
-    Ok(RequestedModel {
-        agent_id,
-        model,
-        task_class,
-        model_tier,
-    })
+    let explicit_model = arg_str(args, "model");
+    let resolved = work_types::resolve_work_type_routing(
+        db,
+        work_type.as_deref(),
+        one_way_door,
+        proposal.as_ref(),
+        explicit_slot,
+        explicit_agent.as_deref(),
+        explicit_model.as_deref(),
+        default_work_type,
+    )?;
+    Ok((resolved, proposal))
 }
 
-/// why: Sub-threads run on their parent's model unless an item asks for another. A build team
-/// only leads builds, so its sub-threads use the main model.
 fn parse_subthread_items(
     db: &Database,
     args: &Value,
@@ -1196,25 +1219,90 @@ fn parse_subthread_items(
             let prompt = arg_str_raw(item, "prompt")
                 .filter(|p| !p.trim().is_empty())
                 .ok_or_else(|| format!("Sub-thread “{title}” has no prompt"))?;
-            let mut requested = resolve_requested_model(db, item, "main")?;
-            let asks_for_model = ["model", "model_tier", "task_class", "agent_id"]
-                .iter()
-                .any(|key| arg_str(item, key).is_some());
-            if let Some(parent) = parent
-                .filter(|p| !asks_for_model && BuildTeam::parse(&p.model).is_none())
-            {
-                requested.agent_id.clone_from(&parent.agent_id);
-                requested.model.clone_from(&parent.model);
-                requested.model_tier.clone_from(&parent.model_tier);
-            }
+            let asks_for_routing = [
+                "work_type",
+                "one_way_door",
+                "fallback_slot",
+                "suggested_slug",
+                "unclassified_reason",
+                "routing_slot",
+                "agent_id",
+                "model",
+            ]
+            .iter()
+            .any(|key| match item.get(*key) {
+                Some(Value::String(s)) => !s.trim().is_empty(),
+                Some(Value::Bool(b)) => *b,
+                _ => false,
+            });
+            let (agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason) =
+                if let Some(parent) = parent.filter(|_| !asks_for_routing) {
+                    let custom_parent_agent =
+                        !matches!(parent.agent_id.as_str(), "claude" | "claude-cli" | "agy");
+                    if is_plan_high_work_type(parent.work_type.as_deref(), parent.routing_slot) {
+                        let (resolved, _) =
+                            resolve_requested_routing(db, item, "bounded_feature")?;
+                        let (agent_id, model) = if custom_parent_agent {
+                            (parent.agent_id.clone(), parent.model.clone())
+                        } else {
+                            (resolved.agent_id, resolved.model)
+                        };
+                        (
+                            agent_id,
+                            model,
+                            Some(resolved.work_type),
+                            Some(resolved.slot),
+                            Some(resolved.base_slot),
+                            resolved.escalation_reason,
+                        )
+                    } else if custom_parent_agent
+                        || matches!(
+                            parent.routing_slot,
+                            Some(RoutingSlot::Easy | RoutingSlot::Medium)
+                        )
+                    {
+                        (
+                            parent.agent_id.clone(),
+                            parent.model.clone(),
+                            parent.work_type.clone(),
+                            parent.routing_slot,
+                            parent.base_routing_slot.or(parent.routing_slot),
+                            None,
+                        )
+                    } else {
+                        let (resolved, _) =
+                            resolve_requested_routing(db, item, "bounded_feature")?;
+                        (
+                            resolved.agent_id,
+                            resolved.model,
+                            Some(resolved.work_type),
+                            Some(resolved.slot),
+                            Some(resolved.base_slot),
+                            resolved.escalation_reason,
+                        )
+                    }
+                } else {
+                    let (resolved, _) = resolve_requested_routing(db, item, "bounded_feature")?;
+                    (
+                        resolved.agent_id,
+                        resolved.model,
+                        Some(resolved.work_type),
+                        Some(resolved.slot),
+                        Some(resolved.base_slot),
+                        resolved.escalation_reason,
+                    )
+                };
             Ok(SubthreadSpec {
                 goal: arg_str_raw(item, "goal").unwrap_or_else(|| prompt.clone()),
                 title,
                 prompt,
-                agent_id: requested.agent_id,
-                model: requested.model,
-                task_class: requested.task_class,
-                model_tier: requested.model_tier,
+                agent_id,
+                model,
+                work_type,
+                routing_slot,
+                base_routing_slot,
+                slot_escalation_reason,
+                is_writer: false,
             })
         })
         .collect()
@@ -1238,24 +1326,29 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
     }
     let project_id = arg_str(args, "project_id");
     subthreads::check_project_folder(&state.db, project_id.as_deref())?;
-    let requested = resolve_requested_model(&state.db, args, "main")?;
-    let inferred_class = requested.task_class.or_else(|| {
-        let first = specs.first()?.task_class.as_deref()?;
+    let (resolved, _) = resolve_requested_routing(&state.db, args, "bounded_feature")?;
+    let inferred_work_type = if arg_str(args, "work_type").is_some() {
+        resolved.work_type
+    } else {
         specs
-            .iter()
-            .all(|s| s.task_class.as_deref() == Some(first))
-            .then(|| first.to_string())
-    });
+            .first()
+            .and_then(|s| s.work_type.as_deref())
+            .filter(|first| specs.iter().all(|s| s.work_type.as_deref() == Some(*first)))
+            .map(str::to_string)
+            .unwrap_or(resolved.work_type)
+    };
     let parent = store::create_task(
         &state.db,
         CreateOrchTaskParams {
             goal: arg_str_raw(args, "goal").unwrap_or_else(|| title.clone()),
             title,
             project_id,
-            agent_id: requested.agent_id,
-            model: requested.model,
-            task_class: inferred_class,
-            model_tier: requested.model_tier,
+            agent_id: resolved.agent_id,
+            model: resolved.model,
+            work_type: Some(inferred_work_type),
+            routing_slot: Some(resolved.slot),
+            base_routing_slot: Some(resolved.base_slot),
+            slot_escalation_reason: resolved.escalation_reason,
             ..Default::default()
         },
     )?;
@@ -1308,16 +1401,23 @@ async fn group_threads(state: &AppState, args: &Value) -> Result<Value, String> 
     let parent_id = arg_str(args, "parent_task_id");
     let new_parent = |first: &OrchTask| {
         let title = title.ok_or_else(|| "'title' is required for a new parent thread".to_string())?;
-        let requested = resolve_requested_model(&state.db, args, "main")?;
+        let (resolved, _) = resolve_requested_routing(&state.db, args, "bounded_feature")?;
+        let work_type = if arg_str(args, "work_type").is_some() {
+            Some(resolved.work_type)
+        } else {
+            first.work_type.clone().or(Some(resolved.work_type))
+        };
         Ok(CreateOrchTaskParams {
             goal: arg_str_raw(args, "goal").unwrap_or_else(|| title.clone()),
             title,
             project_id: first.project_id.clone(),
             base_branch: first.base_branch.clone(),
-            agent_id: requested.agent_id,
-            model: requested.model,
-            task_class: requested.task_class.or_else(|| first.task_class.clone()),
-            model_tier: requested.model_tier,
+            agent_id: resolved.agent_id,
+            model: resolved.model,
+            work_type,
+            routing_slot: Some(resolved.slot),
+            base_routing_slot: Some(resolved.base_slot),
+            slot_escalation_reason: resolved.escalation_reason,
             ..Default::default()
         })
     };
@@ -1507,42 +1607,38 @@ async fn execute_status_get(state: &AppState, args: &Value) -> ToolOutput {
     ToolOutput::ok_json(&json!({ "items": items }))
 }
 
-fn canonical_tier_key(raw: &str) -> Result<&'static str, String> {
-    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-        "dispatcher" => Ok("dispatcher"),
-        "main" => Ok("main"),
-        "build" | "orchestrator_neon" => Ok("build"),
-        "sub" => Ok("sub"),
-        "chat" => Ok("chat"),
-        "modeling_3d" | "3d" | "3d_modeling" | "three_d" => Ok("modeling_3d"),
-        other => Err(format!(
-            "Unknown tier '{other}': expected dispatcher, main, build, sub, chat, or modeling_3d"
-        )),
+fn canonical_slot_key(raw: &str) -> Result<RoutingSlot, String> {
+    RoutingSlot::parse(raw).ok_or_else(|| {
+        format!(
+            "Unknown slot '{raw}': expected dispatch, easy, medium, hard, hardest, 3d_build, or 3d_design"
+        )
+    })
+}
+
+fn slot_choice_mut(choices: &mut fallback::TierChoices, slot: RoutingSlot) -> &mut TierModelChoice {
+    match slot {
+        RoutingSlot::Dispatch => &mut choices.dispatch,
+        RoutingSlot::Easy => &mut choices.easy,
+        RoutingSlot::Medium => &mut choices.medium,
+        RoutingSlot::Hard => &mut choices.hard,
+        RoutingSlot::Hardest => &mut choices.hardest,
+        RoutingSlot::Build3d => &mut choices.build_3d,
+        RoutingSlot::Design3d => &mut choices.design_3d,
     }
 }
 
-fn tier_choice_mut<'a>(choices: &'a mut fallback::TierChoices, key: &str) -> &'a mut TierModelChoice {
-    match key {
-        "dispatcher" => &mut choices.dispatcher,
-        "main" => &mut choices.main,
-        "build" => &mut choices.build,
-        "sub" => &mut choices.sub,
-        "chat" => &mut choices.chat,
-        _ => &mut choices.modeling_3d,
-    }
-}
-
-fn fallback_slot_mut<'a>(
-    profile: &'a mut TierFallbackProfile,
-    key: &str,
-) -> &'a mut Option<TierModelChoice> {
-    match key {
-        "dispatcher" => &mut profile.dispatcher,
-        "main" => &mut profile.main,
-        "build" => &mut profile.build,
-        "sub" => &mut profile.sub,
-        "chat" => &mut profile.chat,
-        _ => &mut profile.modeling_3d,
+fn fallback_slot_mut(
+    profile: &mut TierFallbackProfile,
+    slot: RoutingSlot,
+) -> &mut Option<TierModelChoice> {
+    match slot {
+        RoutingSlot::Dispatch => &mut profile.dispatch,
+        RoutingSlot::Easy => &mut profile.easy,
+        RoutingSlot::Medium => &mut profile.medium,
+        RoutingSlot::Hard => &mut profile.hard,
+        RoutingSlot::Hardest => &mut profile.hardest,
+        RoutingSlot::Build3d => &mut profile.build_3d,
+        RoutingSlot::Design3d => &mut profile.design_3d,
     }
 }
 
@@ -1565,7 +1661,7 @@ fn parse_tier_choice(value: &Value, current_agent: &str) -> Result<TierModelChoi
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Tier choice object requires a non-empty 'model' string".to_string())?;
+                .ok_or_else(|| "Slot choice object requires a non-empty 'model' string".to_string())?;
             let explicit_agent = map
                 .get("agent")
                 .and_then(Value::as_str)
@@ -1577,19 +1673,19 @@ fn parse_tier_choice(value: &Value, current_agent: &str) -> Result<TierModelChoi
                 model: model.to_string(),
             })
         }
-        _ => Err("Tier choice must be a model string or { model, agent? } object".to_string()),
+        _ => Err("Slot choice must be a model string or { model, agent? } object".to_string()),
     }
 }
 
-fn apply_tiers_override(choices: &mut fallback::TierChoices, value: &Value) -> Result<(), String> {
+fn apply_slots_override(choices: &mut fallback::TierChoices, value: &Value) -> Result<(), String> {
     let map = value
         .as_object()
-        .ok_or_else(|| "'tiers' must be an object".to_string())?;
+        .ok_or_else(|| "'slots' must be an object".to_string())?;
     for (raw_key, val) in map {
-        let key = canonical_tier_key(raw_key)?;
-        let slot = tier_choice_mut(choices, key);
-        let parsed = parse_tier_choice(val, &slot.agent)?;
-        *slot = parsed;
+        let slot = canonical_slot_key(raw_key)?;
+        let target = slot_choice_mut(choices, slot);
+        let parsed = parse_tier_choice(val, &target.agent)?;
+        *target = parsed;
     }
     Ok(())
 }
@@ -1604,24 +1700,17 @@ fn apply_fallback_override(
         .ok_or_else(|| "Fallback profile update must be an object".to_string())?;
     let mut next = existing.clone();
     for (raw_key, val) in map {
-        let key = canonical_tier_key(raw_key)?;
-        let fallback_agent = match key {
-            "dispatcher" => &default_choices.dispatcher.agent,
-            "main" => &default_choices.main.agent,
-            "build" => &default_choices.build.agent,
-            "sub" => &default_choices.sub.agent,
-            "chat" => &default_choices.chat.agent,
-            _ => &default_choices.modeling_3d.agent,
-        };
-        let slot = fallback_slot_mut(&mut next, key);
+        let slot = canonical_slot_key(raw_key)?;
+        let fallback_agent = default_choices.get(slot).agent.as_str();
+        let target = fallback_slot_mut(&mut next, slot);
         if val.is_null() {
-            *slot = None;
+            *target = None;
         } else {
-            let current_agent = slot
+            let current_agent = target
                 .as_ref()
                 .map(|c| c.agent.as_str())
-                .unwrap_or(fallback_agent.as_str());
-            *slot = Some(parse_tier_choice(val, current_agent)?);
+                .unwrap_or(fallback_agent);
+            *target = Some(parse_tier_choice(val, current_agent)?);
         }
     }
     Ok(next.normalized())
@@ -1649,10 +1738,11 @@ async fn execute_models_get(state: &AppState, args: &Value) -> ToolOutput {
     let limits = fallback::status(&state.db);
     let presets = presets::all_presets(&state.db, &settings);
     let active_preset_id = presets::find_matching_preset(&configured, &presets);
+    let work_type_index = merged_work_type_index(&settings.work_type_index_overrides);
 
     let mut payload = json!({
+        "slots": configured,
         "configured": configured,
-        "build_writers": settings.orchestration_build_writers,
         "effective": limits.effective,
         "active_profile": limits.active_profile,
         "auto_switch_on_provider_limit": settings.auto_switch_on_provider_limit,
@@ -1660,6 +1750,7 @@ async fn execute_models_get(state: &AppState, args: &Value) -> ToolOutput {
         "fallback_on_antigravity_limit": settings.fallback_on_antigravity_limit,
         "active_preset_id": active_preset_id,
         "presets": presets,
+        "work_type_index": work_type_index,
     });
     if include_available {
         let available_models = providers::fetch_all_integration_models(&settings, false).await;
@@ -1680,7 +1771,7 @@ async fn execute_models_get(state: &AppState, args: &Value) -> ToolOutput {
 
 fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
     let preset_arg = arg_str(args, "preset");
-    let tiers_arg = args.get("tiers").filter(|v| !v.is_null());
+    let slots_arg = args.get("slots").filter(|v| !v.is_null());
     let auto_switch_arg = arg_bool(args, "auto_switch_on_provider_limit");
     let claude_fb_arg = args
         .get("fallback_on_claude_limit")
@@ -1690,13 +1781,13 @@ fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
         .filter(|v| !v.is_null());
 
     if preset_arg.is_none()
-        && tiers_arg.is_none()
+        && slots_arg.is_none()
         && auto_switch_arg.is_none()
         && claude_fb_arg.is_none()
         && agy_fb_arg.is_none()
     {
         return ToolOutput::err(
-            "Provide at least one field to update: preset, tiers, auto_switch_on_provider_limit, fallback_on_claude_limit, or fallback_on_antigravity_limit".to_string(),
+            "Provide at least one field to update: preset, slots, auto_switch_on_provider_limit, fallback_on_claude_limit, or fallback_on_antigravity_limit".to_string(),
         );
     }
 
@@ -1717,52 +1808,51 @@ fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
         preset_applied = Some(found.id.clone());
     }
 
-    if let Some(tiers_val) = tiers_arg {
-        if let Err(e) = apply_tiers_override(&mut next, tiers_val) {
+    if let Some(slots_val) = slots_arg {
+        if let Err(e) = apply_slots_override(&mut next, slots_val) {
             return ToolOutput::err(e);
         }
     }
 
     let mut patch = PatchSettingsReq::default();
     let mut changed = Vec::new();
-    for (tier, before_choice, after_choice) in [
-        ("dispatcher", &before.dispatcher, &next.dispatcher),
-        ("main", &before.main, &next.main),
-        ("build", &before.build, &next.build),
-        ("sub", &before.sub, &next.sub),
-        ("chat", &before.chat, &next.chat),
-        ("modeling_3d", &before.modeling_3d, &next.modeling_3d),
-    ] {
+    for slot in RoutingSlot::ALL {
+        let before_choice = before.get(slot);
+        let after_choice = next.get(slot);
         if before_choice != after_choice {
             changed.push(json!({
-                "tier": tier,
+                "slot": slot.as_str(),
                 "before": before_choice,
                 "after": after_choice,
             }));
-            match tier {
-                "dispatcher" => {
-                    patch.orchestration_dispatcher_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_dispatcher_model = Some(after_choice.model.clone());
+            match slot {
+                RoutingSlot::Dispatch => {
+                    patch.orchestration_dispatch_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_dispatch_model = Some(after_choice.model.clone());
                 }
-                "main" => {
-                    patch.orchestration_main_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_main_model = Some(after_choice.model.clone());
+                RoutingSlot::Easy => {
+                    patch.orchestration_easy_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_easy_model = Some(after_choice.model.clone());
                 }
-                "build" => {
-                    patch.orchestration_build_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_build_model = Some(after_choice.model.clone());
+                RoutingSlot::Medium => {
+                    patch.orchestration_medium_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_medium_model = Some(after_choice.model.clone());
                 }
-                "sub" => {
-                    patch.orchestration_sub_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_sub_model = Some(after_choice.model.clone());
+                RoutingSlot::Hard => {
+                    patch.orchestration_hard_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_hard_model = Some(after_choice.model.clone());
                 }
-                "chat" => {
-                    patch.orchestration_chat_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_chat_model = Some(after_choice.model.clone());
+                RoutingSlot::Hardest => {
+                    patch.orchestration_hardest_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_hardest_model = Some(after_choice.model.clone());
                 }
-                _ => {
-                    patch.orchestration_modeling_3d_agent = Some(after_choice.agent.clone());
-                    patch.orchestration_modeling_3d_model = Some(after_choice.model.clone());
+                RoutingSlot::Build3d => {
+                    patch.orchestration_3d_build_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_3d_build_model = Some(after_choice.model.clone());
+                }
+                RoutingSlot::Design3d => {
+                    patch.orchestration_3d_design_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_3d_design_model = Some(after_choice.model.clone());
                 }
             }
         }
@@ -1800,6 +1890,7 @@ fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
 
     let mut payload = json!({
         "changed": changed,
+        "slots": configured,
         "configured": configured,
         "effective": limits.effective,
         "active_profile": limits.active_profile,
@@ -1851,7 +1942,7 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
     };
     let name_arg = arg_str(args, "name");
     let preset_id_arg = arg_str(args, "preset_id");
-    let tiers_arg = args.get("tiers").filter(|v| !v.is_null());
+    let slots_arg = args.get("slots").filter(|v| !v.is_null());
 
     let settings = match state.db.get_settings() {
         Ok(s) => s,
@@ -1879,20 +1970,21 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                 return ToolOutput::err(format!("A preset named '{name}' already exists"));
             }
             let mut choices = current.clone();
-            if let Some(tiers_val) = tiers_arg {
-                if let Err(e) = apply_tiers_override(&mut choices, tiers_val) {
+            if let Some(slots_val) = slots_arg {
+                if let Err(e) = apply_slots_override(&mut choices, slots_val) {
                     return ToolOutput::err(e);
                 }
             }
             let preset = ModelPreset {
                 id: generate_preset_id(&custom),
                 name,
-                dispatcher: choices.dispatcher,
-                main: choices.main,
-                build: choices.build,
-                sub: choices.sub,
-                chat: Some(choices.chat),
-                modeling_3d: Some(choices.modeling_3d),
+                dispatch: choices.dispatch,
+                easy: choices.easy,
+                medium: choices.medium,
+                hard: choices.hard,
+                hardest: choices.hardest,
+                build_3d: choices.build_3d,
+                design_3d: choices.design_3d,
             };
             custom.push(preset.clone());
             preset
@@ -1926,29 +2018,29 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     return ToolOutput::err(format!("A preset named '{new_name}' already exists"));
                 }
             }
-            let updated_preset = if let Some(tiers_val) = tiers_arg {
+            let updated_preset = if let Some(slots_val) = slots_arg {
                 let mut choices = fallback::TierChoices {
-                    dispatcher: existing.dispatcher,
-                    main: existing.main,
-                    build: existing.build,
-                    sub: existing.sub,
-                    chat: existing.chat.unwrap_or_else(|| current.chat.clone()),
-                    modeling_3d: existing
-                        .modeling_3d
-                        .unwrap_or_else(|| current.modeling_3d.clone()),
+                    dispatch: existing.dispatch,
+                    easy: existing.easy,
+                    medium: existing.medium,
+                    hard: existing.hard,
+                    hardest: existing.hardest,
+                    build_3d: existing.build_3d,
+                    design_3d: existing.design_3d,
                 };
-                if let Err(e) = apply_tiers_override(&mut choices, tiers_val) {
+                if let Err(e) = apply_slots_override(&mut choices, slots_val) {
                     return ToolOutput::err(e);
                 }
                 ModelPreset {
                     id: existing.id,
                     name: renamed.unwrap_or(existing.name),
-                    dispatcher: choices.dispatcher,
-                    main: choices.main,
-                    build: choices.build,
-                    sub: choices.sub,
-                    chat: Some(choices.chat),
-                    modeling_3d: Some(choices.modeling_3d),
+                    dispatch: choices.dispatch,
+                    easy: choices.easy,
+                    medium: choices.medium,
+                    hard: choices.hard,
+                    hardest: choices.hardest,
+                    build_3d: choices.build_3d,
+                    design_3d: choices.design_3d,
                 }
             } else if let Some(new_name) = renamed {
                 ModelPreset {
@@ -1959,12 +2051,13 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                 ModelPreset {
                     id: existing.id,
                     name: existing.name,
-                    dispatcher: current.dispatcher.clone(),
-                    main: current.main.clone(),
-                    build: current.build.clone(),
-                    sub: current.sub.clone(),
-                    chat: Some(current.chat.clone()),
-                    modeling_3d: Some(current.modeling_3d.clone()),
+                    dispatch: current.dispatch.clone(),
+                    easy: current.easy.clone(),
+                    medium: current.medium.clone(),
+                    hard: current.hard.clone(),
+                    hardest: current.hardest.clone(),
+                    build_3d: current.build_3d.clone(),
+                    design_3d: current.design_3d.clone(),
                 }
             };
             custom[idx] = updated_preset.clone();
@@ -2458,10 +2551,11 @@ async fn execute_tool(
                 return ToolOutput::err(e);
             }
 
-            let requested = match resolve_requested_model(&state.db, &args, "main") {
-                Ok(r) => r,
-                Err(e) => return ToolOutput::err(e),
-            };
+            let (resolved, unclassified_proposal) =
+                match resolve_requested_routing(&state.db, &args, "bounded_feature") {
+                    Ok(r) => r,
+                    Err(e) => return ToolOutput::err(e),
+                };
 
             let requested_node_id = args
                 .get("requested_node_id")
@@ -2567,10 +2661,13 @@ async fn execute_tool(
                     branch,
                     base_branch,
                     worktree_path,
-                    agent_id: requested.agent_id,
-                    model: requested.model,
-                    task_class: requested.task_class,
-                    model_tier: requested.model_tier,
+                    agent_id: resolved.agent_id,
+                    model: resolved.model,
+                    work_type: Some(resolved.work_type),
+                    routing_slot: Some(resolved.slot),
+                    base_routing_slot: Some(resolved.base_slot),
+                    slot_escalation_reason: resolved.escalation_reason,
+                    is_writer: false,
                     work_key,
                     allow_duplicate_work_key: false,
                     parent_task_id: None,
@@ -2640,16 +2737,38 @@ async fn execute_tool(
                 .await;
                 return match held {
                     Ok(task) => {
+                        if let Some(proposal) = unclassified_proposal {
+                            let evo_state = state.clone();
+                            let evo_prompt = prompt.clone();
+                            tokio::spawn(async move {
+                                let _ = work_types::maybe_spawn_evolution_thread(
+                                    &evo_state,
+                                    &proposal,
+                                    &evo_prompt,
+                                )
+                                .await;
+                            });
+                        }
                         state
                             .orchestrator
                             .publish_event(state, OrchEvent::TaskCreated { task: task.clone() });
                         let linear_keys: Vec<&str> =
                             linear_blockers_list.iter().map(|(k, _)| k.as_str()).collect();
+                        let routing_display = format_routing_badge(
+                            task.routing_slot,
+                            task.work_type.as_deref(),
+                            &task.model,
+                        );
                         ToolOutput::ok_json(&json!({
                             "task": task,
                             "started": false,
                             "blocked": true,
-                            "linear_blockers": linear_keys
+                            "linear_blockers": linear_keys,
+                            "work_type": task.work_type,
+                            "routing_slot": task.routing_slot,
+                            "base_routing_slot": task.base_routing_slot,
+                            "slot_escalation_reason": task.slot_escalation_reason,
+                            "routing_display": routing_display
                         }))
                     }
                     Err(e) => {
@@ -2664,13 +2783,35 @@ async fn execute_tool(
 
             let start = arg_bool(&args, "start").unwrap_or(true);
             if start && !prompt.trim().is_empty() {
+                let evo_prompt = prompt.clone();
                 match ticket_manager::start_new_thread(state, &task.id, prompt, Vec::new()).await {
                     Ok(task) => {
+                        if let Some(proposal) = unclassified_proposal {
+                            let evo_state = state.clone();
+                            tokio::spawn(async move {
+                                let _ = work_types::maybe_spawn_evolution_thread(
+                                    &evo_state,
+                                    &proposal,
+                                    &evo_prompt,
+                                )
+                                .await;
+                            });
+                        }
                         let queued = task.status == OrchTaskStatus::Queued;
+                        let routing_display = format_routing_badge(
+                            task.routing_slot,
+                            task.work_type.as_deref(),
+                            &task.model,
+                        );
                         ToolOutput::ok_json(&json!({
                             "task": task,
                             "started": !queued,
-                            "queued": queued
+                            "queued": queued,
+                            "work_type": task.work_type,
+                            "routing_slot": task.routing_slot,
+                            "base_routing_slot": task.base_routing_slot,
+                            "slot_escalation_reason": task.slot_escalation_reason,
+                            "routing_display": routing_display
                         }))
                     }
                     Err(e) => {
@@ -2679,9 +2820,31 @@ async fn execute_tool(
                     }
                 }
             } else {
+                if let Some(proposal) = unclassified_proposal {
+                    let evo_state = state.clone();
+                    let evo_prompt = prompt.clone();
+                    tokio::spawn(async move {
+                        let _ = work_types::maybe_spawn_evolution_thread(
+                            &evo_state,
+                            &proposal,
+                            &evo_prompt,
+                        )
+                        .await;
+                    });
+                }
+                let routing_display = format_routing_badge(
+                    task.routing_slot,
+                    task.work_type.as_deref(),
+                    &task.model,
+                );
                 ToolOutput::ok_json(&json!({
                     "task": task,
-                    "started": false
+                    "started": false,
+                    "work_type": task.work_type,
+                    "routing_slot": task.routing_slot,
+                    "base_routing_slot": task.base_routing_slot,
+                    "slot_escalation_reason": task.slot_escalation_reason,
+                    "routing_display": routing_display
                 }))
             }
         }
@@ -3290,7 +3453,6 @@ async fn execute_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::PatchSettingsReq;
     use uuid::Uuid;
 
     fn temp_db() -> (Database, PathBuf) {
@@ -3320,104 +3482,106 @@ mod tests {
     }
 
     #[test]
-    fn resolve_requested_model_handles_run_class_build_team_unwrapping_and_tier_persistence() {
+    fn resolve_requested_routing_maps_work_types_one_way_door_and_unclassified() {
         let (db, dir) = temp_db();
 
-        let run_req = resolve_requested_model(&db, &json!({ "task_class": "run" }), "main").unwrap();
-        assert_eq!(run_req.task_class.as_deref(), Some("run"));
-        assert_eq!(run_req.model_tier.as_deref(), Some("main"));
+        let (easy, proposal) =
+            resolve_requested_routing(&db, &json!({ "work_type": "lookup" }), "bounded_feature")
+                .unwrap();
+        assert!(proposal.is_none());
+        assert_eq!(easy.work_type, "lookup");
+        assert_eq!(easy.base_slot, RoutingSlot::Easy);
+        assert_eq!(easy.slot, RoutingSlot::Easy);
+        assert_eq!(easy.escalation_reason, None);
 
-        let explicit_with_class = resolve_requested_model(
+        let (escalated, _) = resolve_requested_routing(
             &db,
-            &json!({ "task_class": "build", "model": "sonnet-high" }),
-            "main",
+            &json!({ "work_type": "bounded_feature", "one_way_door": true }),
+            "bounded_feature",
         )
         .unwrap();
-        assert_eq!(explicit_with_class.model, "sonnet-high");
-        assert_eq!(
-            explicit_with_class.model_tier.as_deref(),
-            Some("orchestrator_neon")
-        );
+        assert_eq!(escalated.base_slot, RoutingSlot::Medium);
+        assert_eq!(escalated.slot, RoutingSlot::Hard);
+        assert_eq!(escalated.escalation_reason.as_deref(), Some("one_way_door"));
 
-        let explicit_only =
-            resolve_requested_model(&db, &json!({ "model": "opus-high" }), "main").unwrap();
-        assert_eq!(explicit_only.model, "opus-high");
-        assert_eq!(explicit_only.model_tier.as_deref(), Some("main"));
-
-        db.patch_settings(PatchSettingsReq {
-            orchestration_main_agent: Some("claude".to_string()),
-            orchestration_main_model: Some("opus-orchestrator-high".to_string()),
-            ..Default::default()
-        })
+        let (uncl, prop) = resolve_requested_routing(
+            &db,
+            &json!({
+                "work_type": "unclassified",
+                "fallback_slot": "hard",
+                "suggested_slug": "billing-audit",
+                "unclassified_reason": "No billing audit work type exists"
+            }),
+            "bounded_feature",
+        )
         .unwrap();
-        let spec_req =
-            resolve_requested_model(&db, &json!({ "task_class": "spec" }), "main").unwrap();
-        assert_eq!(spec_req.model, "opus-high");
-        assert_eq!(spec_req.agent_id, "claude");
-        assert_eq!(spec_req.model_tier.as_deref(), Some("main"));
+        assert_eq!(uncl.work_type, "unclassified:billing_audit");
+        assert_eq!(uncl.slot, RoutingSlot::Hard);
+        assert!(prop.is_some());
+
+        let unknown =
+            resolve_requested_routing(&db, &json!({ "work_type": "nonexistent_slug" }), "bounded_feature");
+        assert!(unknown.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn chat_model_tier_is_accepted_and_resolves_to_the_saved_chat_choice() {
+    fn plan_high_parent_does_not_leak_slot_to_subthreads() {
         let (db, dir) = temp_db();
-
-        let default = resolve_requested_model(
+        let parent = store::create_task(
             &db,
-            &json!({ "task_class": "ops", "model_tier": "chat" }),
-            "main",
+            CreateOrchTaskParams {
+                title: "Swarm plan".to_string(),
+                goal: "Plan slices".to_string(),
+                agent_id: "claude".to_string(),
+                model: "opus-high".to_string(),
+                work_type: Some("swarm_plan".to_string()),
+                routing_slot: Some(RoutingSlot::Hardest),
+                base_routing_slot: Some(RoutingSlot::Hard),
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(default.agent_id, "agy");
-        assert_eq!(default.model, "gemini-4-helium-high");
-        assert_eq!(default.model_tier.as_deref(), Some("chat"));
 
-        db.patch_settings(PatchSettingsReq {
-            orchestration_chat_agent: Some("claude".to_string()),
-            orchestration_chat_model: Some("sonnet-high".to_string()),
-            ..Default::default()
-        })
+        let specs = parse_subthread_items(
+            &db,
+            &json!({
+                "items": [
+                    { "title": "Slice A", "prompt": "Build slice A" },
+                    { "title": "Slice B", "prompt": "Check logs", "work_type": "log_triage" }
+                ]
+            }),
+            Some(&parent),
+        )
         .unwrap();
-        let saved =
-            resolve_requested_model(&db, &json!({ "model_tier": "chat" }), "main").unwrap();
-        assert_eq!(saved.agent_id, "claude");
-        assert_eq!(saved.model, "sonnet-high");
-
-        let tools = orchestrator_tools();
-        let spawn = tools.iter().find(|t| t.name == "task_spawn").unwrap();
-        let subthreads = subthread_items_schema();
-        for tiers in [
-            &spawn.input_schema["properties"]["model_tier"]["enum"],
-            &subthreads["items"]["properties"]["model_tier"]["enum"],
-        ] {
-            assert!(tiers
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str() == Some("chat")));
-        }
+        assert_eq!(specs[0].work_type.as_deref(), Some("bounded_feature"));
+        assert_eq!(specs[0].routing_slot, Some(RoutingSlot::Medium));
+        assert_eq!(specs[1].work_type.as_deref(), Some("log_triage"));
+        assert_eq!(specs[1].routing_slot, Some(RoutingSlot::Easy));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn task_spawn_schema_reflects_worktree_by_default_and_run_task_class() {
+    fn task_spawn_schema_uses_two_layer_work_type_index() {
         let tools = orchestrator_tools();
         let spawn = tools.iter().find(|t| t.name == "task_spawn").unwrap();
-        let branch_desc = spawn.input_schema["properties"]["branch"]["description"]
-            .as_str()
-            .unwrap();
-        assert!(!branch_desc.contains("requires use_worktree=true"));
-        let classes = spawn.input_schema["properties"]["task_class"]["enum"]
-            .as_array()
-            .unwrap();
-        assert!(classes.iter().any(|v| v.as_str() == Some("run")));
-        assert!(classes.iter().any(|v| v.as_str() == Some("3d")));
-        let tiers = spawn.input_schema["properties"]["model_tier"]["enum"]
-            .as_array()
-            .unwrap();
-        assert!(tiers.iter().any(|v| v.as_str() == Some("modeling_3d")));
+        let props = &spawn.input_schema["properties"];
+        assert!(props.get("task_class").is_none());
+        assert!(props.get("model_tier").is_none());
+        assert!(props.get("work_type").is_some());
+        assert!(props.get("one_way_door").is_some());
+        assert!(props.get("fallback_slot").is_some());
+        assert!(props.get("suggested_slug").is_some());
+        assert!(props.get("unclassified_reason").is_some());
+        assert!(props.get("routing_slot").is_some());
+
+        let worker_tools = task_worker_tools();
+        let writers = worker_tools.iter().find(|t| t.name == "task_run_writers").unwrap();
+        assert!(writers.input_schema["properties"]["items"]["items"]["properties"]
+            .get("work_type")
+            .is_some());
     }
 
     fn temp_state() -> (AppState, PathBuf) {
@@ -3437,25 +3601,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn modeling_3d_task_class_and_tier_aliases_resolve_correctly() {
-        let (db, dir) = temp_db();
-
-        for args in [
-            json!({ "task_class": "3d" }),
-            json!({ "model_tier": "modeling_3d" }),
-            json!({ "model_tier": "3d" }),
-            json!({ "model_tier": "3d_modeling" }),
-        ] {
-            let resolved = resolve_requested_model(&db, &args, "main").unwrap();
-            assert_eq!(resolved.agent_id, "claude");
-            assert_eq!(resolved.model, "opus-medium");
-            assert_eq!(resolved.model_tier.as_deref(), Some("modeling_3d"));
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[tokio::test]
     async fn models_get_update_and_preset_manage_end_to_end() {
         let (state, dir) = temp_state();
@@ -3473,10 +3618,13 @@ mod tests {
             )
             .await,
         );
-        assert_eq!(initial["configured"]["modeling_3d"]["agent"], "claude");
-        assert_eq!(initial["configured"]["modeling_3d"]["model"], "opus-medium");
+        assert_eq!(initial["configured"]["3d_build"]["agent"], "claude");
+        assert_eq!(initial["configured"]["3d_build"]["model"], "opus-medium");
+        assert_eq!(initial["configured"]["dispatch"]["model"], "haiku");
         assert_eq!(initial["presets"].as_array().unwrap().len(), 3);
-        assert!(initial["active_preset_id"].is_null());
+        assert!(initial.get("build_writers").is_none());
+        assert!(initial["work_type_index"].as_array().unwrap().len() >= 40);
+        assert_eq!(initial["active_preset_id"], "builtin:claude");
 
         let applied = parse_ok_json(
             execute_tool(
@@ -3484,14 +3632,15 @@ mod tests {
                 &auth,
                 role,
                 "models_update",
-                json!({ "preset": "Claude" }),
+                json!({ "preset": "Hybrid" }),
             )
             .await,
         );
-        assert_eq!(applied["preset_applied"], "builtin:claude");
-        assert_eq!(applied["active_preset_id"], "builtin:claude");
-        assert_eq!(applied["configured"]["main"]["model"], "opus-medium");
-        assert_eq!(applied["configured"]["modeling_3d"]["model"], "opus-medium");
+        assert_eq!(applied["preset_applied"], "builtin:hybrid");
+        assert_eq!(applied["active_preset_id"], "builtin:hybrid");
+        assert_eq!(applied["configured"]["dispatch"]["model"], "gemini-helium-low");
+        assert_eq!(applied["configured"]["hardest"]["model"], "opus-high");
+        assert_eq!(applied["configured"]["3d_build"]["model"], "opus-medium");
         let mut saw_settings_updated = false;
         while let Ok(ev) = rx.try_recv() {
             if matches!(ev, ServerEvent::SettingsUpdated(_)) {
@@ -3507,37 +3656,37 @@ mod tests {
                 role,
                 "models_update",
                 json!({
-                    "tiers": {
-                        "3d": "gemini-4-neon-high",
-                        "sub": { "agent": "claude", "model": "haiku-low" }
+                    "slots": {
+                        "3d_build": "gemini-4-neon-high",
+                        "easy": { "agent": "claude", "model": "haiku" }
                     },
                     "fallback_on_claude_limit": {
-                        "modeling_3d": { "agent": "agy", "model": "gemini-4-neon-high" }
+                        "3d_design": { "agent": "agy", "model": "gemini-4-neon-high" }
                     }
                 }),
             )
             .await,
         );
-        assert_eq!(patched["configured"]["modeling_3d"]["agent"], "agy");
+        assert_eq!(patched["configured"]["3d_build"]["agent"], "agy");
         assert_eq!(
-            patched["configured"]["modeling_3d"]["model"],
+            patched["configured"]["3d_build"]["model"],
             "gemini-4-neon-high"
         );
-        assert_eq!(patched["configured"]["sub"]["model"], "haiku-low");
-        let changed_tiers: HashSet<&str> = patched["changed"]
+        assert_eq!(patched["configured"]["easy"]["model"], "haiku");
+        let changed_slots: HashSet<&str> = patched["changed"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| c["tier"].as_str().unwrap())
+            .map(|c| c["slot"].as_str().unwrap())
             .collect();
-        assert_eq!(changed_tiers, HashSet::from(["modeling_3d", "sub"]));
+        assert_eq!(changed_slots, HashSet::from(["3d_build", "easy"]));
         assert_eq!(
             state
                 .db
                 .get_settings()
                 .unwrap()
                 .fallback_on_claude_limit
-                .modeling_3d,
+                .design_3d,
             Some(TierModelChoice {
                 agent: "agy".to_string(),
                 model: "gemini-4-neon-high".to_string(),
@@ -3550,73 +3699,28 @@ mod tests {
                 &auth,
                 role,
                 "models_update",
-                json!({ "fallback_on_claude_limit": { "modeling_3d": null } }),
+                json!({ "fallback_on_claude_limit": { "3d_design": null } }),
             )
             .await,
         );
-        assert_eq!(cleared_fb["configured"]["modeling_3d"]["agent"], "agy");
+        assert_eq!(cleared_fb["configured"]["3d_build"]["agent"], "agy");
         assert!(state
             .db
             .get_settings()
             .unwrap()
             .fallback_on_claude_limit
-            .modeling_3d
+            .design_3d
             .is_none());
 
-        state
-            .db
-            .patch_settings(PatchSettingsReq {
-                model_presets: Some(vec![ModelPreset {
-                    id: "legacy_1".to_string(),
-                    name: "Legacy".to_string(),
-                    dispatcher: TierModelChoice {
-                        agent: "claude".to_string(),
-                        model: "sonnet-low".to_string(),
-                    },
-                    main: TierModelChoice {
-                        agent: "claude".to_string(),
-                        model: "opus-high".to_string(),
-                    },
-                    build: TierModelChoice {
-                        agent: "claude".to_string(),
-                        model: "opus-orchestrator-high".to_string(),
-                    },
-                    sub: TierModelChoice {
-                        agent: "claude".to_string(),
-                        model: "sonnet-medium".to_string(),
-                    },
-                    chat: None,
-                    modeling_3d: None,
-                }]),
-                ..Default::default()
-            })
-            .unwrap();
-        let legacy_applied = parse_ok_json(
-            execute_tool(
-                &state,
-                &auth,
-                role,
-                "models_update",
-                json!({ "preset": "legacy_1" }),
-            )
-            .await,
-        );
-        assert_eq!(legacy_applied["configured"]["main"]["model"], "opus-high");
-        assert_eq!(legacy_applied["configured"]["modeling_3d"]["agent"], "agy");
-        assert_eq!(
-            legacy_applied["configured"]["modeling_3d"]["model"],
-            "gemini-4-neon-high"
-        );
-
-        let bad_tier = execute_tool(
+        let bad_slot = execute_tool(
             &state,
             &auth,
             role,
             "models_update",
-            json!({ "tiers": { "nope": "opus-high" } }),
+            json!({ "slots": { "nope": "opus-high" } }),
         )
         .await;
-        assert!(matches!(bad_tier, ToolOutput::Error(_)));
+        assert!(matches!(bad_slot, ToolOutput::Error(_)));
 
         let bad_preset = execute_tool(
             &state,
@@ -3637,14 +3741,14 @@ mod tests {
                 json!({
                     "action": "create",
                     "name": "My Studio",
-                    "tiers": { "3d": { "agent": "claude", "model": "opus-medium" } }
+                    "slots": { "3d_build": { "agent": "claude", "model": "opus-medium" } }
                 }),
             )
             .await,
         );
         let created_id = created["preset"]["id"].as_str().unwrap().to_string();
         assert!(created_id.starts_with("preset_"));
-        assert_eq!(created["preset"]["modeling_3d"]["model"], "opus-medium");
+        assert_eq!(created["preset"]["3d_build"]["model"], "opus-medium");
 
         let dup_err = execute_tool(
             &state,
@@ -3666,13 +3770,13 @@ mod tests {
                     "action": "update",
                     "preset_id": created_id,
                     "name": "My Studio 2",
-                    "tiers": { "main": "sonnet-high" }
+                    "slots": { "hard": "sonnet-high" }
                 }),
             )
             .await,
         );
         assert_eq!(updated["preset"]["name"], "My Studio 2");
-        assert_eq!(updated["preset"]["main"]["model"], "sonnet-high");
+        assert_eq!(updated["preset"]["hard"]["model"], "sonnet-high");
 
         let builtin_err = execute_tool(
             &state,

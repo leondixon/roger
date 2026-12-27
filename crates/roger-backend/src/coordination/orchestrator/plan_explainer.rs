@@ -1502,7 +1502,8 @@ mod tests {
                 goal: "Find standout product engineer portfolios".into(),
                 agent_id: "mock".into(),
                 model: "mock-default".into(),
-                task_class: Some("audit".into()),
+                work_type: Some("codebase_research".into()),
+                routing_slot: Some(crate::coordination::orchestrator::types::RoutingSlot::Medium),
                 ..Default::default()
             },
         )

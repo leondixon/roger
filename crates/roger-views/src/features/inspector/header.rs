@@ -1,9 +1,9 @@
 use crate::features::widgets::small_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind,
-    InspectorAction, InspectorTab, ResolvedTokens, Role, ScrollAxis, TextAlign, TextStyle,
-    UiAction, UiCommand,
+    Border, Color, CursorKind, DiffAction, DockAction, Edges, FontKind, FontWeight, GuideAction,
+    IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, ScrollAxis, TextAlign,
+    TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
@@ -16,6 +16,10 @@ use roger_state::logic::threads::assignments::{
     assigned_issue_key, internal_ticket_id, is_auto_fix_task,
 };
 use roger_state::logic::threads::design_canvas::is_design_kind;
+use roger_state::logic::integrations::provider_limits::with_standing_in_note;
+use roger_state::logic::threads::routing_feedback::{
+    format_task_routing_badge, task_routing_escalation_note,
+};
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::{
@@ -775,6 +779,28 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         row = row.children(crate::features::artifacts::header_actions(ctx, task));
     } else if matches!(tab, Some(InspectorTab::Diff | InspectorTab::ReviewGuide)) {
         row = row.children(crate::features::artifacts::export_actions(ctx, task));
+    }
+
+    let models = state.features.settings.models.as_ref();
+    let route_badge = format_task_routing_badge(task, models);
+    if !route_badge.is_empty() {
+        let mut tip = format!("{route_badge} — Click to flag wrong model");
+        if let Some(esc) = task_routing_escalation_note(task) {
+            tip = format!("{tip}\n{esc}");
+        }
+        let tip = with_standing_in_note(&tip, task.preferred_model.as_deref(), models);
+        row = row.child(
+            pill_chip(
+                ctx,
+                "inspector-routing-pill",
+                route_badge,
+                Some(IconKind::Flag),
+                state.is_model_flagged(&task.id),
+                true,
+                DockAction::FlagModel(task.id.clone()).into(),
+            )
+            .with_tooltip(tip),
+        );
     }
 
     if state.can_action_in_repo(task) {

@@ -13,9 +13,15 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             base_branch TEXT,
             worktree_path TEXT,
             agent_id TEXT NOT NULL DEFAULT 'claude',
-            model TEXT NOT NULL DEFAULT 'opus-high',
+            model TEXT NOT NULL DEFAULT 'opus-medium',
             task_class TEXT,
             model_tier TEXT,
+            work_type TEXT,
+            routing_slot TEXT,
+            base_routing_slot TEXT,
+            slot_escalation_reason TEXT,
+            verification_failures_on_slot INTEGER NOT NULL DEFAULT 0,
+            is_writer INTEGER NOT NULL DEFAULT 0,
             work_key TEXT,
             parent_task_id TEXT,
             source_task_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -321,9 +327,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             actual_model TEXT NOT NULL,
             actual_tier TEXT,
             actual_task_class TEXT,
+            actual_slot TEXT,
+            actual_work_type TEXT,
             expected_agent_id TEXT,
             expected_model TEXT,
             expected_tier TEXT,
+            expected_slot TEXT,
+            expected_work_type TEXT,
             reason TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
@@ -475,6 +485,53 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
     if !task_cols.iter().any(|c| c == "model_tier") {
         conn.execute("ALTER TABLE orch_tasks ADD COLUMN model_tier TEXT", [])
             .map_err(|e| format!("migrate orch_tasks.model_tier: {e}"))?;
+    }
+    for column in [
+        "work_type",
+        "routing_slot",
+        "base_routing_slot",
+        "slot_escalation_reason",
+    ] {
+        if !task_cols.iter().any(|c| c == column) {
+            conn.execute(&format!("ALTER TABLE orch_tasks ADD COLUMN {column} TEXT"), [])
+                .map_err(|e| format!("migrate orch_tasks.{column}: {e}"))?;
+        }
+    }
+    if !task_cols.iter().any(|c| c == "verification_failures_on_slot") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN verification_failures_on_slot INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.verification_failures_on_slot: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "is_writer") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN is_writer INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.is_writer: {e}"))?;
+    }
+    let mut fb_stmt = conn
+        .prepare("PRAGMA table_info(orch_routing_feedback)")
+        .map_err(|e| format!("inspect orch_routing_feedback: {e}"))?;
+    let fb_cols: Vec<String> = fb_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_routing_feedback columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_routing_feedback columns: {e}"))?;
+    for column in [
+        "actual_slot",
+        "actual_work_type",
+        "expected_slot",
+        "expected_work_type",
+    ] {
+        if !fb_cols.iter().any(|c| c == column) {
+            conn.execute(
+                &format!("ALTER TABLE orch_routing_feedback ADD COLUMN {column} TEXT"),
+                [],
+            )
+            .map_err(|e| format!("migrate orch_routing_feedback.{column}: {e}"))?;
+        }
     }
     if !task_cols.iter().any(|c| c == "work_key") {
         conn.execute("ALTER TABLE orch_tasks ADD COLUMN work_key TEXT", [])

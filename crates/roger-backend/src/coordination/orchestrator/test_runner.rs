@@ -402,6 +402,21 @@ impl TaskTestRunner {
                         run: Some(run),
                     },
                 );
+                if exit_code == Some(0) {
+                    let _ = super::work_types::reset_verification_failures(
+                        &exit_state.db,
+                        &exit_task_id,
+                    );
+                } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let st = exit_state.clone();
+                    let tid = exit_task_id.clone();
+                    handle.spawn(async move {
+                        let _ = super::work_types::record_verification_failure_and_maybe_escalate(
+                            &st, &tid,
+                        )
+                        .await;
+                    });
+                }
             }
         });
 
@@ -441,6 +456,7 @@ impl TaskTestRunner {
         };
         let mut url_from_output = false;
 
+        let mut early_exit: Option<Option<i32>> = None;
         if let Ok(mut early_guard) = early.lock() {
             if let Some(detected) = early_guard.detected_url.take() {
                 run.detected_url = Some(detected);
@@ -450,6 +466,7 @@ impl TaskTestRunner {
                 run.status = "exited".to_string();
                 run.exit_code = exit_code;
                 run.exited_at = Some(Utc::now().to_rfc3339());
+                early_exit = Some(exit_code);
             }
             if let Ok(mut map) = self.runs.lock() {
                 map.insert(
@@ -466,10 +483,21 @@ impl TaskTestRunner {
         state.orchestrator.publish_event(
             state,
             OrchEvent::TaskTestRunUpdated {
-                task_id,
+                task_id: task_id.clone(),
                 run: Some(run.clone()),
             },
         );
+
+        if let Some(exit_code) = early_exit {
+            if exit_code == Some(0) {
+                let _ = super::work_types::reset_verification_failures(&state.db, &task_id);
+            } else {
+                let _ = super::work_types::record_verification_failure_and_maybe_escalate(
+                    state, &task_id,
+                )
+                .await;
+            }
+        }
 
         Ok(StartTaskTestRunResponse {
             run,

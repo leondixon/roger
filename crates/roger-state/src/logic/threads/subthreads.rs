@@ -33,7 +33,7 @@ pub fn parent_of<'a>(
 
 /// why: a mixed team's lead merges its writers' work and carries on without being asked.
 pub fn is_writer_thread(task: &OrchTask) -> bool {
-    task.task_class.as_deref() == Some("writer")
+    task.is_writer
 }
 
 pub fn is_open_subthread(task: &OrchTask) -> bool {

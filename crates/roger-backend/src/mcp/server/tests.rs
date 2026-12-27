@@ -1678,7 +1678,7 @@ async fn test_live_smoke_agy_acp_connects_to_stateless_http_mcp() {
 }
 
 #[tokio::test]
-async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_switch() {
+async fn test_orchestrator_task_spawn_work_type_routing_and_plan_decide_model_switch() {
     let (addr, state, server_handle, stub_handle) = spawn_mcp_test_server("").await;
     let base = format!("http://{addr}");
     let client = reqwest::Client::new();
@@ -1686,17 +1686,21 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
     state
         .db
         .patch_settings(crate::models::PatchSettingsReq {
-            orchestration_main_agent: Some("agy".into()),
-            orchestration_main_model: Some("gemini-4-neon-high".into()),
-            orchestration_sub_agent: Some("agy".into()),
-            orchestration_sub_model: Some("gemini-4-helium-xhigh".into()),
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_medium_agent: Some("claude".into()),
+            orchestration_medium_model: Some("sonnet-medium".into()),
+            orchestration_hard_agent: Some("agy".into()),
+            orchestration_hard_model: Some("gemini-4-neon-high".into()),
+            orchestration_hardest_agent: Some("claude".into()),
+            orchestration_hardest_model: Some("opus-high".into()),
             ..Default::default()
         })
         .unwrap();
 
     let orch_chat = state
         .db
-        .create_orchestrator_chat("agy", "gemini-4-neon-high")
+        .create_orchestrator_chat("agy", "gemini-helium-low")
         .unwrap();
     let orch_url = format!("{base}/mcp/orchestrator?role=orchestrator");
     let orch_tok = state
@@ -1704,8 +1708,7 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
         .mint(&orch_chat.id, "agy", "/tmp")
         .token;
 
-    // 1. Default (no model_tier) -> Main model (Neon High)
-    let main_spawn = parse_tool_json(
+    let default_spawn = parse_tool_json(
         &mcp_post(
             &client,
             &orch_url,
@@ -1729,11 +1732,12 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
         .await
         .unwrap(),
     );
-    assert_eq!(main_spawn["task"]["agent_id"], "agy");
-    assert_eq!(main_spawn["task"]["model"], "gemini-4-neon-high");
+    assert_eq!(default_spawn["task"]["agent_id"], "claude");
+    assert_eq!(default_spawn["task"]["model"], "sonnet-medium");
+    assert_eq!(default_spawn["task"]["routing_slot"], "medium");
+    assert_eq!(default_spawn["task"]["work_type"], "bounded_feature");
 
-    // 2. model_tier = "sub" -> Sub-agent model (Helium XHigh)
-    let sub_spawn = parse_tool_json(
+    let slot_spawn = parse_tool_json(
         &mcp_post(
             &client,
             &orch_url,
@@ -1745,9 +1749,9 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
                 "params": {
                     "name": "task_spawn",
                     "arguments": {
-                        "title": "Read-only audit",
+                        "title": "Read-only lookup",
                         "use_worktree": false,
-                        "model_tier": "sub",
+                        "work_type": "lookup",
                         "start": false
                     }
                 }
@@ -1758,36 +1762,10 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
         .await
         .unwrap(),
     );
-    assert_eq!(sub_spawn["task"]["agent_id"], "agy");
-    assert_eq!(sub_spawn["task"]["model"], "gemini-4-helium-xhigh");
-
-    // 2b. task_class classification routes automatically when model_tier is omitted
-    let query_spawn = parse_tool_json(
-        &mcp_post(
-            &client,
-            &orch_url,
-            Some(&orch_tok),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1021,
-                "method": "tools/call",
-                "params": {
-                    "name": "task_spawn",
-                    "arguments": {
-                        "title": "Pull next Linear issue",
-                        "use_worktree": false,
-                        "task_class": "query",
-                        "start": false
-                    }
-                }
-            }),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .unwrap(),
-    );
-    assert_eq!(query_spawn["task"]["model"], "gemini-4-helium-xhigh");
+    assert_eq!(slot_spawn["task"]["agent_id"], "agy");
+    assert_eq!(slot_spawn["task"]["model"], "gemini-helium-medium");
+    assert_eq!(slot_spawn["task"]["routing_slot"], "easy");
+    assert_eq!(slot_spawn["task"]["work_type"], "lookup");
 
     let spec_spawn = parse_tool_json(
         &mcp_post(
@@ -1803,7 +1781,7 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
                     "arguments": {
                         "title": "Spec billing webhook architecture",
                         "use_worktree": false,
-                        "task_class": "spec",
+                        "work_type": "feature_spec",
                         "start": false
                     }
                 }
@@ -1814,9 +1792,11 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
         .await
         .unwrap(),
     );
+    assert_eq!(spec_spawn["task"]["agent_id"], "agy");
     assert_eq!(spec_spawn["task"]["model"], "gemini-4-neon-high");
+    assert_eq!(spec_spawn["task"]["routing_slot"], "hard");
 
-    let build_spawn = parse_tool_json(
+    let bumped_spawn = parse_tool_json(
         &mcp_post(
             &client,
             &orch_url,
@@ -1828,9 +1808,10 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
                 "params": {
                     "name": "task_spawn",
                     "arguments": {
-                        "title": "Implement approved spec",
+                        "title": "One-way door feature",
                         "use_worktree": false,
-                        "task_class": "build",
+                        "work_type": "bounded_feature",
+                        "one_way_door": true,
                         "start": false
                     }
                 }
@@ -1841,39 +1822,12 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
         .await
         .unwrap(),
     );
-    assert_eq!(build_spawn["task"]["agent_id"], "claude");
-    assert_eq!(build_spawn["task"]["model"], "sonnet-high");
+    assert_eq!(bumped_spawn["task"]["agent_id"], "agy");
+    assert_eq!(bumped_spawn["task"]["model"], "gemini-4-neon-high");
+    assert_eq!(bumped_spawn["task"]["base_routing_slot"], "medium");
+    assert_eq!(bumped_spawn["task"]["routing_slot"], "hard");
+    assert_eq!(bumped_spawn["task"]["slot_escalation_reason"], "one_way_door");
 
-    // 3. model_tier = "orchestrator_neon" -> configured build model (default sonnet-high)
-    let stage2_spawn = parse_tool_json(
-        &mcp_post(
-            &client,
-            &orch_url,
-            Some(&orch_tok),
-            json!({
-                "jsonrpc": "2.0",
-                "id": 103,
-                "method": "tools/call",
-                "params": {
-                    "name": "task_spawn",
-                    "arguments": {
-                        "title": "Direct Stage-2 build",
-                        "use_worktree": false,
-                        "model_tier": "orchestrator_neon",
-                        "start": false
-                    }
-                }
-            }),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .unwrap(),
-    );
-    assert_eq!(stage2_spawn["task"]["agent_id"], "claude");
-    assert_eq!(stage2_spawn["task"]["model"], "sonnet-high");
-
-    // 4. Explicit model overrides model_tier
     let override_spawn = parse_tool_json(
         &mcp_post(
             &client,
@@ -1888,7 +1842,7 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
                     "arguments": {
                         "title": "Explicit override",
                         "use_worktree": false,
-                        "model_tier": "sub",
+                        "work_type": "lookup",
                         "model": "gemini-4-carbon-high",
                         "start": false
                     }
@@ -1902,8 +1856,7 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
     );
     assert_eq!(override_spawn["task"]["model"], "gemini-4-carbon-high");
 
-    // 5. Invalid model_tier returns MCP tool error
-    let bad_tier_resp: Value = mcp_post(
+    let bad_wt_resp: Value = mcp_post(
         &client,
         &orch_url,
         Some(&orch_tok),
@@ -1914,8 +1867,8 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
             "params": {
                 "name": "task_spawn",
                 "arguments": {
-                    "title": "Invalid tier",
-                    "model_tier": "invalid_tier",
+                    "title": "Invalid work type",
+                    "work_type": "nonexistent_slug",
                     "start": false
                 }
             }
@@ -1925,10 +1878,9 @@ async fn test_orchestrator_task_spawn_model_tier_routing_and_plan_decide_model_s
     .json()
     .await
     .unwrap();
-    assert_eq!(bad_tier_resp["result"]["isError"], true);
+    assert_eq!(bad_wt_resp["result"]["isError"], true);
 
-    // 6. task_decide with action='approve' + model='gemini-pro-orchestrator-neon' persists on task
-    let main_task_id = main_spawn["task"]["id"].as_str().unwrap().to_string();
+    let main_task_id = default_spawn["task"]["id"].as_str().unwrap().to_string();
     let pub_dec = parse_tool_json(
         &mcp_post(
             &client,

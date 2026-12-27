@@ -14,10 +14,9 @@ use roger_protocol::{OrchTaskStatus, TaskCommand};
 use roger_state::features::dock::{
     can_block, is_cancellable, DOCK_BLOCK_PICKER, DOCK_BLOCK_SEARCH, DOCK_FLAG_REASON, DOCK_MENU,
 };
-use roger_state::logic::integrations::models::format_compact_task_model_label;
 use roger_state::logic::threads::routing_feedback::{
-    can_switch_thread_model, format_routing_tier_label, resolve_configured_tier_options,
-    ROUTING_REASON_PRESETS,
+    can_switch_thread_model, format_task_routing_badge, resolve_configured_tier_options,
+    slot_description, task_routing_escalation_note, ROUTING_REASON_PRESETS,
 };
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::describe_task_loop_badge;
@@ -370,11 +369,10 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let settings = ctx.state.settings.clone().unwrap_or_default();
     let models = ctx.state.features.settings.models.as_ref();
     let actual = ctx.state.routing_tier_of(task);
-    let used = format_compact_task_model_label(&task.model, models)
-        .map_or_else(|| task.model.clone(), |display| display.label);
+    let used = format_task_routing_badge(task, models);
     let mut meta = format!("Used: {used}");
-    if let Some(tier) = actual {
-        meta = format!("{meta} · {}", format_routing_tier_label(tier.id()));
+    if let Some(esc) = task_routing_escalation_note(task) {
+        meta = format!("{meta} ({esc})");
     }
     if let Some(project) = task
         .project_id
@@ -400,7 +398,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         .flatten();
     let tier_model = options
         .iter()
-        .find(|option| option.tier.id() == flag.tier)
+        .find(|option| option.slot.as_str() == flag.tier)
         .map_or_else(|| flag.tier.clone(), |o| o.compact_model_label.clone());
     let target = chosen
         .as_ref()
@@ -409,25 +407,26 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let mut tier_style = LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch);
     tier_style.grid_columns = 2;
     let mut tiers = Element::row(Role::Region)
-        .with_label("Expected routing tier")
+        .with_label("Expected routing slot")
         .with_style(tier_style);
     for option in &options {
-        let current = actual == Some(option.tier);
-        let selected = chosen.is_none() && flag.tier == option.tier.id();
-        let id = format!("dock-flag-tier-{}", option.tier.id());
-        let name = option.tier.title();
+        let current = actual == Some(option.slot);
+        let selected = chosen.is_none() && flag.tier == option.slot.as_str();
+        let id = format!("dock-flag-tier-{}", option.slot.as_str());
+        let name = option.slot.label();
+        let desc = slot_description(option.slot);
         let tile = Element::column(Role::Button)
             .with_label(format!("{name}: {}", option.compact_model_label))
             .with_checked(Some(selected))
             .with_disabled(current)
-            .with_action(DockAction::FlagTier(option.tier.id().to_string()).into())
+            .with_action(DockAction::FlagTier(option.slot.as_str().to_string()).into())
             .with_focusable(!current)
             .with_cursor(if current {
                 CursorKind::Default
             } else {
                 CursorKind::Pointer
             })
-            .with_tooltip(option.tier.description())
+            .with_tooltip(desc)
             .with_style(LayoutStyle::column().w_full().p(8.0).gap(3.0).shrink(0.0))
             .with_background(if selected {
                 tokens.accent_soft
@@ -458,12 +457,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                     tokens.text_primary
                 },
             ))
-            .child(paragraph(
-                option.tier.description(),
-                10.0,
-                tokens.text_muted,
-                1.3,
-            ))
+            .child(paragraph(desc, 10.0, tokens.text_muted, 1.3))
             .child(paragraph(
                 option.compact_model_label.clone(),
                 9.5,
@@ -537,7 +531,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().align(Align::Center))
                 .child(label(
-                    "Which model tier should Roger have used?",
+                    "Which routing slot should Roger have used?",
                     11.5,
                     FontWeight::Medium,
                     tokens.text_primary,

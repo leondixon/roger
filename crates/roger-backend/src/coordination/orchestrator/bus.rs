@@ -6,12 +6,12 @@ use super::activity_summary::{
 use super::activity_summary::SummaryTestHook;
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
-use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskStatus, RoutingSlot};
 use crate::db::Database;
 use crate::events::ServerEvent;
 use crate::app::AppState;
 use crate::models::{AttachedContextItem, Chat, ToolCallRecord};
-use crate::runtime::build_team::{agent_for_model, direct_build, lead_model};
+use crate::runtime::build_team::{agent_for_model, lead_model};
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
 use super::plan_explainer;
@@ -29,19 +29,20 @@ const STALE_TASK_MIN_AGE: Duration = Duration::from_secs(15);
 /// Longer than the ACP cancel grace period, after which the agent process is killed.
 pub(crate) const SUPERSEDE_RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub const DEFAULT_ORCHESTRATOR_AGENT: &str = "claude";
-pub const DEFAULT_ORCHESTRATOR_MODEL: &str = "opus-high";
-pub const DEFAULT_ORCHESTRATOR_BUILD_AGENT: &str = "claude";
-pub const DEFAULT_ORCHESTRATOR_BUILD_MODEL: &str = "sonnet-high";
-pub const DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT: &str = "claude";
-pub const DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL: &str = "sonnet-low";
-pub const DEFAULT_ORCHESTRATOR_SUB_AGENT: &str = "claude";
-pub const DEFAULT_ORCHESTRATOR_SUB_MODEL: &str = "sonnet-medium";
-pub const DEFAULT_ORCHESTRATOR_CHAT_AGENT: &str = "agy";
-pub const DEFAULT_ORCHESTRATOR_CHAT_MODEL: &str = "gemini-4-helium-high";
-pub const DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT: &str = "claude";
-pub const DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL: &str = "opus-medium";
-pub const STAGE2_BUILD_ORCHESTRATOR_MODEL: &str = "gemini-pro-orchestrator-neon";
+pub const DEFAULT_ORCHESTRATOR_DISPATCH_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_DISPATCH_MODEL: &str = "haiku";
+pub const DEFAULT_ORCHESTRATOR_EASY_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_EASY_MODEL: &str = "sonnet-low";
+pub const DEFAULT_ORCHESTRATOR_MEDIUM_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_MEDIUM_MODEL: &str = "sonnet-medium";
+pub const DEFAULT_ORCHESTRATOR_HARD_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_HARD_MODEL: &str = "opus-medium";
+pub const DEFAULT_ORCHESTRATOR_HARDEST_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_HARDEST_MODEL: &str = "opus-high";
+pub const DEFAULT_ORCHESTRATOR_3D_BUILD_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_3D_BUILD_MODEL: &str = "opus-medium";
+pub const DEFAULT_ORCHESTRATOR_3D_DESIGN_AGENT: &str = "claude";
+pub const DEFAULT_ORCHESTRATOR_3D_DESIGN_MODEL: &str = "opus-high";
 pub(super) const DISPATCH_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const MAX_PENDING_WAKEUPS: usize = 50;
 const BUS_CAPACITY: usize = 256;
@@ -827,9 +828,13 @@ impl OrchestratorCoordinator {
     }
 }
 
+pub fn resolve_model_for_slot(db: &Database, slot: RoutingSlot) -> (String, String) {
+    let choice = fallback::effective_choices(db).get(slot).clone();
+    (choice.agent, choice.model)
+}
+
 pub fn resolve_orchestrator_dispatcher_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).dispatcher;
-    (tier.agent, tier.model)
+    resolve_model_for_slot(db, RoutingSlot::Dispatch)
 }
 
 /// Sync the active Orchestrator launcher chat row with the configured dispatcher agent/model.
@@ -859,149 +864,49 @@ pub fn sync_active_orchestrator_chat_model(state: &AppState) -> Option<Chat> {
     Some(chat)
 }
 
+#[cfg(test)]
 pub fn resolve_orchestrator_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).main;
-    (tier.agent, tier.model)
+    resolve_model_for_slot(db, RoutingSlot::Hard)
 }
 
-/// why: A build team only runs approved plans, where the Plan Card sends its model explicitly, so a
-/// direct build under that setting goes straight to the team's writer.
-pub fn resolve_orchestrator_build_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).build;
-    direct_build(&tier.agent, &tier.model)
-}
-
+#[cfg(test)]
 pub fn resolve_orchestrator_sub_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).sub;
-    (tier.agent, tier.model)
+    resolve_model_for_slot(db, RoutingSlot::Easy)
 }
 
-pub fn resolve_orchestrator_chat_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).chat;
-    (tier.agent, tier.model)
-}
-
-pub fn resolve_orchestrator_modeling_3d_agent_and_model(db: &Database) -> (String, String) {
-    let tier = fallback::effective_choices(db).modeling_3d;
-    (tier.agent, tier.model)
-}
-
-/// Map a semantic `task_class` label to a structured Orchestrator `model_tier`.
-pub fn resolve_tier_for_task_class(task_class: Option<&str>) -> Result<Option<&'static str>, String> {
-    let normalized = task_class
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase().replace('-', "_"));
-    match normalized.as_deref() {
-        None => Ok(None),
-        Some("query" | "lookup" | "triage" | "audit" | "scout" | "research" | "ops") => {
-            Ok(Some("sub"))
-        }
-        Some("spec" | "plan" | "architecture" | "complex_fix" | "complex" | "run") => {
-            Ok(Some("main"))
-        }
-        Some("build" | "implementation" | "implement") => Ok(Some("orchestrator_neon")),
-        Some("3d" | "3d_modeling" | "modeling_3d" | "three_d") => Ok(Some("modeling_3d")),
-        Some(other) => Err(format!(
-            "Invalid task_class '{other}': expected one of query, audit, ops, run, spec, complex_fix, build, 3d"
-        )),
-    }
-}
-
-pub fn normalize_routing_tier(tier: Option<&str>) -> Result<Option<String>, String> {
-    let normalized = tier
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase().replace('-', "_"));
-    match normalized.as_deref() {
-        None => Ok(None),
-        Some("main") => Ok(Some("main".to_string())),
-        Some("sub") => Ok(Some("sub".to_string())),
-        Some("chat") => Ok(Some("chat".to_string())),
-        Some("modeling_3d" | "3d" | "3d_modeling" | "three_d") => {
-            Ok(Some("modeling_3d".to_string()))
-        }
-        Some("orchestrator_neon") | Some("build") => Ok(Some("orchestrator_neon".to_string())),
-        Some(other) => Err(format!(
-            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', 'chat', or 'modeling_3d'"
-        )),
-    }
-}
-
-/// Infer the routing tier for a task, preferring stored `model_tier` and falling back to
-/// comparing the task's model against current Orchestration settings (for legacy threads).
-pub fn infer_model_tier_for_task(
+pub fn infer_slot_for_task(
     db: &Database,
     model: &str,
-    stored_tier: Option<&str>,
-) -> Option<String> {
-    if let Ok(Some(tier)) = normalize_routing_tier(stored_tier) {
-        return Some(tier);
+    stored_slot: Option<RoutingSlot>,
+) -> Option<RoutingSlot> {
+    if let Some(slot) = stored_slot {
+        return Some(slot);
     }
     let lower = model.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return None;
     }
-    if lower == STAGE2_BUILD_ORCHESTRATOR_MODEL || lower.contains("orchestrator") {
-        return Some("orchestrator_neon".to_string());
-    }
     let settings = db.get_settings().unwrap_or_default();
     let saved = fallback::saved_choices(&settings);
     let stand_in = fallback::active_fallback(db).map(|(_, choices)| choices);
     for choices in std::iter::once(saved).chain(stand_in) {
-        let main = choices.main.model.to_ascii_lowercase();
-        let sub = choices.sub.model.to_ascii_lowercase();
-        let chat = choices.chat.model.to_ascii_lowercase();
-        let modeling_3d = choices.modeling_3d.model.to_ascii_lowercase();
-        let (_, build) = direct_build(&choices.build.agent, &choices.build.model);
-        let build = build.to_ascii_lowercase();
-        if lower == build && build != main && build != sub {
-            return Some("orchestrator_neon".to_string());
-        }
-        if lower == modeling_3d
-            && modeling_3d != main
-            && modeling_3d != sub
-            && modeling_3d != build
-            && modeling_3d != chat
-        {
-            return Some("modeling_3d".to_string());
-        }
-        if lower == sub {
-            return Some("sub".to_string());
-        }
-        if lower == main {
-            return Some("main".to_string());
+        for slot in [
+            RoutingSlot::Easy,
+            RoutingSlot::Medium,
+            RoutingSlot::Hard,
+            RoutingSlot::Hardest,
+            RoutingSlot::Build3d,
+            RoutingSlot::Design3d,
+        ] {
+            if choices.get(slot).model.trim().eq_ignore_ascii_case(&lower) {
+                return Some(slot);
+            }
         }
     }
     if lower.contains("helium") || lower.contains("haiku") {
-        return Some("sub".to_string());
+        return Some(RoutingSlot::Easy);
     }
     None
-}
-
-/// Resolve `(agent_id, model)` for a structured Orchestrator `model_tier`:
-/// - `"main"` (default): Stage-1 planning/specs, architecture, tricky fixes (`orchestration_main_*`)
-/// - `"sub"`: queries, Linear lookups, read-only audits, scouting, research, or simple ops (`orchestration_sub_*`)
-/// - `"orchestrator_neon"` / `"build"`: Stage-2 well-specced build turns (`orchestration_build_*`)
-pub fn resolve_model_for_tier(db: &Database, tier: Option<&str>) -> Result<(String, String), String> {
-    let normalized = tier
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase().replace('-', "_"));
-    match normalized.as_deref() {
-        None | Some("main") => Ok(resolve_orchestrator_agent_and_model(db)),
-        Some("sub") => Ok(resolve_orchestrator_sub_agent_and_model(db)),
-        Some("chat") => Ok(resolve_orchestrator_chat_agent_and_model(db)),
-        Some("modeling_3d" | "3d" | "3d_modeling" | "three_d") => {
-            Ok(resolve_orchestrator_modeling_3d_agent_and_model(db))
-        }
-        Some("orchestrator_neon") | Some("build") => {
-            Ok(resolve_orchestrator_build_agent_and_model(db))
-        }
-        Some(other) => Err(format!(
-            "Invalid model_tier '{other}': expected 'main', 'sub', 'orchestrator_neon', 'chat', or 'modeling_3d'"
-        )),
-    }
 }
 
 /// Infer the target agent when switching a thread's model mid-flight (e.g. switching between
@@ -1019,7 +924,7 @@ pub fn resolve_agent_for_model_switch(
     }
     let cur = current_agent_id.trim();
     if cur.is_empty() {
-        DEFAULT_ORCHESTRATOR_AGENT.to_string()
+        DEFAULT_ORCHESTRATOR_HARD_AGENT.to_string()
     } else {
         cur.to_string()
     }
@@ -1323,30 +1228,35 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         .map(|p| (p.id, p.name))
         .collect();
 
-    let (_, dispatcher_model) = resolve_orchestrator_dispatcher_agent_and_model(&state.db);
-    let (_, main_model) = resolve_orchestrator_agent_and_model(&state.db);
-    let (_, build_model) = resolve_orchestrator_build_agent_and_model(&state.db);
-    let (_, sub_model) = resolve_orchestrator_sub_agent_and_model(&state.db);
-    let (_, chat_model) = resolve_orchestrator_chat_agent_and_model(&state.db);
-    let (_, modeling_3d_model) = resolve_orchestrator_modeling_3d_agent_and_model(&state.db);
+    let (_, dispatch_model) = resolve_model_for_slot(&state.db, RoutingSlot::Dispatch);
+    let (_, easy_model) = resolve_model_for_slot(&state.db, RoutingSlot::Easy);
+    let (_, medium_model) = resolve_model_for_slot(&state.db, RoutingSlot::Medium);
+    let (_, hard_model) = resolve_model_for_slot(&state.db, RoutingSlot::Hard);
+    let (_, hardest_model) = resolve_model_for_slot(&state.db, RoutingSlot::Hardest);
+    let (_, build_3d_model) = resolve_model_for_slot(&state.db, RoutingSlot::Build3d);
+    let (_, design_3d_model) = resolve_model_for_slot(&state.db, RoutingSlot::Design3d);
+    let work_type_index = super::work_types::format_work_type_index_prompt(&state.db);
 
     let mut lines = vec![
         "## Roger Orchestrator Context".to_string(),
         format!(
-            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatcher_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup) in the user's Card Deck. There is NO normal multi-chat flow here."
+            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatch_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup) in the user's Card Deck. There is NO normal multi-chat flow here."
         ),
         "- **MCP servers & integrations:** When the user asks to add, connect, set up, change or remove an MCP server or integration, call `mcp_setup_open` and reply in 1 sentence. Do not spawn a thread or research it, and never ask for keys: the card handles all of that.".to_string(),
-        "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a tier, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
+        "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a slot, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
-        "- **Reply in 1 short sentence max** for routine task dispatches (displayed as a lightweight 1-line status echo above the launcher pill, e.g., \"Started thread: Pull next Linear issue.\"). Avoid multi-paragraph narration for routine launches.".to_string(),
+        "- **Reply in 1 short sentence max** for routine task dispatches, echoing the resolved route returned by `task_spawn` (e.g., `Started medium · bounded_feature -> sonnet-medium: Add discount codes.`). Avoid multi-paragraph narration for routine launches.".to_string(),
         "- **Direct answers & attached-thread questions (`<attached_thread_context>`):** When the user asks a direct question, asks for status/options, or attaches one or more threads for a read-only check, answer **directly and clearly** (2–5 crisp bullets or 1–3 concise sentences). Substantive or multi-line answers automatically surface as an interactive **Reply Card** in the user's Card Deck so the user can respond or turn your answer into action directly. Do **NOT** spawn a new thread or message a worker for a read-only question unless the user asks to act, steer, or follow up — and if they do ask to modify an attached thread, call `task_send` and confirm in 1 short sentence.".to_string(),
         domain_context::DISPATCHER_DOMAIN_GUIDANCE.to_string(),
         "- **3-Stage Plan → Decisions → Work Review workflow (default for non-trivial changes):** For any non-trivial feature, refactor, or ambiguous task, spawn the thread (it always runs in its own isolated git worktree) and instruct the worker to explore without editing yet, draft a concise Plan (`spec` artifact), and pause with `task_request_decision(kind: \"plan\", questions: [...], artifacts: [...])` — putting each open question as its own discrete entry in `questions[]` (NEVER cramming multiple open questions into one combined radio list). Clicking **Approve & Build** on a Plan Card resumes the same thread in its worktree to build.".to_string(),
         format!(
-            "- **Request classification & model routing (`task_class` + `model_tier` on `task_spawn`):** ALWAYS classify every spawned task before calling `task_spawn`, give it a short descriptive title (never a raw reply like \"yes\" or \"do this\"), and assign the right tier instead of defaulting everything to `main`:\n  - `task_class: \"query\" | \"audit\" | \"ops\"` → `model_tier: \"sub\"` (`{sub_model}`): Linear lookups/triage (e.g., \"Pull next Linear issue\"), status/CI/deploy checks, read-only codebase scouting & audits, Slack checks, or simple mechanical tweaks.\n  - `task_class: \"spec\" | \"complex_fix\" | \"run\"` → `model_tier: \"main\"` (`{main_model}`): Stage-1 specs & plans, architecture/UX design, tricky or stateful bug fixes, direct user-approved operations (`run`, for permission-mode parity), and multi-subsystem refactors.\n  - `task_class: \"build\"` → `model_tier: \"orchestrator_neon\"` (`{build_model}`): direct well-specced implementation turns when the spec is already explicit (for planned work, the user can also toggle the Build model on the Plan Card's **Approve & Build** step).\n  - `task_class: \"3d\"` → `model_tier: \"modeling_3d\"` (`{modeling_3d_model}`): 3D modeling, meshes, geometry, Blender, CAD, procedural 3D assets, and 3D scenes.\n  - **Slack questions & writing for people** → `model_tier: \"chat\"` (`{chat_model}`) with `task_class: \"ops\"`: spawn a thread for drafting the answer to a Slack question, and for any other prose a person will read (Slack or Linear messages, emails, announcements, release notes). This overrides the `sub` default for `ops`. Code, planning and research keep the tiers above, and questions the user asks you directly are still answered by you."
+            "- **Active Model Routing Slots:**\n  - `dispatch`: `{dispatch_model}`\n  - `easy`: `{easy_model}`\n  - `medium`: `{medium_model}`\n  - `hard`: `{hard_model}`\n  - `hardest`: `{hardest_model}`\n  - `3d_build`: `{build_3d_model}`\n  - `3d_design`: `{design_3d_model}`"
+        ),
+        format!(
+            "- **Two-Layer Work Type Index & Routing Rules:**\n  1. **Deterministic classification:** ALWAYS pass `work_type` on `task_spawn` and on each item in `task_spawn_subthreads` (NEVER legacy `task_class` or `model_tier`), and give each task a short descriptive title.\n  2. **One-way-door rule:** Pass `one_way_door: true` when borderline or touching public contracts, database schemas, wire protocols, or core architectural boundaries (automatically bumps +1 slot).\n  3. **Plan-high / execute-sliced:** `swarm_plan` and `hardest` tasks plan and review high while classifying each spawned slice individually (`medium` or `easy`).\n  4. **Unclassified auto-evolution:** If no `work_type` matches, pass `work_type: \"unclassified\"`, `fallback_slot` (bias upward on uncertainty), `suggested_slug`, and `unclassified_reason`. Roger starts the task immediately on `fallback_slot` and opens an async classification decision.\n  5. **Echo the resolved route:** Use `routing_display` returned by `task_spawn` in your 1-line status reply (`Started <slot> · <work_type> -> <model>: <title>`).\n\n  **Work Type Index:**\n{work_type_index}"
         ),
         "- Every `task_spawn` thread on a git repo runs in its own isolated git worktree (unless the repo has `default_use_worktree` off); `use_worktree: false` is ignored. Never edit the primary checkout.".to_string(),
-        "- **Repo-less research threads:** For general, web, or cross-repo research (and whenever the user prompt starts with `[Repo-less research: omit project_id]`), omit `project_id` on `task_spawn` / `task_spawn_subthreads` with `task_class: \"query\"` or `\"audit\"` so the thread stays repo-less without a worktree. Only set `project_id` when inspecting or changing a specific repository.".to_string(),
+        "- **Repo-less research threads:** For general, web, or cross-repo research (and whenever the user prompt starts with `[Repo-less research: omit project_id]`), omit `project_id` on `task_spawn` / `task_spawn_subthreads` with `work_type: \"lookup\"` or `\"codebase_research\"` so the thread stays repo-less without a worktree. Only set `project_id` when inspecting or changing a specific repository.".to_string(),
         "- **Cross-repo action handoff (`source_task_ids`):** When spawning a thread in a target repository to act on findings from one or more existing research/audit threads, ALWAYS pass their thread IDs in `source_task_ids: [\"otask_...\"]` on `task_spawn` so the new thread inherits parent + sub-thread summaries/artifacts and scoped `task_get_source` read access.".to_string(),
         "- **Autonomous mode:** If the user's message starts with `[Autonomous mode: full]` (or explicitly asks to run autonomously), pass `autonomy_mode: \"full\"` to `task_spawn`.".to_string(),
         "- **Turbo:** If the user's message starts with `[Autonomous mode: turbo]`, pass `autonomy_mode: \"turbo\"` to a single `task_spawn` for the whole request. That thread splits the work itself, so do not split it or start sub-threads for it.".to_string(),
@@ -1366,7 +1276,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         lines.push(String::new());
         lines.push("### User Model Routing Corrections (Prioritize These)".to_string());
         lines.push(
-            "The user explicitly flagged the following past threads as routed to the wrong model. Prioritize these preferences over generic tier defaults when choosing `task_class`, `model_tier`, or `model` for similar requests:"
+            "The user explicitly flagged the following past threads as routed to the wrong slot or work type. Prioritize these preferences over generic defaults when choosing `work_type` or `routing_slot` for similar requests:"
                 .to_string(),
         );
         for fb in &routing_feedback {
@@ -1382,19 +1292,33 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
             } else {
                 compact_single_line(&fb.task_title, 120)
             };
-            let actual_tier_part = fb
-                .actual_tier
-                .as_deref()
-                .map(|t| format!(" (tier `{t}`)"))
-                .unwrap_or_default();
+            let actual_meta = match (fb.actual_slot, fb.actual_work_type.as_deref()) {
+                (Some(slot), Some(wt)) => format!(" (`{} · {wt}`)", slot.as_str()),
+                (Some(slot), None) => format!(" (slot `{}`)", slot.as_str()),
+                (None, Some(wt)) => format!(" (work_type `{wt}`)"),
+                (None, None) => String::new(),
+            };
             let expected_target = match (
-                fb.expected_tier.as_deref(),
+                fb.expected_slot,
+                fb.expected_work_type.as_deref(),
                 fb.expected_model.as_deref(),
             ) {
-                (Some(tier), Some(model)) => format!("`model_tier: \"{tier}\"` (`{model}`)"),
-                (Some(tier), None) => format!("`model_tier: \"{tier}\"`"),
-                (None, Some(model)) => format!("`model: \"{model}\"`"),
-                (None, None) => "different tier".to_string(),
+                (Some(slot), Some(wt), Some(model)) => {
+                    format!("`work_type: \"{wt}\"` (`{}` -> `{model}`)", slot.as_str())
+                }
+                (Some(slot), Some(wt), None) => {
+                    format!("`work_type: \"{wt}\"` (`{}`)", slot.as_str())
+                }
+                (Some(slot), None, Some(model)) => {
+                    format!("slot `{}` (`{model}`)", slot.as_str())
+                }
+                (Some(slot), None, None) => format!("slot `{}`", slot.as_str()),
+                (None, Some(wt), Some(model)) => {
+                    format!("`work_type: \"{wt}\"` (`{model}`)")
+                }
+                (None, Some(wt), None) => format!("`work_type: \"{wt}\"`"),
+                (None, None, Some(model)) => format!("`model: \"{model}\"`"),
+                (None, None, None) => "different slot".to_string(),
             };
             let reason_part = if fb.reason.trim().is_empty() {
                 String::new()
@@ -1402,7 +1326,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
                 format!(" — Reason: {}", compact_single_line(&fb.reason, 180))
             };
             lines.push(format!(
-                "- {proj_tag}\"{prompt_ref}\": used `{}`{actual_tier_part} → prefer {expected_target}{reason_part}",
+                "- {proj_tag}\"{prompt_ref}\": used `{}`{actual_meta} → prefer {expected_target}{reason_part}",
                 fb.actual_model
             ));
         }
@@ -1443,8 +1367,19 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|s| !s.is_empty());
+            let slot_part = task
+                .routing_slot
+                .map(|s| format!(", slot: `{}`", s.as_str()))
+                .unwrap_or_default();
+            let work_type_part = task
+                .work_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|wt| format!(", work_type: `{wt}`"))
+                .unwrap_or_default();
             lines.push(format!(
-                "- **[{}] {}** (id: `{}`, project: `{}`, branch: `{}`, worktree: `{}`, agent: `{}`, model: `{}`)",
+                "- **[{}] {}** (id: `{}`, project: `{}`, branch: `{}`, worktree: `{}`, agent: `{}`, model: `{}`{slot_part}{work_type_part})",
                 task.status.as_str(),
                 task.title,
                 task.id,

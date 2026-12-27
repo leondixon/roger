@@ -10,7 +10,6 @@ use super::ticket_graph::{
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::app::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
-use crate::models::AppSettings;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -182,8 +181,17 @@ pub async fn spawn_ticket_batch(
                 }
             });
 
-        let (kind, agent_id, model, task_class, model_tier) =
-            resolve_routing(&settings, item.kind.as_deref());
+        let (kind, default_work_type) = resolve_ticket_kind(item.kind.as_deref());
+        let resolved = super::work_types::resolve_work_type_routing(
+            &state.db,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            default_work_type,
+        )?;
         let prompt = build_ticket_prompt(candidate, kind);
 
         let task = match store::create_task(
@@ -195,10 +203,13 @@ pub async fn spawn_ticket_batch(
                 branch: None,
                 base_branch: None,
                 worktree_path: None,
-                agent_id,
-                model,
-                task_class: Some(task_class),
-                model_tier: Some(model_tier),
+                agent_id: resolved.agent_id,
+                model: resolved.model,
+                work_type: Some(resolved.work_type),
+                routing_slot: Some(resolved.slot),
+                base_routing_slot: Some(resolved.base_slot),
+                slot_escalation_reason: resolved.escalation_reason,
+                is_writer: false,
                 work_key: Some(candidate.identifier.clone()),
                 allow_duplicate_work_key: item.allow_multiple,
                 parent_task_id: None,
@@ -940,32 +951,11 @@ fn resolve_held_or_goal_prompt(state: &AppState, task: &OrchTask) -> Result<Stri
     }
 }
 
-fn resolve_routing(
-    settings: &AppSettings,
-    raw_kind: Option<&str>,
-) -> (&'static str, String, String, String, String) {
+fn resolve_ticket_kind(raw_kind: Option<&str>) -> (&'static str, &'static str) {
     match raw_kind.map(|k| k.trim().to_ascii_lowercase()).as_deref() {
-        Some("research") => (
-            "research",
-            settings.orchestration_sub_agent.clone(),
-            settings.orchestration_sub_model.clone(),
-            "research".to_string(),
-            "sub".to_string(),
-        ),
-        Some("run") => (
-            "run",
-            settings.orchestration_main_agent.clone(),
-            settings.orchestration_main_model.clone(),
-            "run".to_string(),
-            "main".to_string(),
-        ),
-        _ => (
-            "plan",
-            settings.orchestration_main_agent.clone(),
-            settings.orchestration_main_model.clone(),
-            "spec".to_string(),
-            "main".to_string(),
-        ),
+        Some("research") => ("research", "codebase_research"),
+        Some("run") => ("run", "mechanical_edit"),
+        _ => ("plan", "feature_spec"),
     }
 }
 

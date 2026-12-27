@@ -175,87 +175,92 @@ impl Database {
         if let Some(v) = req.slack_user_token {
             s.slack_user_token = v.trim().to_string();
         }
-        if let Some(v) = req.orchestration_dispatcher_agent {
+        if let Some(v) = req.orchestration_dispatch_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_dispatcher_agent = trimmed.to_string();
+                s.orchestration_dispatch_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_dispatcher_model {
+        if let Some(v) = req.orchestration_dispatch_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_dispatcher_model = trimmed.to_string();
+                s.orchestration_dispatch_model = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_main_agent {
+        if let Some(v) = req.orchestration_easy_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_main_agent = trimmed.to_string();
+                s.orchestration_easy_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_main_model {
+        if let Some(v) = req.orchestration_easy_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_main_model = trimmed.to_string();
+                s.orchestration_easy_model = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_build_agent {
+        if let Some(v) = req.orchestration_medium_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_build_agent = trimmed.to_string();
+                s.orchestration_medium_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_build_model {
+        if let Some(v) = req.orchestration_medium_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_build_model = trimmed.to_string();
+                s.orchestration_medium_model = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_build_writers {
-            s.orchestration_build_writers = v
-                .into_iter()
-                .filter_map(|(k, val)| {
-                    let key = k.trim().to_ascii_lowercase();
-                    let writer = val.trim().to_string();
-                    (!key.is_empty() && !writer.is_empty()).then_some((key, writer))
-                })
-                .collect();
-        }
-        if let Some(v) = req.orchestration_sub_agent {
+        if let Some(v) = req.orchestration_hard_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_sub_agent = trimmed.to_string();
+                s.orchestration_hard_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_sub_model {
+        if let Some(v) = req.orchestration_hard_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_sub_model = trimmed.to_string();
+                s.orchestration_hard_model = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_chat_agent {
+        if let Some(v) = req.orchestration_hardest_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_chat_agent = trimmed.to_string();
+                s.orchestration_hardest_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_chat_model {
+        if let Some(v) = req.orchestration_hardest_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_chat_model = trimmed.to_string();
+                s.orchestration_hardest_model = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_modeling_3d_agent {
+        if let Some(v) = req.orchestration_3d_build_agent {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_modeling_3d_agent = trimmed.to_string();
+                s.orchestration_3d_build_agent = trimmed.to_string();
             }
         }
-        if let Some(v) = req.orchestration_modeling_3d_model {
+        if let Some(v) = req.orchestration_3d_build_model {
             let trimmed = v.trim();
             if !trimmed.is_empty() {
-                s.orchestration_modeling_3d_model = trimmed.to_string();
+                s.orchestration_3d_build_model = trimmed.to_string();
             }
+        }
+        if let Some(v) = req.orchestration_3d_design_agent {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_3d_design_agent = trimmed.to_string();
+            }
+        }
+        if let Some(v) = req.orchestration_3d_design_model {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                s.orchestration_3d_design_model = trimmed.to_string();
+            }
+        }
+        if let Some(v) = req.work_type_index_overrides {
+            s.work_type_index_overrides = v.normalized();
         }
         if let Some(v) = req.orchestrator_canvas_mode {
             s.orchestrator_canvas_mode = roger_backend_models::models::normalize_orchestrator_canvas_mode(&v);

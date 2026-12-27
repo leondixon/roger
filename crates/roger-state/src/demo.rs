@@ -6,12 +6,13 @@ use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
-    AutonomyMode, CatchUpPoint, CatchUpSource, Chat, ExternalIntegrationsStatus,
-    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact,
-    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTask,
-    OrchTaskBlocker, OrchTaskStatus, PermissionOption, PermissionRequestEvent, Project,
-    ProjectRepoIndex, RepoDomainNode, SlackConversationKind, SlackMessage, SlackStatus,
-    SlackThread, SlackThreadMessage, ThreadCatchUp,
+    builtin_preset_binding, AppSettings, AutonomyMode, CatchUpPoint, CatchUpSource, Chat,
+    ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse, LinearAssignedIssue,
+    LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact, OrchDecision,
+    OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTask, OrchTaskBlocker,
+    OrchTaskStatus, PermissionOption, PermissionRequestEvent, Project, ProjectRepoIndex,
+    RepoDomainNode, RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
+    SlackThreadMessage, ThreadCatchUp,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -131,8 +132,12 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/keep-basket-reload".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-fruit-4".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-high".to_string(),
+            work_type: Some("stateful_bug".to_string()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Medium),
+            slot_escalation_reason: Some("one_way_door".to_string()),
             work_key: Some("FRUIT-4".to_string()),
             latest_summary:
                 "The basket only lives in memory. Choose how long it should be remembered."
@@ -168,8 +173,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/plan-gift-wrapping".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-fruit-5".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-high".to_string(),
+            work_type: Some("feature_spec".to_string()),
+            routing_slot: Some(RoutingSlot::Hard),
             work_key: Some("FRUIT-5".to_string()),
             latest_summary: "A tick box in the cart that adds gift wrapping for a small fee."
                 .to_string(),
@@ -204,8 +211,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/check-basket-tests".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-pfs-9".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-medium".to_string(),
+            work_type: Some("tests_and_qa".to_string()),
+            routing_slot: Some(RoutingSlot::Medium),
             work_key: Some("PFS-9".to_string()),
             latest_summary: "Permission request: Run `npm test`".to_string(),
             current_activity: Some("Waiting for permission: Run `npm test`".to_string()),
@@ -240,8 +249,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/discount-codes-126e37".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-fruit-1".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-medium".to_string(),
+            work_type: Some("bounded_feature".to_string()),
+            routing_slot: Some(RoutingSlot::Medium),
             work_key: Some("FRUIT-1".to_string()),
             latest_summary: "- The basket now takes PIXEL10 and FRUITY25, ignoring case and spaces.\n- Free delivery is judged after the discount.\n- Tests cover all three."
                 .to_string(),
@@ -279,8 +290,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/winter-harvest-banner".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-fruit-2".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-medium".to_string(),
+            work_type: Some("ui_tweak".to_string()),
+            routing_slot: Some(RoutingSlot::Medium),
             work_key: Some("FRUIT-2".to_string()),
             latest_summary:
                 "A berry-coloured banner now sits under the header and fits on phones.".to_string(),
@@ -317,8 +330,10 @@ pub fn build_demo_state() -> AppState {
             branch: None,
             base_branch: Some("main".to_string()),
             worktree_path: None,
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-helium-medium".to_string(),
+            work_type: Some("lookup".to_string()),
+            routing_slot: Some(RoutingSlot::Easy),
             work_key: Some("PFS-10".to_string()),
             latest_summary: "Pears are sold out and nothing warns shoppers about low stock."
                 .to_string(),
@@ -361,8 +376,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/sprite-alt-text".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-pfs-5".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-helium-medium".to_string(),
+            work_type: Some("mechanical_edit".to_string()),
+            routing_slot: Some(RoutingSlot::Easy),
             work_key: Some("PFS-5".to_string()),
             latest_summary: "Reading through how the sprites are drawn.".to_string(),
             current_activity: Some("Building · Claude Haiku 5.5 (Medium)".to_string()),
@@ -396,8 +413,10 @@ pub fn build_demo_state() -> AppState {
             branch: Some("roger/new-watermelon".to_string()),
             base_branch: Some("main".to_string()),
             worktree_path: Some("/tmp/pixel-fruit-shop/wt-fruit-3".to_string()),
-            agent_id: "claude".to_string(),
-            model: MODEL_HAIKU.to_string(),
+            agent_id: "agy".to_string(),
+            model: "gemini-4-neon-medium".to_string(),
+            work_type: Some("bounded_feature".to_string()),
+            routing_slot: Some(RoutingSlot::Medium),
             work_key: Some("FRUIT-3".to_string()),
             latest_summary: "The catalogue entry is in. Drawing the sprite next.".to_string(),
             current_activity: Some("Building · Claude Haiku 5.5 (Medium)".to_string()),
@@ -863,7 +882,36 @@ pub fn build_demo_state() -> AppState {
             ..UiPrefs::default()
         },
         pending_permissions: vec![demo_permission()],
+        settings: Some(demo_settings()),
         ..AppState::default()
+    }
+}
+
+fn demo_settings() -> AppSettings {
+    let bind = |slot| builtin_preset_binding("builtin:hybrid", slot);
+    let dispatch = bind(RoutingSlot::Dispatch);
+    let easy = bind(RoutingSlot::Easy);
+    let medium = bind(RoutingSlot::Medium);
+    let hard = bind(RoutingSlot::Hard);
+    let hardest = bind(RoutingSlot::Hardest);
+    let build_3d = bind(RoutingSlot::Build3d);
+    let design_3d = bind(RoutingSlot::Design3d);
+    AppSettings {
+        orchestration_dispatch_agent: dispatch.agent.to_string(),
+        orchestration_dispatch_model: dispatch.model.to_string(),
+        orchestration_easy_agent: easy.agent.to_string(),
+        orchestration_easy_model: easy.model.to_string(),
+        orchestration_medium_agent: medium.agent.to_string(),
+        orchestration_medium_model: medium.model.to_string(),
+        orchestration_hard_agent: hard.agent.to_string(),
+        orchestration_hard_model: hard.model.to_string(),
+        orchestration_hardest_agent: hardest.agent.to_string(),
+        orchestration_hardest_model: hardest.model.to_string(),
+        orchestration_3d_build_agent: build_3d.agent.to_string(),
+        orchestration_3d_build_model: build_3d.model.to_string(),
+        orchestration_3d_design_agent: design_3d.agent.to_string(),
+        orchestration_3d_design_model: design_3d.model.to_string(),
+        ..AppSettings::default()
     }
 }
 
@@ -1006,6 +1054,24 @@ fn demo_features() -> FeatureState {
         ],
     );
     features.slack.loaded = true;
+    features.settings.integrations = Some(IntegrationsStatusResponse {
+        antigravity: IntegrationCheck {
+            id: "antigravity".to_string(),
+            name: "Antigravity".to_string(),
+            available: true,
+            active_transport: "acp".to_string(),
+            detail: "Antigravity ACP ready".to_string(),
+            ..Default::default()
+        },
+        claude_code: IntegrationCheck {
+            id: "claude_code".to_string(),
+            name: "Claude Code".to_string(),
+            available: true,
+            active_transport: "cli".to_string(),
+            detail: "Claude Code ready".to_string(),
+            ..Default::default()
+        },
+    });
     features.settings.external = Some(ExternalIntegrationsStatus {
         slack: SlackStatus {
             configured: true,

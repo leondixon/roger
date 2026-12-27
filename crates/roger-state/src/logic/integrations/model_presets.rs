@@ -1,15 +1,12 @@
-use super::build_team::{encode_build_team, parse_build_team, ANTIGRAVITY_AGENT, CLAUDE_AGENT};
+use super::build_team::{ANTIGRAVITY_AGENT, CLAUDE_AGENT};
 use super::engine_setup::{
-    build_engine_families, recommended_model, remember_build_writer, tier_choices,
-    tier_settings_patch, BuildWriters, TierCatalog, TierId,
+    match_live_model_for_binding, tier_choices, tier_settings_patch, TierId,
 };
-use super::models::{
-    format_compact_task_model_label, format_task_model_label, resolve_model_for_effort,
-    EffortLevel, STAGE2_ORCHESTRATOR_NEON_MODEL,
-};
-use super::text::{contains_word, starts_with_ignore_case};
+use super::models::{format_compact_task_model_label, format_task_model_label};
+use super::text::starts_with_ignore_case;
 use roger_protocol::{
-    IntegrationsModelsResponse, ModelPreset, SetupEngine, SetupEngineState, TierChoice, TierChoices,
+    builtin_preset_binding, IntegrationsModelsResponse, ModelPreset, SetupEngine, SetupEngineState,
+    TierChoice, TierChoices,
 };
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -34,66 +31,22 @@ const EFFORT_SUFFIXES: [&str; 8] = [
     "max",
 ];
 
-const SUMMARY_ORDER: [TierId; 6] = [
-    TierId::Main,
-    TierId::Build,
-    TierId::Dispatcher,
-    TierId::Sub,
-    TierId::Chat,
-    TierId::Modeling3d,
+const SUMMARY_ORDER: [TierId; 7] = [
+    TierId::Hardest,
+    TierId::Hard,
+    TierId::Medium,
+    TierId::Easy,
+    TierId::Dispatch,
+    TierId::Build3d,
+    TierId::Design3d,
 ];
 
-fn fallback_claude(tier: TierId) -> TierChoice {
-    let model = match tier {
-        TierId::Dispatcher => "sonnet-low",
-        TierId::Main | TierId::Modeling3d => "opus-medium",
-        TierId::Build => "opus-orchestrator-medium",
-        TierId::Sub | TierId::Chat => "sonnet-medium",
-    };
-    choice(CLAUDE_AGENT, model)
-}
-
-fn fallback_gemini(tier: TierId) -> TierChoice {
-    let model = match tier {
-        TierId::Dispatcher => "helium-medium",
-        TierId::Main | TierId::Modeling3d => "neon-high",
-        TierId::Build => STAGE2_ORCHESTRATOR_NEON_MODEL,
-        TierId::Sub | TierId::Chat => "helium-high",
-    };
-    choice(ANTIGRAVITY_AGENT, model)
-}
-
-fn is_hybrid_claude_tier(tier: TierId) -> bool {
-    matches!(tier, TierId::Main | TierId::Modeling3d)
-}
-
-fn choice(agent: &str, model: impl Into<String>) -> TierChoice {
+fn fallback_choice(preset_id: &str, tier: TierId) -> TierChoice {
+    let binding = builtin_preset_binding(preset_id, tier.to_routing_slot());
     TierChoice {
-        agent: agent.to_string(),
-        model: model.into(),
+        agent: binding.agent.to_string(),
+        model: binding.model.to_string(),
     }
-}
-
-fn claude_opus_medium(engine: &SetupEngine) -> Option<String> {
-    build_engine_families(std::slice::from_ref(engine))
-        .iter()
-        .find(|f| contains_word(&f.label, "opus") || contains_word(&f.fallback_model_id, "opus"))
-        .map(|opus| resolve_model_for_effort(opus, EffortLevel::Medium))
-}
-
-fn claude_preset_model(tier: TierId, engine: &SetupEngine) -> String {
-    let base = recommended_model(tier, engine);
-    if is_hybrid_claude_tier(tier) {
-        return claude_opus_medium(engine).unwrap_or(base);
-    }
-    if tier == TierId::Build {
-        if let (Some(opus), Some(team)) = (claude_opus_medium(engine), parse_build_team(&base)) {
-            if contains_word(&team.lead, "opus") {
-                return encode_build_team(&opus, &team.writer);
-            }
-        }
-    }
-    base
 }
 
 fn resolved(
@@ -172,29 +125,12 @@ pub fn summarize_preset_choices(
 ) -> String {
     let mut labels: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut push = |seen: &mut HashSet<String>, model_id: &str| {
-        let label = short_preset_model_label(model_id, provider_models);
+    for tier in SUMMARY_ORDER {
+        let model = &tier.choice(choices).model;
+        let label = short_preset_model_label(model, provider_models);
         if !label.is_empty() && seen.insert(label.to_lowercase()) {
             labels.push(label);
         }
-    };
-    for tier in SUMMARY_ORDER {
-        let model = &tier.choice(choices).model;
-        if tier == TierId::Build {
-            if let Some(team) = parse_build_team(model) {
-                push(&mut seen, &team.lead);
-                push(&mut seen, &team.writer);
-                continue;
-            }
-            if model
-                .trim()
-                .eq_ignore_ascii_case(STAGE2_ORCHESTRATOR_NEON_MODEL)
-                && seen.contains("neon")
-            {
-                continue;
-            }
-        }
-        push(&mut seen, model);
     }
     labels.join(" · ")
 }
@@ -203,7 +139,7 @@ pub fn builtin_model_presets(
     engines: Option<&[SetupEngine]>,
     provider_models: Option<&IntegrationsModelsResponse>,
 ) -> Vec<ResolvedPreset> {
-    let (claude, gemini, hybrid) = match engines {
+    let (gemini, claude, hybrid) = match engines {
         Some(engines) => {
             let ready = |id: &str| {
                 engines
@@ -212,19 +148,30 @@ pub fn builtin_model_presets(
             };
             let claude = ready(CLAUDE_AGENT);
             let agy = ready(ANTIGRAVITY_AGENT);
-            let claude_choice =
-                |tier, engine| choice(CLAUDE_AGENT, claude_preset_model(tier, engine));
-            let agy_choice =
-                |tier, engine| choice(ANTIGRAVITY_AGENT, recommended_model(tier, engine));
             (
-                claude.map(|engine| tier_choices(|tier| claude_choice(tier, engine))),
-                agy.map(|engine| tier_choices(|tier| agy_choice(tier, engine))),
+                agy.map(|engine| {
+                    tier_choices(|tier| TierChoice {
+                        agent: ANTIGRAVITY_AGENT.to_string(),
+                        model: match_live_model_for_binding("builtin:gemini", tier, engine),
+                    })
+                }),
+                claude.map(|engine| {
+                    tier_choices(|tier| TierChoice {
+                        agent: CLAUDE_AGENT.to_string(),
+                        model: match_live_model_for_binding("builtin:claude", tier, engine),
+                    })
+                }),
                 claude.zip(agy).map(|(claude, agy)| {
                     tier_choices(|tier| {
-                        if is_hybrid_claude_tier(tier) {
-                            claude_choice(tier, claude)
+                        let binding = builtin_preset_binding("builtin:hybrid", tier.to_routing_slot());
+                        let engine = if binding.agent == CLAUDE_AGENT {
+                            claude
                         } else {
-                            agy_choice(tier, agy)
+                            agy
+                        };
+                        TierChoice {
+                            agent: engine.id.clone(),
+                            model: match_live_model_for_binding("builtin:hybrid", tier, engine),
                         }
                     })
                 }),
@@ -234,39 +181,29 @@ pub fn builtin_model_presets(
             let has_claude = provider_models.is_none_or(|m| m.claude_code.available);
             let has_agy = provider_models.is_none_or(|m| m.antigravity.available);
             (
-                has_claude.then(|| tier_choices(fallback_claude)),
-                has_agy.then(|| tier_choices(fallback_gemini)),
-                (has_claude && has_agy).then(|| {
-                    tier_choices(|tier| {
-                        if is_hybrid_claude_tier(tier) {
-                            fallback_claude(tier)
-                        } else {
-                            fallback_gemini(tier)
-                        }
-                    })
-                }),
+                has_agy.then(|| tier_choices(|tier| fallback_choice("builtin:gemini", tier))),
+                has_claude.then(|| tier_choices(|tier| fallback_choice("builtin:claude", tier))),
+                (has_claude && has_agy)
+                    .then(|| tier_choices(|tier| fallback_choice("builtin:hybrid", tier))),
             )
         }
     };
     [
-        ("builtin:claude", "Claude", claude),
-        ("builtin:gemini", "Gemini", gemini),
         ("builtin:hybrid", "Hybrid", hybrid),
+        ("builtin:gemini", "Gemini", gemini),
+        ("builtin:claude", "Claude", claude),
     ]
     .into_iter()
     .filter_map(|(id, name, choices)| Some(resolved(id, name, true, choices?, provider_models)))
     .collect()
 }
 
-// why: the wire type fills a tier the backend left out with an empty choice.
 fn is_missing(choice: &TierChoice) -> bool {
     choice.agent.is_empty() && choice.model.is_empty()
 }
 
 pub fn custom_model_presets(
     saved: &[ModelPreset],
-    current_chat: &TierChoice,
-    current_modeling_3d: &TierChoice,
     provider_models: Option<&IntegrationsModelsResponse>,
 ) -> Vec<ResolvedPreset> {
     saved
@@ -274,22 +211,27 @@ pub fn custom_model_presets(
         .filter(|preset| {
             !preset.id.trim().is_empty()
                 && !preset.name.trim().is_empty()
-                && ![&preset.dispatcher, &preset.main, &preset.build, &preset.sub]
-                    .into_iter()
-                    .any(is_missing)
+                && ![
+                    &preset.dispatch,
+                    &preset.easy,
+                    &preset.medium,
+                    &preset.hard,
+                    &preset.hardest,
+                    &preset.build_3d,
+                    &preset.design_3d,
+                ]
+                .into_iter()
+                .any(is_missing)
         })
         .map(|preset| {
             let choices = TierChoices {
-                dispatcher: preset.dispatcher.clone(),
-                main: preset.main.clone(),
-                build: preset.build.clone(),
-                sub: preset.sub.clone(),
-                chat: preset.chat.as_ref().unwrap_or(current_chat).clone(),
-                modeling_3d: preset
-                    .modeling_3d
-                    .as_ref()
-                    .unwrap_or(current_modeling_3d)
-                    .clone(),
+                dispatch: preset.dispatch.clone(),
+                easy: preset.easy.clone(),
+                medium: preset.medium.clone(),
+                hard: preset.hard.clone(),
+                hardest: preset.hardest.clone(),
+                build_3d: preset.build_3d.clone(),
+                design_3d: preset.design_3d.clone(),
             };
             resolved(&preset.id, &preset.name, false, choices, provider_models)
         })
@@ -305,21 +247,11 @@ fn normalize_agent(agent: &str) -> String {
     }
 }
 
-fn normalize_model(tier: TierId, model: &str) -> String {
-    let lower = model.trim().to_lowercase();
-    if tier == TierId::Build {
-        if let Some(team) = parse_build_team(&lower) {
-            return encode_build_team(&team.lead, &team.writer);
-        }
-    }
-    lower
-}
-
 pub fn choices_match(a: &TierChoices, b: &TierChoices) -> bool {
     TierId::ALL.into_iter().all(|tier| {
         let (a, b) = (tier.choice(a), tier.choice(b));
         normalize_agent(&a.agent) == normalize_agent(&b.agent)
-            && normalize_model(tier, &a.model) == normalize_model(tier, &b.model)
+            && a.model.trim().to_lowercase() == b.model.trim().to_lowercase()
     })
 }
 
@@ -334,25 +266,20 @@ pub fn find_matching_preset<'a>(
         .or_else(|| presets.iter().find(|p| choices_match(choices, &p.choices)))
 }
 
-/// why: keys have to match how `AppSettings` serializes.
-pub fn preset_settings_patch(
+pub fn active_preset_name(
     choices: &TierChoices,
-    remembered_writers: &BuildWriters,
-    catalog: Option<&TierCatalog>,
-) -> Map<String, Value> {
+    presets: &[ResolvedPreset],
+    preferred_id: Option<&str>,
+) -> String {
+    find_matching_preset(choices, presets, preferred_id)
+        .map_or_else(|| "Custom".to_string(), |preset| preset.name.clone())
+}
+
+pub fn preset_settings_patch(choices: &TierChoices) -> Map<String, Value> {
     let mut patch = Map::new();
     for tier in TierId::ALL {
         patch.extend(tier_settings_patch(tier, tier.choice(choices)));
     }
-    let writers = remember_build_writer(&choices.build, remembered_writers, catalog);
-    patch.insert(
-        "orchestration_build_writers".to_string(),
-        writers
-            .into_iter()
-            .map(|(lead, writer)| (lead, Value::String(writer)))
-            .collect::<Map<_, _>>()
-            .into(),
-    );
     patch
 }
 
@@ -380,16 +307,16 @@ fn preset(id: String, name: String, choices: &TierChoices) -> ModelPreset {
     ModelPreset {
         id,
         name,
-        dispatcher: choices.dispatcher.clone(),
-        main: choices.main.clone(),
-        build: choices.build.clone(),
-        sub: choices.sub.clone(),
-        chat: Some(choices.chat.clone()),
-        modeling_3d: Some(choices.modeling_3d.clone()),
+        dispatch: choices.dispatch.clone(),
+        easy: choices.easy.clone(),
+        medium: choices.medium.clone(),
+        hard: choices.hard.clone(),
+        hardest: choices.hardest.clone(),
+        build_3d: choices.build_3d.clone(),
+        design_3d: choices.design_3d.clone(),
     }
 }
 
-/// why: `seed` goes into the new preset's id, so it should differ between calls.
 pub fn create_custom_preset(
     existing: &[ModelPreset],
     name: &str,

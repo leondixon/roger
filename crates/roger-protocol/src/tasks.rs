@@ -1,4 +1,5 @@
 use crate::common::double_option;
+use crate::routing::RoutingSlot;
 use crate::{
     Attachment, ConflictResolution, MergeBlockerInfo, OrchArtifact, OrchDecision,
     OrchTaskMergeResult, RunCommandSpec, ToolCallRecord,
@@ -208,9 +209,17 @@ pub struct OrchTask {
     #[serde(default)]
     pub preferred_model: Option<String>,
     #[serde(default)]
-    pub task_class: Option<String>,
+    pub work_type: Option<String>,
     #[serde(default)]
-    pub model_tier: Option<String>,
+    pub routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub base_routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub slot_escalation_reason: Option<String>,
+    #[serde(default)]
+    pub verification_failures_on_slot: u32,
+    #[serde(default)]
+    pub is_writer: bool,
     #[serde(default)]
     pub work_key: Option<String>,
     #[serde(default)]
@@ -427,15 +436,17 @@ pub struct OrchRoutingFeedback {
     #[serde(default)]
     pub actual_model: String,
     #[serde(default)]
-    pub actual_tier: Option<String>,
+    pub actual_slot: Option<RoutingSlot>,
     #[serde(default)]
-    pub actual_task_class: Option<String>,
+    pub actual_work_type: Option<String>,
     #[serde(default)]
     pub expected_agent_id: Option<String>,
     #[serde(default)]
     pub expected_model: Option<String>,
     #[serde(default)]
-    pub expected_tier: Option<String>,
+    pub expected_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub expected_work_type: Option<String>,
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
@@ -568,7 +579,9 @@ pub struct UpdateQueuedMessageBody {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CreateOrchRoutingFeedbackRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_tier: Option<String>,
+    pub expected_slot: Option<RoutingSlot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_work_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -601,7 +614,9 @@ pub struct SpawnFollowupTaskBody {
     #[serde(default)]
     pub start_in_plan_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_tier: Option<String>,
+    pub work_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_slot: Option<RoutingSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

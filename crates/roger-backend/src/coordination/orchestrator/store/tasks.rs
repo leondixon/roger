@@ -4,7 +4,7 @@ use super::{now_rfc3339, opt_trimmed, to_optional_json, MAX_SUMMARY_CHARS, MAX_T
 use super::super::media_snapshot;
 use super::super::types::{
     cap_text, AutonomyMode, ConflictResolution, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
-    OrchTask, OrchTaskStatus,
+    OrchTask, OrchTaskStatus, RoutingSlot,
 };
 use super::super::waits::finished_outcome_sql;
 use crate::coordination::work::extract_linear_keys;
@@ -32,8 +32,11 @@ pub struct CreateOrchTaskParams {
     pub worktree_path: Option<String>,
     pub agent_id: String,
     pub model: String,
-    pub task_class: Option<String>,
-    pub model_tier: Option<String>,
+    pub work_type: Option<String>,
+    pub routing_slot: Option<RoutingSlot>,
+    pub base_routing_slot: Option<RoutingSlot>,
+    pub slot_escalation_reason: Option<String>,
+    pub is_writer: bool,
     pub work_key: Option<String>,
     pub allow_duplicate_work_key: bool,
     pub parent_task_id: Option<String>,
@@ -49,10 +52,12 @@ pub struct UpdateOrchTaskParams {
     pub model: Option<String>,
     pub preferred_agent_id: Option<Option<String>>,
     pub preferred_model: Option<Option<String>>,
-    /// Outer Option = whether to update; inner Option = Some(class) or None to clear.
-    pub task_class: Option<Option<String>>,
-    /// Outer Option = whether to update; inner Option = Some(tier) or None to clear.
-    pub model_tier: Option<Option<String>>,
+    pub work_type: Option<Option<String>>,
+    pub routing_slot: Option<Option<RoutingSlot>>,
+    pub base_routing_slot: Option<Option<RoutingSlot>>,
+    pub slot_escalation_reason: Option<Option<String>>,
+    pub verification_failures_on_slot: Option<u32>,
+    pub is_writer: Option<bool>,
     pub latest_summary: Option<String>,
     /// Outer Option = whether to update; inner Option = Some(text) or None to clear.
     pub current_activity: Option<Option<String>>,
@@ -96,7 +101,7 @@ pub struct UpdateOrchTaskParams {
 
 /// why: for `changed_code`, agents that edit through the shell or a subagent never set `files_changed`, so an
 /// approved plan or a build class counts too.
-const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, task_class, model_tier, latest_summary, current_activity, error, suggested_actions_json, merge_queued, merge_queued_strategy, merge_in_progress, merged_at, acknowledged_at, merge_push_error, created_at, updated_at, work_key, auto_resumed_at, auto_resume_count, merge_blocker_json, conflict_resolution_json,
+const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, latest_summary, current_activity, error, suggested_actions_json, merge_queued, merge_queued_strategy, merge_in_progress, merged_at, acknowledged_at, merge_push_error, created_at, updated_at, work_key, auto_resumed_at, auto_resume_count, merge_blocker_json, conflict_resolution_json,
     COALESCE(
         (SELECT CASE
                     WHEN d.status = 'pending' OR (d.status = 'resolved' AND d.outcome = 'revise') THEN 'planning'
@@ -106,9 +111,9 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
          WHERE d.task_id = orch_tasks.id AND d.kind = 'plan'
          ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
         CASE
-            WHEN lower(COALESCE(task_class, '')) IN ('query', 'lookup', 'triage', 'audit', 'scout', 'research')
+            WHEN lower(COALESCE(work_type, '')) IN ('lookup', 'ops_status', 'log_triage', 'codebase_research', 'standard_review', 'high_risk_review', 'arch_visual')
                 THEN CASE WHEN files_changed THEN 'building' ELSE 'research' END
-            WHEN lower(COALESCE(task_class, '')) IN ('spec', 'plan', 'architecture') THEN 'planning'
+            WHEN lower(COALESCE(work_type, '')) IN ('feature_spec', 'swarm_plan', 'ui_ux_design', 'domain_modeling', 'plan_redteam', 'repo_rearchitecture', 'core_engine_design', 'schema_or_contract_overhaul', 'greenfield_system', 'coordination_protocol', '3d_design') THEN 'planning'
             ELSE 'building'
         END
     ),
@@ -122,7 +127,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
            ORDER BY created_at, rowid) w),
     block_note,
     (files_changed
-        OR lower(COALESCE(task_class, '')) IN ('build', 'implementation', 'implement', 'complex_fix', 'complex', 'writer')
+        OR is_writer != 0
+        OR lower(COALESCE(work_type, '')) IN ('mechanical_edit', 'small_fix', 'bounded_feature', 'contained_bug', 'tests_and_qa', 'local_refactor', 'build_lint_chore', 'ui_tweak', 'api_or_tool_wiring', 'script_or_fixture', 'skill_or_prompt_edit', 'stateful_bug', 'module_refactor', 'perf_optimization', 'shader_or_graphics', 'security_or_auth', 'cross_repo_migration', 'deep_root_cause', 'breaking_data_migration', '3d_build')
         OR EXISTS (SELECT 1 FROM orch_decisions d
                    WHERE d.task_id = orch_tasks.id AND d.kind = 'plan'
                      AND d.status = 'resolved' AND d.outcome = 'approve')),
@@ -152,7 +158,11 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     remote_branch_sha,
     COALESCE((SELECT m.name FROM sync_machines m WHERE m.id = orch_tasks.home_machine_id),
              (SELECT w.name FROM worker_nodes w WHERE w.id = orch_tasks.node_id LIMIT 1)),
-    source_task_ids_json");
+    source_task_ids_json,
+    base_routing_slot,
+    slot_escalation_reason,
+    verification_failures_on_slot,
+    is_writer");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -173,6 +183,11 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let loop_config_json: Option<String> = r.get(44)?;
     let loop_state_json: Option<String> = r.get(45)?;
     let source_task_ids_json: String = r.get::<_, Option<String>>(50)?.unwrap_or_default();
+    let routing_slot_raw: Option<String> = r.get(11)?;
+    let base_routing_slot_raw: Option<String> = r.get(51)?;
+    let slot_escalation_reason: Option<String> = r.get(52)?;
+    let verification_failures_on_slot: u32 = r.get::<_, Option<i64>>(53)?.unwrap_or(0).max(0) as u32;
+    let is_writer_int: i64 = r.get::<_, Option<i64>>(54)?.unwrap_or(0);
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -184,8 +199,12 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         worktree_path: r.get(7)?,
         agent_id: r.get(8)?,
         model: r.get(9)?,
-        task_class: r.get(10)?,
-        model_tier: r.get(11)?,
+        work_type: r.get(10)?,
+        routing_slot: routing_slot_raw.as_deref().and_then(RoutingSlot::parse),
+        base_routing_slot: base_routing_slot_raw.as_deref().and_then(RoutingSlot::parse),
+        slot_escalation_reason,
+        verification_failures_on_slot,
+        is_writer: is_writer_int != 0,
         latest_summary: r.get(12)?,
         current_activity: r.get(13)?,
         error: r.get(14)?,
@@ -670,8 +689,12 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
     let branch = opt_trimmed(p.branch.as_deref());
     let base_branch = opt_trimmed(p.base_branch.as_deref());
     let worktree_path = opt_trimmed(p.worktree_path.as_deref());
-    let task_class = opt_trimmed(p.task_class.as_deref()).map(|s| cap_text(&s, 64));
-    let model_tier = opt_trimmed(p.model_tier.as_deref()).map(|s| cap_text(&s, 64));
+    let work_type = opt_trimmed(p.work_type.as_deref()).map(|s| cap_text(&s, 64));
+    let routing_slot = p.routing_slot;
+    let base_routing_slot = p.base_routing_slot;
+    let slot_escalation_reason =
+        opt_trimmed(p.slot_escalation_reason.as_deref()).map(|s| cap_text(&s, 64));
+    let is_writer = p.is_writer;
     let work_key = opt_trimmed(p.work_key.as_deref());
     let parent_task_id = opt_trimmed(p.parent_task_id.as_deref());
     let mut seen_sources = HashSet::new();
@@ -688,7 +711,7 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
     let id = format!("otask_{}", Uuid::new_v4());
     let now = now_rfc3339();
     let primary =
-        super::super::fallback::primary_for_new_thread(db, &agent_id, &model, model_tier.as_deref());
+        super::super::fallback::primary_for_new_thread(db, &agent_id, &model, routing_slot);
     let (preferred_agent_id, preferred_model) = primary.map(|c| (c.agent, c.model)).unzip();
 
     db.with_conn(|conn| {
@@ -698,8 +721,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
             }
         }
         conn.execute(
-            "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, task_class, model_tier, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '', NULL, NULL, '[]', ?13, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 id,
                 title,
@@ -711,8 +734,11 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
                 worktree_path,
                 agent_id,
                 model,
-                task_class,
-                model_tier,
+                work_type,
+                routing_slot.map(|s| s.as_str()),
+                base_routing_slot.map(|s| s.as_str()),
+                slot_escalation_reason,
+                if is_writer { 1i64 } else { 0i64 },
                 now,
                 work_key,
                 parent_task_id,
@@ -869,11 +895,23 @@ fn update_task_on(
             task.model = trimmed.to_string();
         }
     }
-    if let Some(task_class) = patch.task_class {
-        task.task_class = opt_trimmed(task_class.as_deref()).map(|s| cap_text(&s, 64));
+    if let Some(work_type) = patch.work_type {
+        task.work_type = opt_trimmed(work_type.as_deref()).map(|s| cap_text(&s, 64));
     }
-    if let Some(model_tier) = patch.model_tier {
-        task.model_tier = opt_trimmed(model_tier.as_deref()).map(|s| cap_text(&s, 64));
+    if let Some(routing_slot) = patch.routing_slot {
+        task.routing_slot = routing_slot;
+    }
+    if let Some(base_routing_slot) = patch.base_routing_slot {
+        task.base_routing_slot = base_routing_slot;
+    }
+    if let Some(reason) = patch.slot_escalation_reason {
+        task.slot_escalation_reason = opt_trimmed(reason.as_deref()).map(|s| cap_text(&s, 64));
+    }
+    if let Some(failures) = patch.verification_failures_on_slot {
+        task.verification_failures_on_slot = failures;
+    }
+    if let Some(is_writer) = patch.is_writer {
+        task.is_writer = is_writer;
     }
     if let Some(summary) = patch.latest_summary {
         let trimmed = summary.trim();
@@ -987,14 +1025,14 @@ fn update_task_on(
 
     conn.execute(
         "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, task_class = ?4, model_tier = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35
+         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39
          WHERE id = ?20",
         params![
             task.status.as_str(),
             task.agent_id,
             task.model,
-            task.task_class,
-            task.model_tier,
+            task.work_type,
+            task.routing_slot.map(|s| s.as_str()),
             task.latest_summary,
             task.current_activity,
             task.error,
@@ -1024,7 +1062,11 @@ fn update_task_on(
             loop_state_json,
             task.node_id,
             task.requested_node_id,
-            task.remote_branch_sha
+            task.remote_branch_sha,
+            task.base_routing_slot.map(|s| s.as_str()),
+            task.slot_escalation_reason,
+            task.verification_failures_on_slot as i64,
+            if task.is_writer { 1i64 } else { 0i64 }
         ],
     )
     .map_err(|e| e.to_string())?;

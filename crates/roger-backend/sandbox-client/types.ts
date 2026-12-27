@@ -104,7 +104,27 @@ export interface OrchTaskBlocker {
   resolved_at: string | null;
 }
 
-export type OrchModelTier = 'sub' | 'main' | 'orchestrator_neon' | 'chat' | 'modeling_3d';
+export type RoutingSlot =
+  | 'dispatch'
+  | 'easy'
+  | 'medium'
+  | 'hard'
+  | 'hardest'
+  | '3d_build'
+  | '3d_design';
+
+export interface WorkTypeEntry {
+  slug: string;
+  slot: RoutingSlot;
+  description?: string;
+  builtin?: boolean;
+}
+
+export interface WorkTypeIndexOverrides {
+  added?: WorkTypeEntry[];
+  description_overrides?: Record<string, string>;
+  dismissed_slugs?: Record<string, string>;
+}
 
 export type OrchAutonomyMode = 'off' | 'full';
 
@@ -187,8 +207,12 @@ export interface OrchTask {
   model: string;
   preferred_agent_id?: string | null;
   preferred_model?: string | null;
-  task_class?: string | null;
-  model_tier?: OrchModelTier | string | null;
+  work_type?: string | null;
+  routing_slot?: RoutingSlot | string | null;
+  base_routing_slot?: RoutingSlot | string | null;
+  slot_escalation_reason?: string | null;
+  verification_failures_on_slot?: number;
+  is_writer?: boolean;
   work_key?: string | null;
   ticket_number?: number;
   latest_summary: string;
@@ -238,17 +262,19 @@ export interface OrchRoutingFeedback {
   project_name: string | null;
   actual_agent_id: string;
   actual_model: string;
-  actual_tier: OrchModelTier | string | null;
-  actual_task_class: string | null;
+  actual_slot: RoutingSlot | string | null;
+  actual_work_type: string | null;
   expected_agent_id: string | null;
   expected_model: string | null;
-  expected_tier: OrchModelTier | string | null;
+  expected_slot: RoutingSlot | string | null;
+  expected_work_type: string | null;
   reason: string;
   created_at: string;
 }
 
 export interface CreateOrchRoutingFeedbackRequest {
-  expected_tier?: OrchModelTier;
+  expected_slot?: RoutingSlot | string;
+  expected_work_type?: string;
   expected_model?: string;
   expected_agent_id?: string;
   reason?: string;
@@ -1110,25 +1136,36 @@ export interface ComputeSnapshot {
 
 export type OrchestratorCanvasMode = 'network' | 'orbit' | 'orbit25' | 'orbit25light';
 
-export type TierId = 'dispatcher' | 'main' | 'build' | 'sub' | 'chat' | 'modeling_3d';
+export type TierId = RoutingSlot;
 
 export interface TierChoice {
   agent: string;
   model: string;
 }
 
+export interface TierChoices {
+  dispatch: TierChoice;
+  easy: TierChoice;
+  medium: TierChoice;
+  hard: TierChoice;
+  hardest: TierChoice;
+  '3d_build': TierChoice;
+  '3d_design': TierChoice;
+}
+
 export interface ModelPreset {
   id: string;
   name: string;
-  dispatcher: TierChoice;
-  main: TierChoice;
-  build: TierChoice;
-  sub: TierChoice;
-  chat?: TierChoice;
-  modeling_3d?: TierChoice;
+  dispatch: TierChoice;
+  easy: TierChoice;
+  medium: TierChoice;
+  hard: TierChoice;
+  hardest: TierChoice;
+  '3d_build': TierChoice;
+  '3d_design': TierChoice;
 }
 
-export type TierFallbackProfile = Partial<Record<TierId, TierChoice | null>>;
+export type TierFallbackProfile = Partial<Record<RoutingSlot, TierChoice | null>>;
 
 export interface ProviderLimitState {
   exhausted: boolean;
@@ -1146,10 +1183,10 @@ export interface ProviderLimitsStatus {
   antigravity: ProviderLimitState;
   active_profile: ProviderProfileId;
   all_exhausted: boolean;
-  effective: Record<TierId, TierChoice>;
+  effective: TierChoices;
   defaults: {
-    claude_limit: Record<TierId, TierChoice> | null;
-    antigravity_limit: Record<TierId, TierChoice> | null;
+    claude_limit: TierChoices | null;
+    antigravity_limit: TierChoices | null;
   };
 }
 
@@ -1173,20 +1210,22 @@ export interface AppSettings {
   linear_api_key: string;
   slack_bot_token: string;
   slack_user_token: string;
-  orchestration_dispatcher_agent: string;
-  orchestration_dispatcher_model: string;
-  orchestration_main_agent: string;
-  orchestration_main_model: string;
-  orchestration_build_agent: string;
-  orchestration_build_model: string;
-  orchestration_build_writers?: Record<string, string>;
+  orchestration_dispatch_agent: string;
+  orchestration_dispatch_model: string;
+  orchestration_easy_agent: string;
+  orchestration_easy_model: string;
+  orchestration_medium_agent: string;
+  orchestration_medium_model: string;
+  orchestration_hard_agent: string;
+  orchestration_hard_model: string;
+  orchestration_hardest_agent: string;
+  orchestration_hardest_model: string;
+  orchestration_3d_build_agent: string;
+  orchestration_3d_build_model: string;
+  orchestration_3d_design_agent: string;
+  orchestration_3d_design_model: string;
+  work_type_index_overrides?: WorkTypeIndexOverrides;
   model_presets?: ModelPreset[];
-  orchestration_sub_agent: string;
-  orchestration_sub_model: string;
-  orchestration_chat_agent: string;
-  orchestration_chat_model: string;
-  orchestration_modeling_3d_agent: string;
-  orchestration_modeling_3d_model: string;
   auto_switch_on_provider_limit: boolean;
   fallback_on_claude_limit: TierFallbackProfile;
   fallback_on_antigravity_limit: TierFallbackProfile;

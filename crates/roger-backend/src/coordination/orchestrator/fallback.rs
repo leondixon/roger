@@ -1,22 +1,24 @@
 use super::bus::{
-    normalize_routing_tier, resolve_model_for_tier, sync_active_orchestrator_chat_model,
-    DEFAULT_ORCHESTRATOR_AGENT, DEFAULT_ORCHESTRATOR_BUILD_AGENT, DEFAULT_ORCHESTRATOR_BUILD_MODEL,
-    DEFAULT_ORCHESTRATOR_CHAT_AGENT, DEFAULT_ORCHESTRATOR_CHAT_MODEL,
-    DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT, DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
-    DEFAULT_ORCHESTRATOR_MODEL, DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT,
-    DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL, DEFAULT_ORCHESTRATOR_SUB_AGENT,
-    DEFAULT_ORCHESTRATOR_SUB_MODEL,
+    infer_slot_for_task, resolve_model_for_slot, sync_active_orchestrator_chat_model,
+    DEFAULT_ORCHESTRATOR_3D_BUILD_AGENT, DEFAULT_ORCHESTRATOR_3D_BUILD_MODEL,
+    DEFAULT_ORCHESTRATOR_3D_DESIGN_AGENT, DEFAULT_ORCHESTRATOR_3D_DESIGN_MODEL,
+    DEFAULT_ORCHESTRATOR_DISPATCH_AGENT, DEFAULT_ORCHESTRATOR_DISPATCH_MODEL,
+    DEFAULT_ORCHESTRATOR_EASY_AGENT, DEFAULT_ORCHESTRATOR_EASY_MODEL,
+    DEFAULT_ORCHESTRATOR_HARDEST_AGENT, DEFAULT_ORCHESTRATOR_HARDEST_MODEL,
+    DEFAULT_ORCHESTRATOR_HARD_AGENT, DEFAULT_ORCHESTRATOR_HARD_MODEL,
+    DEFAULT_ORCHESTRATOR_MEDIUM_AGENT, DEFAULT_ORCHESTRATOR_MEDIUM_MODEL,
 };
-use super::types::OrchTask;
+use super::types::{OrchTask, RoutingSlot};
+use crate::app::AppState;
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::app::AppState;
 use crate::models::{AppSettings, TierModelChoice};
-use crate::runtime::build_team::{direct_build, BuildTeam};
 use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};
+use crate::runtime::build_team::BuildTeam;
 use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow};
 use crate::setup::{EngineState, SetupEngine};
 use chrono::{DateTime, Duration, Utc};
+use roger_protocol::builtin_preset_binding;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,7 +26,6 @@ use tokio::sync::{mpsc, oneshot};
 
 const ENGINES_KEY: &str = "ready_engines";
 const ENGINES_MAX_AGE_MINUTES: i64 = 10;
-const CLAUDE_FALLBACK_BUILD_MODEL: &str = "opus-orchestrator-high";
 const RESET_GRACE_SECS: i64 = 15;
 const MIN_RECHECK_SECS: i64 = 60;
 const UNDATED_RECHECK_MINUTES: i64 = 15;
@@ -131,41 +132,47 @@ fn choice(agent: &str, model: &str, default_agent: &str, default_model: &str) ->
 
 pub fn saved_choices(settings: &AppSettings) -> TierChoices {
     TierChoices {
-        dispatcher: choice(
-            &settings.orchestration_dispatcher_agent,
-            &settings.orchestration_dispatcher_model,
-            DEFAULT_ORCHESTRATOR_DISPATCHER_AGENT,
-            DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
+        dispatch: choice(
+            &settings.orchestration_dispatch_agent,
+            &settings.orchestration_dispatch_model,
+            DEFAULT_ORCHESTRATOR_DISPATCH_AGENT,
+            DEFAULT_ORCHESTRATOR_DISPATCH_MODEL,
         ),
-        main: choice(
-            &settings.orchestration_main_agent,
-            &settings.orchestration_main_model,
-            DEFAULT_ORCHESTRATOR_AGENT,
-            DEFAULT_ORCHESTRATOR_MODEL,
+        easy: choice(
+            &settings.orchestration_easy_agent,
+            &settings.orchestration_easy_model,
+            DEFAULT_ORCHESTRATOR_EASY_AGENT,
+            DEFAULT_ORCHESTRATOR_EASY_MODEL,
         ),
-        build: choice(
-            &settings.orchestration_build_agent,
-            &settings.orchestration_build_model,
-            DEFAULT_ORCHESTRATOR_BUILD_AGENT,
-            DEFAULT_ORCHESTRATOR_BUILD_MODEL,
+        medium: choice(
+            &settings.orchestration_medium_agent,
+            &settings.orchestration_medium_model,
+            DEFAULT_ORCHESTRATOR_MEDIUM_AGENT,
+            DEFAULT_ORCHESTRATOR_MEDIUM_MODEL,
         ),
-        sub: choice(
-            &settings.orchestration_sub_agent,
-            &settings.orchestration_sub_model,
-            DEFAULT_ORCHESTRATOR_SUB_AGENT,
-            DEFAULT_ORCHESTRATOR_SUB_MODEL,
+        hard: choice(
+            &settings.orchestration_hard_agent,
+            &settings.orchestration_hard_model,
+            DEFAULT_ORCHESTRATOR_HARD_AGENT,
+            DEFAULT_ORCHESTRATOR_HARD_MODEL,
         ),
-        chat: choice(
-            &settings.orchestration_chat_agent,
-            &settings.orchestration_chat_model,
-            DEFAULT_ORCHESTRATOR_CHAT_AGENT,
-            DEFAULT_ORCHESTRATOR_CHAT_MODEL,
+        hardest: choice(
+            &settings.orchestration_hardest_agent,
+            &settings.orchestration_hardest_model,
+            DEFAULT_ORCHESTRATOR_HARDEST_AGENT,
+            DEFAULT_ORCHESTRATOR_HARDEST_MODEL,
         ),
-        modeling_3d: choice(
-            &settings.orchestration_modeling_3d_agent,
-            &settings.orchestration_modeling_3d_model,
-            DEFAULT_ORCHESTRATOR_MODELING_3D_AGENT,
-            DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL,
+        build_3d: choice(
+            &settings.orchestration_3d_build_agent,
+            &settings.orchestration_3d_build_model,
+            DEFAULT_ORCHESTRATOR_3D_BUILD_AGENT,
+            DEFAULT_ORCHESTRATOR_3D_BUILD_MODEL,
+        ),
+        design_3d: choice(
+            &settings.orchestration_3d_design_agent,
+            &settings.orchestration_3d_design_model,
+            DEFAULT_ORCHESTRATOR_3D_DESIGN_AGENT,
+            DEFAULT_ORCHESTRATOR_3D_DESIGN_MODEL,
         ),
     }
 }
@@ -177,50 +184,49 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
             .or_else(|| engine.models.first().cloned())
             .unwrap_or_else(|| "default".to_string())
     };
-    let gemini = |word: &str, effort: &str| {
+    let match_model = |word: &str, effort: Option<&str>, fallback: &str, gemini: bool| {
+        let Some(effort) = effort else {
+            return fallback.to_string();
+        };
+        let suffix = format!("-{effort}");
         engine
             .models
             .iter()
             .find(|id| {
-                id.starts_with("gemini")
-                    && !id.contains("orchestrator")
-                    && id.contains(word)
-                    && id.ends_with(&format!("-{effort}"))
+                let lower = id.to_ascii_lowercase();
+                (!gemini || lower.starts_with("gemini"))
+                    && !lower.contains("orchestrator")
+                    && lower.contains(word)
+                    && lower.ends_with(&suffix)
             })
             .cloned()
-            .unwrap_or_else(any_model)
+            .unwrap_or_else(|| fallback.to_string())
     };
-    let [dispatcher, main, build, sub, chat, modeling_3d] = match LimitProvider::from_agent(&engine.id) {
-        Some(LimitProvider::Claude) => [
-            DEFAULT_ORCHESTRATOR_DISPATCHER_MODEL,
-            DEFAULT_ORCHESTRATOR_MODEL,
-            CLAUDE_FALLBACK_BUILD_MODEL,
-            DEFAULT_ORCHESTRATOR_SUB_MODEL,
-            DEFAULT_ORCHESTRATOR_SUB_MODEL,
-            DEFAULT_ORCHESTRATOR_MODELING_3D_MODEL,
-        ]
-        .map(str::to_string),
-        Some(LimitProvider::Antigravity) => [
-            gemini("helium", "medium"),
-            gemini("neon", "high"),
-            engine.orchestrator_model.clone().unwrap_or_else(any_model),
-            gemini("helium", "high"),
-            gemini("helium", "high"),
-            gemini("neon", "high"),
-        ],
-        None => std::array::from_fn(|_| any_model()),
-    }
-    .map(|model| TierModelChoice {
-        agent: engine.id.clone(),
-        model,
-    });
+    let resolve = |slot: RoutingSlot| {
+        let model = match LimitProvider::from_agent(&engine.id) {
+            Some(LimitProvider::Claude) => {
+                let binding = builtin_preset_binding("builtin:claude", slot);
+                match_model(binding.family_word, binding.effort, binding.model, false)
+            }
+            Some(LimitProvider::Antigravity) => {
+                let binding = builtin_preset_binding("builtin:gemini", slot);
+                match_model(binding.family_word, binding.effort, binding.model, true)
+            }
+            None => any_model(),
+        };
+        TierModelChoice {
+            agent: engine.id.clone(),
+            model,
+        }
+    };
     TierChoices {
-        dispatcher,
-        main,
-        build,
-        sub,
-        chat,
-        modeling_3d,
+        dispatch: resolve(RoutingSlot::Dispatch),
+        easy: resolve(RoutingSlot::Easy),
+        medium: resolve(RoutingSlot::Medium),
+        hard: resolve(RoutingSlot::Hard),
+        hardest: resolve(RoutingSlot::Hardest),
+        build_3d: resolve(RoutingSlot::Build3d),
+        design_3d: resolve(RoutingSlot::Design3d),
     }
 }
 
@@ -248,6 +254,34 @@ fn usable(agent_id: &str, excluded: &[LimitProvider]) -> bool {
     LimitProvider::from_agent(agent_id).is_none_or(|p| !excluded.contains(&p))
 }
 
+fn apply_overrides(
+    overrides: &crate::models::TierFallbackProfile,
+    defaults: TierChoices,
+    engines: &[FallbackEngine],
+    excluded: &[LimitProvider],
+) -> TierChoices {
+    let pick = |slot: RoutingSlot| {
+        overrides
+            .get(slot)
+            .cloned()
+            .filter(|c| {
+                agents_needed(&c.agent, &c.model)
+                    .iter()
+                    .all(|a| usable(a, excluded) && engines.iter().any(|e| e.id == *a))
+            })
+            .unwrap_or_else(|| defaults.get(slot).clone())
+    };
+    TierChoices {
+        dispatch: pick(RoutingSlot::Dispatch),
+        easy: pick(RoutingSlot::Easy),
+        medium: pick(RoutingSlot::Medium),
+        hard: pick(RoutingSlot::Hard),
+        hardest: pick(RoutingSlot::Hardest),
+        build_3d: pick(RoutingSlot::Build3d),
+        design_3d: pick(RoutingSlot::Design3d),
+    }
+}
+
 pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices> {
     let settings = db.get_settings().unwrap_or_default();
     let engines = ready_engines(db);
@@ -258,23 +292,7 @@ pub fn profile_for(db: &Database, provider: LimitProvider) -> Option<TierChoices
         LimitProvider::Claude => settings.fallback_on_claude_limit,
         LimitProvider::Antigravity => settings.fallback_on_antigravity_limit,
     };
-    let pick = |chosen: Option<TierModelChoice>, default: TierModelChoice| {
-        chosen
-            .filter(|c| {
-                agents_needed(&c.agent, &c.model)
-                    .iter()
-                    .all(|a| usable(a, &excluded) && engines.iter().any(|e| e.id == *a))
-            })
-            .unwrap_or(default)
-    };
-    Some(TierChoices {
-        dispatcher: pick(overrides.dispatcher, defaults.dispatcher),
-        main: pick(overrides.main, defaults.main),
-        build: pick(overrides.build, defaults.build),
-        sub: pick(overrides.sub, defaults.sub),
-        chat: pick(overrides.chat, defaults.chat),
-        modeling_3d: pick(overrides.modeling_3d, defaults.modeling_3d),
-    })
+    Some(apply_overrides(&overrides, defaults, &engines, &excluded))
 }
 
 fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
@@ -287,17 +305,13 @@ fn exhausted_saved_provider(db: &Database) -> Option<LimitProvider> {
         return None;
     }
     let saved = saved_choices(&settings);
-    let used = [
-        saved.dispatcher,
-        saved.main,
-        saved.build,
-        saved.sub,
-        saved.chat,
-        saved.modeling_3d,
-    ];
     exhausted.into_iter().find(|provider| {
-        used.iter()
-            .flat_map(|c| agents_needed(&c.agent, &c.model))
+        RoutingSlot::ALL
+            .iter()
+            .flat_map(|&slot| {
+                let c = saved.get(slot);
+                agents_needed(&c.agent, &c.model)
+            })
             .any(|agent| LimitProvider::from_agent(&agent) == Some(*provider))
     })
 }
@@ -318,38 +332,15 @@ pub fn turn_target(
     db: &Database,
     agent_id: &str,
     model: &str,
-    model_tier: Option<&str>,
+    slot: Option<RoutingSlot>,
 ) -> Option<(String, String)> {
     let settings = db.get_settings().unwrap_or_default();
     let provider = exhausted_provider_of(db, agent_id, model)
         .filter(|_| settings.auto_switch_on_provider_limit)?;
     let profile = profile_for(db, provider)?;
-    let model = model.trim();
-    let saved = saved_choices(&settings);
-    let same = |c: &TierModelChoice| c.model.eq_ignore_ascii_case(model);
-    let explicit_tier = normalize_routing_tier(model_tier).ok().flatten();
-    let orchestrator = model.to_ascii_lowercase().contains("orchestrator");
-    let saved_build_model =
-        same(&saved.build) && !same(&saved.main) && !same(&saved.sub) && !same(&saved.modeling_3d);
-    let tier = match explicit_tier {
-        Some(tier) => Some(tier),
-        None if orchestrator || saved_build_model => Some("orchestrator_neon".to_string()),
-        None => super::bus::infer_model_tier_for_task(db, model, None),
-    };
-    let target = match tier.as_deref() {
-        Some("sub") => profile.sub,
-        Some("chat") => profile.chat,
-        Some("modeling_3d") => profile.modeling_3d,
-        Some("orchestrator_neon") => {
-            let mut build = profile.build;
-            if !orchestrator {
-                (build.agent, build.model) = direct_build(&build.agent, &build.model);
-            }
-            build
-        }
-        _ => profile.main,
-    };
-    Some((target.agent, target.model))
+    let resolved_slot = infer_slot_for_task(db, model, slot).unwrap_or(RoutingSlot::Hard);
+    let target = profile.get(resolved_slot);
+    Some((target.agent.clone(), target.model.clone()))
 }
 
 pub struct ThreadTarget {
@@ -363,7 +354,7 @@ pub fn thread_target(db: &Database, task: &OrchTask) -> ThreadTarget {
         (Some(agent), Some(model)) => (agent.clone(), model.clone()),
         _ => (task.agent_id.clone(), task.model.clone()),
     };
-    match turn_target(db, &agent_id, &model, task.model_tier.as_deref()) {
+    match turn_target(db, &agent_id, &model, task.routing_slot) {
         Some((stand_in_agent, stand_in_model)) => ThreadTarget {
             agent_id: stand_in_agent,
             model: stand_in_model,
@@ -382,50 +373,22 @@ pub fn primary_for_new_thread(
     db: &Database,
     agent_id: &str,
     model: &str,
-    model_tier: Option<&str>,
+    slot: Option<RoutingSlot>,
 ) -> Option<TierModelChoice> {
     active_fallback(db)?;
-    let tiers = match normalize_routing_tier(model_tier).ok().flatten() {
-        Some(tier) => vec![tier],
-        None => ["main", "sub", "orchestrator_neon", "chat", "modeling_3d"]
-            .map(str::to_string)
-            .to_vec(),
+    let slots: Vec<RoutingSlot> = match slot {
+        Some(slot) => vec![slot],
+        None => RoutingSlot::WORKER_SLOTS.to_vec(),
     };
-    let tier = tiers.into_iter().find(|tier| {
-        resolve_model_for_tier(db, Some(tier))
-            .is_ok_and(|(agent, stand_in)| agent == agent_id && stand_in == model)
+    let matched_slot = slots.into_iter().find(|&candidate| {
+        let (agent, stand_in) = resolve_model_for_slot(db, candidate);
+        agent == agent_id && stand_in == model
     })?;
     let saved = saved_choices(&db.get_settings().unwrap_or_default());
-    let mut primary = match tier.as_str() {
-        "sub" => saved.sub,
-        "chat" => saved.chat,
-        "modeling_3d" => saved.modeling_3d,
-        "orchestrator_neon" => saved.build,
-        _ => saved.main,
-    };
-    if tier == "orchestrator_neon" {
-        (primary.agent, primary.model) = direct_build(&primary.agent, &primary.model);
-    }
+    let primary = saved.get(matched_slot).clone();
     LimitProvider::from_agent(&primary.agent)
         .is_some_and(|p| provider_limits::is_exhausted(db, p))
         .then_some(primary)
-}
-
-/// why: the Plan Card sends the stand-in build model, but the thread must return to the saved one.
-pub fn approved_build_choice(db: &Database, agent_id: String, model: &str) -> (String, String) {
-    let settings = db.get_settings().unwrap_or_default();
-    let saved = saved_choices(&settings).build;
-    let saved_is_out = exhausted_provider_of(db, &saved.agent, &saved.model).is_some();
-    match active_fallback(db) {
-        Some((_, stand_in))
-            if saved_is_out
-                && stand_in.build.agent == agent_id
-                && stand_in.build.model == model =>
-        {
-            (saved.agent, saved.model)
-        }
-        _ => (agent_id, model.to_string()),
-    }
 }
 
 pub fn status(db: &Database) -> ProviderLimitsStatus {

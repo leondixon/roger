@@ -1,9 +1,6 @@
 use super::composer::LAUNCHER_DRAFT;
 use super::toggle;
-use crate::logic::integrations::build_team::encode_build_team;
-use crate::logic::integrations::models::{
-    build_unified_model_families, format_task_model_label, STAGE2_ORCHESTRATOR_NEON_MODEL,
-};
+use crate::logic::integrations::models::{build_unified_model_families, format_task_model_label};
 use crate::logic::integrations::provider_usage::{
     build_visible_provider_usage, ProviderUsageSummary, UsageSource,
 };
@@ -11,7 +8,7 @@ use crate::logic::threads::assignments::{secondary_ticket_id, thread_label, Tick
 use crate::logic::threads::crew::{resolve_crew_identities, CrewIdentities};
 use crate::logic::threads::routing_feedback::{
     can_switch_thread_model, default_switch_active_thread, infer_task_routing_tier,
-    pick_default_expected_tier, ModelTier,
+    pick_default_expected_tier,
 };
 use crate::logic::threads::subthreads::{
     group_subthreads, is_waiting_on_subthreads, SubthreadGroups,
@@ -32,7 +29,8 @@ use roger_core::{
 };
 use roger_protocol::{
     ApiCommand, BlockTaskBody, ComputeSnapshot, CreateOrchRoutingFeedbackRequest, OrchTask,
-    OrchTaskBlocker, OrchTaskStatus, SettingsCommand, TaskCommand, TaskReply, WorkerCommand,
+    OrchTaskBlocker, OrchTaskStatus, RoutingSlot, SettingsCommand, TaskCommand, TaskReply,
+    WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -505,7 +503,7 @@ impl AppState {
         };
         let actual = self.routing_tier_of(task);
         let flag = FlagDraft {
-            tier: pick_default_expected_tier(actual).id().to_string(),
+            tier: pick_default_expected_tier(actual).as_str().to_string(),
             show_specific: false,
             specific: String::new(),
             switch_now: default_switch_active_thread(task.status),
@@ -525,7 +523,7 @@ impl AppState {
         if let Some((_, model)) = flag.specific.split_once("::") {
             return !model.eq_ignore_ascii_case(task.model.trim());
         }
-        self.routing_tier_of(task).map(ModelTier::id) != Some(flag.tier.as_str())
+        self.routing_tier_of(task).map(RoutingSlot::as_str) != Some(flag.tier.as_str())
     }
 
     pub fn is_model_flagged(&self, task_id: &str) -> bool {
@@ -535,7 +533,7 @@ impl AppState {
             .any(|item| item.task_id.as_deref() == Some(task_id))
     }
 
-    pub fn routing_tier_of(&self, task: &OrchTask) -> Option<ModelTier> {
+    pub fn routing_tier_of(&self, task: &OrchTask) -> Option<RoutingSlot> {
         let settings = self.settings.clone().unwrap_or_default();
         infer_task_routing_tier(task, &settings)
     }
@@ -549,8 +547,13 @@ impl AppState {
             .task_by_id(&flag.task_id)
             .is_some_and(|task| can_switch_thread_model(task.status));
         let specific = flag.specific.split_once("::");
+        let expected_slot = specific
+            .is_none()
+            .then(|| RoutingSlot::parse_legacy_tier(&flag.tier))
+            .flatten();
         let body = CreateOrchRoutingFeedbackRequest {
-            expected_tier: specific.is_none().then(|| flag.tier.clone()),
+            expected_slot,
+            expected_work_type: None,
             expected_model: specific.map(|(_, model)| model.to_string()),
             expected_agent_id: specific.map(|(agent, _)| agent.to_string()),
             reason: Some(self.field_text(DOCK_FLAG_REASON).trim().to_string()),
@@ -583,30 +586,12 @@ impl AppState {
                 choices.push((value, label));
             }
         };
-        add(
-            "agy",
-            STAGE2_ORCHESTRATOR_NEON_MODEL,
-            "Orchestrator (Neon)".to_string(),
-        );
         let settings = &self.features.settings;
         let families = build_unified_model_families(
             settings.models.as_ref(),
             &self.agents,
             settings.integrations.as_ref(),
         );
-        let opus = families.iter().find(|family| {
-            family.agent_id.as_deref() == Some("claude")
-                && family.label.to_lowercase().contains("opus")
-        });
-        for variant in opus.iter().flat_map(|family| &family.supported_efforts) {
-            let model = encode_build_team(&format!("opus-{}", variant.id.as_str()), "sonnet-high");
-            let label = format!(
-                "{} ({})",
-                format_task_model_label(&model, None),
-                variant.id.label()
-            );
-            add("claude", &model, label);
-        }
         for family in &families {
             let agent = family.agent_id.as_deref().unwrap_or("agy");
             for variant in &family.supported_efforts {

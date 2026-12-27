@@ -710,7 +710,7 @@ async fn ask_model(
     user_prompt: &str,
 ) -> Result<ModelReply, String> {
     let settings = state.db.get_settings()?;
-    let choice = super::fallback::effective_choices(&state.db).sub;
+    let choice = super::fallback::effective_choices(&state.db).easy;
     let workspace = super::runner::resolve_task_workspace(state, task, &settings);
     run_model(&choice, &workspace, user_prompt, &settings).await
 }

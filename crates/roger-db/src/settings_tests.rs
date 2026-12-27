@@ -1,6 +1,10 @@
 use super::super::Database;
-use roger_backend_models::models::{ModelPreset, NodeRoutingMode, PatchSettingsReq, TierModelChoice};
+use roger_backend_models::models::{
+    ModelPreset, NodeRoutingMode, PatchSettingsReq, RoutingSlot, TierModelChoice, WorkTypeEntry,
+    WorkTypeIndexOverrides,
+};
 use rusqlite::params;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[test]
@@ -104,18 +108,56 @@ fn test_patch_settings_round_trips_onboarding_completed_at() {
 }
 
 #[test]
-fn test_patch_settings_round_trips_orchestration_build_writers() {
+fn test_patch_settings_round_trips_work_type_index_overrides() {
     let db = Database::open_in_memory().unwrap();
-    assert!(db.get_settings().unwrap().orchestration_build_writers.is_empty());
+    assert_eq!(
+        db.get_settings().unwrap().work_type_index_overrides,
+        WorkTypeIndexOverrides::default()
+    );
 
-    let mut writers = std::collections::BTreeMap::new();
-    writers.insert(" Claude:Opus ".to_string(), " haiku-low ".to_string());
-    writers.insert("agy:neon".to_string(), "sonnet-high".to_string());
-    writers.insert("   ".to_string(), "ignored".to_string());
-    writers.insert("agy:carbon".to_string(), "  ".to_string());
+    let mut description_overrides = BTreeMap::new();
+    description_overrides.insert(" Lookup ".to_string(), " Updated lookup desc ".to_string());
+    description_overrides.insert("   ".to_string(), "ignored".to_string());
+    description_overrides.insert("ops_status".to_string(), "  ".to_string());
+
+    let mut dismissed_slugs = BTreeMap::new();
+    dismissed_slugs.insert(" Old Slug! ".to_string(), " 2026-12-27T00:00:00Z ".to_string());
+    dismissed_slugs.insert("  ".to_string(), "2026-12-27T00:00:00Z".to_string());
+    dismissed_slugs.insert("empty_ts".to_string(), "  ".to_string());
+
+    let overrides = WorkTypeIndexOverrides {
+        added: vec![
+            WorkTypeEntry {
+                slug: " My Custom-Type! ".to_string(),
+                slot: RoutingSlot::Hard,
+                description: " Custom work description ".to_string(),
+                builtin: true,
+            },
+            WorkTypeEntry {
+                slug: "my_custom_type".to_string(),
+                slot: RoutingSlot::Easy,
+                description: "Duplicate ignored".to_string(),
+                builtin: false,
+            },
+            WorkTypeEntry {
+                slug: "dispatch_not_allowed".to_string(),
+                slot: RoutingSlot::Dispatch,
+                description: "Must be dropped".to_string(),
+                builtin: false,
+            },
+            WorkTypeEntry {
+                slug: "   ".to_string(),
+                slot: RoutingSlot::Easy,
+                description: "Empty slug".to_string(),
+                builtin: false,
+            },
+        ],
+        description_overrides,
+        dismissed_slugs,
+    };
 
     db.patch_settings(PatchSettingsReq {
-        orchestration_build_writers: Some(writers),
+        work_type_index_overrides: Some(overrides),
         ..Default::default()
     })
     .unwrap();
@@ -125,24 +167,50 @@ fn test_patch_settings_round_trips_orchestration_build_writers() {
     })
     .unwrap();
 
-    let saved = db.get_settings().unwrap().orchestration_build_writers;
-    assert_eq!(saved.len(), 2);
-    assert_eq!(saved.get("claude:opus").map(String::as_str), Some("haiku-low"));
-    assert_eq!(saved.get("agy:neon").map(String::as_str), Some("sonnet-high"));
+    let saved = db.get_settings().unwrap().work_type_index_overrides;
+    assert_eq!(
+        saved.added,
+        vec![WorkTypeEntry {
+            slug: "my_custom_type".to_string(),
+            slot: RoutingSlot::Hard,
+            description: "Custom work description".to_string(),
+            builtin: false,
+        }]
+    );
+    assert_eq!(saved.description_overrides.len(), 1);
+    assert_eq!(
+        saved.description_overrides.get("lookup").map(String::as_str),
+        Some("Updated lookup desc")
+    );
+    assert_eq!(saved.dismissed_slugs.len(), 1);
+    assert_eq!(
+        saved.dismissed_slugs.get("old_slug").map(String::as_str),
+        Some("2026-12-27T00:00:00Z")
+    );
 }
 
 #[test]
-fn chat_tier_settings_default_save_and_reload() {
-    let dir = std::env::temp_dir().join(format!("roger-chat-tier-{}", Uuid::new_v4()));
+fn routing_slot_settings_default_save_and_reload() {
+    let dir = std::env::temp_dir().join(format!("roger-slot-settings-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("app.db");
-    let chat = |db: &Database| {
-        let s = db.get_settings().unwrap();
-        (s.orchestration_chat_agent, s.orchestration_chat_model)
-    };
-    let default = ("agy".to_string(), "gemini-4-helium-high".to_string());
     let db = Database::open(&path).unwrap();
-    assert_eq!(chat(&db), default);
+    let defaults = db.get_settings().unwrap();
+    assert_eq!(defaults.orchestration_dispatch_agent, "claude");
+    assert_eq!(defaults.orchestration_dispatch_model, "haiku");
+    assert_eq!(defaults.orchestration_easy_agent, "claude");
+    assert_eq!(defaults.orchestration_easy_model, "sonnet-low");
+    assert_eq!(defaults.orchestration_medium_agent, "claude");
+    assert_eq!(defaults.orchestration_medium_model, "sonnet-medium");
+    assert_eq!(defaults.orchestration_hard_agent, "claude");
+    assert_eq!(defaults.orchestration_hard_model, "opus-medium");
+    assert_eq!(defaults.orchestration_hardest_agent, "claude");
+    assert_eq!(defaults.orchestration_hardest_model, "opus-high");
+    assert_eq!(defaults.orchestration_3d_build_agent, "claude");
+    assert_eq!(defaults.orchestration_3d_build_model, "opus-medium");
+    assert_eq!(defaults.orchestration_3d_design_agent, "claude");
+    assert_eq!(defaults.orchestration_3d_design_model, "opus-high");
+
     db.with_conn(|conn| {
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', '{\"user_name\":\"Sam\"}')",
@@ -151,72 +219,50 @@ fn chat_tier_settings_default_save_and_reload() {
         .map_err(|e| e.to_string())
     })
     .unwrap();
-    assert_eq!(chat(&db), default);
+    assert_eq!(db.get_settings().unwrap().orchestration_hardest_model, "opus-high");
+    assert_eq!(db.get_settings().unwrap().orchestration_3d_design_model, "opus-high");
 
     db.patch_settings(PatchSettingsReq {
-        orchestration_chat_agent: Some(" claude ".into()),
-        orchestration_chat_model: Some(" sonnet-high ".into()),
+        orchestration_dispatch_agent: Some(" agy ".into()),
+        orchestration_dispatch_model: Some(" gemini-helium-low ".into()),
+        orchestration_easy_agent: Some(" agy ".into()),
+        orchestration_easy_model: Some(" gemini-helium-medium ".into()),
+        orchestration_medium_agent: Some(" agy ".into()),
+        orchestration_medium_model: Some(" gemini-4-neon-medium ".into()),
+        orchestration_hard_agent: Some(" agy ".into()),
+        orchestration_hard_model: Some(" gemini-4-neon-high ".into()),
+        orchestration_hardest_agent: Some(" claude ".into()),
+        orchestration_hardest_model: Some(" opus-high ".into()),
+        orchestration_3d_build_agent: Some(" agy ".into()),
+        orchestration_3d_build_model: Some(" neon-medium ".into()),
+        orchestration_3d_design_agent: Some(" agy ".into()),
+        orchestration_3d_design_model: Some(" neon-high ".into()),
         ..Default::default()
     })
     .unwrap();
     db.patch_settings(PatchSettingsReq {
-        orchestration_chat_model: Some("  ".into()),
+        orchestration_3d_build_model: Some("  ".into()),
+        orchestration_3d_design_model: Some("  ".into()),
         theme: Some("dark".into()),
         ..Default::default()
     })
     .unwrap();
     drop(db);
-    let reopened = Database::open(&path).unwrap();
-    assert_eq!(
-        chat(&reopened),
-        ("claude".to_string(), "sonnet-high".to_string())
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn modeling_3d_tier_settings_default_save_and_reload() {
-    let dir = std::env::temp_dir().join(format!("roger-3d-tier-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("app.db");
-    let modeling = |db: &Database| {
-        let s = db.get_settings().unwrap();
-        (
-            s.orchestration_modeling_3d_agent,
-            s.orchestration_modeling_3d_model,
-        )
-    };
-    let default = ("claude".to_string(), "opus-medium".to_string());
-    let db = Database::open(&path).unwrap();
-    assert_eq!(modeling(&db), default);
-    db.with_conn(|conn| {
-        conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', '{\"user_name\":\"Sam\"}')",
-            [],
-        )
-        .map_err(|e| e.to_string())
-    })
-    .unwrap();
-    assert_eq!(modeling(&db), default);
-
-    db.patch_settings(PatchSettingsReq {
-        orchestration_modeling_3d_agent: Some(" agy ".into()),
-        orchestration_modeling_3d_model: Some(" neon-high ".into()),
-        ..Default::default()
-    })
-    .unwrap();
-    db.patch_settings(PatchSettingsReq {
-        orchestration_modeling_3d_model: Some("  ".into()),
-        theme: Some("dark".into()),
-        ..Default::default()
-    })
-    .unwrap();
-    drop(db);
-    let reopened = Database::open(&path).unwrap();
-    assert_eq!(
-        modeling(&reopened),
-        ("agy".to_string(), "neon-high".to_string())
-    );
+    let reopened = Database::open(&path).unwrap().get_settings().unwrap();
+    assert_eq!(reopened.orchestration_dispatch_agent, "agy");
+    assert_eq!(reopened.orchestration_dispatch_model, "gemini-helium-low");
+    assert_eq!(reopened.orchestration_easy_agent, "agy");
+    assert_eq!(reopened.orchestration_easy_model, "gemini-helium-medium");
+    assert_eq!(reopened.orchestration_medium_agent, "agy");
+    assert_eq!(reopened.orchestration_medium_model, "gemini-4-neon-medium");
+    assert_eq!(reopened.orchestration_hard_agent, "agy");
+    assert_eq!(reopened.orchestration_hard_model, "gemini-4-neon-high");
+    assert_eq!(reopened.orchestration_hardest_agent, "claude");
+    assert_eq!(reopened.orchestration_hardest_model, "opus-high");
+    assert_eq!(reopened.orchestration_3d_build_agent, "agy");
+    assert_eq!(reopened.orchestration_3d_build_model, "neon-medium");
+    assert_eq!(reopened.orchestration_3d_design_agent, "agy");
+    assert_eq!(reopened.orchestration_3d_design_model, "neon-high");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -233,72 +279,79 @@ fn test_patch_settings_round_trips_model_presets() {
         ModelPreset {
             id: " preset-a ".to_string(),
             name: " Fast ".to_string(),
-            dispatcher: choice(" antigravity ", " flash "),
-            main: choice("claude", " sonnet "),
-            build: choice(" antigravity ", "flash-lite"),
-            sub: choice("claude", " haiku "),
-            chat: Some(choice(" agy ", " helium ")),
-            modeling_3d: Some(choice(" claude ", " opus-medium ")),
+            dispatch: choice(" antigravity ", " flash "),
+            easy: choice("claude", " haiku "),
+            medium: choice(" antigravity ", "flash-lite"),
+            hard: choice("claude", " sonnet "),
+            hardest: choice("claude", " opus-high "),
+            build_3d: choice(" claude ", " opus-medium "),
+            design_3d: choice(" claude ", " opus-high "),
         },
         ModelPreset {
             id: "   ".to_string(),
             name: "Empty ID".to_string(),
-            dispatcher: choice("claude", "opus"),
-            main: choice("claude", "opus"),
-            build: choice("claude", "opus"),
-            sub: choice("claude", "opus"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("claude", "opus"),
+            easy: choice("claude", "opus"),
+            medium: choice("claude", "opus"),
+            hard: choice("claude", "opus"),
+            hardest: choice("claude", "opus"),
+            build_3d: choice("claude", "opus"),
+            design_3d: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-name".to_string(),
             name: "  ".to_string(),
-            dispatcher: choice("claude", "opus"),
-            main: choice("claude", "opus"),
-            build: choice("claude", "opus"),
-            sub: choice("claude", "opus"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("claude", "opus"),
+            easy: choice("claude", "opus"),
+            medium: choice("claude", "opus"),
+            hard: choice("claude", "opus"),
+            hardest: choice("claude", "opus"),
+            build_3d: choice("claude", "opus"),
+            design_3d: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-agent".to_string(),
             name: "Bad Agent".to_string(),
-            dispatcher: choice("  ", "opus"),
-            main: choice("claude", "opus"),
-            build: choice("claude", "opus"),
-            sub: choice("claude", "opus"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("  ", "opus"),
+            easy: choice("claude", "opus"),
+            medium: choice("claude", "opus"),
+            hard: choice("claude", "opus"),
+            hardest: choice("claude", "opus"),
+            build_3d: choice("claude", "opus"),
+            design_3d: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-model".to_string(),
             name: "Bad Model".to_string(),
-            dispatcher: choice("claude", "opus"),
-            main: choice("claude", "  "),
-            build: choice("claude", "opus"),
-            sub: choice("claude", "opus"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("claude", "opus"),
+            easy: choice("claude", "opus"),
+            medium: choice("claude", "opus"),
+            hard: choice("claude", "  "),
+            hardest: choice("claude", "opus"),
+            build_3d: choice("claude", "opus"),
+            design_3d: choice("claude", "opus"),
         },
         ModelPreset {
             id: "preset-a".to_string(),
             name: "Duplicate Should Be Dropped".to_string(),
-            dispatcher: choice("claude", "opus"),
-            main: choice("claude", "opus"),
-            build: choice("claude", "opus"),
-            sub: choice("claude", "opus"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("claude", "opus"),
+            easy: choice("claude", "opus"),
+            medium: choice("claude", "opus"),
+            hard: choice("claude", "opus"),
+            hardest: choice("claude", "opus"),
+            build_3d: choice("claude", "opus"),
+            design_3d: choice("claude", "opus"),
         },
         ModelPreset {
             id: "preset-b".to_string(),
             name: "Deep".to_string(),
-            dispatcher: choice("claude", "sonnet"),
-            main: choice("claude", "opus"),
-            build: choice("antigravity", "pro"),
-            sub: choice("claude", "sonnet"),
-            chat: None,
-            modeling_3d: None,
+            dispatch: choice("claude", "sonnet"),
+            easy: choice("claude", "sonnet"),
+            medium: choice("antigravity", "pro"),
+            hard: choice("claude", "opus"),
+            hardest: choice("claude", "opus-high"),
+            build_3d: choice("claude", "opus-medium"),
+            design_3d: choice("claude", "opus-high"),
         },
     ];
 
@@ -320,22 +373,24 @@ fn test_patch_settings_round_trips_model_presets() {
             ModelPreset {
                 id: "preset-a".to_string(),
                 name: "Fast".to_string(),
-                dispatcher: choice("antigravity", "flash"),
-                main: choice("claude", "sonnet"),
-                build: choice("antigravity", "flash-lite"),
-                sub: choice("claude", "haiku"),
-                chat: Some(choice("agy", "helium")),
-                modeling_3d: Some(choice("claude", "opus-medium")),
+                dispatch: choice("antigravity", "flash"),
+                easy: choice("claude", "haiku"),
+                medium: choice("antigravity", "flash-lite"),
+                hard: choice("claude", "sonnet"),
+                hardest: choice("claude", "opus-high"),
+                build_3d: choice("claude", "opus-medium"),
+                design_3d: choice("claude", "opus-high"),
             },
             ModelPreset {
                 id: "preset-b".to_string(),
                 name: "Deep".to_string(),
-                dispatcher: choice("claude", "sonnet"),
-                main: choice("claude", "opus"),
-                build: choice("antigravity", "pro"),
-                sub: choice("claude", "sonnet"),
-                chat: None,
-                modeling_3d: None,
+                dispatch: choice("claude", "sonnet"),
+                easy: choice("claude", "sonnet"),
+                medium: choice("antigravity", "pro"),
+                hard: choice("claude", "opus"),
+                hardest: choice("claude", "opus-high"),
+                build_3d: choice("claude", "opus-medium"),
+                design_3d: choice("claude", "opus-high"),
             },
         ]
     );

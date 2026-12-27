@@ -9,7 +9,7 @@ use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus};
 use roger_state::features::dock::{can_resume, is_cancellable, section_key};
-use roger_state::logic::integrations::models::format_compact_task_model_label;
+use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::assignments::{
     is_auto_fix_task, thread_display_title, thread_label, thread_ticket_id,
 };
@@ -406,11 +406,13 @@ fn meta(
         return Some((describe_group_progress(task, open_subs), false, true));
     }
     let models = state.features.settings.models.as_ref();
-    let model = format_compact_task_model_label(&task.model, models)?;
-    if section != ThreadDockSection::Working && !needs_card(section) {
-        return Some((model.label, false, true));
+    let route = format_task_routing_badge(task, models);
+    if route.is_empty() {
+        return None;
     }
-    // why: the merge pill already says when a merge is queued.
+    if section != ThreadDockSection::Working && !needs_card(section) {
+        return Some((route, false, true));
+    }
     let status = if task.merge_queued {
         describe_thread_status(&OrchTask {
             merge_queued: false,
@@ -420,7 +422,7 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some((format!("{status} · {}", model.label), false, true))
+    Some((format!("{status} · {route}"), false, true))
 }
 
 #[derive(Clone, Copy)]

@@ -454,17 +454,11 @@ impl<'a, 'c> Card<'a, 'c> {
         }
         if let Some(model) = model_flag(ctx, task) {
             let models = ctx.state.features.settings.models.as_ref();
-            let model_text = roger_state::logic::integrations::models::format_task_model_label(
-                &task.model,
-                models,
+            let shown = roger_state::logic::threads::routing_feedback::format_task_routing_badge(
+                task, models,
             );
-            let shown = if model_text.is_empty() {
-                task.model.as_str()
-            } else {
-                model_text.as_str()
-            };
             let width =
-                measure_head_text(shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
+                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
             items.push(HeadItem::new(model, width));
         }
 

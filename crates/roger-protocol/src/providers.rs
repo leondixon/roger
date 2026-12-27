@@ -5,17 +5,19 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TierChoices {
     #[serde(default)]
-    pub dispatcher: TierChoice,
+    pub dispatch: TierChoice,
     #[serde(default)]
-    pub main: TierChoice,
+    pub easy: TierChoice,
     #[serde(default)]
-    pub build: TierChoice,
+    pub medium: TierChoice,
     #[serde(default)]
-    pub sub: TierChoice,
+    pub hard: TierChoice,
     #[serde(default)]
-    pub chat: TierChoice,
-    #[serde(default)]
-    pub modeling_3d: TierChoice,
+    pub hardest: TierChoice,
+    #[serde(default, rename = "3d_build")]
+    pub build_3d: TierChoice,
+    #[serde(default, rename = "3d_design")]
+    pub design_3d: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

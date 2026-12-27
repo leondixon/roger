@@ -6,7 +6,7 @@ mod report;
 #[cfg(test)]
 mod tests;
 
-use crate::coordination::orchestrator::bus::resolve_model_for_tier;
+use crate::coordination::orchestrator::work_types::resolve_work_type_routing;
 use crate::coordination::orchestrator::routes::discard_unstarted_task;
 use crate::coordination::orchestrator::runner::{
     promote_task_worktree, spawn_task_turn_with_attachments,
@@ -337,7 +337,17 @@ struct FixRequest<'a> {
 }
 
 async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<String, Failure> {
-    let (agent_id, model) = resolve_model_for_tier(&state.db, Some("main")).map_err(internal)?;
+    let resolved = resolve_work_type_routing(
+        &state.db,
+        Some("stateful_bug"),
+        false,
+        None,
+        None,
+        None,
+        None,
+        "stateful_bug",
+    )
+    .map_err(internal)?;
     let title = format!(
         "Fix: {}",
         compact_single_line(&fix.report.message.replace('`', "'"), MAX_TITLE_ERROR_CHARS)
@@ -348,10 +358,12 @@ async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<Strin
             title,
             goal: GOAL.to_string(),
             project_id: Some(fix.project_id),
-            agent_id,
-            model,
-            task_class: Some("complex_fix".to_string()),
-            model_tier: Some("main".to_string()),
+            agent_id: resolved.agent_id,
+            model: resolved.model,
+            work_type: Some(resolved.work_type),
+            routing_slot: Some(resolved.slot),
+            base_routing_slot: Some(resolved.base_slot),
+            slot_escalation_reason: resolved.escalation_reason,
             work_key: Some(fix.work_key),
             ..Default::default()
         },

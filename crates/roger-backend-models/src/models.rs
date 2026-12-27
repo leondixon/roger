@@ -1,5 +1,8 @@
+pub use roger_protocol::{
+    builtin_preset_binding, legacy_task_class_to_work_type, RoutingSlot, WorkTypeEntry,
+    WorkTypeIndexOverrides,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 fn default_user_name() -> String {
     "Local User".to_string()
@@ -45,52 +48,60 @@ fn default_claude_model() -> String {
     "sonnet-high".to_string()
 }
 
-fn default_orchestration_dispatcher_agent() -> String {
+fn default_orchestration_dispatch_agent() -> String {
     "claude".to_string()
 }
 
-fn default_orchestration_dispatcher_model() -> String {
+fn default_orchestration_dispatch_model() -> String {
+    "haiku".to_string()
+}
+
+fn default_orchestration_easy_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_easy_model() -> String {
     "sonnet-low".to_string()
 }
 
-fn default_orchestration_main_agent() -> String {
+fn default_orchestration_medium_agent() -> String {
     "claude".to_string()
 }
 
-fn default_orchestration_main_model() -> String {
-    "opus-high".to_string()
-}
-
-fn default_orchestration_build_agent() -> String {
-    "claude".to_string()
-}
-
-fn default_orchestration_build_model() -> String {
-    "opus-orchestrator-high".to_string()
-}
-
-fn default_orchestration_sub_agent() -> String {
-    "claude".to_string()
-}
-
-fn default_orchestration_sub_model() -> String {
+fn default_orchestration_medium_model() -> String {
     "sonnet-medium".to_string()
 }
 
-fn default_orchestration_chat_agent() -> String {
-    "agy".to_string()
-}
-
-fn default_orchestration_chat_model() -> String {
-    "gemini-4-helium-high".to_string()
-}
-
-fn default_orchestration_modeling_3d_agent() -> String {
+fn default_orchestration_hard_agent() -> String {
     "claude".to_string()
 }
 
-fn default_orchestration_modeling_3d_model() -> String {
+fn default_orchestration_hard_model() -> String {
     "opus-medium".to_string()
+}
+
+fn default_orchestration_hardest_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_hardest_model() -> String {
+    "opus-high".to_string()
+}
+
+fn default_orchestration_3d_build_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_3d_build_model() -> String {
+    "opus-medium".to_string()
+}
+
+fn default_orchestration_3d_design_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_3d_design_model() -> String {
+    "opus-high".to_string()
 }
 
 fn default_project_color() -> String {
@@ -173,29 +184,56 @@ impl TierModelChoice {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierFallbackProfile {
     #[serde(default)]
-    pub dispatcher: Option<TierModelChoice>,
+    pub dispatch: Option<TierModelChoice>,
     #[serde(default)]
-    pub main: Option<TierModelChoice>,
+    pub easy: Option<TierModelChoice>,
     #[serde(default)]
-    pub build: Option<TierModelChoice>,
+    pub medium: Option<TierModelChoice>,
     #[serde(default)]
-    pub sub: Option<TierModelChoice>,
+    pub hard: Option<TierModelChoice>,
     #[serde(default)]
-    pub chat: Option<TierModelChoice>,
-    #[serde(default)]
-    pub modeling_3d: Option<TierModelChoice>,
+    pub hardest: Option<TierModelChoice>,
+    #[serde(default, rename = "3d_build")]
+    pub build_3d: Option<TierModelChoice>,
+    #[serde(default, rename = "3d_design")]
+    pub design_3d: Option<TierModelChoice>,
 }
 
 impl TierFallbackProfile {
     pub fn normalized(self) -> Self {
         let clean = |choice: Option<TierModelChoice>| choice.and_then(TierModelChoice::normalized);
         Self {
-            dispatcher: clean(self.dispatcher),
-            main: clean(self.main),
-            build: clean(self.build),
-            sub: clean(self.sub),
-            chat: clean(self.chat),
-            modeling_3d: clean(self.modeling_3d),
+            dispatch: clean(self.dispatch),
+            easy: clean(self.easy),
+            medium: clean(self.medium),
+            hard: clean(self.hard),
+            hardest: clean(self.hardest),
+            build_3d: clean(self.build_3d),
+            design_3d: clean(self.design_3d),
+        }
+    }
+
+    pub fn get(&self, slot: RoutingSlot) -> Option<&TierModelChoice> {
+        match slot {
+            RoutingSlot::Dispatch => self.dispatch.as_ref(),
+            RoutingSlot::Easy => self.easy.as_ref(),
+            RoutingSlot::Medium => self.medium.as_ref(),
+            RoutingSlot::Hard => self.hard.as_ref(),
+            RoutingSlot::Hardest => self.hardest.as_ref(),
+            RoutingSlot::Build3d => self.build_3d.as_ref(),
+            RoutingSlot::Design3d => self.design_3d.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, slot: RoutingSlot, choice: Option<TierModelChoice>) {
+        match slot {
+            RoutingSlot::Dispatch => self.dispatch = choice,
+            RoutingSlot::Easy => self.easy = choice,
+            RoutingSlot::Medium => self.medium = choice,
+            RoutingSlot::Hard => self.hard = choice,
+            RoutingSlot::Hardest => self.hardest = choice,
+            RoutingSlot::Build3d => self.build_3d = choice,
+            RoutingSlot::Design3d => self.design_3d = choice,
         }
     }
 }
@@ -204,14 +242,15 @@ impl TierFallbackProfile {
 pub struct ModelPreset {
     pub id: String,
     pub name: String,
-    pub dispatcher: TierModelChoice,
-    pub main: TierModelChoice,
-    pub build: TierModelChoice,
-    pub sub: TierModelChoice,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat: Option<TierModelChoice>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modeling_3d: Option<TierModelChoice>,
+    pub dispatch: TierModelChoice,
+    pub easy: TierModelChoice,
+    pub medium: TierModelChoice,
+    pub hard: TierModelChoice,
+    pub hardest: TierModelChoice,
+    #[serde(rename = "3d_build")]
+    pub build_3d: TierModelChoice,
+    #[serde(rename = "3d_design")]
+    pub design_3d: TierModelChoice,
 }
 
 impl ModelPreset {
@@ -224,12 +263,13 @@ impl ModelPreset {
         Some(Self {
             id,
             name,
-            dispatcher: self.dispatcher.normalized()?,
-            main: self.main.normalized()?,
-            build: self.build.normalized()?,
-            sub: self.sub.normalized()?,
-            chat: self.chat.and_then(TierModelChoice::normalized),
-            modeling_3d: self.modeling_3d.and_then(TierModelChoice::normalized),
+            dispatch: self.dispatch.normalized()?,
+            easy: self.easy.normalized()?,
+            medium: self.medium.normalized()?,
+            hard: self.hard.normalized()?,
+            hardest: self.hardest.normalized()?,
+            build_3d: self.build_3d.normalized()?,
+            design_3d: self.design_3d.normalized()?,
         })
     }
 }
@@ -274,32 +314,36 @@ pub struct AppSettings {
     pub slack_bot_token: String,
     #[serde(default)]
     pub slack_user_token: String,
-    #[serde(default = "default_orchestration_dispatcher_agent")]
-    pub orchestration_dispatcher_agent: String,
-    #[serde(default = "default_orchestration_dispatcher_model")]
-    pub orchestration_dispatcher_model: String,
-    #[serde(default = "default_orchestration_main_agent")]
-    pub orchestration_main_agent: String,
-    #[serde(default = "default_orchestration_main_model")]
-    pub orchestration_main_model: String,
-    #[serde(default = "default_orchestration_build_agent")]
-    pub orchestration_build_agent: String,
-    #[serde(default = "default_orchestration_build_model")]
-    pub orchestration_build_model: String,
+    #[serde(default = "default_orchestration_dispatch_agent")]
+    pub orchestration_dispatch_agent: String,
+    #[serde(default = "default_orchestration_dispatch_model")]
+    pub orchestration_dispatch_model: String,
+    #[serde(default = "default_orchestration_easy_agent")]
+    pub orchestration_easy_agent: String,
+    #[serde(default = "default_orchestration_easy_model")]
+    pub orchestration_easy_model: String,
+    #[serde(default = "default_orchestration_medium_agent")]
+    pub orchestration_medium_agent: String,
+    #[serde(default = "default_orchestration_medium_model")]
+    pub orchestration_medium_model: String,
+    #[serde(default = "default_orchestration_hard_agent")]
+    pub orchestration_hard_agent: String,
+    #[serde(default = "default_orchestration_hard_model")]
+    pub orchestration_hard_model: String,
+    #[serde(default = "default_orchestration_hardest_agent")]
+    pub orchestration_hardest_agent: String,
+    #[serde(default = "default_orchestration_hardest_model")]
+    pub orchestration_hardest_model: String,
+    #[serde(default = "default_orchestration_3d_build_agent")]
+    pub orchestration_3d_build_agent: String,
+    #[serde(default = "default_orchestration_3d_build_model")]
+    pub orchestration_3d_build_model: String,
+    #[serde(default = "default_orchestration_3d_design_agent")]
+    pub orchestration_3d_design_agent: String,
+    #[serde(default = "default_orchestration_3d_design_model")]
+    pub orchestration_3d_design_model: String,
     #[serde(default)]
-    pub orchestration_build_writers: BTreeMap<String, String>,
-    #[serde(default = "default_orchestration_sub_agent")]
-    pub orchestration_sub_agent: String,
-    #[serde(default = "default_orchestration_sub_model")]
-    pub orchestration_sub_model: String,
-    #[serde(default = "default_orchestration_chat_agent")]
-    pub orchestration_chat_agent: String,
-    #[serde(default = "default_orchestration_chat_model")]
-    pub orchestration_chat_model: String,
-    #[serde(default = "default_orchestration_modeling_3d_agent")]
-    pub orchestration_modeling_3d_agent: String,
-    #[serde(default = "default_orchestration_modeling_3d_model")]
-    pub orchestration_modeling_3d_model: String,
+    pub work_type_index_overrides: WorkTypeIndexOverrides,
     #[serde(default = "default_orchestrator_canvas_mode")]
     pub orchestrator_canvas_mode: String,
     #[serde(default = "default_auto_resume_threads")]
@@ -415,19 +459,21 @@ impl Default for AppSettings {
             linear_api_key: String::new(),
             slack_bot_token: String::new(),
             slack_user_token: String::new(),
-            orchestration_dispatcher_agent: default_orchestration_dispatcher_agent(),
-            orchestration_dispatcher_model: default_orchestration_dispatcher_model(),
-            orchestration_main_agent: default_orchestration_main_agent(),
-            orchestration_main_model: default_orchestration_main_model(),
-            orchestration_build_agent: default_orchestration_build_agent(),
-            orchestration_build_model: default_orchestration_build_model(),
-            orchestration_build_writers: BTreeMap::new(),
-            orchestration_sub_agent: default_orchestration_sub_agent(),
-            orchestration_sub_model: default_orchestration_sub_model(),
-            orchestration_chat_agent: default_orchestration_chat_agent(),
-            orchestration_chat_model: default_orchestration_chat_model(),
-            orchestration_modeling_3d_agent: default_orchestration_modeling_3d_agent(),
-            orchestration_modeling_3d_model: default_orchestration_modeling_3d_model(),
+            orchestration_dispatch_agent: default_orchestration_dispatch_agent(),
+            orchestration_dispatch_model: default_orchestration_dispatch_model(),
+            orchestration_easy_agent: default_orchestration_easy_agent(),
+            orchestration_easy_model: default_orchestration_easy_model(),
+            orchestration_medium_agent: default_orchestration_medium_agent(),
+            orchestration_medium_model: default_orchestration_medium_model(),
+            orchestration_hard_agent: default_orchestration_hard_agent(),
+            orchestration_hard_model: default_orchestration_hard_model(),
+            orchestration_hardest_agent: default_orchestration_hardest_agent(),
+            orchestration_hardest_model: default_orchestration_hardest_model(),
+            orchestration_3d_build_agent: default_orchestration_3d_build_agent(),
+            orchestration_3d_build_model: default_orchestration_3d_build_model(),
+            orchestration_3d_design_agent: default_orchestration_3d_design_agent(),
+            orchestration_3d_design_model: default_orchestration_3d_design_model(),
+            work_type_index_overrides: WorkTypeIndexOverrides::default(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
             auto_generate_plan_explainer_video: true,
@@ -475,19 +521,21 @@ pub struct PatchSettingsReq {
     pub linear_api_key: Option<String>,
     pub slack_bot_token: Option<String>,
     pub slack_user_token: Option<String>,
-    pub orchestration_dispatcher_agent: Option<String>,
-    pub orchestration_dispatcher_model: Option<String>,
-    pub orchestration_main_agent: Option<String>,
-    pub orchestration_main_model: Option<String>,
-    pub orchestration_build_agent: Option<String>,
-    pub orchestration_build_model: Option<String>,
-    pub orchestration_build_writers: Option<BTreeMap<String, String>>,
-    pub orchestration_sub_agent: Option<String>,
-    pub orchestration_sub_model: Option<String>,
-    pub orchestration_chat_agent: Option<String>,
-    pub orchestration_chat_model: Option<String>,
-    pub orchestration_modeling_3d_agent: Option<String>,
-    pub orchestration_modeling_3d_model: Option<String>,
+    pub orchestration_dispatch_agent: Option<String>,
+    pub orchestration_dispatch_model: Option<String>,
+    pub orchestration_easy_agent: Option<String>,
+    pub orchestration_easy_model: Option<String>,
+    pub orchestration_medium_agent: Option<String>,
+    pub orchestration_medium_model: Option<String>,
+    pub orchestration_hard_agent: Option<String>,
+    pub orchestration_hard_model: Option<String>,
+    pub orchestration_hardest_agent: Option<String>,
+    pub orchestration_hardest_model: Option<String>,
+    pub orchestration_3d_build_agent: Option<String>,
+    pub orchestration_3d_build_model: Option<String>,
+    pub orchestration_3d_design_agent: Option<String>,
+    pub orchestration_3d_design_model: Option<String>,
+    pub work_type_index_overrides: Option<WorkTypeIndexOverrides>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
     pub auto_generate_plan_explainer_video: Option<bool>,
@@ -1426,14 +1474,43 @@ impl ProviderLimitState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierChoices {
-    pub dispatcher: TierModelChoice,
-    pub main: TierModelChoice,
-    pub build: TierModelChoice,
-    pub sub: TierModelChoice,
-    pub chat: TierModelChoice,
-    pub modeling_3d: TierModelChoice,
+    pub dispatch: TierModelChoice,
+    pub easy: TierModelChoice,
+    pub medium: TierModelChoice,
+    pub hard: TierModelChoice,
+    pub hardest: TierModelChoice,
+    #[serde(rename = "3d_build")]
+    pub build_3d: TierModelChoice,
+    #[serde(rename = "3d_design")]
+    pub design_3d: TierModelChoice,
+}
+
+impl TierChoices {
+    pub fn get(&self, slot: RoutingSlot) -> &TierModelChoice {
+        match slot {
+            RoutingSlot::Dispatch => &self.dispatch,
+            RoutingSlot::Easy => &self.easy,
+            RoutingSlot::Medium => &self.medium,
+            RoutingSlot::Hard => &self.hard,
+            RoutingSlot::Hardest => &self.hardest,
+            RoutingSlot::Build3d => &self.build_3d,
+            RoutingSlot::Design3d => &self.design_3d,
+        }
+    }
+
+    pub fn set(&mut self, slot: RoutingSlot, choice: TierModelChoice) {
+        match slot {
+            RoutingSlot::Dispatch => self.dispatch = choice,
+            RoutingSlot::Easy => self.easy = choice,
+            RoutingSlot::Medium => self.medium = choice,
+            RoutingSlot::Hard => self.hard = choice,
+            RoutingSlot::Hardest => self.hardest = choice,
+            RoutingSlot::Build3d => self.build_3d = choice,
+            RoutingSlot::Design3d => self.design_3d = choice,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
