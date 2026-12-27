@@ -1,6 +1,40 @@
 use roger_core::{NativeAction, UiCommand};
 use roger_protocol::{ApiCommand, ClientWsMessage, StreamCommand, StreamTarget};
+use std::fmt;
 use std::path::PathBuf;
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum HubEffect {
+    Test {
+        address: String,
+        token: Option<String>,
+    },
+    Connect {
+        address: String,
+        token: Option<String>,
+    },
+    Disconnect,
+    ClearToken,
+}
+
+impl fmt::Debug for HubEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Test { address, token } => f
+                .debug_struct("Test")
+                .field("address", address)
+                .field("token", &token.as_ref().map(|_| "[redacted]"))
+                .finish(),
+            Self::Connect { address, token } => f
+                .debug_struct("Connect")
+                .field("address", address)
+                .field("token", &token.as_ref().map(|_| "[redacted]"))
+                .finish(),
+            Self::Disconnect => f.write_str("Disconnect"),
+            Self::ClearToken => f.write_str("ClearToken"),
+        }
+    }
+}
 
 /// why: the state only asks; its owner does the work and reports through the `apply_*` methods.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +51,7 @@ pub enum BackendEffect {
     },
     Socket(ClientWsMessage),
     SavePrefs,
+    Hub(HubEffect),
     RefreshBootstrap,
     Reconnect,
     ReloadTokens,
@@ -35,6 +70,7 @@ impl BackendEffect {
             Self::Stream(_) | Self::Upload { .. } | Self::Socket(_) => true,
             Self::StopStream(_)
             | Self::SavePrefs
+            | Self::Hub(_)
             | Self::RefreshBootstrap
             | Self::Reconnect
             | Self::ReloadTokens

@@ -51,6 +51,8 @@ pub mod field {
     pub const WORKER_URL: &str = "settings-field-worker-url";
     pub const WORKER_TOKEN: &str = "settings-field-worker-token";
     pub const WORKER: [&str; 3] = [WORKER_NAME, WORKER_URL, WORKER_TOKEN];
+    pub const HUB_ADDRESS: &str = "settings-field-hub-address";
+    pub const HUB_TOKEN: &str = "settings-field-hub-token";
     pub const LINEAR_KEY: &str = "settings-field-linear-key";
     pub const SLACK_TOKEN: &str = "settings-field-slack-token";
     pub const ANTIGRAVITY_PATH: &str = "settings-field-antigravity-path";
@@ -133,6 +135,9 @@ impl AppState {
     pub fn settings_field(&self, id: &str) -> &str {
         if let Some(text) = self.features.shell.fields.get(id) {
             return text;
+        }
+        if id == field::HUB_ADDRESS {
+            return self.prefs.hub.address.as_deref().unwrap_or("");
         }
         let Some(settings) = &self.settings else {
             return "";

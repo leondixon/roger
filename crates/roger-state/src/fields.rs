@@ -168,6 +168,10 @@ impl AppState {
         }
         if let Some(target) = id.strip_prefix(CHAT) {
             self.features.chats.drafts.insert(target.to_string(), text);
+        } else if id == crate::features::settings::field::HUB_ADDRESS {
+            return self.on_hub_address_changed(text);
+        } else if id == crate::features::settings::field::HUB_TOKEN {
+            self.on_hub_token_changed(text);
         } else {
             self.features.shell.fields.insert(id.to_string(), text);
         }
