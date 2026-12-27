@@ -128,6 +128,7 @@ pub struct DocumentState {
     pub editing_comment: Option<String>,
     adding_comment: Option<String>,
     sent_comments: Option<SentComments>,
+    sent_side_chat_prompt: Option<String>,
     side_chat: HashMap<String, String>,
     pub quotes: HashMap<String, Vec<OrchSideChatQuote>>,
     pub view_base: bool,
@@ -828,12 +829,22 @@ impl AppState {
                 documents.compare = None;
             }
             (_, ArtifactReply::CreateAnnotation(annotation)) => {
+                let is_inline = annotation
+                    .quote
+                    .as_deref()
+                    .is_some_and(|quote| !quote.trim().is_empty());
                 let documents = &mut self.features.artifacts.documents;
                 documents.adding_comment = None;
                 documents.selected_comment = Some(annotation.id.clone());
                 documents
                     .comments_toggled
                     .insert(annotation.artifact_id.clone(), true);
+                if is_inline {
+                    self.set_info_toast("Added inline comment");
+                }
+            }
+            (_, ArtifactReply::UpdateAnnotation(_)) => {
+                self.close_comment_edit();
             }
             (_, ArtifactReply::CreateSideChat(reply)) => {
                 let chat = &reply.side_chat;
@@ -872,6 +883,7 @@ impl AppState {
                 self.set_info_toast("Side chat discarded");
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {
+                self.features.artifacts.documents.sent_side_chat_prompt = Some(reply.prompt.clone());
                 let send = self.request(TaskCommand::Send {
                     task_id: reply.task_id.clone(),
                     body: SendTaskMessageBody {
@@ -888,6 +900,14 @@ impl AppState {
 
     pub(crate) fn document_message_sent(&mut self, content: &str) {
         let documents = &mut self.features.artifacts.documents;
+        if documents
+            .sent_side_chat_prompt
+            .take_if(|prompt| prompt == content)
+            .is_some()
+        {
+            self.set_success_toast("Sent side chat summary to thread");
+            return;
+        }
         let Some(sent) = documents
             .sent_comments
             .take_if(|sent| sent.content == content)
@@ -1130,17 +1150,14 @@ impl AppState {
                 if body.is_empty() {
                     return None;
                 }
-                let effect = self.request(ArtifactCommand::UpdateAnnotation {
+                let command = ArtifactCommand::UpdateAnnotation {
                     annotation_id,
                     body: UpdateAnnotationBody {
                         body: Some(body),
                         ..Default::default()
                     },
-                });
-                if effect.is_some() {
-                    self.close_comment_edit();
-                }
-                effect
+                };
+                self.request(command)
             }
             D::CancelCommentEdit => {
                 self.close_comment_edit();
@@ -1237,60 +1254,82 @@ impl AppState {
                 artifact_id,
                 chat_id,
             } => {
-                if self
-                    .features
-                    .chats
-                    .live_reply(&side_chat_target(&chat_id))
-                    .is_some()
-                {
+                let command = ArtifactCommand::ApplySideChat {
+                    artifact_id,
+                    chat_id: chat_id.clone(),
+                };
+                if self.is_loading(command.clone()) {
                     return None;
                 }
-                self.request(ArtifactCommand::ApplySideChat {
-                    artifact_id,
-                    chat_id,
-                })
+                let stop = self.stop_stream(side_chat_target(&chat_id));
+                self.pending_effects.extend(stop);
+                self.request(command)
             }
             D::DiscardSideChat {
                 artifact_id,
                 chat_id,
             } => {
+                let command = ArtifactCommand::DiscardSideChat {
+                    artifact_id,
+                    chat_id: chat_id.clone(),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
                 let stop = self.stop_stream(side_chat_target(&chat_id));
                 self.pending_effects.extend(stop);
-                self.request(ArtifactCommand::DiscardSideChat {
-                    artifact_id,
-                    chat_id,
-                })
+                self.request(command)
             }
             D::SideChatToThread {
                 artifact_id,
                 chat_id,
-            } => self.request(ArtifactCommand::SendSideChatToThread {
-                artifact_id,
-                chat_id,
-                note: None,
-            }),
+            } => {
+                let command = ArtifactCommand::SendSideChatToThread {
+                    artifact_id,
+                    chat_id,
+                    note: None,
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
             D::UndoEdit {
                 artifact_id,
                 chat_id,
                 edit_id,
                 undone,
-            } => self.request(ArtifactCommand::UndoSideChatEdit {
-                artifact_id,
-                chat_id,
-                edit_id,
-                undone,
-            }),
+            } => {
+                let command = ArtifactCommand::UndoSideChatEdit {
+                    artifact_id,
+                    chat_id,
+                    edit_id,
+                    undone,
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
             D::SetSideChatModel {
                 artifact_id,
                 chat_id,
                 model,
-            } => self.request(ArtifactCommand::SetSideChatModel {
-                artifact_id,
-                chat_id,
-                body: PatchSideChatModelBody {
-                    model_override: model,
-                },
-            }),
+            } => {
+                let command = ArtifactCommand::SetSideChatModel {
+                    artifact_id,
+                    chat_id: chat_id.clone(),
+                    body: PatchSideChatModelBody {
+                        model_override: model,
+                    },
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                let stop = self.stop_stream(side_chat_target(&chat_id));
+                self.pending_effects.extend(stop);
+                self.request(command)
+            }
             D::ViewBase(view_base) => {
                 self.features.artifacts.documents.view_base = view_base;
                 None

@@ -375,9 +375,10 @@ impl AppState {
                 revisions.insert(artifact_id.clone(), reply.revisions);
             }
             (C::RestoreRevision { version, .. }, ArtifactReply::RestoreRevision(artifact)) => {
+                let next_version = artifact.version.max(1);
                 self.features.artifacts.drafts.remove(&artifact.id);
                 self.artifact_saved(*artifact, None);
-                self.set_success_toast(format!("Restored version {version}"));
+                self.set_success_toast(format!("Restored v{version} as v{next_version}"));
             }
             (C::SummarizeChanges { artifact_id, .. }, ArtifactReply::SummarizeChanges(summary)) => {
                 let summaries = &mut self.features.artifacts.change_summaries;
@@ -439,7 +440,6 @@ impl AppState {
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {
                 self.upsert_artifact_side_chat(reply.side_chat);
-                self.set_success_toast("Sent side chat summary to thread");
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
