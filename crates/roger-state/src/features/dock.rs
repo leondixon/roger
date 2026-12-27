@@ -197,8 +197,9 @@ impl AppState {
                 }));
             }
             DockAction::Expand => {
-                let nothing_recent = self.dock_threads().selection.visible_count == 0
-                    && !self.history_tasks.is_empty();
+                let selection = self.dock_threads().selection;
+                let nothing_recent =
+                    selection.visible_count == 0 && !selection.hidden_history.is_empty();
                 if nothing_recent {
                     self.threads_dock_view = ThreadsDockView::History;
                 }

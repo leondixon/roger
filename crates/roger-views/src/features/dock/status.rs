@@ -212,7 +212,6 @@ fn chip_value(item: &ProviderUsageSummary) -> String {
     match (item.state, item.headline_pct) {
         (UsageState::Ready, Some(pct)) => format!("{pct}%"),
         (UsageState::Loading, _) => "…".to_string(),
-        (UsageState::Error, _) => "!".to_string(),
         _ => "—".to_string(),
     }
 }
@@ -229,12 +228,25 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     let summary = if ready {
         item.windows
             .iter()
-            .map(|split| format!("{} {}% left", split.label, split.pct))
+            .map(|split| {
+                let mut part = format!("{} {}% left", split.label, split.pct);
+                if let Some(pace) = &split.pacing {
+                    part.push_str(" (");
+                    part.push_str(&pace.summary);
+                    part.push(')');
+                }
+                part
+            })
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(" · ")
     } else {
-        item.message.clone().unwrap_or_default()
+        match item.state {
+            UsageState::Loading => "checking".to_string(),
+            UsageState::Error => "unavailable".to_string(),
+            _ => "not synced yet".to_string(),
+        }
     };
+    let full_summary = format!("{name} usage: {summary}");
     let inner = width - 16.0;
     let hovered = open || ctx.is_hovered(&id);
     let mut top = Element::row(Role::Region)
@@ -255,14 +267,14 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
         ));
     }
     let mut chip = Element::column(Role::Button)
-        .with_label(format!("{name} usage: {summary}"))
+        .with_label(full_summary.clone())
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
             id: popover_id,
             anchor: AnchorTo::Node(id.clone()),
         }))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .with_tooltip(summary)
+        .with_tooltip(full_summary)
         .with_style(
             LayoutStyle::column()
                 .w(width)
@@ -341,6 +353,7 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
         &id,
         Placement {
             side: Side::Top,
+            align: Align::End,
             ..Default::default()
         },
         tokens,
@@ -434,32 +447,35 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
             for group in &item.groups {
                 if item.groups.len() > 1 {
                     panel = panel.child(label(
-                        group.name.clone(),
-                        10.0,
+                        group.name.to_uppercase(),
+                        9.5,
                         FontWeight::SemiBold,
                         tokens.text_muted,
                     ));
                 }
                 for bucket in &group.buckets {
                     let text_color = tone_text_color(ctx, bucket.tone);
+                    let mut bucket_row = Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().w_full())
+                        .child(label(
+                            bucket.name.clone(),
+                            11.0,
+                            FontWeight::Regular,
+                            tokens.text_primary,
+                        ))
+                        .child(spacer())
+                        .child(label(
+                            format!("{}% left", bucket.remaining_pct.round()),
+                            10.5,
+                            FontWeight::SemiBold,
+                            text_color,
+                        ));
+                    if let Some(pace) = &bucket.pacing {
+                        bucket_row =
+                            bucket_row.with_tooltip(format!("{}: {}", bucket.name, pace.summary));
+                    }
                     panel = panel
-                        .child(
-                            Element::row(Role::Region)
-                                .with_style(LayoutStyle::row().w_full())
-                                .child(label(
-                                    bucket.name.clone(),
-                                    11.0,
-                                    FontWeight::Regular,
-                                    tokens.text_primary,
-                                ))
-                                .child(spacer())
-                                .child(label(
-                                    format!("{}% left", bucket.remaining_pct.round()),
-                                    10.5,
-                                    FontWeight::SemiBold,
-                                    text_color,
-                                )),
-                        )
+                        .child(bucket_row)
                         .child(usage_track(
                             ctx,
                             244.0,
@@ -741,7 +757,7 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
     let tokens = ctx.tokens;
     let reading = ctx.state.compute_reading();
     let compute = reading.as_ref();
-    let caps = compute.is_none_or(|c| c.caps_enabled);
+    let caps = compute.is_some_and(|c| c.caps_enabled);
     let metrics = metrics(compute);
     let badge = badge_text(compute, &metrics);
     let paused = is_paused(compute);
@@ -1062,7 +1078,7 @@ fn compute_panel(
     metrics: &[Metric; 3],
 ) -> Element {
     let tokens = ctx.tokens;
-    let caps = compute.is_none_or(|c| c.caps_enabled);
+    let caps = compute.is_some_and(|c| c.caps_enabled);
     let paused = is_paused(compute);
     let auto_paused = compute.map_or(0, |c| c.auto_paused_tasks);
     let slots = compute.map_or_else(

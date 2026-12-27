@@ -5,9 +5,7 @@ use roger_layout::{Align, Element, LayoutStyle};
 
 pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
     let app = ctx.state.app_update_pill().map(|update| {
-        let icon = if update.busy {
-            IconKind::Refresh
-        } else if update.is_error {
+        let lead = if update.is_error {
             IconKind::AlertTriangle
         } else {
             IconKind::Download
@@ -19,7 +17,7 @@ pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
                 name: format!("{}. {}", update.label, update.tooltip),
                 label: &update.label,
                 tooltip: &update.tooltip,
-                icon,
+                lead: vec![lead],
                 busy: update.busy,
                 error: update.is_error,
                 action: ShellAction::RunAppUpdate.into(),
@@ -28,6 +26,18 @@ pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
     });
     let agents = ctx.state.agent_update_pill().map(|update| {
         let busy = ctx.state.is_updating_agents();
+        let lead: Vec<IconKind> = update
+            .brands
+            .iter()
+            .map(|brand| match brand {
+                roger_state::logic::threads::agent_updates::UpdateBrand::Claude => {
+                    IconKind::BrandClaude
+                }
+                roger_state::logic::threads::agent_updates::UpdateBrand::Gemini => {
+                    IconKind::BrandGemini
+                }
+            })
+            .collect();
         pill(
             ctx,
             Pill {
@@ -35,11 +45,7 @@ pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
                 name: update.aria_label,
                 label: update.label,
                 tooltip: &update.tooltip,
-                icon: if busy {
-                    IconKind::Refresh
-                } else {
-                    IconKind::ArrowUp
-                },
+                lead,
                 busy,
                 error: false,
                 action: ShellAction::UpdateAgents.into(),
@@ -54,7 +60,7 @@ struct Pill<'a> {
     name: String,
     label: &'a str,
     tooltip: &'a str,
-    icon: IconKind,
+    lead: Vec<IconKind>,
     busy: bool,
     error: bool,
     action: UiAction,
@@ -77,7 +83,12 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>) -> Element {
     } else {
         edge
     };
-    Element::row(Role::Button)
+    let tail = if pill.busy {
+        IconKind::Loader2
+    } else {
+        IconKind::ArrowUpCircle
+    };
+    let mut el = Element::row(Role::Button)
         .with_test_id(pill.id)
         .with_label(pill.name)
         .with_tooltip(pill.tooltip)
@@ -95,7 +106,20 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>) -> Element {
         )
         .with_background(background)
         .with_border(Border::new(1.0, edge))
-        .with_radius(999.0)
-        .child(Element::icon(pill.icon, ink, 12.0))
-        .child(label(pill.label, 11.0, FontWeight::Medium, ink))
+        .with_radius(999.0);
+    if !pill.lead.is_empty() {
+        let lead_ink = if pill.error {
+            tokens.danger
+        } else {
+            tokens.text_secondary
+        };
+        let mut icons = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).shrink(0.0));
+        for icon in pill.lead {
+            icons = icons.child(Element::icon(icon, lead_ink, 13.0));
+        }
+        el = el.child(icons);
+    }
+    el.child(label(pill.label, 11.0, FontWeight::Medium, ink))
+        .child(Element::icon(tail, tokens.accent_text, 13.0))
 }

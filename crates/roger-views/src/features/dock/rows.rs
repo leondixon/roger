@@ -329,29 +329,30 @@ fn meta(
     section: ThreadDockSection,
     task: &OrchTask,
     open_subs: &[&OrchTask],
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, bool)> {
     let state = dock.ctx.state;
     if section == ThreadDockSection::Blocked {
-        return Some((state.blocked_row_detail(task), true));
+        return Some((state.blocked_row_detail(task), true, false));
     }
     if section == ThreadDockSection::Queued {
         if let Some(reason) = task.queue_reason.as_deref().filter(|r| !r.is_empty()) {
-            return Some((reason.to_string(), true));
+            return Some((reason.to_string(), true, false));
         }
         if is_compute_paused_task(task) {
             return Some((
                 "Paused for compute — will resume automatically".to_string(),
                 true,
+                false,
             ));
         }
     }
     if !open_subs.is_empty() {
-        return Some((describe_group_progress(task, open_subs), false));
+        return Some((describe_group_progress(task, open_subs), false, false));
     }
     let models = state.features.settings.models.as_ref();
     let model = format_compact_task_model_label(&task.model, models)?;
     if section != ThreadDockSection::Working && !needs_card(section) {
-        return Some((model.label, false));
+        return Some((model.label, false, true));
     }
     // why: the merge pill already says when a merge is queued.
     let status = if task.merge_queued {
@@ -363,7 +364,7 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some((format!("{status} · {}", model.label), false))
+    Some((format!("{status} · {}", model.label), false, true))
 }
 
 #[derive(Clone, Copy)]
@@ -665,23 +666,6 @@ fn hover_actions(
         .with_tooltip(tooltip)
         .guard_presses(task.id.clone()),
     );
-    if blocked {
-        let id = &task.id;
-        shown.push(pill(
-            ctx,
-            Pill {
-                id: format!("blocked-why-{id}"),
-                text: "Why?",
-                name: format!("Why is {subject} blocked?"),
-                tooltip: "See why this thread is blocked",
-                icon: None,
-                action: UiAction::OpenBlockedCard(id.clone()),
-                tone: PillTone::Neutral,
-                margin_right: 0.0,
-            },
-            false,
-        ));
-    }
     shown
 }
 
@@ -741,7 +725,7 @@ fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIde
 }
 
 enum DetailSpec {
-    Plain(String, Color, bool),
+    Plain(String, Color, bool, bool),
     Split {
         prefix: String,
         prefix_color: Color,
@@ -829,8 +813,9 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .clip(),
         )
         .child(title_row);
-    let flagged = ctx.state.is_model_flagged(&line.task.id);
     if let Some(detail) = line.detail {
+        let flagged = matches!(detail, DetailSpec::Plain(_, _, _, true))
+            && ctx.state.is_model_flagged(&line.task.id);
         let mut detail_row = Element::row(Role::Region).with_style(
             LayoutStyle::row()
                 .w_full()
@@ -845,7 +830,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             );
         }
         match detail {
-            DetailSpec::Plain(body, color, ellipsis) => {
+            DetailSpec::Plain(body, color, ellipsis, _) => {
                 let ink = if flagged { tokens.spark } else { color };
                 let line_el = text_line(body, 9.5, FontWeight::Medium, 1.25, ink);
                 detail_row = detail_row.child(if ellipsis {
@@ -879,9 +864,19 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                 .shrink(0.0),
         )
         .child(line.indicator);
+    let has_card = dock.threads.cards.iter().any(|card| {
+        card.kind != roger_state::DeckCardKind::Blocked
+            && card.task_ids().any(|tid| tid == line.task.id)
+    });
+    let tooltip = format!(
+        "{} · Right-click for options",
+        ctx.state
+            .thread_row_tooltip(line.task, &dock.prefixes, has_card)
+    );
     let mut main = Element::row(Role::ListItem)
         .with_test_id(id)
         .with_label(line.task.title.clone())
+        .with_tooltip(tooltip)
         .with_selected(line.selected)
         .with_action(DockAction::Open(line.task.id.clone()).into())
         .on_shift_click(DockAction::Attach(line.task.id.clone()).into())
@@ -1091,7 +1086,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         ticket,
         title,
         detail: meta(dock, section, task, &open_subs)
-            .map(|(text, ellipsis)| DetailSpec::Plain(text, detail_color, ellipsis)),
+            .map(|(text, ellipsis, is_model)| DetailSpec::Plain(text, detail_color, ellipsis, is_model)),
         age,
         crew_tag,
         hide_trailing: open_row,
@@ -1243,6 +1238,11 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
     let mut button = Element::row(Role::ListItem)
         .with_label(task.title.clone())
         .with_action(DockAction::Open(task.id.clone()).into())
+        .with_tooltip(format!(
+            "{} · Right-click for options",
+            ctx.state
+                .thread_row_tooltip(task, &dock.prefixes, has_card)
+        ))
         .on_shift_click(DockAction::Attach(task.id.clone()).into())
         .on_context(DockAction::OpenMenu(task.id.clone()).into())
         .with_focusable(true)
@@ -1317,6 +1317,7 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
                 tokens.text_muted
             },
             true,
+            false,
         )
     } else {
         DetailSpec::Split {

@@ -85,7 +85,7 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
         };
         items.push(
             item("menu-loop-after", "Stop loop after pass", stop(true))
-                .icon(IconKind::RotateCcw)
+                .icon(IconKind::Repeat)
                 .disabled(stopping),
         );
         items.push(item("menu-loop-now", "Stop loop now", stop(false)).icon(IconKind::Stop));
@@ -172,26 +172,39 @@ fn check_row(
     if active {
         row = row.with_background(tokens.bg_surface_hover);
     }
-    let tick = if checked {
-        tokens.accent_text
-    } else {
-        roger_core::Color::TRANSPARENT
-    };
-    row.with_test_id(id)
-        .child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w(14.0)
-                        .h(14.0)
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .shrink(0.0),
-                )
-                .with_border(Border::new(1.0, tokens.border_medium))
-                .with_radius(3.0)
-                .child(Element::icon(IconKind::Check, tick, 10.0)),
+    let mut box_el = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(14.0)
+                .h(14.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
         )
+        .with_border(Border::new(
+            1.0,
+            if checked {
+                tokens.accent_color
+            } else {
+                tokens.border_medium
+            },
+        ))
+        .with_radius(3.0)
+        .child(Element::icon(
+            IconKind::Check,
+            if checked {
+                tokens.text_on_accent
+            } else {
+                roger_core::Color::TRANSPARENT
+            },
+            10.0,
+        ));
+    if checked {
+        box_el = box_el.with_background(tokens.accent_color);
+    }
+    row.with_test_id(id)
+        .with_tooltip(title)
+        .child(box_el)
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().grow(1.0).min_w(0.0).clip())
@@ -220,6 +233,8 @@ fn block_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
                     value: Some(ctx.state.field_text(DOCK_BLOCK_SEARCH)),
                     placeholder: "Search threads",
                     size: tokens.size_sm,
+                    submit_key: SubmitKey::CmdEnter,
+                    on_submit: (!picker.selected.is_empty()).then(|| DockAction::ConfirmBlock.into()),
                     ..Default::default()
                 },
                 tokens,

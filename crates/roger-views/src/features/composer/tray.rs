@@ -201,11 +201,11 @@ fn pill_badge(
     text: &str,
     icon: Option<IconKind>,
     tone: Tone,
-    _outline: bool,
+    outline: bool,
     pill: bool,
     tokens: &roger_core::ResolvedTokens,
 ) -> Element {
-    let (bg, _, fg) = tone_colors(tone, tokens);
+    let (bg, border, fg) = tone_colors(tone, tokens);
     let mut el = Element::row(Role::Badge)
         .with_label(text)
         .with_style(
@@ -216,8 +216,12 @@ fn pill_badge(
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(bg)
         .with_radius(if pill { 999.0 } else { 4.0 });
+    if outline {
+        el = el.with_border(Border::new(1.0, border));
+    } else {
+        el = el.with_background(bg);
+    }
     if let Some(icon) = icon {
         el = el.child(Element::icon(icon, fg, 9.0));
     }
@@ -351,6 +355,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             wrap: true,
         },
     )
+    .with_tooltip(thread.title.clone())
     .with_style(LayoutStyle::default().w_full());
 
     let mut lines = vec![meta, title];
@@ -358,6 +363,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
     if thread.project_name.is_some() || thread.branch.is_some() {
         let repo_chip = thread.project_name.as_ref().map(|name| {
             Element::row(Role::Region)
+                .with_tooltip(format!("Repository: {name}"))
                 .with_style(
                     LayoutStyle::row()
                         .gap(4.0)
@@ -370,6 +376,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         });
         let branch_chip = thread.branch.as_ref().map(|branch| {
             Element::row(Role::Region)
+                .with_tooltip(format!("Branch: {branch}"))
                 .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).min_w(0.0))
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                 .child(mono_line(branch.as_str(), 10.5, tokens.text_muted).ellipsis())
@@ -420,6 +427,11 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
     let mut body_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Start));
     if is_live {
+        let pulse = if ctx.ui.motion.reduced {
+            1.0
+        } else {
+            0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+        };
         body_row = body_row.child(
             Element::container(Role::Region)
                 .with_style(
@@ -430,15 +442,20 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                         .shrink(0.0),
                 )
                 .with_background(accent)
-                .with_radius(3.0),
+                .with_radius(3.0)
+                .with_effects(pulse, 0.0, 0.0),
         );
     }
     body_row = body_row.child(
         paragraph(body_text, 12.0, body_color, 1.45)
             .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
     );
-    lines.push(body_row);
+    let body_scroll = roger_kit::scroll_area(ctx.ui, &format!("thp-body-{anchor}"), tokens)
+        .with_style(LayoutStyle::column().w_full().max_h(100.0).clip())
+        .child(body_row);
+    lines.push(body_scroll);
 
+    let can_inspect = thread.exists_live || ctx.state.first_load().is_some();
     let left_foot = if thread.artifact_count > 0 {
         let noun = if thread.artifact_count == 1 {
             "artifact"
@@ -456,7 +473,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             ))
     } else {
         label(
-            if thread.exists_live {
+            if can_inspect {
                 "Click chip to inspect"
             } else {
                 "Thread removed"
@@ -477,7 +494,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
         )
         .child(left_foot)
         .child(spacer());
-    if thread.exists_live && !thread.task_id.is_empty() {
+    if can_inspect && !thread.task_id.is_empty() {
         let inspect_id = format!("{anchor}-inspect");
         let hovered = ctx.is_hovered(&inspect_id);
         foot_row = foot_row.child(
