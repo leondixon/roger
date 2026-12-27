@@ -381,7 +381,7 @@ impl Database {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub fn create_message_full(
         &self,
         chat_id: &str,
@@ -408,7 +408,7 @@ impl Database {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub fn create_message_full_hidden(
         &self,
         chat_id: &str,

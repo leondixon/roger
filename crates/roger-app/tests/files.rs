@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{FilesAction, InputEvent, InspectorAction, InspectorTab, Modifiers, NativeAction, PaintCommand, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, ViewMode, WebAuth, WebContent};
 use roger_kit::Interaction;
 use roger_protocol::*;

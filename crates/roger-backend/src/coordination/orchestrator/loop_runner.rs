@@ -166,7 +166,9 @@ fn normalize_iso_timestamps(input: &str) -> String {
             i = end;
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -197,7 +199,9 @@ fn normalize_hex_addresses(input: &str) -> String {
                 continue;
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -243,7 +247,9 @@ fn normalize_durations(input: &str) -> String {
                 continue;
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

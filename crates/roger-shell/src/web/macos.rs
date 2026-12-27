@@ -853,8 +853,10 @@ define_class!(
             // SAFETY: plain getters on the live action. A missing target means a new window.
             let (is_download, target_frame) =
                 unsafe { (action.shouldPerformDownload(), action.targetFrame()) };
-            let is_main_frame =
-                target_frame.is_none_or(|frame| unsafe { frame.isMainFrame() });
+            let is_main_frame = target_frame.is_none_or(|frame| {
+                // SAFETY: `frame` is a live `WKFrameInfo` returned by `action.targetFrame()`.
+                unsafe { frame.isMainFrame() }
+            });
             let is_allowed = !is_download && self.may_navigate(action, is_main_frame);
             decide.call((if is_allowed {
                 WKNavigationActionPolicy::Allow

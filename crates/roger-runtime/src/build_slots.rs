@@ -528,6 +528,7 @@ fn forward_signals() {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_in_result, reason = "test helpers")]
 mod tests {
     use super::*;
     use std::process::{Child, Stdio};

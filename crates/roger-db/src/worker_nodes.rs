@@ -177,7 +177,7 @@ impl Database {
         Ok(Some(rec))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub fn update_worker_node_runtime(
         &self,
         id: &str,

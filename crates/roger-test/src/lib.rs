@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub trait ViewRenderer {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
     fn render_frame(
         &mut self,
         state: &AppState,

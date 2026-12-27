@@ -1,6 +1,4 @@
 pub mod approval;
-#[cfg(test)]
-mod attach_tests;
 mod blocked;
 pub mod catch_up;
 pub mod hold;

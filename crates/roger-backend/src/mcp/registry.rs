@@ -385,7 +385,9 @@ pub fn expand_env_placeholders(input: &str) -> String {
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }

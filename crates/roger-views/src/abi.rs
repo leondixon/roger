@@ -16,7 +16,7 @@ pub extern "C" fn roger_views_abi_version() -> u32 {
 }
 
 #[no_mangle]
-#[allow(clippy::missing_safety_doc)]
+#[expect(clippy::missing_safety_doc, reason = "C FFI hot-reload ABI")]
 pub unsafe extern "C" fn roger_views_render_json(
     req_ptr: *const u8,
     req_len: usize,
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn roger_views_render_json(
 }
 
 #[no_mangle]
-#[allow(clippy::missing_safety_doc)]
+#[expect(clippy::missing_safety_doc, reason = "C FFI hot-reload ABI")]
 pub unsafe extern "C" fn roger_views_free_buf(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
         return;

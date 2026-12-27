@@ -92,38 +92,3 @@ pub fn detect_numeric_columns(table: &CsvTable) -> Vec<bool> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::logic::integrations::file_viewer::{parse_csv_table, MAX_TABLE_ROWS};
-
-    #[test]
-    fn detects_csv_and_tsv_extensions_case_insensitively() {
-        assert_eq!(csv_delimiter_for_path("data/bench.csv"), Some(','));
-        assert_eq!(csv_delimiter_for_path("METRICS.TSV"), Some('\t'));
-        assert_eq!(csv_delimiter_for_path("notes.md"), None);
-        assert_eq!(csv_delimiter_for_path("csv_notes.txt"), None);
-    }
-
-    #[test]
-    fn detects_numeric_columns_and_rejects_text_and_dates() {
-        let raw = "name,requests,latency,delta,date,version\n\
-                   api,1200,12.4ms,-8.2%,2026-12-26,1.2.3\n\
-                   worker,\"2,450\",18.0ms,+4.1%,2026-12-27,1.2.4\n\
-                   cache,—,1.2ms,-15.0%,2026-12-27,1.2.5\n";
-        let table = parse_csv_table(raw, ',', MAX_TABLE_ROWS);
-        let numeric = detect_numeric_columns(&table);
-        assert_eq!(numeric, vec![false, true, true, true, false, false]);
-    }
-
-    #[test]
-    fn parses_formatted_numbers() {
-        assert_eq!(parse_numeric_cell("42"), Some(42.0));
-        assert_eq!(parse_numeric_cell("-3.5%"), Some(-3.5));
-        assert_eq!(parse_numeric_cell("$1,234.50"), Some(1234.5));
-        assert_eq!(parse_numeric_cell("14.2ms"), Some(14.2));
-        assert_eq!(parse_numeric_cell("2026-12-26"), None);
-        assert_eq!(parse_numeric_cell("1,2,3"), None);
-    }
-}

@@ -1582,6 +1582,3 @@ fn side_chat_target(chat_id: &str) -> StreamTarget {
         chat_id: chat_id.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests;

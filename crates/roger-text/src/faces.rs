@@ -221,7 +221,9 @@ impl Face {
                 if b == b'\t' || b == b'\r' {
                     break;
                 }
-                let ch = text[seg_end..].chars().next().unwrap();
+                let Some(ch) = text[seg_end..].chars().next() else {
+                    break;
+                };
                 if ch == '↵' && self.glyph_id('↵') == 0 {
                     break;
                 }
@@ -266,8 +268,7 @@ impl Face {
                     }
                 }
             }
-            if seg_end < text.len() {
-                let ch = text[seg_end..].chars().next().unwrap();
+            if let Some(ch) = text[seg_end..].chars().next() {
                 if let Ok(ci) = char_by_byte.binary_search(&seg_end) {
                     advances[ci] = match ch {
                         '\r' => 0.0,

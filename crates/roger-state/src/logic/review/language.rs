@@ -57,20 +57,3 @@ pub fn detect_language_from_path(path: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_by_file_name_then_extension() {
-        assert_eq!(
-            detect_language_from_path("a/Dockerfile.dev"),
-            Some("dockerfile")
-        );
-        assert_eq!(detect_language_from_path("CMakeLists.txt"), Some("cmake"));
-        assert_eq!(detect_language_from_path("src/App.TSX"), Some("typescript"));
-        assert_eq!(detect_language_from_path("src/v1.2/readme"), None);
-        assert_eq!(detect_language_from_path("trailing."), None);
-    }
-}

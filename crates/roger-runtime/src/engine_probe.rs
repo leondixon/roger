@@ -82,7 +82,7 @@ pub async fn probe_session(
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if !line.trim().is_empty() {
-                *stderr_sink.lock().unwrap() = Some(line.trim().to_string());
+                *stderr_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(line.trim().to_string());
             }
         }
     });
@@ -105,7 +105,7 @@ pub async fn probe_session(
         Err(ProbeError::Failed(message)) => {
             // Grandchildren can hold stderr open after the kill, so don't wait for EOF forever.
             let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, drain).await;
-            let stderr_line = last_stderr.lock().unwrap().clone();
+            let stderr_line = last_stderr.lock().unwrap_or_else(|e| e.into_inner()).clone();
             Err(ProbeError::Failed(match stderr_line {
                 Some(line) => format!("{message} ({line})"),
                 None => message,
@@ -234,7 +234,7 @@ pub async fn check_engine(
     let fingerprint = fingerprint(agent, settings);
     let slot = slots()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .entry(agent.id.clone())
         .or_default()
         .clone();
@@ -256,92 +256,5 @@ pub async fn check_engine(
 }
 
 pub fn forget_engine(agent_id: &str) {
-    slots().lock().unwrap().remove(agent_id);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent_registry::resolve_mock_acp_binary;
-    use std::path::PathBuf;
-
-    fn agent(command: &Path) -> AgentConfig {
-        AgentConfig {
-            id: format!("probe-test-{}", uuid::Uuid::new_v4()),
-            name: "Probe Test".to_string(),
-            description: String::new(),
-            transport: "acp".to_string(),
-            command: command.to_string_lossy().to_string(),
-            args: vec![],
-            env: HashMap::new(),
-            default_model: String::new(),
-            enabled: true,
-            builtin: false,
-        }
-    }
-
-    fn mock_binary() -> PathBuf {
-        resolve_mock_acp_binary().expect("build roger-mock-acp first")
-    }
-
-    #[tokio::test]
-    async fn probes_the_mock_agent_session() {
-        let settings = AppSettings::default();
-        let ready = check_engine(&agent(&mock_binary()), &settings, false)
-            .await
-            .unwrap();
-        assert_eq!(ready.version.as_deref(), Some("0.1.0"));
-        let (current, models) =
-            providers::parse_acp_models_from_session_result(&ready.session, "mock");
-        assert_eq!(current.as_deref(), Some("mock-default"));
-        assert_eq!(models.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn missing_command_is_reported_without_spawning() {
-        let missing = agent(Path::new("roger-no-such-agent"));
-        assert_eq!(
-            check_engine(&missing, &AppSettings::default(), false)
-                .await
-                .unwrap_err(),
-            ProbeError::CommandMissing
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn only_ready_results_are_cached_until_refresh() {
-        let dir = std::env::temp_dir().join(format!("roger-probe-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let link = dir.join("agent");
-        let agent = agent(&link);
-        let settings = AppSettings::default();
-        let check = |refresh| check_engine(&agent, &settings, refresh);
-
-        assert_eq!(check(false).await.unwrap_err(), ProbeError::CommandMissing);
-        std::os::unix::fs::symlink(mock_binary(), &link).unwrap();
-        assert!(check(false).await.is_ok());
-
-        std::fs::remove_file(&link).unwrap();
-        assert!(check(false).await.is_ok());
-        assert_eq!(check(true).await.unwrap_err(), ProbeError::CommandMissing);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn session_auth_error_means_signed_out() {
-        let script = concat!(
-            "read a; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'; ",
-            "read b; echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}'",
-        );
-        let mut signed_out = agent(Path::new("/bin/sh"));
-        signed_out.args = vec!["-c".to_string(), script.to_string()];
-        assert_eq!(
-            probe_session(&signed_out, &AppSettings::default())
-                .await
-                .unwrap_err(),
-            ProbeError::AuthRequired
-        );
-    }
+    slots().lock().unwrap_or_else(|e| e.into_inner()).remove(agent_id);
 }

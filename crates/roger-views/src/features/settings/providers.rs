@@ -635,7 +635,7 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         .child(route_row)
         .child(
             view.text(prompt, 12.0, FontWeight::Medium, tokens.text_primary)
-                .with_tooltip(prompt.to_string()),
+                .with_tooltip(prompt.clone()),
         );
     if !item.reason.is_empty() {
         text = text.child(view.detail(&format!("“{}”", item.reason)));

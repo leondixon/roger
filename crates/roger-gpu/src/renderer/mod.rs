@@ -182,7 +182,7 @@ impl UiRenderer {
         self.instances.len()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
     pub fn render_to_view(
         &mut self,
         device: &wgpu::Device,

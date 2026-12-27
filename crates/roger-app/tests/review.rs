@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     ArtifactStageAction, CanvasMode, InspectorAction, InspectorTab, NativeAction, ResolvedTokens,
     ReviewAction, RunToTestAction, Size, TextMeasurer, UiAction, ViewMode,

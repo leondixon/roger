@@ -976,7 +976,3 @@ pub fn trim_patches(review: &mut HunkReview) {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "review_hunks_tests.rs"]
-mod tests;

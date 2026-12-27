@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     InputEvent, InspectorTab, Modifiers, Point, PointerButton, ResolvedTokens, Size, TextMeasurer,
     UiAction, ViewMode,

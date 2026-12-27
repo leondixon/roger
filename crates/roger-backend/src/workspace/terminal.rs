@@ -689,7 +689,7 @@ impl TerminalManager {
     /// Spawns a dedicated interactive PTY running a shell script directly under its interpreter,
     /// preserving controlling TTY semantics for `read -s` prompts and delivering the exact exit code
     /// via `ServerEvent::TerminalExit`. Cleans up `temp_script_path` automatically on exit/teardown.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub async fn create_script_session(
         &self,
         chat_id: Option<String>,

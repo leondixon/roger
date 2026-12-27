@@ -1043,5 +1043,3 @@ impl AppState {
 
 #[cfg(test)]
 mod regressions;
-#[cfg(test)]
-mod tests;

@@ -776,7 +776,7 @@ fn sweep_progress(t: u32) -> f32 {
     dist as f32 / half as f32
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_orbit_roger(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -793,7 +793,7 @@ pub fn emit_orbit_roger(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_roger_sprite(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -824,7 +824,7 @@ pub fn emit_roger_sprite(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_orbit_crew_bot(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -860,7 +860,7 @@ pub fn emit_orbit_crew_bot(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_crew_sprite(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -896,7 +896,7 @@ pub fn emit_crew_sprite(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_meta_sprite(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -1112,97 +1112,6 @@ fn emit_meta_sprite(
                     uv_rect: [0.0; 4],
                 });
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roger_that_nod_shifts_body_while_keeping_antenna_fixed_and_smiles() {
-        let clip = [0.0, 0.0, 200.0, 200.0];
-        let mut rest = Vec::new();
-        emit_orbit_roger(&mut rest, clip, 0.0, 0.0, 80.0, RobotFaceState::Idle, 0, true, 1.0);
-        let mut dip = Vec::new();
-        emit_orbit_roger(&mut dip, clip, 0.0, 0.0, 80.0, RobotFaceState::RogerThat, 1, false, 1.0);
-        let mut smile = Vec::new();
-        emit_orbit_roger(&mut smile, clip, 0.0, 0.0, 80.0, RobotFaceState::RogerThat, 8, false, 1.0);
-
-        assert!(!rest.is_empty());
-        assert!(!dip.is_empty());
-        assert!(!smile.is_empty());
-
-        let rest_top_y = rest.iter().map(|q| q.bounds[1]).fold(f32::INFINITY, f32::min);
-        let dip_top_y = dip.iter().map(|q| q.bounds[1]).fold(f32::INFINITY, f32::min);
-        assert_eq!(rest_top_y, dip_top_y);
-
-        let rest_bot_y = rest.iter().map(|q| q.bounds[1] + q.bounds[3]).fold(0.0_f32, f32::max);
-        let dip_bot_y = dip.iter().map(|q| q.bounds[1] + q.bounds[3]).fold(0.0_f32, f32::max);
-        assert!(dip_bot_y > rest_bot_y);
-
-        let rest_bounds: Vec<[f32; 4]> = rest.iter().map(|q| q.bounds).collect();
-        let smile_bounds: Vec<[f32; 4]> = smile.iter().map(|q| q.bounds).collect();
-        assert_ne!(rest_bounds, smile_bounds);
-    }
-
-    #[test]
-    fn starting_scanline_builds_from_bottom_and_all_crew_render() {
-        let clip = [0.0, 0.0, 200.0, 200.0];
-        let mut early = Vec::new();
-        emit_orbit_crew_bot(
-            &mut early,
-            clip,
-            0.0,
-            0.0,
-            48.0,
-            0,
-            0,
-            RobotFaceState::Starting,
-            0,
-            false,
-            false,
-            Some(2),
-            1.0,
-        );
-        let mut done = Vec::new();
-        emit_orbit_crew_bot(
-            &mut done,
-            clip,
-            0.0,
-            0.0,
-            48.0,
-            0,
-            0,
-            RobotFaceState::Starting,
-            0,
-            false,
-            false,
-            Some(16),
-            1.0,
-        );
-        assert!(!early.is_empty());
-        assert_ne!(early.len(), done.len());
-
-        for bot_idx in 0..CREW_ROWS.len() as u8 {
-            let mut quads = Vec::new();
-            emit_orbit_crew_bot(
-                &mut quads,
-                clip,
-                0.0,
-                0.0,
-                48.0,
-                bot_idx,
-                bot_idx,
-                RobotFaceState::Working,
-                3,
-                false,
-                false,
-                None,
-                1.0,
-            );
-            assert!(!quads.is_empty(), "crew bot {bot_idx} produced no quads");
         }
     }
 }

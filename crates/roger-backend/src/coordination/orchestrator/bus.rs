@@ -1271,7 +1271,7 @@ pub fn spawn_dispatcher(state: AppState) -> tokio::task::JoinHandle<()> {
                     }
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }

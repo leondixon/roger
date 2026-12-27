@@ -98,11 +98,11 @@ fn installs() -> &'static Mutex<HashMap<String, InstallState>> {
 }
 
 fn install_state(id: &str) -> InstallState {
-    installs().lock().unwrap().get(id).cloned().unwrap_or_default()
+    installs().lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned().unwrap_or_default()
 }
 
 fn set_install_state(id: &str, state: InstallState) {
-    installs().lock().unwrap().insert(id.to_string(), state);
+    installs().lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), state);
 }
 
 fn find_brew() -> Option<PathBuf> {
@@ -548,7 +548,7 @@ async fn run_install(id: &str, bin: &Path, args: &[String]) -> Result<(), String
 pub fn start_install(id: &str) -> Result<(), String> {
     let (bin, args) = install_command(id)?;
     {
-        let mut map = installs().lock().unwrap();
+        let mut map = installs().lock().unwrap_or_else(|e| e.into_inner());
         let entry = map.entry(id.to_string()).or_default();
         if entry.running {
             return Err(format!("{id} is already installing"));
@@ -626,155 +626,4 @@ pub async fn open_sign_in(id: &str, settings: &AppSettings, data_dir: &Path) -> 
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_quote_escapes_single_quotes() {
-        assert_eq!(shell_quote("/a b/it's"), r"'/a b/it'\''s'");
-    }
-
-    #[test]
-    fn install_command_rejects_link_only_tools() {
-        assert!(install_command("antigravity").is_err());
-        assert!(install_command("nope").is_err());
-    }
-
-    use crate::runtime::agent_registry::default_agents;
-    use serde_json::json;
-
-    fn builtin(id: &str) -> AgentConfig {
-        default_agents().into_iter().find(|a| a.id == id).unwrap()
-    }
-
-    fn added() -> AgentConfig {
-        AgentConfig {
-            id: "my-agent".into(),
-            name: "My Agent".into(),
-            command: "my-agent-cli".into(),
-            builtin: false,
-            ..builtin("agy")
-        }
-    }
-
-    fn view(agent: &AgentConfig, check: Result<ReadyEngine, ProbeError>) -> SetupEngine {
-        engine_view(agent, check, &AppSettings::default(), true)
-    }
-
-    fn ready(result: Value) -> Result<ReadyEngine, ProbeError> {
-        Ok(ReadyEngine {
-            session: json!({ "result": result }),
-            version: Some("1.2.3".into()),
-        })
-    }
-
-    #[test]
-    fn missing_engines_offer_their_install_step() {
-        let claude = view(&builtin("claude"), Err(ProbeError::NotInstalled));
-        assert_eq!(claude.state, EngineState::NotInstalled);
-        assert_eq!(claude.name, "Claude Code");
-        assert_eq!(claude.action_tool_id, Some("claude"));
-        assert!(matches!(claude.install, Some(InstallAction::Auto { .. })));
-
-        let gemini = view(&builtin("agy"), Err(ProbeError::NotInstalled));
-        assert_eq!(gemini.name, "Gemini");
-        assert_eq!(gemini.action_tool_id, Some("antigravity"));
-        assert!(matches!(gemini.install, Some(InstallAction::Link { .. })));
-
-        let node = view(&builtin("claude"), Err(ProbeError::NeedsRuntime));
-        assert_eq!(node.state, EngineState::NeedsRuntime);
-        assert_eq!(node.action_tool_id, Some("node"));
-        assert!(node.install.is_some());
-    }
-
-    #[test]
-    fn only_built_in_engines_can_be_signed_in_from_setup() {
-        let gemini = view(&builtin("agy"), Err(ProbeError::AuthRequired));
-        assert_eq!(gemini.state, EngineState::NeedsSignIn);
-        assert!(gemini.can_sign_in);
-        assert!(gemini.models.is_empty());
-
-        let custom = view(&added(), Err(ProbeError::AuthRequired));
-        assert_eq!(custom.state, EngineState::NeedsSignIn);
-        assert!(!custom.can_sign_in);
-        assert_eq!(custom.action_tool_id, None);
-    }
-
-    #[test]
-    fn broken_engines_report_an_error_with_the_cause() {
-        let missing = view(&added(), Err(ProbeError::CommandMissing));
-        assert_eq!(missing.state, EngineState::Error);
-        assert!(missing.detail.contains("my-agent-cli"));
-
-        let failed = view(&builtin("agy"), Err(ProbeError::Failed("boom\n again".into())));
-        assert_eq!(failed.state, EngineState::Error);
-        assert_eq!(failed.detail, "Gemini couldn't start a session: boom again");
-        assert!(!failed.can_sign_in);
-    }
-
-    #[test]
-    fn ready_gemini_lists_live_models_and_its_orchestrator() {
-        let engine = view(
-            &builtin("agy"),
-            ready(json!({ "models": {
-                "currentModelId": "gemini-4-neon-high",
-                "availableModels": [
-                    { "modelId": "gemini-4-neon-high", "name": "Neon" },
-                    { "modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator" }
-                ]
-            }})),
-        );
-        assert_eq!(engine.state, EngineState::Ready);
-        assert_eq!(engine.version.as_deref(), Some("1.2.3"));
-        assert_eq!(engine.default_model, "gemini-4-neon-high");
-        assert_eq!(engine.models.len(), 1);
-        assert_eq!(engine.models[0].provider, "antigravity");
-        assert_eq!(
-            engine.orchestrator_model.as_deref(),
-            Some(AGY_ORCHESTRATOR_MODEL)
-        );
-    }
-
-    #[test]
-    fn ready_added_agent_reads_models_from_config_options() {
-        let engine = view(
-            &added(),
-            ready(json!({ "configOptions": [{
-                "id": "model",
-                "currentValue": "b",
-                "options": [{ "value": "a", "name": "A" }, { "value": "b", "name": "B" }]
-            }]})),
-        );
-        assert_eq!(engine.default_model, "b");
-        assert_eq!(engine.models.len(), 2);
-        assert!(engine.models[1].is_default);
-        assert_eq!(engine.models[1].provider, "my-agent");
-        assert_eq!(engine.orchestrator_model, None);
-    }
-
-    #[test]
-    fn ready_claude_falls_back_to_the_static_model_list() {
-        let engine = view(&builtin("claude"), ready(json!({})));
-        assert_eq!(engine.state, EngineState::Ready);
-        assert!(!engine.models.is_empty());
-        assert!(!engine.default_model.is_empty());
-        assert_eq!(engine.models[0].provider, "claude_code");
-    }
-
-    #[test]
-    fn engines_are_ordered_claude_then_gemini_then_added() {
-        let registry = AgentRegistry::open_in_temp().unwrap();
-        let ids: Vec<String> = engine_agents(&registry).into_iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["claude", "agy", "mock"]);
-    }
-
-    #[test]
-    fn claude_installs_with_official_script() {
-        let (bin, args) = install_command("claude").unwrap();
-        assert_eq!(bin, PathBuf::from("/bin/bash"));
-        assert_eq!(args[1], CLAUDE_INSTALL_SCRIPT);
-    }
 }

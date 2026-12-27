@@ -107,7 +107,6 @@ impl EditTagScanner {
                 out.push(ScannerEvent::EditBlock(self.buffer[..pos].to_string()));
                 self.buffer.drain(..pos + self.close.len());
                 self.in_tag = false;
-                continue;
             } else {
                 break;
             }

@@ -2182,7 +2182,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
         }
         LinearQueryShape::TeamPrefix { team_key } => {
             let team_filter = json!({ "team": { "key": { "eqIgnoreCase": team_key } } });
-            let filter = combine_linear_filters(Some(team_filter), status_filter).unwrap();
+            let filter = combine_linear_filters(Some(team_filter), status_filter).unwrap_or_else(|| json!({}));
             let gql = format!(
                 r#"
                 query ListIssues($filter: IssueFilter) {{
@@ -2201,7 +2201,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                 combine_linear_filters(Some(team_clause.clone()), Some(json!({ "number": { "eq": number } }))),
                 status_filter.clone(),
             )
-            .unwrap();
+            .unwrap_or_else(|| json!({}));
             let prefix_clauses = number_prefix_clauses(number);
             let mut vars = serde_json::Map::new();
             vars.insert("term".into(), json!(q));
@@ -2219,7 +2219,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                     combine_linear_filters(Some(team_clause), Some(json!({ "or": prefix_clauses }))),
                     status_filter,
                 )
-                .unwrap();
+                .unwrap_or_else(|| json!({}));
                 vars.insert("filteredFilter".into(), prefix_filter);
                 let gql = format!(
                     r#"
@@ -2260,7 +2260,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                 Some(json!({ "number": { "eq": number } })),
                 status_filter.clone(),
             )
-            .unwrap();
+            .unwrap_or_else(|| json!({}));
             let prefix_clauses = number_prefix_clauses(number);
             let mut vars = serde_json::Map::new();
             vars.insert("term".into(), json!(q));
@@ -2278,7 +2278,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                     Some(json!({ "or": prefix_clauses })),
                     status_filter,
                 )
-                .unwrap();
+                .unwrap_or_else(|| json!({}));
                 vars.insert("filteredFilter".into(), prefix_filter);
                 let gql = format!(
                     r#"
@@ -2324,7 +2324,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                 })),
                 status_filter.clone(),
             )
-            .unwrap();
+            .unwrap_or_else(|| json!({}));
             let mut vars = serde_json::Map::new();
             vars.insert("term".into(), json!(word));
             vars.insert("filteredFilter".into(), filtered_filter);
@@ -2354,7 +2354,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
                 Some(json!({ "title": { "containsIgnoreCase": text } })),
                 status_filter.clone(),
             )
-            .unwrap();
+            .unwrap_or_else(|| json!({}));
             let mut vars = serde_json::Map::new();
             vars.insert("term".into(), json!(text));
             vars.insert("filteredFilter".into(), filtered_filter);
@@ -2383,6 +2383,7 @@ fn build_linear_issues_graphql(query: Option<&str>, status: Option<&str>) -> (St
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "test stub server")]
 pub mod test_stub {
     use super::*;
     use crate::slack::test_stub as slack_stub;

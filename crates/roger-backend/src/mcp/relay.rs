@@ -67,7 +67,6 @@ pub(crate) async fn relay(
 }
 
 /// Every check runs on every request: removing or limiting a server takes effect at once.
-#[allow(clippy::result_large_err)]
 fn resolve(
     state: &AppState,
     id: &str,

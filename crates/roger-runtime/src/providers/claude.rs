@@ -556,7 +556,7 @@ struct ClaudeRunError {
     emitted_any: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn run_claude_code_once(
     bin: &Path,
     cwd: &Path,
@@ -720,7 +720,7 @@ fn effective_claude_permission_mode(settings: &AppSettings) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub async fn stream_claude_code_with_session(
     system_prompt: &str,
     full_prompt: &str,

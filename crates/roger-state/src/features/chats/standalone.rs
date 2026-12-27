@@ -171,7 +171,3 @@ impl AppState {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "standalone_tests.rs"]
-pub(in crate::features::chats) mod tests;

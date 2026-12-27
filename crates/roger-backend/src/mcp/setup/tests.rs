@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_in_result, reason = "test helpers")]
+
 use super::backend::Backend;
 use super::types::{AuthNeed, McpSetup, SetupMode, SetupStep, SetupTest};
 use super::{catalog, McpSetups, OpenRequest};

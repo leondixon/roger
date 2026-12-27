@@ -107,7 +107,7 @@ fn format_options_block(options: &[OrchDecisionOption], allow_custom: bool) -> S
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn build_decision_chat_context_block(
     task: &OrchTask,
     decision: &OrchDecision,
@@ -131,7 +131,7 @@ pub fn build_decision_chat_context_block(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn build_decision_chat_context_block_with_domain(
     task: &OrchTask,
     decision: &OrchDecision,

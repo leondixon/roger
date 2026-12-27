@@ -471,7 +471,7 @@ impl View<'_> {
             ))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
     pub fn btn_sized(
         &self,
         id: &str,

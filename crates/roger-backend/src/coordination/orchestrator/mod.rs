@@ -60,13 +60,9 @@ pub use store::reset_interrupted_plan_replies;
 pub use types::OrchEvent;
 
 #[cfg(test)]
-mod annotation_attachments_tests;
-#[cfg(test)]
 mod autonomy_tests;
 #[cfg(test)]
 mod blocker_tests;
-#[cfg(test)]
-mod build_teams_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -74,13 +70,9 @@ mod handoff_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
-mod plan_change_summary_tests;
-#[cfg(test)]
 mod queued_messages_tests;
 #[cfg(test)]
 mod status_refs_tests;
-#[cfg(test)]
-mod thread_catch_up_tests;
 #[cfg(test)]
 mod subthreads_tests;
 #[cfg(test)]

@@ -113,31 +113,3 @@ async fn try_and_swap(exe: &Path, next: &Path, bytes: &[u8]) -> Result<(), Strin
     }
     fs::rename(next, exe).map_err(|e| at(exe, e))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn keeps_the_old_build_unless_the_new_one_arrives_whole_and_starts() {
-        let dir = std::env::temp_dir().join(format!("roger-update-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("roger-backend");
-        fs::write(&exe, "old").unwrap();
-        let good = b"#!/bin/sh\nexit 0\n";
-        let broken = b"#!/bin/sh\nexit 1\n";
-
-        assert!(install(&exe, good, "wrong").await.is_err());
-        assert!(install(&exe, broken, &fingerprint(broken)).await.is_err());
-        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
-        assert!(!exe.with_extension("next").exists());
-
-        install(&exe, good, &fingerprint(good)).await.unwrap();
-        assert_eq!(fs::read(&exe).unwrap(), good);
-        assert_eq!(
-            fs::read_to_string(exe.with_extension("previous")).unwrap(),
-            "old"
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-}

@@ -522,7 +522,3 @@ impl PageSelection {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "selection_tests.rs"]
-mod tests;

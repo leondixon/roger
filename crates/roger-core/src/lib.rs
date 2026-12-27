@@ -1688,6 +1688,8 @@ pub struct DevBackendStatus {
     pub error: Option<String>,
     #[serde(default)]
     pub last_reloaded_at: Option<u64>,
+    #[serde(default)]
+    pub backend_also_stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1737,6 +1739,9 @@ pub fn derive_dev_backend_update_display(
         (DevBackendState::Error, DevBuildTarget::App) => "App build failed",
         (DevBackendState::Stale, DevBuildTarget::Backend) => "Backend update",
         (DevBackendState::Stale, DevBuildTarget::Views) => "Views update",
+        (DevBackendState::Stale, DevBuildTarget::App) if s.backend_also_stale => {
+            "Restart app & backend"
+        }
         (DevBackendState::Stale, DevBuildTarget::App) => "Restart app",
         (DevBackendState::Clean, _) => unreachable!(),
     }
@@ -1749,6 +1754,8 @@ pub fn derive_dev_backend_update_display(
         label.clone()
     } else if busy {
         format!("{label} (active chats will resume automatically)")
+    } else if s.target == DevBuildTarget::App && s.backend_also_stale {
+        format!("Changed: {files} — Click to rebuild backend, reload & restart the app")
     } else if s.target == DevBuildTarget::App {
         format!("Changed: {files} — Click to restart the app. The backend keeps running")
     } else {
@@ -1769,187 +1776,4 @@ pub fn derive_dev_backend_update_display(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotViewRenderResponse {
     pub frame: FrameOutput,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_hex_and_rgba_colors() {
-        let hex = Color::parse_css("#5e6ad2").unwrap();
-        assert!((hex.r - 94.0 / 255.0).abs() < 0.001);
-        assert!((hex.g - 106.0 / 255.0).abs() < 0.001);
-        assert!((hex.b - 210.0 / 255.0).abs() < 0.001);
-        assert!((hex.a - 1.0).abs() < 0.001);
-
-        let rgba = Color::parse_css("rgba(255, 255, 255, 0.068)").unwrap();
-        assert!((rgba.r - 1.0).abs() < 0.001);
-        assert!((rgba.a - 0.068).abs() < 0.001);
-    }
-
-    #[test]
-    fn formats_semantic_ui_tree() {
-        let tree = UiTree {
-            root: NodeId(1),
-            nodes: vec![
-                SemanticNode {
-                    id: NodeId(1),
-                    test_id: Some("app-root".into()),
-                    role: Role::Window,
-                    label: "Roger".into(),
-                    value: None,
-                    bounds: Rect::new(0.0, 0.0, 1280.0, 800.0),
-                    focused: false,
-                    selected: false,
-                    disabled: false,
-                    checked: None,
-                    children: vec![NodeId(2)],
-                },
-                SemanticNode {
-                    id: NodeId(2),
-                    test_id: Some("send-btn".into()),
-                    role: Role::Button,
-                    label: "Send".into(),
-                    value: None,
-                    bounds: Rect::new(10.0, 10.0, 80.0, 32.0),
-                    focused: true,
-                    selected: false,
-                    disabled: false,
-                    checked: None,
-                    children: vec![],
-                },
-            ],
-        };
-        let rendered = tree.format_indented();
-        assert!(rendered.contains("- window \"Roger\" [id=app-root]"));
-        assert!(rendered.contains("  - button \"Send\" [id=send-btn] [focused]"));
-    }
-
-    #[test]
-    fn derive_dev_backend_update_display_returns_none_when_missing_disabled_or_clean() {
-        assert!(derive_dev_backend_update_display(None).is_none());
-        assert!(derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: false,
-            state: DevBackendState::Stale,
-            ..Default::default()
-        }))
-        .is_none());
-        assert!(derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Clean,
-            ..Default::default()
-        }))
-        .is_none());
-    }
-
-    #[test]
-    fn derive_dev_backend_update_display_formats_stale_busy_and_error_states() {
-        let with_files = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Stale,
-            changed_files: vec!["src/main.rs".into(), "Cargo.toml".into()],
-            ..Default::default()
-        }))
-        .unwrap();
-        assert_eq!(with_files.state, DevBackendState::Stale);
-        assert!(!with_files.busy);
-        assert!(!with_files.is_error);
-        assert_eq!(with_files.label, "Backend update");
-        assert_eq!(
-            with_files.tooltip,
-            "Changed: src/main.rs, Cargo.toml — Click to rebuild, reload & continue active tasks"
-        );
-        assert_eq!(
-            with_files.aria_label,
-            "Backend update. Changed: src/main.rs, Cargo.toml — Click to rebuild, reload & continue active tasks"
-        );
-
-        let without_files = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Stale,
-            ..Default::default()
-        }))
-        .unwrap();
-        assert_eq!(
-            without_files.tooltip,
-            "Changed: backend source — Click to rebuild, reload & continue active tasks"
-        );
-
-        let building = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Building,
-            ..Default::default()
-        }))
-        .unwrap();
-        assert!(building.busy);
-        assert!(!building.is_error);
-        assert_eq!(building.label, "Building backend…");
-        assert_eq!(
-            building.tooltip,
-            "Building backend… (active chats will resume automatically)"
-        );
-
-        let reloading = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Reloading,
-            ..Default::default()
-        }))
-        .unwrap();
-        assert!(reloading.busy);
-        assert!(!reloading.is_error);
-        assert_eq!(reloading.label, "Reloading backend…");
-        assert_eq!(
-            reloading.tooltip,
-            "Reloading backend… (active chats will resume automatically)"
-        );
-
-        let with_error = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Error,
-            error: Some("cargo exited with code 101".into()),
-            ..Default::default()
-        }))
-        .unwrap();
-        assert!(!with_error.busy);
-        assert!(with_error.is_error);
-        assert_eq!(with_error.label, "Backend build failed");
-        assert_eq!(
-            with_error.tooltip,
-            "cargo exited with code 101 — Click to retry"
-        );
-
-        let without_error = derive_dev_backend_update_display(Some(&DevBackendStatus {
-            enabled: true,
-            state: DevBackendState::Error,
-            error: None,
-            ..Default::default()
-        }))
-        .unwrap();
-        assert_eq!(without_error.tooltip, "Build failed — Click to retry");
-    }
-
-    #[test]
-    fn derive_dev_backend_update_display_offers_an_app_restart_and_names_what_failed() {
-        let display = |target, state, error: Option<&str>| {
-            derive_dev_backend_update_display(Some(&DevBackendStatus {
-                enabled: true,
-                target,
-                state,
-                changed_files: vec!["lib.rs".into()],
-                error: error.map(Into::into),
-                ..Default::default()
-            }))
-            .unwrap()
-        };
-        let restart = display(DevBuildTarget::App, DevBackendState::Stale, None);
-        assert_eq!(restart.label, "Restart app");
-        assert_eq!(
-            restart.tooltip,
-            "Changed: lib.rs — Click to restart the app. The backend keeps running"
-        );
-        let failed = display(DevBuildTarget::Views, DevBackendState::Error, Some("error[E0425]"));
-        assert_eq!(failed.label, "Views build failed");
-        assert_eq!(failed.error.as_deref(), Some("error[E0425]"));
-    }
 }

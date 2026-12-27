@@ -347,7 +347,9 @@ fn strip_unclosed_paired_marker(text: &str, marker: &str) -> String {
         return text.to_string();
     }
 
-    let open_pos = *positions.last().unwrap();
+    let Some(&open_pos) = positions.last() else {
+        return text.to_string();
+    };
     let before = text[..open_pos].trim_end();
     // If the unmatched opener appears in the last 40% of the snippet and meaningful text precedes it,
     // drop the half-started emphasized fragment cleanly; otherwise strip only the unclosed marker.
@@ -421,12 +423,13 @@ fn sanitize_truncated_markdown(raw: &str) -> String {
     // 2. Repair unclosed inline code backtick.
     let backticks: Vec<usize> = s.match_indices('`').map(|(idx, _)| idx).collect();
     if backticks.len() % 2 == 1 {
-        let open_pos = *backticks.last().unwrap();
-        let before = s[..open_pos].trim_end();
-        if open_pos * 100 >= s.len() * 25 && !meaningful_content_after_prefix(before).is_empty() {
-            s = before.to_string();
-        } else {
-            s.remove(open_pos);
+        if let Some(&open_pos) = backticks.last() {
+            let before = s[..open_pos].trim_end();
+            if open_pos * 100 >= s.len() * 25 && !meaningful_content_after_prefix(before).is_empty() {
+                s = before.to_string();
+            } else {
+                s.remove(open_pos);
+            }
         }
     }
 
@@ -460,12 +463,13 @@ fn sanitize_truncated_markdown(raw: &str) -> String {
             i += 1;
         }
         if star_positions.len() % 2 == 1 {
-            let pos = *star_positions.last().unwrap();
-            let before = s[..pos].trim_end();
-            if pos * 100 >= s.len() * 60 && !meaningful_content_after_prefix(before).is_empty() {
-                s = before.to_string();
-            } else {
-                s.remove(pos);
+            if let Some(&pos) = star_positions.last() {
+                let before = s[..pos].trim_end();
+                if pos * 100 >= s.len() * 60 && !meaningful_content_after_prefix(before).is_empty() {
+                    s = before.to_string();
+                } else {
+                    s.remove(pos);
+                }
             }
         }
     }

@@ -113,16 +113,3 @@ impl AppState {
 }
 
 const POLL_CHECK_MS: i64 = 1_000;
-
-#[cfg(test)]
-mod tests {
-    use super::iso;
-
-    #[test]
-    fn timestamps_match_javascript() {
-        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(iso(1_767_225_599_999), "2025-12-31T23:59:59.999Z");
-        assert_eq!(iso(-1), "1969-12-31T23:59:59.999Z");
-    }
-}

@@ -531,15 +531,15 @@ impl McpOAuth {
             message: format!("Your sign-in to {host} has ended. Sign in again."),
         };
         let still_valid = !force_refresh && remaining != Some(0);
-        if tokens.refresh_token.is_none() {
+        let Some(refresh_token) = tokens.refresh_token.as_deref() else {
             if still_valid {
                 return Ok(Some(tokens.access_token));
             }
             self.publish(&mut self.state(), slot, ended);
             return Ok(None);
-        }
+        };
 
-        match self.refresh(&grant, tokens.refresh_token.as_deref().unwrap()).await {
+        match self.refresh(&grant, refresh_token).await {
             Ok(credentials) => {
                 grant.credentials = credentials;
                 let fresh = grant.tokens().map(|t| t.access_token);

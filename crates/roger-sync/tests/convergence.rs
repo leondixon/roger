@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
+
 use roger_sync::{
     Audience, Catalog, Change, Home, Hooks, Journal, Mark, RefusalReason, Result, Table,
 };

@@ -7,7 +7,6 @@ fn default_explainer_scope() -> String {
     "plan".to_string()
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OrchEvent {
@@ -185,7 +184,6 @@ pub enum OrchEvent {
     Unknown,
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ServerEvent {

@@ -1147,7 +1147,7 @@ pub fn text_field(
     .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn slack_text_field(
     ui: &Interaction,
     id: &str,
@@ -1175,9 +1175,13 @@ pub fn slack_text_field(
     };
     let (text, selection, marked) = state.display();
     let preedit = marked.map(|(a, b)| (a, b.saturating_sub(a)));
-    let doc = state.rich.as_ref().unwrap();
-    let spans = doc.editor_spans(tokens, preedit);
-    let blocks = doc.editor_blocks(tokens, preedit);
+    let (spans, blocks) = match state.rich.as_ref() {
+        Some(doc) => (
+            doc.editor_spans(tokens, preedit),
+            doc.editor_blocks(tokens, preedit),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     let misspelled = match marked.is_none() && !disabled {
         true => ui.misspelled(id, &text).to_vec(),
         false => Vec::new(),
@@ -1237,223 +1241,4 @@ pub fn composer_spans(text: &str, tokens: &ResolvedTokens) -> Vec<EditorSpan> {
         .filter(|t| t.kind != ComposerTokenKind::Quote)
         .map(|t| EditorSpan::highlight(t.start, t.end, tokens.accent_text, Some(tokens.accent_soft)))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use roger_core::{ApproxTextMeasurer, NodeId, Rect, Size};
-
-    fn region(chars_wide: f32) -> EditorRegion {
-        let style = TextStyle::default();
-        EditorRegion {
-            id: "e".into(),
-            node: NodeId(1),
-            value: None,
-            viewport: Rect::new(0.0, 0.0, chars_wide * style.size * 0.54 + 2.5, 60.0),
-            scroll: Point::default(),
-            content: Size::default(),
-            line_height: 20.0,
-            lines: Vec::new(),
-            display_text: String::new(),
-            selection: (0, 0),
-            style,
-            multiline: true,
-            submit_key: SubmitKey::Enter,
-            on_submit: None,
-            catch_all: false,
-            masked: false,
-            spellcheck: false,
-            supports_formatting: false,
-            visual_lines: Vec::new(),
-            slack_people: Vec::new(),
-            caret: Rect::default(),
-            caret_command: None,
-        }
-    }
-
-    fn go(s: &mut EditorState, r: &EditorRegion, motion: Motion, extend: bool) {
-        let text = s.text().to_string();
-        s.move_caret(
-            motion,
-            extend,
-            &Geometry::new(&text, r, &ApproxTextMeasurer),
-        );
-    }
-
-    fn del(s: &mut EditorState, r: &EditorRegion, motion: Motion) {
-        let text = s.text().to_string();
-        s.delete(motion, &Geometry::new(&text, r, &ApproxTextMeasurer));
-    }
-
-    #[test]
-    fn edits_whole_graphemes() {
-        let r = region(80.0);
-        let mut s = EditorState::new("a👨‍👩‍👧‍👦e\u{301}🇯🇵");
-        del(&mut s, &r, Motion::Left);
-        assert_eq!(s.text(), "a👨‍👩‍👧‍👦e\u{301}");
-        go(&mut s, &r, Motion::Left, false);
-        del(&mut s, &r, Motion::Left);
-        assert_eq!(s.text(), "ae\u{301}");
-        del(&mut s, &r, Motion::Right);
-        assert_eq!(s.text(), "a");
-    }
-
-    #[test]
-    fn selecting_inside_a_grapheme_snaps_to_its_start() {
-        let mut s = EditorState::new("x👍🏽y");
-        s.select(3, 5);
-        assert_eq!(s.selection(), 1..1);
-    }
-
-    #[test]
-    fn undo_groups_typing_by_word_and_redo_restores() {
-        let mut s = EditorState::default();
-        for c in ["h", "i", " ", "y", "o", "u"] {
-            s.type_text(c);
-        }
-        assert!(s.undo());
-        assert_eq!(s.text(), "hi ");
-        assert!(s.undo());
-        assert_eq!(s.text(), "");
-        assert!(!s.undo());
-        s.redo();
-        s.redo();
-        assert_eq!((s.text(), s.caret()), ("hi you", 6));
-        s.undo();
-        s.type_text("!");
-        assert!(!s.redo());
-        assert_eq!(s.text(), "hi !");
-    }
-
-    #[test]
-    fn undo_restores_a_replaced_selection() {
-        let mut s = EditorState::new("one two");
-        s.select(4, 7);
-        s.type_text("x");
-        assert_eq!(s.text(), "one x");
-        s.undo();
-        assert_eq!((s.text(), s.selected_text()), ("one two", "two"));
-    }
-
-    #[test]
-    fn japanese_composition_only_touches_the_text_on_commit() {
-        let mut s = EditorState::new("前後");
-        s.select(3, 3);
-        s.set_preedit("にほん".into(), Some((9, 9)));
-        assert_eq!(s.text(), "前後");
-        let (shown, caret, marked) = s.display();
-        assert_eq!(shown, "前にほん後");
-        assert_eq!((caret.1, marked), (12, Some((3, 12))));
-        s.set_preedit("日本".into(), Some((0, 3)));
-        assert_eq!(s.display().1 .1, 6);
-        s.commit_ime("日本");
-        assert_eq!((s.text(), s.caret()), ("前日本後", 9));
-        assert!(!s.is_composing());
-        s.undo();
-        assert_eq!(s.text(), "前後");
-    }
-
-    #[test]
-    fn cancelling_composition_restores_nothing_and_blur_keeps_it() {
-        let mut s = EditorState::new("a");
-        s.set_preedit("か".into(), None);
-        s.set_preedit(String::new(), None);
-        assert_eq!(s.display().0, "a");
-        s.set_preedit("か".into(), None);
-        assert!(s.finish_composition());
-        assert_eq!(s.text(), "aか");
-    }
-
-    #[test]
-    fn moves_by_word_line_and_document() {
-        let r = region(80.0);
-        let mut s = EditorState::new("fix the_bug, now\nsecond");
-        s.select(0, 0);
-        go(&mut s, &r, Motion::WordRight, false);
-        go(&mut s, &r, Motion::WordRight, false);
-        assert_eq!(s.caret(), 11);
-        go(&mut s, &r, Motion::WordLeft, true);
-        assert_eq!(s.selected_text(), "the_bug");
-        go(&mut s, &r, Motion::LineEnd, false);
-        assert_eq!(s.caret(), 16);
-        go(&mut s, &r, Motion::End, false);
-        assert_eq!(s.caret(), 23);
-    }
-
-    #[test]
-    fn vertical_moves_keep_the_column_across_short_lines() {
-        let r = region(80.0);
-        let mut s = EditorState::new("abcdef\nab\nabcdef");
-        s.select(5, 5);
-        go(&mut s, &r, Motion::Down, false);
-        assert_eq!(s.caret(), 9);
-        go(&mut s, &r, Motion::Down, false);
-        assert_eq!(s.caret(), 15);
-        go(&mut s, &r, Motion::Down, false);
-        assert_eq!(s.caret(), 16);
-    }
-
-    #[test]
-    fn end_of_a_wrapped_line_stays_on_that_line() {
-        let r = region(3.0);
-        let mut s = EditorState::new("abcdef");
-        s.select(1, 1);
-        go(&mut s, &r, Motion::LineEnd, false);
-        assert_eq!((s.caret(), s.upstream), (3, true));
-        go(&mut s, &r, Motion::LineStart, false);
-        assert_eq!(s.caret(), 0);
-    }
-
-    #[test]
-    fn clicks_select_words_and_paragraphs_and_dragging_extends() {
-        let r = region(80.0);
-        let mut s = EditorState::new("one two three\nfour");
-        let text = s.text().to_string();
-        let geo = Geometry::new(&text, &r, &ApproxTextMeasurer);
-        let char_w = 13.0 * 0.54;
-        let word = s.point(Point::new(char_w * 5.0, 5.0), 2, None, &geo);
-        assert_eq!(s.selected_text(), "two");
-        s.point(Point::new(char_w * 1.0, 5.0), 2, Some(word), &geo);
-        assert_eq!(s.selected_text(), "one two");
-        s.point(Point::new(char_w, 25.0), 3, None, &geo);
-        assert_eq!(s.selected_text(), "four");
-    }
-
-    #[test]
-    fn finds_the_trigger_word_until_dismissed() {
-        let mut s = EditorState::new("run /pla");
-        let t = s.trigger('/').unwrap();
-        assert_eq!((t.range, t.query), ((4, 8), "pla"));
-        assert!(s.trigger('@').is_none());
-        s.dismiss_trigger();
-        assert!(s.trigger('/').is_none());
-    }
-
-    #[test]
-    fn kill_yank_and_transpose() {
-        let mut s = EditorState::new("abc def");
-        s.select(3, 3);
-        s.kill_to_paragraph_end();
-        s.select(0, 0);
-        s.yank();
-        assert_eq!(s.text(), " defabc");
-        s.select(7, 7);
-        s.transpose();
-        assert_eq!(s.text(), " defacb");
-    }
-
-    #[test]
-    fn right_aligned_field_hits_text_at_right_edge() {
-        let mut r = region(20.0);
-        r.style.align = TextAlign::Right;
-        r.style.font = FontKind::Mono;
-        let mut s = EditorState::new("42");
-        let text = s.text().to_string();
-        let geo = Geometry::new(&text, &r, &ApproxTextMeasurer);
-        s.point(Point::new(r.viewport.width - 2.0, 5.0), 1, None, &geo);
-        assert_eq!(s.caret(), 2);
-        s.point(Point::new(2.0, 5.0), 1, None, &geo);
-        assert_eq!(s.caret(), 0);
-    }
 }

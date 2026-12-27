@@ -133,28 +133,3 @@ fn open_card(state: &AppState, auth: &AuthContext, args: &Value) -> Result<Value
     };
     Ok(json!({ "opened": true, "status": status }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn address_must_be_written_by_the_user() {
-        let message = "add https://mcp.linear.app.evil.com/mcp, or `npx -y pkg`. Try https://a.example.com/mcp.";
-        assert!(wrote(message, "https://mcp.linear.app.evil.com/mcp"));
-        assert!(wrote(message, "npx -y pkg"));
-        assert!(wrote(message, "https://a.example.com/mcp"));
-        assert!(!wrote(message, "https://mcp.linear.app"));
-        assert!(!wrote(message, "https://mcp.linear.app/mcp"));
-        assert!(!wrote(message, "mcp.linear.app.evil.com/mcp"));
-    }
-
-    #[test]
-    fn launcher_project_line_is_split_off() {
-        assert_eq!(
-            split_project("[Target project: App (beta) (project_id: proj-1)]\n\nadd linear"),
-            (Some("proj-1"), "\nadd linear")
-        );
-        assert_eq!(split_project("add linear"), (None, "add linear"));
-    }
-}

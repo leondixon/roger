@@ -155,7 +155,7 @@ impl HotViewEngine {
         Ok(json)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
     pub fn render_hot(
         &self,
         state: &AppState,

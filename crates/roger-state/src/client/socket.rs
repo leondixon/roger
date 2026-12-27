@@ -22,7 +22,7 @@ const BACKOFF_CAP_MS: u64 = 10_000;
 
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
-#[allow(clippy::large_enum_variant)]
+#[expect(clippy::large_enum_variant, reason = "unboxed wire event variant")]
 #[derive(Debug)]
 pub enum LinkEvent {
     Status(ConnectionStatus),

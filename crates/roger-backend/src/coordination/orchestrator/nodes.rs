@@ -808,7 +808,7 @@ impl WorkerNodeManager {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     async fn handle_tunneled_mcp_request(
         &self,
         state: AppState,
@@ -1811,7 +1811,7 @@ impl WorkerNodeManager {
         .is_ok()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub async fn execute_remote_turn(
         &self,
         state: AppState,
@@ -2490,7 +2490,7 @@ mod tests {
     use crate::runtime::agent_registry::AgentRegistry;
     use crate::worker::protocol::{WorkerAgentCapability, WorkerCapabilities, WorkerTelemetry};
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     fn make_node(
         id: &str,
         name: &str,

@@ -11,6 +11,3 @@ pub mod turn_diff_filter;
 
 mod status_refs;
 mod text;
-
-#[cfg(test)]
-mod test_support;

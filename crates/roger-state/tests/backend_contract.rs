@@ -1,5 +1,6 @@
 //! why: record anew with `ROGER_RECORD_WIRE=1` and `-- --ignored`, after building the backend.
 
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use futures_util::StreamExt;
 use roger_core::UiAction;
 use roger_protocol::*;

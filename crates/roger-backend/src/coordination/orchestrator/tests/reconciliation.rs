@@ -485,7 +485,7 @@ async fn resolve_turn_join_error_and_task_run_guard_mark_panicked_worker_failed(
     // 1. Panicked turn JoinHandle produces an error message instead of None.
     let panic_join = tokio::spawn(async {
         panic!("boom in acp turn");
-        #[allow(unreachable_code)]
+        #[expect(unreachable_code, reason = "intentional panic to test JoinError handling")]
         Ok::<(), String>(())
     })
     .await;

@@ -68,7 +68,7 @@ pub(crate) async fn auto_resolve_pending_decisions_for_task(
 }
 
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub(crate) async fn resolve_decision_with_attachments(
     state: &AppState,
     decision_id: &str,
@@ -98,7 +98,7 @@ pub(crate) async fn resolve_decision_with_attachments(
 
 
 /// The caller must hold the decision's `plan_reply_lock_for`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub(super) async fn resolve_decision_locked(
     state: &AppState,
     decision_id: &str,

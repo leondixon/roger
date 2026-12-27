@@ -976,7 +976,7 @@ pub async fn remove_git_worktree(
     Ok(())
 }
 
-#[allow(clippy::result_large_err)]
+#[expect(clippy::result_large_err, reason = "error carries structured response or conflict payload")]
 pub async fn merge_worktree_to_base(
     repo_dir: &Path,
     worktrees_root: &Path,
@@ -1143,7 +1143,7 @@ pub async fn detect_already_merged_zombie_worktree(
     })
 }
 
-#[allow(clippy::result_large_err)]
+#[expect(clippy::result_large_err, reason = "error carries structured response or conflict payload")]
 pub async fn merge_worktree_to_base_with_options(
     repo_dir: &Path,
     worktrees_root: &Path,

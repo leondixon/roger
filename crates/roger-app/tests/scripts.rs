@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use base64::Engine;
 use roger_core::{
     InspectorTab, NativeAction, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,

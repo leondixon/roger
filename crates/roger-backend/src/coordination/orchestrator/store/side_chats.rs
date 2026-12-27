@@ -439,7 +439,7 @@ fn row_to_artifact_side_chat_message(
 }
 
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn add_artifact_side_chat_message(
     db: &Database,
     chat_id: &str,
@@ -690,7 +690,7 @@ fn row_to_standalone_chat_message(r: &Row<'_>) -> rusqlite::Result<OrchStandalon
 }
 
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn add_standalone_chat_message(
     db: &Database,
     chat_id: &str,

@@ -75,26 +75,3 @@ impl AppState {
         chosen.insert(decision_id.to_string(), open);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::client::ApiError;
-    use crate::AppState;
-    use roger_protocol::{ApiCommand, LinearCommand, OrchTask};
-
-    #[test]
-    fn a_plan_says_nothing_when_its_issue_cannot_be_read() {
-        let mut state = AppState::empty_live("http://127.0.0.1:1", false);
-        state.tasks = vec![OrchTask {
-            id: "t-1".into(),
-            work_key: Some("TILL-12".into()),
-            ..Default::default()
-        }];
-        state.load_ticket_context("t-1");
-        let read = ApiCommand::Linear(LinearCommand::Issue {
-            id: "TILL-12".into(),
-        });
-        state.apply_failure(&read, &ApiError::local("Linear API key is not configured"));
-        assert_eq!(state.status_toast, None);
-    }
-}

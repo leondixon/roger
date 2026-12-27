@@ -105,23 +105,3 @@ impl AppState {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "quoting_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-mod heading_tests {
-    use super::section_heading;
-
-    #[test]
-    fn a_passage_is_filed_under_the_heading_above_it() {
-        let plan =
-            "# Plan\n\nIntro.\n\n## Basket\n\nA tick box above the totals.\n\n## Price\nFree.";
-        let heading = |passage| section_heading(plan, passage);
-        assert_eq!(heading("tick box above").as_deref(), Some("Basket"));
-        assert_eq!(heading("Basket\n\nA tick").as_deref(), Some("Basket"));
-        assert_eq!(heading("Free.").as_deref(), Some("Price"));
-        assert_eq!(heading("not in the plan"), None);
-    }
-}

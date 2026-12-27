@@ -100,7 +100,7 @@ impl SessionTokenStore {
     }
 
     pub fn tokens_for_chat_prefix(&self, prefix: &str) -> Vec<SessionTokenInfo> {
-        let guard = self.tokens.read().unwrap();
+        let guard = self.tokens.read().unwrap_or_else(|e| e.into_inner());
         guard
             .values()
             .filter(|info| info.chat_id.starts_with(prefix))
@@ -1962,7 +1962,7 @@ impl AcpSessionManager {
         ChatMcpProfile::Normal
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     async fn spawn_session(
         &self,
         agent_cfg: &roger_backend_models::models::AgentConfig,
@@ -2573,7 +2573,7 @@ pub fn build_orchestration_note(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 fn build_acp_prompt(
     history: &[ChatMessage],
     sent_message_ids: &HashSet<String>,

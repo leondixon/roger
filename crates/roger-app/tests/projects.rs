@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{ResolvedTokens, Size, TextMeasurer, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;

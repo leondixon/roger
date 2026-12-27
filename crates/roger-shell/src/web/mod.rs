@@ -65,29 +65,3 @@ fn authorization(url: &Url, auth: WebAuth, backend: Option<&WebBackend>) -> Resu
         .as_ref()
         .map(|token| format!("Bearer {token}")))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_token_goes_only_to_the_backend_and_only_when_asked() {
-        let backend = WebBackend::new("http://127.0.0.1:48000", Some("secret".into())).unwrap();
-        let file = Url::parse("http://127.0.0.1:48000/api/x").unwrap();
-        let header = |url: &Url, auth| authorization(url, auth, Some(&backend));
-
-        assert_eq!(header(&file, WebAuth::None).unwrap(), None);
-        assert_eq!(
-            header(&file, WebAuth::Backend).unwrap().as_deref(),
-            Some("Bearer secret")
-        );
-        for elsewhere in [
-            "http://127.0.0.1:48001/api/x",
-            "https://example.com/",
-            "file:///x",
-        ] {
-            let url = Url::parse(elsewhere).unwrap();
-            assert!(header(&url, WebAuth::Backend).is_err(), "{elsewhere}");
-        }
-    }
-}

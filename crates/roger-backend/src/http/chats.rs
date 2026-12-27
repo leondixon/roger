@@ -649,7 +649,7 @@ async fn retarget_orchestrator_chat(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 fn spawn_chat_stream_task(
     state: AppState,
     chat: Chat,
@@ -1022,7 +1022,7 @@ fn spawn_chat_stream_task(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn spawn_sse_chat_stream(
     state: AppState,
     chat: Chat,

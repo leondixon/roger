@@ -79,6 +79,7 @@ pub async fn stop_thread_processes(state: &AppState, task_id: &str) {
 }
 
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
     use crate::coordination::orchestrator::lifecycle_tests::{

@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     CanvasMode, InputEvent, Modifiers, Point, PointerButton, ResolvedTokens, ReviewAction, ShellAction,
     Size,

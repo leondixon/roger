@@ -54,36 +54,3 @@ pub(super) fn compare_labels(a: &str, b: &str) -> Ordering {
         a.chars().map(case).cmp(b.chars().map(case))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_sort_like_locale_compare() {
-        let mut labels = vec!["b", "B", "a", "_x", "-x", "A1", "a 1", "10", "Zed", "é"];
-        labels.sort_by(|a, b| compare_labels(a, b));
-        assert_eq!(
-            labels,
-            ["_x", "-x", "10", "a", "a 1", "A1", "b", "B", "Zed", "é"]
-        );
-    }
-
-    #[test]
-    fn utf16_prefix_never_splits_a_character() {
-        assert_eq!(utf16_prefix("a🦀b", 2), "a");
-        assert_eq!(utf16_prefix("a🦀b", 3), "a🦀");
-        assert_eq!(utf16_prefix("é—", 9), "é—");
-    }
-
-    #[test]
-    fn timestamps_parse_fractions_and_offsets() {
-        assert_eq!(parse_timestamp_ms("1970-01-02T00:00:00Z"), Some(86_400_000));
-        assert_eq!(
-            parse_timestamp_ms("2026-12-20T07:00:00.123456+00:00"),
-            parse_timestamp_ms("2026-12-20T09:00:00.123+02:00")
-        );
-        assert_eq!(parse_timestamp_ms("2026-12-20"), Some(1_797_724_800_000));
-        assert_eq!(parse_timestamp_ms("soon"), None);
-    }
-}

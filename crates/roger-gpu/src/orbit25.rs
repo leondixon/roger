@@ -1067,7 +1067,7 @@ const fn rgb8(r: u8, g: u8, b: u8) -> Color {
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_orbit25(
     out: &mut Vec<QuadInstance>,
     cache: &mut Orbit25Cache,
@@ -1095,7 +1095,7 @@ pub fn emit_orbit25(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_orbit25_cached(
     out: &mut Vec<QuadInstance>,
     cache: &mut Orbit25Cache,
@@ -1124,7 +1124,7 @@ pub fn emit_orbit25_cached(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_orbit25_inner(
     out: &mut Vec<QuadInstance>,
     cache: &mut Orbit25Cache,
@@ -1559,7 +1559,7 @@ fn orbit_bot_face_state(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_bot_items(
     items: &mut Vec<DepthItem>,
     bot: &OrbitBotGeom,
@@ -1701,7 +1701,7 @@ fn emit_bot_items(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn rebuild_backdrop_cache(
     cache: &mut Orbit25Cache,
     clip: [f32; 4],
@@ -1791,7 +1791,7 @@ fn build_nebula_runs(cols: i32, rows: i32) -> Vec<(u16, u16, u16, u8)> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_nebula_haze(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -1845,7 +1845,7 @@ fn haze_level(col: i32, row: i32, cols: i32, rows: i32) -> u8 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_stars(
     out: &mut Vec<QuadInstance>,
     stars: &[StarConst; 150],
@@ -1912,7 +1912,7 @@ fn emit_stars(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_floor_disc(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -2010,7 +2010,7 @@ fn floor_cell_key(col: i32, row: i32, half_cols: i32, dy: f32) -> Option<u8> {
     Some(band | (warmth << 2))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_orbit_tracks(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -2076,7 +2076,7 @@ fn emit_orbit_tracks(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_ground_shadows(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -2159,7 +2159,7 @@ fn emit_baked_grid(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_planet_body(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -2257,7 +2257,7 @@ fn ring_pixel_color(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_rock(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],
@@ -2311,7 +2311,7 @@ fn emit_reply_sign(out: &mut Vec<QuadInstance>, clip: [f32; 4], x: f32, y: f32, 
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn emit_sign(
     out: &mut Vec<QuadInstance>,
     clip: [f32; 4],

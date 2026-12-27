@@ -745,7 +745,7 @@ enum AcpTurnOutcome {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn run_acp_turn(
     mut worker: AcpWorker,
     pool_key: &AcpPoolKey,
@@ -1211,7 +1211,7 @@ async fn run_acp_turn(
 
 /// Streams a response from Antigravity via the warm `agy acp` process pool,
 /// optionally reusing a live cached ACP session and sending only delta turns.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub async fn stream_antigravity_acp_with_session(
     system_prompt: &str,
     full_prompt: &str,

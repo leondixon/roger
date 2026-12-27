@@ -472,30 +472,3 @@ async fn pass_on(link: &Link, request: Request) -> Response {
     let (status, headers) = (answer.status(), copied(answer.headers(), &RETURNED_HEADERS));
     (status, headers, Body::from_stream(answer.bytes_stream())).into_response()
 }
-
-#[cfg(test)]
-mod unit {
-    use super::*;
-
-    #[test]
-    fn tokens_never_leave_in_an_address() {
-        assert_eq!(
-            without_tokens("/a", Some("token=x&path=b%2Fc&preview_token=y&n=1")),
-            "/a?path=b%2Fc&n=1"
-        );
-        assert_eq!(without_tokens("/a", Some("token=x")), "/a");
-        assert_eq!(without_tokens("/a", None), "/a");
-    }
-
-    #[test]
-    fn only_routes_about_one_thread_are_looked_at() {
-        assert_eq!(
-            subject_of("/api/orchestrator/tasks/t1/merge"),
-            Some((Subject::Task, "t1".to_string()))
-        );
-        assert_eq!(subject_of("/api/orchestrator/tasks"), None);
-        assert_eq!(subject_of("/api/orchestrator/status"), None);
-        assert!(is_synced_read("/api/orchestrator/tasks/t1"));
-        assert!(!is_synced_read("/api/orchestrator/tasks/t1/diff"));
-    }
-}

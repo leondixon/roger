@@ -529,7 +529,7 @@ async fn wait_for_render_slot(
             loop {
                 match rx.recv().await {
                     Ok(ServerEvent::ComputeStatsUpdated(_)) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -659,7 +659,7 @@ async fn wait_for_task_render_slot(
             loop {
                 match rx.recv().await {
                     Ok(ServerEvent::ComputeStatsUpdated(_)) => break,
-                    Ok(_) => continue,
+                    Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }

@@ -297,9 +297,12 @@ impl Supervisor {
                     Some(Message::ReloadRequested(DevBuildTarget::App))
                         if self.dev.can_restart_app() =>
                     {
-                        self.dev.restarting_app();
-                        self.publish_dev_status();
-                        self.publish(BackendEvent::RestartApp);
+                        if self.dev.is_backend_stale() {
+                            self.dev.request_restart_with_backend();
+                            self.build_next();
+                        } else {
+                            self.trigger_app_restart();
+                        }
                     }
                     Some(Message::ReloadRequested(target)) => {
                         self.dev.request_build(target);
@@ -513,7 +516,15 @@ impl Supervisor {
                     build.sources = sources;
                 }
             }
-            Ok(Built::App) => self.dev.app_built(),
+            Ok(Built::App) => {
+                self.dev.app_built();
+                if self.dev.can_restart_app()
+                    && !self.dev.is_backend_stale()
+                    && self.dev.take_pending_app_restart()
+                {
+                    self.trigger_app_restart();
+                }
+            }
             Ok(Built::Backend) => self.dev.backend_reloaded(),
             Err(err) => self.dev.failed(target, format!("{err:#}")),
         }
@@ -533,6 +544,18 @@ impl Supervisor {
             resumed_threads,
             status: self.dev.status(),
         });
+        if self.dev.can_restart_app()
+            && !self.dev.is_backend_stale()
+            && self.dev.take_pending_app_restart()
+        {
+            self.trigger_app_restart();
+        }
+    }
+
+    fn trigger_app_restart(&mut self) {
+        self.dev.restarting_app();
+        self.publish_dev_status();
+        self.publish(BackendEvent::RestartApp);
     }
 
     async fn replace_backend(&mut self) -> Result<usize> {

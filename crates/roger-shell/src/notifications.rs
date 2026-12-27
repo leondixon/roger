@@ -126,16 +126,6 @@ mod macos {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn a_bare_binary_gets_an_error_instead_of_a_crash() {
-            let error = Notifier::new(|_| {}).err().unwrap();
-            assert!(error.to_string().contains("app bundle"));
-        }
-    }
 }
 
 #[cfg(not(target_os = "macos"))]

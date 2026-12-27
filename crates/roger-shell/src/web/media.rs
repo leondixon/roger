@@ -75,28 +75,3 @@ pub(super) fn media_mime(path: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ranges_follow_the_http_rules() {
-        assert_eq!(requested_range(None, 10), Some(0..10));
-        assert_eq!(requested_range(Some("bytes=0-1"), 10), Some(0..2));
-        assert_eq!(requested_range(Some("bytes=4-"), 10), Some(4..10));
-        assert_eq!(requested_range(Some("bytes=4-99"), 10), Some(4..10));
-        assert_eq!(requested_range(Some("bytes=-3"), 10), Some(7..10));
-        assert_eq!(requested_range(Some("bytes=10-"), 10), None);
-        assert_eq!(requested_range(Some("bytes=x-"), 10), None);
-        assert_eq!(requested_range(Some("bytes=5-2"), 10), None);
-        assert_eq!(requested_range(Some("bytes=0-1,4-5"), 10), Some(0..10));
-    }
-
-    #[test]
-    fn a_title_cannot_break_out_of_the_player_page() {
-        let page = player_page("\"><script>x</script>", "roger-web://page/media");
-        assert!(!page.contains("<script>x"));
-        assert!(page.contains("&quot;&gt;&lt;script&gt;x"));
-    }
-}

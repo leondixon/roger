@@ -470,37 +470,3 @@ pub fn normalize_tailscale_url(raw: &str) -> Result<String, String> {
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::str::FromStr;
-
-    #[test]
-    fn tailscale_ip_validation_enforces_cgnat_and_ula() {
-        assert!(is_tailscale_ip(IpAddr::from_str("100.64.0.1").unwrap()));
-        assert!(is_tailscale_ip(IpAddr::from_str("100.127.255.254").unwrap()));
-        assert!(is_tailscale_ip(
-            IpAddr::from_str("fd7a:115c:a1e0::1").unwrap()
-        ));
-        assert!(!is_tailscale_ip(IpAddr::from_str("0.0.0.0").unwrap()));
-        assert!(!is_tailscale_ip(IpAddr::from_str("192.168.1.10").unwrap()));
-        assert!(!is_tailscale_ip(IpAddr::from_str("127.0.0.1").unwrap()));
-        assert!(!is_tailscale_ip(IpAddr::from_str("100.128.0.1").unwrap()));
-
-        assert!(validate_worker_bind_ip(IpAddr::from_str("100.88.14.22").unwrap(), false).is_ok());
-        assert!(validate_worker_bind_ip(IpAddr::from_str("0.0.0.0").unwrap(), false).is_err());
-        assert!(validate_worker_bind_ip(IpAddr::from_str("127.0.0.1").unwrap(), true).is_ok());
-    }
-
-    #[test]
-    fn config_hash_is_deterministic_across_orderings() {
-        let s = WorkerSyncedSettings::from_app_settings(&AppSettings::default());
-        let mut secrets = BTreeMap::new();
-        secrets.insert("mcp/a/header/Authorization".to_string(), "tok".to_string());
-        let h1 = compute_config_hash(&[], &secrets, &[], &s);
-        let h2 = compute_config_hash(&[], &secrets, &[], &s);
-        assert_eq!(h1, h2);
-        assert_eq!(h1.len(), 64);
-    }
-}

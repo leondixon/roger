@@ -715,7 +715,7 @@ async fn ask_model(
     run_model(&choice, &workspace, user_prompt, &settings).await
 }
 
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(test, expect(dead_code, reason = "bypassed by test hook in unit tests"))]
 async fn run_model(
     choice: &TierModelChoice,
     workspace: &Path,

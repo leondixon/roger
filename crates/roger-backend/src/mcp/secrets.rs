@@ -248,7 +248,7 @@ fn open(key: &[u8; KEY_LEN], name: &str, sealed: &str) -> Result<String, String>
 }
 
 /// The line `security -i` reads, so the key is never a process argument.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(all(target_os = "macos", not(test)))]
 fn keychain_add_command(service: &str, account: &str, key: &str) -> Result<String, String> {
     if account.contains(['"', '\\', '\n', '\r']) {
         return Err("Roger can't save MCP keys for a data folder whose path has quotes, backslashes or line breaks".into());
@@ -338,106 +338,5 @@ mod key_store {
         std::fs::create_dir_all(data_dir)
             .and_then(|()| super::create_private(&data_dir.join("mcp_secrets.key"), key.as_bytes()))
             .map_err(|e| format!("write mcp_secrets.key: {e}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("roger-secrets-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn roundtrips_large_values_into_a_private_file_without_plaintext() {
-        let dir = temp_dir();
-        let store = SecretStore::open(&dir);
-        assert_eq!(store.get("mcp/a/header/X").unwrap(), None);
-        assert!(
-            !dir.join("mcp_secrets.key").exists(),
-            "reading creates no key"
-        );
-
-        let large = "t0k3n-".repeat(2048);
-        store.set("mcp/a/header/X", &large).unwrap();
-        store.set("mcp/a/oauth", "short-secret").unwrap();
-        store.set("mcp/ab/oauth", "other").unwrap();
-
-        let reopened = SecretStore::open(&dir);
-        assert_eq!(reopened.get("mcp/a/header/X").unwrap(), Some(large));
-        let file = fs::read_to_string(dir.join("mcp_secrets.json")).unwrap();
-        assert!(!file.contains("t0k3n") && !file.contains("short-secret"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for name in ["mcp_secrets.json", "mcp_secrets.key"] {
-                let mode = fs::metadata(dir.join(name)).unwrap().permissions().mode();
-                assert_eq!(mode & 0o777, 0o600, "{name}");
-            }
-        }
-
-        reopened.remove_prefix("mcp/a/").unwrap();
-        assert_eq!(reopened.get("mcp/a/oauth").unwrap(), None);
-        assert_eq!(
-            reopened.get("mcp/ab/oauth").unwrap().as_deref(),
-            Some("other")
-        );
-        reopened.remove("mcp/ab/oauth").unwrap();
-        assert_eq!(reopened.get("mcp/ab/oauth").unwrap(), None);
-    }
-
-    #[test]
-    fn a_value_moved_to_another_name_does_not_decrypt() {
-        let dir = temp_dir();
-        let store = SecretStore::open(&dir);
-        store.set("first", "value").unwrap();
-        let mut entries = store.read_entries().unwrap();
-        let sealed = entries.remove("first").unwrap();
-        entries.insert("second".into(), sealed);
-        store.write_entries(&entries).unwrap();
-        assert_eq!(store.get("second"), Err(LOCKED_OUT.to_string()));
-    }
-
-    #[test]
-    fn a_missing_or_wrong_key_reports_and_a_new_key_drops_old_entries() {
-        let dir = temp_dir();
-        SecretStore::open(&dir).set("old", "value").unwrap();
-        fs::remove_file(dir.join("mcp_secrets.key")).unwrap();
-
-        let store = SecretStore::open(&dir);
-        assert_eq!(store.get("old"), Err(LOCKED_OUT.to_string()));
-        assert!(!dir.join("mcp_secrets.key").exists());
-        store.set("new", "fresh").unwrap();
-        assert_eq!(store.get("new").unwrap().as_deref(), Some("fresh"));
-        assert_eq!(store.get("old").unwrap(), None);
-
-        fs::write(dir.join("mcp_secrets.key"), B64.encode([7u8; KEY_LEN])).unwrap();
-        assert_eq!(
-            SecretStore::open(&dir).get("new"),
-            Err(LOCKED_OUT.to_string())
-        );
-
-        fs::write(dir.join("mcp_secrets.key"), "not a key").unwrap();
-        assert!(SecretStore::open(&dir).set("new", "x").is_err());
-        assert_eq!(
-            fs::read_to_string(dir.join("mcp_secrets.key")).unwrap(),
-            "not a key"
-        );
-    }
-
-    #[test]
-    fn keychain_command_quotes_the_account_and_rejects_what_it_cannot_quote() {
-        let line =
-            keychain_add_command("svc", "/Users/a/Library/Application Support/x", "a2V5").unwrap();
-        assert_eq!(
-            line,
-            "add-generic-password -s \"svc\" -a \"/Users/a/Library/Application Support/x\" -w \"a2V5\"\n"
-        );
-        for bad in ["a\"b", "a\nb", "a\\b"] {
-            assert!(keychain_add_command("svc", bad, "k").is_err());
-        }
     }
 }

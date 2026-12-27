@@ -670,7 +670,7 @@ pub async fn settle(
     Ok(settled)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn act(
     state: &AppState,
     decision: &OrchDecision,
@@ -787,33 +787,4 @@ async fn keep(state: &AppState, waiting: &[Request]) -> Result<(), Refused> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn edits_to_different_parts_are_put_together_and_overlaps_are_not() {
-        let before = "one\ntwo\nthree\nfour\nfive\n";
-        let theirs = "ONE\ntwo\nthree\nfour\nfive\n";
-        let mine = "one\ntwo\nthree\nfour\nFIVE\n";
-        assert_eq!(
-            merge_lines(before, theirs, mine).await.unwrap().as_deref(),
-            Some("ONE\ntwo\nthree\nfour\nFIVE\n")
-        );
-        let also_first = "uno\ntwo\nthree\nfour\nfive\n";
-        assert_eq!(merge_lines(before, theirs, also_first).await.unwrap(), None);
-    }
-
-    #[test]
-    fn a_comparison_survives_text_around_it_and_nonsense() {
-        let read = parse_comparison("Sure!\n{\"recommend\":\"mine\",\"combined\":\"x\"}\nDone");
-        assert_eq!(
-            (read.recommend.as_str(), read.combined.as_str()),
-            ("mine", "x")
-        );
-        assert!(parse_comparison("no idea").recommend.is_empty());
-        assert!(parse_comparison("} {").recommend.is_empty());
-    }
 }

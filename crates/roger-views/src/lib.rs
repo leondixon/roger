@@ -22,7 +22,7 @@ pub fn resolve_embedded_tokens(theme: ThemeMode, accent: AccentName) -> Resolved
     TokenBundle::embedded().resolve(theme, accent, 1)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn render_view(
     state: &AppState,
     tokens: &ResolvedTokens,
@@ -57,7 +57,7 @@ pub fn clear_caches() {
     features::artifacts::clear_caches();
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn render_view_with(
     state: &AppState,
     tokens: &ResolvedTokens,
@@ -535,22 +535,26 @@ mod tests {
         let req_bytes = serde_json::to_vec(&req).unwrap();
 
         let mut out_len: usize = 0;
+        // SAFETY: `req_bytes` is a valid slice and `out_len` is a valid writable pointer.
         let out_ptr =
             unsafe { roger_views_render_json(req_bytes.as_ptr(), req_bytes.len(), &mut out_len) };
         assert!(!out_ptr.is_null());
         assert!(out_len > 0);
 
+        // SAFETY: `roger_views_render_json` returned a valid non-null buffer of `out_len` bytes.
         let resp_bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
         let resp: HotViewRenderResponse = serde_json::from_slice(resp_bytes).unwrap();
         assert!(resp.frame.ui_tree.find_by_test_id("titlebar").is_some());
         assert!(resp.frame.ui_tree.find_by_test_id("active-deck-card").is_some());
         assert!(resp.frame.ui_tree.find_by_test_id("launcher-send").is_some());
 
+        // SAFETY: `out_ptr` and `out_len` were allocated by `roger_views_render_json` above.
         unsafe {
             roger_views_free_buf(out_ptr, out_len);
         }
 
         let mut err_len: usize = 99;
+        // SAFETY: null input pointer is explicitly handled by `roger_views_render_json`; `err_len` is valid.
         let null_ptr = unsafe { roger_views_render_json(std::ptr::null(), 0, &mut err_len) };
         assert!(null_ptr.is_null());
         assert_eq!(err_len, 0);

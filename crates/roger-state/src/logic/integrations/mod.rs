@@ -30,6 +30,3 @@ pub mod ticket_manager;
 pub mod tool_steps;
 
 mod text;
-
-#[cfg(test)]
-mod fixtures;

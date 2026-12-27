@@ -27,6 +27,3 @@ serde_json.workspace = true
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 tokio.workspace = true
 uuid = { version = "=1.16.0", features = ["v4"] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }

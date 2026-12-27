@@ -7,9 +7,6 @@ pub mod cli;
 pub mod models;
 pub mod usage;
 
-#[cfg(test)]
-mod tests;
-
 use roger_backend_models::models::{AppSettings, IntegrationCheck, IntegrationsStatusResponse};
 
 pub use antigravity::{

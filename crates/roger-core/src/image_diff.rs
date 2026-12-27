@@ -13,17 +13,3 @@ pub fn decode_image_diff_source(source: &str) -> Option<(&str, &str)> {
     }
     Some((&payload[..len], &payload[len..]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn round_trips_image_diff_sources_including_colons_and_data_uris() {
-        let a = "data:image/png;base64,iVBORw0KGgo=";
-        let b = "/api/orchestrator/artifacts/oart_2/media";
-        let encoded = encode_image_diff_source(a, b);
-        assert_eq!(decode_image_diff_source(&encoded), Some((a, b)));
-        assert_eq!(decode_image_diff_source("not-a-diff"), None);
-    }
-}

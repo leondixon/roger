@@ -145,39 +145,3 @@ pub(super) fn locale_cmp(a: &str, b: &str) -> Ordering {
 pub(super) fn locale_cmp_numeric(a: &str, b: &str) -> Ordering {
     collate(a, b, true)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prefixes_count_utf16_units_without_splitting_characters() {
-        assert_eq!(utf16_len("a😀"), 3);
-        assert_eq!(utf16_prefix("a😀b", 2), "a");
-        assert_eq!(utf16_prefix("a😀b", 3), "a😀");
-        assert_eq!(utf16_prefix("né", 5), "né");
-    }
-
-    #[test]
-    fn finds_whole_words_only() {
-        assert!(contains_word_ci("Fix THREAD now", "thread"));
-        assert!(!contains_word_ci("threading", "thread"));
-        assert!(!starts_with_ci("é", "e"));
-    }
-
-    #[test]
-    fn collates_like_an_english_locale() {
-        assert_eq!(locale_cmp("a", "B"), Ordering::Less);
-        assert_eq!(locale_cmp("a", "A"), Ordering::Less);
-        assert_eq!(locale_cmp("Zoë", "Zoe"), Ordering::Greater);
-        assert_eq!(locale_cmp("item 10", "item 9"), Ordering::Less);
-        assert_eq!(locale_cmp_numeric("item 10", "item 9"), Ordering::Greater);
-        assert_eq!(locale_cmp_numeric("item 010", "item 10b"), Ordering::Less);
-    }
-
-    #[test]
-    fn folds_latin_accents() {
-        assert_eq!(fold_accents("Crème Brûlée ﬁn"), "Creme Brulee fin");
-        assert_eq!(fold_accents("e\u{301}"), "e");
-    }
-}

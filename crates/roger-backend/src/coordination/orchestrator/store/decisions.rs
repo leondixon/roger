@@ -348,7 +348,7 @@ fn row_to_decision_chat_message(r: &Row<'_>) -> rusqlite::Result<OrchDecisionCha
 }
 
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn add_decision_chat_message(
     db: &Database,
     decision_id: &str,

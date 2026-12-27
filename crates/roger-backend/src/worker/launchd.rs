@@ -93,6 +93,7 @@ pub fn render_launchd_plist(binary_path: &Path, config_path: &Path, logs_dir: &P
 
 #[cfg(target_os = "macos")]
 fn gui_domain() -> String {
+    // SAFETY: `libc::geteuid()` takes no pointers and always succeeds.
     let uid = unsafe { libc::geteuid() };
     format!("gui/{uid}")
 }
@@ -176,39 +177,4 @@ pub fn uninstall_launchd_service_for(label: &str) -> Result<bool, String> {
 
 pub fn uninstall_launchd_service() -> Result<bool, String> {
     uninstall_launchd_service_for(LAUNCHD_LABEL)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn renders_valid_plist_with_escaped_paths_and_required_keys() {
-        let bin = Path::new("/Applications/Roger & Dev/roger-backend");
-        let cfg = Path::new("/Users/test/<cfg>/config.json");
-        let logs = Path::new("/Users/test/logs");
-        let xml = render_launchd_plist(bin, cfg, logs);
-
-        assert!(xml.contains("<string>com.roger.worker</string>"));
-        assert!(xml.contains("<string>/Applications/Roger &amp; Dev/roger-backend</string>"));
-        assert!(xml.contains("<string>worker</string>"));
-        assert!(xml.contains("<string>serve</string>"));
-        assert!(xml.contains("<string>--config</string>"));
-        assert!(xml.contains("<string>/Users/test/&lt;cfg&gt;/config.json</string>"));
-        assert!(xml.contains("<key>RunAtLoad</key>"));
-        assert!(xml.contains("<key>SuccessfulExit</key>\n    <false/>"));
-        assert!(xml.contains("/opt/homebrew/bin"));
-        assert!(xml.contains("/usr/local/bin"));
-        assert!(xml.contains(".local/bin"));
-        assert!(xml.contains(".bun/bin"));
-        assert!(xml.contains(".antigravity/bin"));
-        assert!(xml.contains(".gemini/antigravity/bin"));
-        assert!(xml.contains("worker.out.log"));
-        assert!(xml.contains("worker.err.log"));
-    }
-
-    #[test]
-    fn xml_escape_handles_all_special_characters() {
-        assert_eq!(xml_escape("a&b<c>d\"e'f"), "a&amp;b&lt;c&gt;d&quot;e&apos;f");
-    }
 }

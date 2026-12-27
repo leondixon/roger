@@ -132,7 +132,7 @@ fn track(
     bar
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn usage_track(
     ctx: &RenderCtx<'_>,
     motion_key: &str,

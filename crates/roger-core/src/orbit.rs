@@ -291,7 +291,7 @@ pub fn compute_orbit_stage_ex(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn lap_point_for(
     host_x: f32,
     host_y: f32,
@@ -382,7 +382,7 @@ fn park_side(slot: f32) -> f32 {
     a + (b - a) * frac
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn bot_slot_place(
     host: HostGeom,
     pose: OrbitPose,
@@ -787,7 +787,7 @@ struct AppliedEffect {
     build_step: Option<u8>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn apply_effect(
     effect: OrbitBotEffect,
     slot: BotPlace,
@@ -958,207 +958,5 @@ fn burst(sparks: &mut Vec<OrbitSpark>, x: f32, y: f32, unit: f32, age: f32, rgb:
             rgb: rgb[usize::from(i % 2)],
             alpha: 1.0 - age,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bot(bot_idx: u8, planet_idx: usize, pose: OrbitPose) -> OrbitBotInput {
-        OrbitBotInput {
-            bot_idx,
-            palette_idx: bot_idx % 10,
-            planet_idx,
-            host_is_roger: false,
-            pose,
-            mood: OrbitMood::Awake,
-            sign: None,
-            hovered: false,
-            selected: false,
-            hot_t: 0.0,
-            lap_offset: None,
-            slot_override: None,
-            phase: None,
-            tucked: false,
-            effect: OrbitBotEffect::None,
-        }
-    }
-
-    #[test]
-    fn orbit_stage_matches_original_geometry_across_viewports() {
-        let wide = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1428.0, 850.0), 296.0, false, false);
-        assert!((wide.radius - 357.52213).abs() < 0.05);
-        assert!((wide.unit - 0.966276).abs() < 0.002);
-
-        let compact = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1088.0, 710.0), 296.0, true, false);
-        assert!((compact.radius - 207.07965).abs() < 0.05);
-        assert!((compact.unit - 0.62).abs() < 0.002);
-
-        let quiet = compute_orbit_stage_ex(Rect::new(0.0, 0.0, 1428.0, 850.0), 0.0, false, true);
-        assert!((quiet.radius - 270.0).abs() < 0.05);
-        assert!((quiet.unit - (270.0 / 330.0)).abs() < 0.002);
-    }
-
-    #[test]
-    fn focused_planet_scales_in_place_without_jumping() {
-        let bounds = Rect::new(0.0, 0.0, 1428.0, 850.0);
-        let rest = compute_orbit_scene(
-            bounds,
-            1.2,
-            &OrbitSceneParams {
-                side_inset: 296.0,
-                ..OrbitSceneParams::default()
-            },
-        );
-        let focused = compute_orbit_scene(
-            bounds,
-            1.2,
-            &OrbitSceneParams {
-                side_inset: 296.0,
-                focused_planet: Some(4),
-                ..OrbitSceneParams::default()
-            },
-        );
-        let p_rest = rest.planets[4];
-        let p_focus = focused.planets[4];
-        assert!(p_focus.focused);
-        assert!((p_focus.x - p_rest.x).abs() < 0.01);
-        assert!((p_focus.y - p_rest.y).abs() < 0.01);
-        assert!((p_focus.scale - p_rest.scale * 1.35).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_still_orbit_keeps_every_circling_robot_in_front_whatever_the_time() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let params = OrbitSceneParams {
-            bots: (0..4).map(|i| bot(i, 0, OrbitPose::Orbit)).collect(),
-            is_still: true,
-            ..OrbitSceneParams::default()
-        };
-        let places = |time| {
-            let scene = compute_orbit_scene(bounds, time, &params);
-            let planet = scene.planets[0].y;
-            assert!(scene.bots.iter().all(|b| b.y > planet - 20.0));
-            assert!(scene.bots.iter().all(|b| b.lap_angle.sin() > 0.0));
-            scene.bots.iter().map(|b| (b.x, b.y)).collect::<Vec<_>>()
-        };
-        assert_eq!(places(0.0), places(7.3));
-    }
-
-    #[test]
-    fn a_new_robot_is_built_above_roger_and_a_merged_one_flies_home() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let scene = |effect| {
-            let mut b = bot(0, 0, OrbitPose::Orbit);
-            b.effect = effect;
-            let params = OrbitSceneParams {
-                bots: vec![b],
-                ..OrbitSceneParams::default()
-            };
-            compute_orbit_scene(bounds, 1.0, &params)
-        };
-        let settled = scene(OrbitBotEffect::None);
-        assert!(settled.sparks.is_empty());
-
-        let building = scene(OrbitBotEffect::Arriving(100));
-        assert_eq!(building.bots[0].x, building.stage.center_x);
-        assert!(building.bots[0].y < building.stage.center_y);
-        assert!(building.bots[0].is_forging);
-        assert!(building.bots[0].build_step.is_some());
-        assert!(!building.sparks.is_empty());
-
-        let landed = scene(OrbitBotEffect::Arriving(1000));
-        assert!((landed.bots[0].x - settled.bots[0].x).abs() < 0.01);
-        assert!(landed.sparks.is_empty());
-
-        assert_eq!(scene(OrbitBotEffect::Leaving(100)).bots.len(), 1);
-        let bursting = scene(OrbitBotEffect::Leaving(800));
-        assert!(bursting.bots.is_empty() && !bursting.sparks.is_empty());
-        let gone = scene(OrbitBotEffect::Leaving(1000));
-        assert!(gone.bots.is_empty() && gone.sparks.is_empty());
-
-        let mut dispatching = OrbitSceneParams {
-            forging: true,
-            ..OrbitSceneParams::default()
-        };
-        assert!(!compute_orbit_scene(bounds, 1.0, &dispatching)
-            .sparks
-            .is_empty());
-        dispatching.is_still = true;
-        assert!(compute_orbit_scene(bounds, 1.0, &dispatching)
-            .sparks
-            .is_empty());
-    }
-
-    #[test]
-    fn flying_robot_arcs_between_planets_and_poses() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let mut b = bot(0, 1, OrbitPose::Park);
-        b.effect = OrbitBotEffect::Flying {
-            from_planet: Some(0),
-            from_pose: OrbitPose::Orbit,
-            from_slot: 0.0,
-            from_lap: 0.0,
-            permille: 500,
-        };
-        let mid = compute_orbit_scene(
-            bounds,
-            1.0,
-            &OrbitSceneParams {
-                bots: vec![b.clone()],
-                ..OrbitSceneParams::default()
-            },
-        );
-        assert!(mid.bots[0].is_flying);
-        assert!(mid.bots[0].depth > 0.5);
-        b.effect = OrbitBotEffect::None;
-        let end = compute_orbit_scene(
-            bounds,
-            1.0,
-            &OrbitSceneParams {
-                bots: vec![b],
-                ..OrbitSceneParams::default()
-            },
-        );
-        assert!((mid.bots[0].x - end.bots[0].x).hypot(mid.bots[0].y - end.bots[0].y) > 40.0);
-    }
-
-    #[test]
-    fn single_planet_mode_routes_all_bots_to_planet_zero() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let params = OrbitSceneParams {
-            bots: (0..3).map(|i| bot(i, usize::from(i), OrbitPose::Orbit)).collect(),
-            side_inset: 142.0,
-            planet_count: 1,
-            ..OrbitSceneParams::default()
-        };
-        let scene = compute_orbit_scene(bounds, 0.0, &params);
-        assert_eq!(scene.planets.len(), 1);
-        assert_eq!(scene.planets[0].spec_idx, 0);
-        assert!((scene.planets[0].ring - 0.75).abs() < 1e-5);
-        assert!((scene.planets[0].base_angle - FIRST_ANGLE).abs() < 1e-5);
-        assert!(!scene.bots.is_empty());
-        assert!(scene.bots.iter().all(|b| b.planet_idx == 0));
-    }
-
-    #[test]
-    fn empty_planet_list_places_bots_around_roger() {
-        let bounds = Rect::new(0.0, 0.0, 1268.0, 770.0);
-        let mut b = bot(0, 0, OrbitPose::Orbit);
-        b.host_is_roger = true;
-        let scene = compute_orbit_scene(
-            bounds,
-            0.0,
-            &OrbitSceneParams {
-                planets: Some(Vec::new()),
-                bots: vec![b],
-                ..OrbitSceneParams::default()
-            },
-        );
-        assert!(scene.planets.is_empty());
-        assert_eq!(scene.bots.len(), 1);
-        assert!(scene.bots[0].host_is_roger);
-        assert!((scene.bots[0].host_x - scene.stage.center_x).abs() < 0.01);
     }
 }

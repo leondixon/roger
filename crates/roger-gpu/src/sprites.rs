@@ -586,7 +586,7 @@ pub fn emit_pixel_art(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_roger_grid(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -632,7 +632,7 @@ pub fn emit_roger_grid(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_crew_bot_grid(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -656,7 +656,7 @@ pub fn emit_crew_bot_grid(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn emit_crew_sprite_grid(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],
@@ -763,7 +763,7 @@ fn crew_cell_color(ch: u8, y: usize, pal: CrewPalette, eyes_closed: bool) -> Opt
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn push_grid_run(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],

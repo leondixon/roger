@@ -116,7 +116,11 @@ fn main() -> Result<()> {
     };
     event_loop.run_app(&mut example)?;
 
-    let requests = example.requests.lock().expect("server thread").clone();
+    let requests = example
+        .requests
+        .lock()
+        .map_err(|_| anyhow::anyhow!("server thread mutex poisoned"))?
+        .clone();
     println!("the server answered {} requests", requests.len());
     if let Some(leak) = requests.iter().find(|request| request.contains("/leak")) {
         example.problems.push(format!("a page reached {leak}"));
@@ -511,9 +515,12 @@ fn answer(
     let is_authorized = headers.get("authorization").map(String::as_str)
         == Some(format!("Bearer {TOKEN}").as_str());
     let range = headers.get("range").cloned();
-    requests.lock().expect("example thread").push(format!(
-        "{target} authorized={is_authorized} range={range:?}"
-    ));
+    requests
+        .lock()
+        .map_err(|_| anyhow::anyhow!("example thread mutex poisoned"))?
+        .push(format!(
+            "{target} authorized={is_authorized} range={range:?}"
+        ));
     let path = target.split(' ').nth(1).unwrap_or_default();
     match (path, video) {
         _ if !is_authorized => write!(

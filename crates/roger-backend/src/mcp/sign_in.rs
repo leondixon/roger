@@ -194,7 +194,7 @@ impl McpSignIns {
                         continue;
                     };
                     if msg.get("id") == Some(&json!(2)) && msg.get("method").is_none() {
-                        *session_ready.lock().unwrap() = Some(Instant::now());
+                        *session_ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                         continue;
                     }
                     let params = msg.get("params").unwrap_or(&Value::Null);
@@ -203,7 +203,7 @@ impl McpSignIns {
                             let Some(rpc_id) = msg.get("id").cloned() else { continue };
                             match parse_mcp_sign_in(params) {
                                 Some(req) => {
-                                    let mut list = servers.lock().unwrap();
+                                    let mut list = servers.lock().unwrap_or_else(|e| e.into_inner());
                                     list.retain(|s| s.server != req.server);
                                     list.push(McpSignInServer {
                                         server: req.server,
@@ -224,7 +224,7 @@ impl McpSignIns {
                         }
                         Some("elicitation/complete") => {
                             let id = params.get("elicitationId").and_then(Value::as_str).unwrap_or("");
-                            let mut list = servers.lock().unwrap();
+                            let mut list = servers.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(s) = list.iter_mut().find(|s| s.elicitation_id == id) {
                                 s.status = McpSignInStatus::SignedIn;
                                 mcp.bump_version();
@@ -232,7 +232,7 @@ impl McpSignIns {
                         }
                         Some("$/cancel_request") => {
                             let request_id = params.get("requestId");
-                            let mut list = servers.lock().unwrap();
+                            let mut list = servers.lock().unwrap_or_else(|e| e.into_inner());
                             for s in list.iter_mut() {
                                 if Some(&s.rpc_id) == request_id && s.status != McpSignInStatus::SignedIn {
                                     s.status = McpSignInStatus::Expired;
@@ -255,7 +255,7 @@ impl McpSignIns {
 
         let give_up = Instant::now() + HANDSHAKE_TIMEOUT;
         loop {
-            let ready = *session_ready.lock().unwrap();
+            let ready = *session_ready.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             if now >= give_up || ready.is_some_and(|at| now >= at + SETTLE_AFTER_SESSION) {
                 break;
@@ -270,7 +270,7 @@ impl McpSignIns {
         let guard = self.probe.lock().await;
         let probe = guard.as_ref().ok_or("No sign-in check is running; check again")?;
         let (rpc_id, url) = {
-            let mut list = probe.servers.lock().unwrap();
+            let mut list = probe.servers.lock().unwrap_or_else(|e| e.into_inner());
             let entry = list
                 .iter_mut()
                 .find(|s| s.server == server)
@@ -297,7 +297,7 @@ impl McpSignIns {
         let guard = self.probe.lock().await;
         let probe = guard.as_ref().ok_or("No sign-in check is running; check again")?;
         let rpc_id = {
-            let mut list = probe.servers.lock().unwrap();
+            let mut list = probe.servers.lock().unwrap_or_else(|e| e.into_inner());
             let idx = list
                 .iter()
                 .position(|s| s.server == server && s.status == McpSignInStatus::NeedsSignIn)

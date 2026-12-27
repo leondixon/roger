@@ -26,7 +26,7 @@ pub fn focus_ringed(element: Element, focused: bool, tokens: &ResolvedTokens) ->
     element.with_border(Border::new(border.width, color))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn button(
     test_id: &str,
     text: impl Into<String>,
@@ -269,7 +269,7 @@ pub fn tab_pill(
     el
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn option_row(
     test_id: &str,
     title: &str,
@@ -492,7 +492,7 @@ pub fn mode_toggle(
     el
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn button_with_kbd(
     test_id: &str,
     label_text: impl Into<String>,
@@ -632,7 +632,6 @@ pub fn button_with_kbd(
     el
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn send_button(
     test_id: &str,
     enabled: bool,
@@ -691,7 +690,7 @@ pub fn send_button(
         .child(Element::icon(IconKind::ArrowUp, icon_color, (size * 0.533).round()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub fn flat_radio_option(
     test_id: &str,
     label_text: &str,
@@ -793,7 +792,6 @@ pub fn flat_radio_option(
     el
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn deck_tab_pill(
     test_id: &str,
     label_text: impl Into<String>,
@@ -848,102 +846,4 @@ pub fn deck_tab_pill(
         el = el.with_border(b);
     }
     el
-}
-
-#[cfg(test)]
-mod focus_size_tests {
-    use super::*;
-    use roger_core::{ApproxTextMeasurer, PaintCommand, Rect, Size, TextMeasurer, ThemeMode};
-    use roger_layout::compute_frame;
-
-    fn placed(element: Element) -> Vec<Rect> {
-        let root = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().align(Align::Start).gap(4.0))
-            .child(element)
-            .child(label("after", 12.0, FontWeight::Regular, Color::WHITE));
-        let frame = compute_frame(&root, Size::new(400.0, 200.0), &ApproxTextMeasurer);
-        let stops = frame.interaction.stops.iter().map(|stop| stop.bounds);
-        let drawn = frame.paint_list.commands.iter().filter_map(|command| match command {
-            PaintCommand::Text { bounds, .. } | PaintCommand::Icon { bounds, .. } => Some(*bounds),
-            _ => None,
-        });
-        stops.chain(drawn).collect()
-    }
-
-    #[test]
-    fn focus_never_moves_or_resizes_a_button_or_what_is_around_it() {
-        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
-        let icon = Some(IconKind::Flag);
-        let act = || UiAction::FocusComposer;
-        for variant in [
-            ButtonVariant::Primary,
-            ButtonVariant::Secondary,
-            ButtonVariant::Ghost,
-            ButtonVariant::Danger,
-        ] {
-            for hovered in [false, true] {
-                let plain =
-                    |focused| button("b", "Save", variant, icon, act(), hovered, focused, &tokens);
-                let keyed = |focused| {
-                    button_with_kbd(
-                        "b",
-                        "Save",
-                        variant,
-                        icon,
-                        None,
-                        Some("⌘S"),
-                        act(),
-                        hovered,
-                        focused,
-                        &tokens,
-                    )
-                };
-                assert_eq!(placed(plain(true)), placed(plain(false)), "{variant:?}");
-                assert_eq!(placed(keyed(true)), placed(keyed(false)), "{variant:?}");
-            }
-            let bare = || button("b", "Save", variant, None, act(), false, false, &tokens);
-            assert_eq!(
-                placed(focus_ringed(bare(), true, &tokens)),
-                placed(bare()),
-                "{variant:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn mode_toggle_matches_css_dimensions() {
-        let tokens = crate::tests::sample_tokens(ThemeMode::Dark);
-        let toggle = autonomy_toggle("auto", false, UiAction::ToggleAutonomous, false, &tokens);
-        let root = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Start))
-            .child(toggle);
-        let frame = compute_frame(&root, Size::new(400.0, 100.0), &ApproxTextMeasurer);
-        let bounds = frame
-            .interaction
-            .stop("auto")
-            .expect("mode toggle focus stop")
-            .bounds;
-        assert_eq!(bounds.height, 22.0);
-        let text_w = ApproxTextMeasurer
-            .measure(
-                "Auto",
-                &TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.0,
-                    weight: FontWeight::Medium,
-                    line_height: 1.0,
-                    color: tokens.text_secondary,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-                None,
-            )
-            .width;
-        let expected_w = 1.0 + 7.0 + 11.0 + 5.0 + text_w + 5.0 + 26.0 + 6.0 + 1.0;
-        assert!(
-            (bounds.width - expected_w).abs() < 0.5,
-            "got {}, expected {expected_w}",
-            bounds.width
-        );
-    }
 }

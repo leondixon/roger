@@ -36,13 +36,138 @@ fn custom(name: &str) -> UiAction {
     UiAction::Custom(name.into())
 }
 
+fn sample_tokens(theme: roger_core::ThemeMode) -> roger_core::ResolvedTokens {
+    use roger_core::{AccentName, Color, ResolvedTokens, ThemeMode};
+    let dark = theme == ThemeMode::Dark;
+    ResolvedTokens {
+        theme,
+        accent: AccentName::Indigo,
+        generation: 1,
+        bg_sidebar: Color::parse_css(if dark { "#08090a" } else { "#f4f5f7" }).unwrap(),
+        bg_chat: Color::parse_css(if dark { "#101012" } else { "#ffffff" }).unwrap(),
+        bg_surface: Color::parse_css(if dark { "#16171b" } else { "#eceef2" }).unwrap(),
+        bg_surface_hover: Color::parse_css(if dark { "#1e2026" } else { "#e3e6ec" }).unwrap(),
+        bg_surface_active: Color::parse_css(if dark { "#252730" } else { "#d9dde5" }).unwrap(),
+        bg_track: Color::parse_css(if dark { "#16171b" } else { "#eceef2" }).unwrap(),
+        bg_track_active: Color::parse_css(if dark { "#252730" } else { "#ffffff" }).unwrap(),
+        bg_composer: Color::parse_css(if dark { "#1c1d22" } else { "#f2f3f6" }).unwrap(),
+        bg_elevated: Color::parse_css(if dark { "#22242c" } else { "#ffffff" }).unwrap(),
+        bg_selected: Color::parse_css(if dark {
+            "rgba(255, 255, 255, 0.065)"
+        } else {
+            "rgba(0, 0, 0, 0.055)"
+        })
+        .unwrap(),
+        sidebar_row_hover: Color::parse_css(if dark {
+            "rgba(255, 255, 255, 0.045)"
+        } else {
+            "rgba(0, 0, 0, 0.045)"
+        })
+        .unwrap(),
+        glass_pill_bg: Color::parse_css(if dark { "#16171b" } else { "#ffffff" }).unwrap(),
+        border_subtle: Color::parse_css(if dark {
+            "rgba(255, 255, 255, 0.068)"
+        } else {
+            "rgba(0, 0, 0, 0.075)"
+        })
+        .unwrap(),
+        border_medium: Color::parse_css(if dark {
+            "rgba(255, 255, 255, 0.12)"
+        } else {
+            "rgba(0, 0, 0, 0.13)"
+        })
+        .unwrap(),
+        border_strong: Color::parse_css(if dark {
+            "rgba(255, 255, 255, 0.20)"
+        } else {
+            "rgba(0, 0, 0, 0.22)"
+        })
+        .unwrap(),
+        text_primary: Color::parse_css(if dark { "#eef0f2" } else { "#17181c" }).unwrap(),
+        text_strong: Color::parse_css(if dark { "#f7f8f8" } else { "#08090a" }).unwrap(),
+        text_secondary: Color::parse_css(if dark { "#9aa0a9" } else { "#4f535a" }).unwrap(),
+        text_muted: Color::parse_css(if dark { "#8b9099" } else { "#5f646c" }).unwrap(),
+        spark: Color::parse_css(if dark { "#d99b52" } else { "#9e651d" }).unwrap(),
+        success: Color::parse_css(if dark { "#3fb950" } else { "#1a7330" }).unwrap(),
+        warning: Color::parse_css(if dark { "#d4a72c" } else { "#8a5a00" }).unwrap(),
+        danger: Color::parse_css(if dark { "#e5484d" } else { "#c4262b" }).unwrap(),
+        danger_fill: Color::parse_css("#c4262b").unwrap(),
+        danger_fill_hover: Color::parse_css("#a91f24").unwrap(),
+        merged: Color::parse_css(if dark { "#a371f7" } else { "#8250df" }).unwrap(),
+        ticket_triage: Color::parse_css(if dark { "#e3b341" } else { "#8a5a00" }).unwrap(),
+        ticket_backlog: Color::parse_css(if dark { "#8b9099" } else { "#5f646c" }).unwrap(),
+        ticket_todo: Color::parse_css(if dark { "#9aa0a9" } else { "#525760" }).unwrap(),
+        ticket_in_progress: Color::parse_css(if dark { "#58a6ff" } else { "#0b5cad" }).unwrap(),
+        ticket_in_review: Color::parse_css(if dark { "#b392f0" } else { "#6b3fc0" }).unwrap(),
+        ticket_done: Color::parse_css(if dark { "#3fb950" } else { "#1a7330" }).unwrap(),
+        ticket_cancelled: Color::parse_css(if dark { "#8b9099" } else { "#5f646c" }).unwrap(),
+        accent_color: Color::parse_css("#5e6ad2").unwrap(),
+        accent_hover: Color::parse_css(if dark { "#4f5bc4" } else { "#4e5bc4" }).unwrap(),
+        accent_soft: Color::parse_css(if dark {
+            "rgba(94, 106, 210, 0.16)"
+        } else {
+            "rgba(94, 106, 210, 0.12)"
+        })
+        .unwrap(),
+        accent_border: Color::parse_css(if dark {
+            "rgba(94, 106, 210, 0.36)"
+        } else {
+            "rgba(94, 106, 210, 0.32)"
+        })
+        .unwrap(),
+        accent_text: Color::parse_css(if dark { "#8c95ee" } else { "#4652bd" }).unwrap(),
+        text_on_accent: Color::WHITE,
+        focus_ring: Color::parse_css(if dark { "#7b84e8" } else { "#5e6ad2" }).unwrap(),
+        unread_dot: Color::parse_css("#5e6ad2").unwrap(),
+        shadow_pop: Color::parse_css(if dark {
+            "rgba(0, 0, 0, 0.38)"
+        } else {
+            "rgba(0, 0, 0, 0.14)"
+        })
+        .unwrap(),
+        shadow_modal: Color::parse_css(if dark {
+            "rgba(0, 0, 0, 0.40)"
+        } else {
+            "rgba(0, 0, 0, 0.18)"
+        })
+        .unwrap(),
+        shadow_toast: Color::parse_css(if dark {
+            "rgba(0, 0, 0, 0.35)"
+        } else {
+            "rgba(0, 0, 0, 0.14)"
+        })
+        .unwrap(),
+        shadow_pill: Color::parse_css("rgba(0, 0, 0, 0.42)").unwrap(),
+        size_2xs: 10.0,
+        size_xs: 11.0,
+        size_sm: 12.0,
+        size_base: 13.0,
+        size_ui: 13.5,
+        size_md: 14.0,
+        size_lg: 16.0,
+        line_height: 1.45,
+        radius_sm: 6.0,
+        radius_md: 8.0,
+        radius_lg: 12.0,
+        radius_xl: 18.0,
+        radius_pill: 24.0,
+        row_h: 32.0,
+        space_1: 4.0,
+        space_2: 8.0,
+        space_3: 12.0,
+        space_4: 16.0,
+        space_5: 20.0,
+        space_6: 24.0,
+    }
+}
+
 impl Driver {
     fn new(app: App, view: View) -> Self {
         let mut d = Self {
             app,
             ui: Interaction::default(),
             view,
-            tokens: crate::tests::sample_tokens(roger_core::ThemeMode::Dark),
+            tokens: sample_tokens(roger_core::ThemeMode::Dark),
             frame: FrameOutput::default(),
             clipboard: MemoryClipboard::default(),
             now: 1.0,

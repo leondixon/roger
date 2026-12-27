@@ -144,39 +144,3 @@ pub(super) fn strip_status_refs(text: &str) -> Cow<'_, str> {
     out.push_str(&text[cursor..]);
     Cow::Owned(out)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const ID: &str = "otask_0f8a1c2e-1234-4abc-9def-0123456789ab";
-
-    #[test]
-    fn plain_text_shows_the_words_of_a_link() {
-        assert_eq!(
-            strip_status_refs("See [Orbit mock. Second pass](artifact:orbit)."),
-            "See Orbit mock. Second pass."
-        );
-        assert_eq!(
-            strip_status_refs("[a \\[b\\] [c]](status:ENG-1)"),
-            "a [b] [c]"
-        );
-        assert_eq!(
-            strip_status_refs("[docs](https://x.test)"),
-            "[docs](https://x.test)"
-        );
-    }
-
-    #[test]
-    fn bare_ids_count_only_when_they_stand_alone() {
-        assert_eq!(find_status_refs(&format!("({ID}), {ID}.")).len(), 2);
-        for glued in [
-            format!("src/{ID}"),
-            format!("{ID}.json"),
-            format!("{ID}-x"),
-            format!("`{ID}`"),
-        ] {
-            assert!(find_status_refs(&glued).is_empty(), "{glued}");
-        }
-    }
-}

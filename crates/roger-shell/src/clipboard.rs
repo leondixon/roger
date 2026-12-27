@@ -153,9 +153,9 @@ mod macos {
             );
 
             pasteboard.clearContents();
-            pasteboard.setString_forType(&NSString::from_str("https://a.b"), unsafe {
-                NSPasteboardTypeString
-            });
+            // SAFETY: `NSPasteboardTypeString` is an AppKit static constant initialized by AppKit.
+            let string_type = unsafe { NSPasteboardTypeString };
+            pasteboard.setString_forType(&NSString::from_str("https://a.b"), string_type);
             assert_eq!(
                 read_from(&pasteboard).unwrap(),
                 Paste::Text("https://a.b".into())

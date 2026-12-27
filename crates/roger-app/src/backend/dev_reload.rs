@@ -14,6 +14,17 @@ const WORKSPACE_FILES: [&str; 2] = ["Cargo.toml", "Cargo.lock"];
 // why: the app exchanges types of every other crate with the views, so a dylib built from changed
 // ones may not fit the running app.
 const VIEWS_CRATE: &str = "roger-views";
+const BACKEND_CRATES: [&str; 8] = [
+    "roger-backend",
+    "roger-backend-models",
+    "roger-creator",
+    "roger-workspace",
+    "roger-db",
+    "roger-runtime",
+    "roger-integrations",
+    "roger-sync",
+];
+const SHARED_CRATES: [&str; 1] = ["roger-protocol"];
 const MAX_LISTED_FILES: usize = 8;
 const MAX_ERROR_CHARS: usize = 240;
 
@@ -56,7 +67,8 @@ fn targets_of(root: &Path, path: &Path) -> &'static [DevBuildTarget] {
         return &[Backend, App];
     };
     match in_crates.iter().next().and_then(|name| name.to_str()) {
-        Some("roger-backend") => &[Backend],
+        Some(name) if BACKEND_CRATES.contains(&name) => &[Backend],
+        Some(name) if SHARED_CRATES.contains(&name) => &[Backend, App],
         Some(VIEWS_CRATE) => &[Views],
         _ => &[App],
     }
@@ -133,6 +145,7 @@ pub struct DevProgress {
     /// why: views share types with the app, so one older than those sources cannot take new views.
     is_app_outdated: bool,
     restart_files: Option<Vec<String>>,
+    restart_app_after_backend: bool,
     last_reloaded_at: Option<u64>,
 }
 
@@ -161,8 +174,20 @@ impl DevProgress {
             Views => &self.views,
             App => &self.app,
         };
+        let backend_also_stale =
+            (target, state) == (App, DevBackendState::Stale) && self.is_backend_stale();
         let files = match &self.restart_files {
-            Some(files) if (target, state) == (App, DevBackendState::Stale) => files.clone(),
+            Some(files) if (target, state) == (App, DevBackendState::Stale) => {
+                let mut combined = files.clone();
+                if backend_also_stale {
+                    for name in self.backend.files() {
+                        if !combined.contains(&name) {
+                            combined.push(name);
+                        }
+                    }
+                }
+                combined
+            }
             _ => part.files(),
         };
         DevBackendStatus {
@@ -172,6 +197,7 @@ impl DevProgress {
             changed_files: files.into_iter().take(MAX_LISTED_FILES).collect(),
             error: part.error.clone(),
             last_reloaded_at: self.last_reloaded_at,
+            backend_also_stale,
         }
     }
 
@@ -195,6 +221,15 @@ impl DevProgress {
 
     pub fn request_build(&mut self, target: DevBuildTarget) {
         self.part(target).wants_build = true;
+    }
+
+    pub fn request_restart_with_backend(&mut self) {
+        self.restart_app_after_backend = true;
+        self.backend.wants_build = true;
+    }
+
+    pub fn take_pending_app_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart_app_after_backend)
     }
 
     pub fn can_restart_app(&self) -> bool {
@@ -230,11 +265,15 @@ impl DevProgress {
     }
 
     pub fn restarting_app(&mut self) {
+        self.restart_app_after_backend = false;
         self.busy = Some((App, DevBackendState::Reloading));
     }
 
     pub fn failed(&mut self, target: DevBuildTarget, error: String) {
         self.busy = None;
+        if target == Backend {
+            self.restart_app_after_backend = false;
+        }
         self.part(target).failed(error);
     }
 
@@ -477,6 +516,14 @@ mod tests {
         assert!(changes_between(&root, &before, &source_times(&root)).is_empty());
 
         write(&crates.join("roger-backend/src/http/new.rs"));
+        write(&crates.join("roger-db/src/chats.rs"));
+        write(&crates.join("roger-runtime/src/acp.rs"));
+        write(&crates.join("roger-integrations/src/slack.rs"));
+        write(&crates.join("roger-workspace/src/diff.rs"));
+        write(&crates.join("roger-creator/src/video.rs"));
+        write(&crates.join("roger-backend-models/src/models.rs"));
+        write(&crates.join("roger-sync/src/sync.rs"));
+        write(&crates.join("roger-protocol/src/events.rs"));
         write(&crates.join("roger-backend/src/notes.md"));
         write(&crates.join("roger-state/src/state.rs"));
         write(&crates.join("roger-gpu/src/ui.wgsl"));
@@ -495,10 +542,19 @@ mod tests {
         let expected = [
             (Backend, "Cargo.lock"),
             (App, "Cargo.lock"),
+            (Backend, "acp.rs"),
+            (Backend, "chats.rs"),
+            (Backend, "diff.rs"),
+            (Backend, "events.rs"),
+            (App, "events.rs"),
             (Backend, "gone.rs"),
+            (Backend, "models.rs"),
             (Backend, "new.rs"),
+            (Backend, "slack.rs"),
             (App, "state.rs"),
+            (Backend, "sync.rs"),
             (App, "ui.wgsl"),
+            (Backend, "video.rs"),
             (Views, "view.rs"),
         ];
         assert_eq!(changes, expected.map(|(target, name)| (target, name.to_string())));
@@ -579,7 +635,8 @@ mod tests {
         edit(&mut dev, Views, "other.rs");
         assert_eq!(dev.next_build(), Some(App));
         dev.app_built();
-        assert_eq!(dev.status().changed_files, ["state.rs", "view.rs", "other.rs"]);
+        assert!(dev.status().backend_also_stale);
+        assert_eq!(dev.status().changed_files, ["state.rs", "view.rs", "other.rs", "backend.rs"]);
 
         dev.restarting_app();
         edit(&mut dev, Views, "late.rs");
@@ -596,6 +653,51 @@ mod tests {
         assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
         edit(&mut dev, Views, "view.rs");
         assert_eq!(dev.next_build(), Some(Views));
+    }
+
+    #[test]
+    fn restarting_when_both_app_and_backend_are_stale_reloads_backend_first() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "chats.rs");
+        edit(&mut dev, App, "state.rs");
+        assert_eq!(dev.next_build(), Some(App));
+        dev.app_built();
+        assert!(dev.can_restart_app());
+        assert!(dev.is_backend_stale());
+
+        let status = dev.status();
+        assert_eq!((status.target, status.state), (App, DevBackendState::Stale));
+        assert!(status.backend_also_stale);
+        assert_eq!(status.changed_files, ["state.rs", "chats.rs"]);
+        let display = roger_core::derive_dev_backend_update_display(Some(&status)).unwrap();
+        assert_eq!(display.label, "Restart app & backend");
+
+        dev.request_restart_with_backend();
+        assert_eq!(dev.next_build(), Some(Backend));
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Building));
+
+        dev.reloading_backend();
+        dev.backend_reloaded();
+        assert!(!dev.is_backend_stale());
+        assert!(dev.can_restart_app());
+        assert!(dev.take_pending_app_restart());
+        assert!(!dev.take_pending_app_restart());
+        dev.restarting_app();
+        assert_eq!(shown(&dev), (App, DevBackendState::Reloading));
+        assert!(dev.stale_backend_files().is_empty());
+    }
+
+    #[test]
+    fn backend_build_failure_clears_pending_app_restart() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "chats.rs");
+        edit(&mut dev, App, "state.rs");
+        dev.next_build();
+        dev.app_built();
+        dev.request_restart_with_backend();
+        assert_eq!(dev.next_build(), Some(Backend));
+        dev.failed(Backend, "error: broken".into());
+        assert!(!dev.take_pending_app_restart());
     }
 
     #[test]

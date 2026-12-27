@@ -474,7 +474,7 @@ async fn run_claude_oneshot(
         "--no-session-persistence".to_string(),
         "--strict-mcp-config".to_string(),
         "--tools".to_string(),
-        "".to_string(),
+        String::new(),
         "--max-turns".to_string(),
         "1".to_string(),
         "--system-prompt".to_string(),

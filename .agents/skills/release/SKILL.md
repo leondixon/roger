@@ -62,8 +62,9 @@ cargo pkgid -p roger-app  # ends in X.Y.Z
 All quality gates must pass before packaging:
 
 ```bash
-cargo clippy --workspace --exclude roger-backend --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 scripts/lint-comments.py
+scripts/lint-boundaries.py
 cargo build -p roger-backend --bins
 cargo test --workspace
 ```

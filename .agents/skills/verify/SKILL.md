@@ -33,13 +33,14 @@ Run every check that applies to the touched layers and record the exact command,
 
 - **Lint (when any Rust changed):**
   ```bash
-  cargo clippy --workspace --exclude roger-backend --all-targets -- -D warnings
+  cargo clippy --workspace --all-targets -- -D warnings
   scripts/lint-comments.py
+  scripts/lint-boundaries.py
   ```
 - **Tests (when any Rust changed):**
   ```bash
   cargo build -p roger-backend --bins  # the sandbox tests start the real program
-  cargo test --workspace
+  cargo nextest run --workspace        # fast runner (or `cargo test --workspace`)
   ```
 - **Sandbox client (when `crates/roger-backend/sandbox-client` changed; needs `bun`):**
   ```bash
@@ -57,19 +58,9 @@ Run every check that applies to the touched layers and record the exact command,
 Unit tests alone do not prove visual layout or live interaction. Whenever the change touches UI, rendering, or runtime behavior:
 
 1. **Exercise the real behavior:**
-   - For **UI changes**: draw the UI off screen from demo data. Options such as `--dark`, `--light`, `--size 1440x900`, `--orbit` and `--quick-entry` go before `test`.
-     ```bash
-     cargo run -p roger-app -- test tree               # inspect the accessibility tree
-     cargo run -p roger-app -- test script steps.json  # click, type and assert
-     cargo run -p roger-app -- test shot proof.png     # screenshot
-     ```
-     Cover the changed states (default, selected, edge cases). `AGENTS.md` shows the script format, and how to run the same steps through the whole app with `--headless --stdin-steps` when the change is in input handling. Neither way shows native menus or dialogs, or web pages and video: cover those with tests, or list them as gaps.
+   - For **UI changes**: use the `headless-ui` skill (`roger-app test tree` / `test script` / `test shot` and `--headless --stdin-steps`) to exercise the changed states (default, selected, edge cases) off screen from demo data. Cover native menus/dialogs/web/video with Rust tests or list them as gaps.
    - For **performance claims**: `cargo run --release -p roger-app -- --demo --bench`.
-   - For **API / MCP / backend changes**: start a throwaway backend, invoke the real MCP tool or HTTP/WS endpoint and capture the actual response payload and status code.
-     ```bash
-     cargo build -p roger-backend
-     ROGER_DATA_DIR=<scratch folder> ROGER_PORT=<spare port> ROGER_DISABLE_PREWARM=1 target/debug/roger-backend
-     ```
+   - For **API / MCP / backend changes**: start an isolated scratch backend (see the `headless-ui` skill), invoke the real MCP tool or HTTP/WS endpoint, and capture the actual response payload and status code.
 2. **Capture visual proof into the Roger chat:**
    Call the `browser_capture` MCP tool from `roger-integrations` (see the `browser` skill) so screenshots render inline for the user. For Roger's own UI, set `source_path` to the absolute path of the PNG `test shot` wrote:
    ```json

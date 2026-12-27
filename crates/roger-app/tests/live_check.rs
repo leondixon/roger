@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     CanvasMode, InspectorAction, InspectorTab, PaintCommand, ResolvedTokens, Size, TextMeasurer,
     UiAction, ViewMode,

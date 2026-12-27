@@ -268,12 +268,12 @@ impl SandboxManager {
     pub async fn stop_all(&self) {
         let mut closed = self.changes.lock().await;
         *closed = true;
-        let supervisors: Vec<Supervisor> = self
+        let stops: Vec<_> = self
             .entries()
             .drain()
-            .filter_map(|(_, entry)| entry.supervisor)
+            .filter_map(|(_, entry)| entry.supervisor.map(Supervisor::stop))
             .collect();
-        join_all(supervisors.into_iter().map(Supervisor::stop)).await;
+        join_all(stops).await;
     }
 
     fn supervise(&self, id: String, artifact_id: String, settings: AppSettings) -> Supervisor {

@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     AppUpdateState, AppUpdateStatus, NativeEvent, ResolvedTokens, Size, TextMeasurer, UiAction,
     ViewMode,

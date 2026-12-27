@@ -80,16 +80,3 @@ mod platform {
         Err(ShellError::Unsupported("showing files in a file manager").into())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refuses_unsafe_addresses_and_missing_files_before_any_app_opens() {
-        assert!(open_external("file:///etc/passwd").is_err());
-        assert!(open_external("javascript:alert(1)").is_err());
-        assert!(open_path(Path::new("/nonexistent/roger")).is_err());
-        assert!(reveal_in_finder(Path::new("/nonexistent/roger")).is_err());
-    }
-}

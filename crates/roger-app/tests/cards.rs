@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     ArtifactsAction, CanvasMode, CardsAction, DocumentAction, PaintCommand, ResolvedTokens, Size,
     TextMeasurer, UiAction, ViewMode,
@@ -986,10 +987,10 @@ fn planning() -> AppState {
 }
 
 fn act(state: &mut AppState, action: impl Into<UiAction>) -> Vec<ApiCommand> {
-    let mut effects: Vec<BackendEffect> = state.apply_action(action.into()).into_iter().collect();
-    effects.extend(state.take_effects());
-    effects
+    state
+        .apply_action(action.into())
         .into_iter()
+        .chain(state.take_effects())
         .flat_map(|effect| match effect {
             BackendEffect::Api(command) => vec![*command],
             BackendEffect::Batch(commands) => commands,

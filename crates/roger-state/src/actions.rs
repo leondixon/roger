@@ -247,14 +247,28 @@ impl AppState {
                 ) {
                     return None;
                 }
-                self.dev_backend_status.state = match self.dev_backend_status {
+                match self.dev_backend_status {
+                    DevBackendStatus {
+                        target: DevBuildTarget::App,
+                        state: DevBackendState::Stale,
+                        backend_also_stale: true,
+                        ..
+                    } => {
+                        self.dev_backend_status.target = DevBuildTarget::Backend;
+                        self.dev_backend_status.state = DevBackendState::Building;
+                        self.dev_backend_status.backend_also_stale = false;
+                    }
                     DevBackendStatus {
                         target: DevBuildTarget::App,
                         state: DevBackendState::Stale,
                         ..
-                    } => DevBackendState::Reloading,
-                    _ => DevBackendState::Building,
-                };
+                    } => {
+                        self.dev_backend_status.state = DevBackendState::Reloading;
+                    }
+                    _ => {
+                        self.dev_backend_status.state = DevBackendState::Building;
+                    }
+                }
                 self.dev_backend_status.error = None;
                 Some(BackendEffect::ReloadDevBackend)
             }

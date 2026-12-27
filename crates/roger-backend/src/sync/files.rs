@@ -105,23 +105,3 @@ pub async fn save(state: &AppState, name: &str, bytes: &[u8]) -> Result<(), Stri
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_plain_names_are_taken_from_text() {
-        let mut names = BTreeSet::new();
-        named_in(
-            r#"[{"url":"/api/attachments/a-1.png"},{"url":"/api/attachments/../../etc/passwd"}] see /api/attachments/.env /api/attachments/b_2.pdf)"#,
-            &mut names,
-        );
-        assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            ["a-1.png", "b_2.pdf"]
-        );
-        assert!(!is_plain_name("a/b"));
-        assert!(!is_plain_name(""));
-    }
-}

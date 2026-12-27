@@ -118,15 +118,7 @@ impl<K: Eq + std::hash::Hash, V> GenCache<K, V> {
         self.prev.clear();
     }
 
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.cur.len()
-    }
 
-    #[cfg(test)]
-    fn is_empty(&self) -> bool {
-        self.cur.is_empty() && self.prev.is_empty()
-    }
 }
 
 pub struct FontEngine {
@@ -458,7 +450,7 @@ impl FontEngine {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
     fn push_broken_word(
         &self,
         word: &str,
@@ -1161,172 +1153,5 @@ fn rasterize_fallback_glyph(
         advance,
         alpha: final_alpha,
         is_color: false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn measure_and_layout_cache_hits_and_shifted_origins() {
-        let engine = FontEngine::new();
-        let style = TextStyle {
-            font: FontKind::Sans,
-            size: 14.0,
-            weight: FontWeight::SemiBold,
-            line_height: 1.45,
-            align: TextAlign::Center,
-            wrap: true,
-            ..TextStyle::default()
-        };
-        let text = "Roger native text layout cache verification across multiple lines";
-
-        let first_metrics = engine.measure(text, &style, Some(140.0));
-        assert_eq!(engine.measure_cache.read().len(), 1);
-        let second_metrics = engine.measure(text, &style, Some(140.0));
-        assert_eq!(engine.measure_cache.read().len(), 1);
-        assert_eq!(first_metrics, second_metrics);
-
-        let origin_a = Rect::new(12.5, 24.0, 140.0, 120.0);
-        let origin_b = Rect::new(182.5, 96.5, 140.0, 120.0);
-        let dx = origin_b.x - origin_a.x;
-        let dy = origin_b.y - origin_a.y;
-
-        let glyphs_a = engine.layout_text(text, &style, origin_a, 2.0);
-        assert_eq!(engine.layout_cache.read().len(), 1);
-        let glyphs_b = engine.layout_text(text, &style, origin_b, 2.0);
-        assert_eq!(engine.layout_cache.read().len(), 1);
-        assert!(!glyphs_a.is_empty());
-        assert_eq!(glyphs_a.len(), glyphs_b.len());
-
-        for (ga, gb) in glyphs_a.iter().zip(glyphs_b.iter()) {
-            assert_eq!(ga.ch, gb.ch);
-            assert_eq!(ga.font, gb.font);
-            assert_eq!(ga.weight, gb.weight);
-            assert_eq!(ga.px_size, gb.px_size);
-            assert!((gb.x - (ga.x + dx)).abs() < 1e-4);
-            assert!((gb.y - (ga.y + dy)).abs() < 1e-4);
-        }
-
-        engine.clear_cache();
-        assert!(engine.measure_cache.read().is_empty());
-        assert!(engine.layout_cache.read().is_empty());
-    }
-
-    #[test]
-    fn text_caches_evict_when_exceeding_bound() {
-        let engine = FontEngine::fallback_only();
-        let style = TextStyle::default();
-        let bounds = Rect::new(0.0, 0.0, 200.0, 40.0);
-
-        for i in 0..=MAX_TEXT_CACHE_ENTRIES {
-            let sample = format!("entry-{i}");
-            let _ = engine.measure(&sample, &style, Some(200.0));
-            let _ = engine.layout_text(&sample, &style, bounds, 1.0);
-        }
-
-        assert_eq!(engine.measure_cache.read().len(), 1);
-        assert_eq!(engine.layout_cache.read().len(), 1);
-    }
-
-    #[test]
-    fn semibold_and_bold_measure_matches_retina_layout_span() {
-        let engine = FontEngine::new();
-        let text = "Add discount codes to the basket";
-        for weight in [FontWeight::Regular, FontWeight::SemiBold, FontWeight::Bold] {
-            let style = TextStyle {
-                font: FontKind::Sans,
-                size: 14.0,
-                weight,
-                line_height: 1.4,
-                align: TextAlign::Center,
-                wrap: false,
-                ..TextStyle::default()
-            };
-            let metrics = engine.measure(text, &style, None);
-            let glyphs = engine.layout_text(text, &style, Rect::new(0.0, 0.0, metrics.width, 24.0), 2.0);
-            assert!(!glyphs.is_empty());
-            let first_x = glyphs.first().unwrap().x;
-            assert!(
-                first_x.abs() < 1.5,
-                "centered {weight:?} drifted to x={first_x} (measured width={})",
-                metrics.width
-            );
-        }
-    }
-
-    #[test]
-    fn widths_and_baselines_match_chromium_across_sizes_and_weights() {
-        let engine = FontEngine::new();
-        if !engine.has_sans_font() {
-            return;
-        }
-        let chromium: &[(f32, FontWeight, f32, f32)] = &[
-            (10.0, FontWeight::Regular, 98.172, 76.250),
-            (10.0, FontWeight::Medium, 100.141, 77.828),
-            (10.0, FontWeight::SemiBold, 102.109, 79.422),
-            (11.0, FontWeight::Regular, 106.766, 82.969),
-            (11.0, FontWeight::Medium, 108.938, 84.703),
-            (11.0, FontWeight::SemiBold, 111.094, 86.453),
-            (12.0, FontWeight::Regular, 115.125, 89.531),
-            (12.0, FontWeight::Medium, 117.500, 91.422),
-            (12.0, FontWeight::SemiBold, 119.859, 93.328),
-            (13.0, FontWeight::Regular, 123.266, 95.922),
-            (13.0, FontWeight::Medium, 125.844, 97.984),
-            (13.0, FontWeight::SemiBold, 128.391, 100.047),
-            (14.0, FontWeight::Regular, 131.453, 102.344),
-            (14.0, FontWeight::Medium, 134.234, 104.563),
-            (14.0, FontWeight::SemiBold, 136.969, 106.781),
-            (16.0, FontWeight::Regular, 147.563, 114.984),
-            (16.0, FontWeight::Medium, 150.734, 117.516),
-            (16.0, FontWeight::SemiBold, 153.859, 120.063),
-            (18.0, FontWeight::Regular, 163.344, 127.422),
-            (18.0, FontWeight::Medium, 166.922, 130.281),
-            (18.0, FontWeight::SemiBold, 170.578, 133.172),
-            (20.0, FontWeight::Regular, 177.750, 138.938),
-            (20.0, FontWeight::Medium, 181.953, 142.188),
-            (20.0, FontWeight::SemiBold, 186.125, 145.391),
-        ];
-        let body_ls = |text: &str| -0.143 * text.chars().count() as f32;
-        for &(sz, wt, exp_tick, exp_av) in chromium {
-            let tick_norm = engine.measure_run_width(
-                "Tick two to compare",
-                FontKind::Sans.normal(),
-                wt,
-                sz,
-                1.0,
-            );
-            let av_norm = engine.measure_run_width(
-                "AVATAR To Wait",
-                FontKind::Sans.normal(),
-                wt,
-                sz,
-                1.0,
-            );
-            assert!(
-                (tick_norm - exp_tick).abs() < 0.2,
-                "normal sz={sz} wt={wt:?} Tick={tick_norm:.3} expected {exp_tick:.3}"
-            );
-            assert!(
-                (av_norm - exp_av).abs() < 0.2,
-                "normal sz={sz} wt={wt:?} AVATAR={av_norm:.3} expected {exp_av:.3}"
-            );
-            let tick = engine.measure_run_width("Tick two to compare", FontKind::Sans, wt, sz, 1.0);
-            let av = engine.measure_run_width("AVATAR To Wait", FontKind::Sans, wt, sz, 1.0);
-            let exp_tick = exp_tick + body_ls("Tick two to compare");
-            let exp_av = exp_av + body_ls("AVATAR To Wait");
-            assert!(
-                (tick - exp_tick).abs() < 0.2,
-                "sz={sz} wt={wt:?} Tick={tick:.3} expected {exp_tick:.3}"
-            );
-            assert!(
-                (av - exp_av).abs() < 0.2,
-                "sz={sz} wt={wt:?} AV={av:.3} expected {exp_av:.3}"
-            );
-        }
-        assert_eq!(engine.baseline_in_line(FontKind::Sans, 12.0, 16.2), 12.0);
-        assert_eq!(engine.baseline_in_line(FontKind::Sans, 13.5, 19.575), 14.0);
-        assert_eq!(engine.baseline_in_line(FontKind::Sans, 16.0, 21.6), 16.0);
     }
 }

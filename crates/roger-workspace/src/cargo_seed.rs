@@ -324,10 +324,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             write(&debug.join(".cargo-build-lock"), "");
             let running = std::fs::File::open(debug.join(".cargo-build-lock")).unwrap();
             // SAFETY: the descriptor stays open until `running` is dropped.
-            assert_eq!(
-                unsafe { libc::flock(running.as_raw_fd(), libc::LOCK_EX) },
-                0
-            );
+            let rc = unsafe { libc::flock(running.as_raw_fd(), libc::LOCK_EX) };
+            assert_eq!(rc, 0);
             let busy = create("busy").await;
             assert!(!busy.join("backend/target").exists());
             drop(running);

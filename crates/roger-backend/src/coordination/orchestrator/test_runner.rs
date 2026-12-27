@@ -608,6 +608,7 @@ fn select_run_target(
 }
 
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
     use crate::coordination::orchestrator::store::{self, CreateOrchTaskParams};

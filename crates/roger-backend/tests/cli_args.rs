@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

@@ -141,6 +141,7 @@ fn position_traffic_lights_on_nswindow(ns_window: &objc2_app_kit::NSWindow) {
         let Some(btn) = ns_window.standardWindowButton(kind) else {
             continue;
         };
+        // SAFETY: `btn` is a live `NSButton` owned by `ns_window` on the main thread.
         let Some(superview) = (unsafe { btn.superview() }) else {
             continue;
         };
@@ -236,7 +237,7 @@ pub fn focus_macos_application() {
 
     if let Some(mtm) = MainThreadMarker::new() {
         // why: the replacement, `activate`, only asks, and macOS refuses it for a hot key.
-        #[allow(deprecated)]
+        #[expect(deprecated, reason = "macOS AppKit compatibility API")]
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
 }

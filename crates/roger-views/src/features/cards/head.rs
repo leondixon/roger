@@ -451,7 +451,7 @@ pub(super) fn danger_soft(tokens: &ResolvedTokens) -> Color {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 pub(super) fn request_action_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,

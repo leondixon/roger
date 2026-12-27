@@ -233,6 +233,7 @@ fn send_signal(targets: &[ProcessId], signal: i32) {
     for target in targets {
         if let Ok(pid) = i32::try_from(target.pid) {
             if pid > 1 {
+                // SAFETY: `pid > 1` is a positive descendant PID from the process snapshot.
                 unsafe {
                     libc::kill(pid, signal);
                 }
@@ -304,6 +305,7 @@ impl ProcessSnapshot {
 }
 
 #[cfg(all(test, unix))]
+#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
     use std::process::Stdio;

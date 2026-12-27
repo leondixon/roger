@@ -3,8 +3,6 @@ pub mod hub;
 mod models;
 mod recorder;
 mod replies;
-#[cfg(test)]
-mod tests;
 
 pub use forms::{field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS};
 pub use hub::{

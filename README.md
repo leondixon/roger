@@ -123,7 +123,7 @@ Nothing is uploaded. To release, attach the last three to a GitHub release tagge
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p roger-backend --bins  # the sandbox tests start the real program
-cargo test --workspace
+cargo nextest run --workspace        # fast runner (or `cargo test --workspace`)
 cargo run --release -p roger-app -- --demo --bench
 cargo run --release -p roger-app -- --demo --size 1280x820 --test shot /tmp/roger-rust.png
 ```

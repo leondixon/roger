@@ -92,7 +92,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn walk_and_emit<'a>(
     tree: &taffy::TaffyTree<LeafMeasure<'a>>,
     element: &'a Element,

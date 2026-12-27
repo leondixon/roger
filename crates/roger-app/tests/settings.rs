@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
     ResolvedTokens, SettingsAction, SettingsSection, SetupStep, Size, TextMeasurer, UiAction,
     ViewMode,

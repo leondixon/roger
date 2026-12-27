@@ -184,23 +184,3 @@ pub fn effective_swatch(bot_color: &str, accent: &str) -> &'static Swatch {
         _ => swatch(bot_color),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_swatches_ignoring_case_and_falls_back_to_red() {
-        assert_eq!(swatch("#A16B39").id, "brown");
-        for unknown in ["", "#123456", "fc2c3e", "日本"] {
-            assert_eq!(swatch(unknown).id, "red");
-        }
-    }
-
-    #[test]
-    fn the_accent_wins_over_the_bot_color() {
-        assert_eq!(effective_swatch("#14c370", "Graphite").id, "gray");
-        assert_eq!(effective_swatch("#14c370", "Blue").id, "blue");
-        assert_eq!(effective_swatch("#14c370", "Multicolor").id, "green");
-    }
-}

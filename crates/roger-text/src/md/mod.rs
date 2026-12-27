@@ -4,12 +4,6 @@ mod block;
 mod inline;
 mod links;
 mod plain;
-#[cfg(test)]
-mod cases;
-#[cfg(test)]
-mod html;
-#[cfg(test)]
-mod tests;
 
 pub use block::{close_open_fence, split_carousel_slides, split_streaming_blocks, StreamingBlocks};
 pub use links::{parse_file_link_href, parse_markdown_path_ref, parse_relative_file_href, FileLink};

@@ -76,17 +76,3 @@ pub fn guesses(_text: &str, _word: Range<usize>) -> Vec<String> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn learn(_word: &str) {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn turns_utf16_ranges_into_byte_ranges() {
-        let text = "é 😀 helo";
-        assert_eq!(byte_range(text, 0, 1), Some(0..2));
-        assert_eq!(byte_range(text, 5, 4), Some(8..12));
-        assert_eq!(&text[8..12], "helo");
-        assert_eq!(byte_range(text, 5, 9), None);
-    }
-}

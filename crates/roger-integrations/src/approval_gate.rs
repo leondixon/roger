@@ -120,7 +120,7 @@ impl ApprovalGate {
         Ok(updated)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub async fn request_approval(
         &self,
         db: &Database,
@@ -257,7 +257,7 @@ mod tests {
                 assert!(edited);
                 assert_eq!(payload["text"], "edited by human");
             }
-            other => panic!("expected Approved, got {other:?}"),
+            other @ ApprovalOutcome::Rejected { .. } => panic!("expected Approved, got {other:?}"),
         }
 
         // 2. Reject
@@ -297,7 +297,7 @@ mod tests {
             ApprovalOutcome::Rejected { reason } => {
                 assert_eq!(reason.as_deref(), Some("Not ready yet"));
             }
-            other => panic!("expected Rejected, got {other:?}"),
+            other @ ApprovalOutcome::Approved { .. } => panic!("expected Rejected, got {other:?}"),
         }
 
         let history = db.list_approval_records(10).unwrap();

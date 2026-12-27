@@ -196,12 +196,12 @@ async fn send_while_running_queues_and_combines_on_normal_finish() {
         assert_eq!(mcp_res["queued"], true);
         assert_eq!(mcp_res["task"]["queued_messages"].as_array().unwrap().len(), 3);
 
-        let user_msgs_before: Vec<_> = store::list_task_messages(&f.state.db, &task.id)
+        let user_msgs_before = store::list_task_messages(&f.state.db, &task.id)
             .unwrap()
             .into_iter()
             .filter(|m| m.role == "user")
-            .collect();
-        assert_eq!(user_msgs_before.len(), 1);
+            .count();
+        assert_eq!(user_msgs_before, 1);
 
         std::fs::write(&release, "go").unwrap();
 

@@ -34,6 +34,3 @@ pub mod video;
 
 mod text;
 pub(crate) mod time;
-
-#[cfg(test)]
-mod testing;

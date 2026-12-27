@@ -132,7 +132,7 @@ impl McpSetups {
             loop {
                 match events.recv().await {
                     Ok(event) => setups.on_grant(&app, event).await,
-                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 }
             }

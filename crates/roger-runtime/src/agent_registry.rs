@@ -120,7 +120,7 @@ impl AgentRegistry {
         );
         let mut mock = test_mock_agent();
         mock.env.insert("MOCK_ACP_FAST".into(), "1".into());
-        self.agents.write().unwrap().push(mock);
+        self.agents.write().unwrap_or_else(|e| e.into_inner()).push(mock);
     }
 
     pub fn open(data_dir: &Path) -> Result<Self, String> {

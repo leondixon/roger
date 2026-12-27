@@ -645,7 +645,7 @@ fn first_meaningful_sentence(raw: &str, max_chars: usize) -> Option<String> {
 /// Clean plain-English deterministic fallback when Helium / AI CLI is unavailable or the thread
 /// has just started with no dialogue yet. Groups raw tool calls into readable milestones instead
 /// of dumping raw tool invocations.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 pub fn build_deterministic_summary(
     task: &OrchTask,
     messages: &[OrchTaskMessage],

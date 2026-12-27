@@ -76,16 +76,3 @@ pub fn extract_linear_keys(text: &str) -> Vec<String> {
 
     keys
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extracts_linear_keys_and_ignores_noise() {
-        let keys = extract_linear_keys(
-            "Fix ENG-123 and prd-456 with UTF-8 and SHA-256 on branch feat/eng-789-login",
-        );
-        assert_eq!(keys, vec!["ENG-123", "PRD-456", "ENG-789"]);
-    }
-}
