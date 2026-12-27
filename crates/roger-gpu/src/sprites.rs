@@ -1,5 +1,53 @@
 use crate::QuadInstance;
-use roger_core::{Color, PixelSpriteKind, Rect};
+use roger_core::{Color, PixelSpriteKind, RasterizedGlyph, Rect};
+use std::sync::OnceLock;
+
+const ROGER_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn decoded_roger_icon() -> Option<&'static image::RgbaImage> {
+    static ICON: OnceLock<Option<image::RgbaImage>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        image::load_from_memory(ROGER_ICON_PNG)
+            .ok()
+            .map(|img| img.into_rgba8())
+    })
+    .as_ref()
+}
+
+pub fn rasterize_roger_app_icon(px_size: u16) -> Option<RasterizedGlyph> {
+    let side = u32::from(px_size.clamp(4, 256));
+    let src = decoded_roger_icon()?;
+    let mut resized =
+        image::imageops::resize(src, side, side, image::imageops::FilterType::Nearest);
+    let r = side as f32 * 0.25;
+    let half = side as f32 * 0.5;
+    let inner = half - r;
+    for y in 0..side {
+        for x in 0..side {
+            let px = (x as f32 + 0.5 - half).abs() - inner;
+            let py = (y as f32 + 0.5 - half).abs() - inner;
+            if px > 0.0 && py > 0.0 {
+                let d = px.hypot(py) - r;
+                if d > 0.5 {
+                    resized.get_pixel_mut(x, y).0[3] = 0;
+                } else if d > -0.5 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    let a = resized.get_pixel(x, y).0[3] as f32 * cov;
+                    resized.get_pixel_mut(x, y).0[3] = a.round() as u8;
+                }
+            }
+        }
+    }
+    Some(RasterizedGlyph {
+        width: side,
+        height: side,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        advance: 0.0,
+        alpha: resized.into_raw(),
+        is_color: true,
+    })
+}
 
 pub const ROGER_APP_AVATAR_ROWS: [&str; 16] = [
     "................",

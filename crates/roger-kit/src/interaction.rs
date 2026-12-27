@@ -243,13 +243,15 @@ impl Interaction {
     }
 
     pub fn advance(&mut self, now: f64) -> bool {
-        let dt = (now - self.advanced_at).clamp(0.0, 0.05) as f32;
+        let raw_dt = (now - self.advanced_at).max(0.0) as f32;
+        let dt = raw_dt.clamp(0.0, 0.05);
         let moving = self.is_animating();
         self.now = now;
         self.advanced_at = now;
         self.motion.tick(now);
         for state in self.scroll.0.values_mut() {
             state.tick(dt);
+            state.tick_reveal(raw_dt);
         }
         for (id, x, y) in self.selection.autoscroll() {
             self.scroll.entry(id).scroll_by(x * dt, y * dt);
@@ -261,7 +263,11 @@ impl Interaction {
     pub fn is_animating(&self) -> bool {
         self.wants_frame
             || self.motion.is_animating()
-            || self.scroll.0.values().any(|s| s.is_moving())
+            || self
+                .scroll
+                .0
+                .values()
+                .any(|s| s.is_moving() || s.is_fading())
             || !self.selection.autoscroll().is_empty()
     }
 

@@ -697,6 +697,7 @@ impl Editors {
 pub struct FieldProps<'a> {
     pub value: Option<&'a str>,
     pub placeholder: &'a str,
+    pub font: roger_core::FontKind,
     pub size: f32,
     pub lines: RangeInclusive<usize>,
     pub submit_key: SubmitKey,
@@ -712,6 +713,7 @@ impl Default for FieldProps<'_> {
         Self {
             value: None,
             placeholder: "",
+            font: roger_core::FontKind::Sans,
             size: 13.0,
             lines: 1..=1,
             submit_key: SubmitKey::Enter,
@@ -761,6 +763,7 @@ pub fn text_field(
             text,
             placeholder: props.placeholder.to_string(),
             style: TextStyle {
+                font: props.font,
                 size: props.size,
                 line_height: tokens.line_height,
                 color: tokens.text_primary,

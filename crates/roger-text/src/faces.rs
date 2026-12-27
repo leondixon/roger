@@ -1,13 +1,13 @@
 //! why: ab_glyph is the fast path, harfrust and swash the rest; the ~200 MB emoji font maps lazily.
 
 use memmap2::Mmap;
-use roger_core::{FontKind, RasterizedGlyph};
+use roger_core::{FontKind, FontWeight, RasterizedGlyph};
 use std::cell::RefCell;
 use std::fs::File;
 use std::sync::OnceLock;
 use swash::scale::{image::Content, Render, ScaleContext, Source, StrikeWith};
 use swash::text::{Codepoint, Script};
-use swash::{CacheKey, FontRef};
+use swash::{CacheKey, FontRef, NormalizedCoord};
 
 pub(crate) const EMOJI: u16 = 4;
 
@@ -41,12 +41,108 @@ const FACE_COUNT: usize = FACE_PATHS.len();
 
 static FACES: [OnceLock<Option<Face>>; FACE_COUNT] = [const { OnceLock::new() }; FACE_COUNT];
 
+const TEXT_OPSZ: f32 = 17.0;
+
 pub(crate) struct Face {
     data: &'static [u8],
     offset: u32,
     key: CacheKey,
     shaping: harfrust::Font,
     upem: f32,
+    has_weight_axis: bool,
+    coords: [Vec<NormalizedCoord>; 4],
+    trak: Vec<(f32, i16)>,
+}
+
+fn weight_index(weight: FontWeight) -> usize {
+    match weight {
+        FontWeight::Regular => 0,
+        FontWeight::Medium => 1,
+        FontWeight::SemiBold => 2,
+        FontWeight::Bold => 3,
+    }
+}
+
+fn weight_value(weight: FontWeight) -> f32 {
+    match weight {
+        FontWeight::Regular => 400.0,
+        FontWeight::Medium => 500.0,
+        FontWeight::SemiBold => 600.0,
+        FontWeight::Bold => 700.0,
+    }
+}
+
+fn parse_trak_zero(data: &[u8]) -> Vec<(f32, i16)> {
+    if data.len() < 12 {
+        return Vec::new();
+    }
+    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let mut trak_off = None;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if rec + 16 > data.len() {
+            break;
+        }
+        if &data[rec..rec + 4] == b"trak" {
+            let off = u32::from_be_bytes([data[rec + 8], data[rec + 9], data[rec + 10], data[rec + 11]]) as usize;
+            let len = u32::from_be_bytes([data[rec + 12], data[rec + 13], data[rec + 14], data[rec + 15]]) as usize;
+            if off + len <= data.len() && len >= 12 {
+                trak_off = Some((off, len));
+            }
+            break;
+        }
+    }
+    let Some((off, len)) = trak_off else {
+        return Vec::new();
+    };
+    let table = &data[off..off + len];
+    let h_off = u16::from_be_bytes([table[6], table[7]]) as usize;
+    if h_off == 0 || h_off + 8 > table.len() {
+        return Vec::new();
+    }
+    let n_tracks = u16::from_be_bytes([table[h_off], table[h_off + 1]]) as usize;
+    let n_sizes = u16::from_be_bytes([table[h_off + 2], table[h_off + 3]]) as usize;
+    let size_off = u32::from_be_bytes([
+        table[h_off + 4],
+        table[h_off + 5],
+        table[h_off + 6],
+        table[h_off + 7],
+    ]) as usize;
+    if n_sizes == 0 || size_off + n_sizes * 4 > table.len() {
+        return Vec::new();
+    }
+    let mut sizes = Vec::with_capacity(n_sizes);
+    for i in 0..n_sizes {
+        let p = size_off + i * 4;
+        let fixed = i32::from_be_bytes([table[p], table[p + 1], table[p + 2], table[p + 3]]);
+        sizes.push(fixed as f32 / 65536.0);
+    }
+    for k in 0..n_tracks {
+        let entry = h_off + 8 + k * 8;
+        if entry + 8 > table.len() {
+            break;
+        }
+        let track = i32::from_be_bytes([
+            table[entry],
+            table[entry + 1],
+            table[entry + 2],
+            table[entry + 3],
+        ]);
+        if track == 0 {
+            let val_off = u16::from_be_bytes([table[entry + 6], table[entry + 7]]) as usize;
+            if val_off + n_sizes * 2 > table.len() {
+                return Vec::new();
+            }
+            return (0..n_sizes)
+                .map(|i| {
+                    let p = val_off + i * 2;
+                    let v = i16::from_be_bytes([table[p], table[p + 1]]);
+                    (sizes[i], v)
+                })
+                .collect();
+        }
+    }
+    Vec::new()
 }
 
 pub(crate) struct ShapedGlyph {
@@ -67,13 +163,88 @@ impl Face {
         let font = FontRef::from_index(data, 0)?;
         let shaping = harfrust::Font::new(data, 0)?;
         let upem = f32::from(shaping.units_per_em()).max(1.0);
+        let has_weight_axis = font
+            .variations()
+            .any(|v| v.tag() == swash::Tag::from_be_bytes(*b"wght"));
+        let make_coords = |weight: FontWeight| -> Vec<NormalizedCoord> {
+            if !has_weight_axis {
+                return Vec::new();
+            }
+            font.variations()
+                .normalized_coords([("wght", weight_value(weight)), ("opsz", TEXT_OPSZ)])
+                .collect()
+        };
+        let coords = [
+            make_coords(FontWeight::Regular),
+            make_coords(FontWeight::Medium),
+            make_coords(FontWeight::SemiBold),
+            make_coords(FontWeight::Bold),
+        ];
+        let trak = parse_trak_zero(data);
         Some(Self {
             data,
             offset: font.offset,
             key: font.key,
             shaping,
             upem,
+            has_weight_axis,
+            coords,
+            trak,
         })
+    }
+
+    pub(crate) fn has_weight_axis(&self) -> bool {
+        self.has_weight_axis
+    }
+
+    fn coords_for(&self, weight: FontWeight) -> &[NormalizedCoord] {
+        &self.coords[weight_index(weight)]
+    }
+
+    pub(crate) fn trak_px(&self, css_size: f32) -> f32 {
+        if self.trak.is_empty() {
+            return 0.0;
+        }
+        let units = if css_size <= self.trak[0].0 {
+            f32::from(self.trak[0].1)
+        } else if css_size >= self.trak[self.trak.len() - 1].0 {
+            f32::from(self.trak[self.trak.len() - 1].1)
+        } else {
+            let mut val = 0.0;
+            for w in self.trak.windows(2) {
+                if css_size >= w[0].0 && css_size <= w[1].0 {
+                    let span = (w[1].0 - w[0].0).max(0.001);
+                    let t = (css_size - w[0].0) / span;
+                    val = f32::from(w[0].1) + (f32::from(w[1].1) - f32::from(w[0].1)) * t;
+                    break;
+                }
+            }
+            val
+        };
+        units * css_size / self.upem
+    }
+
+    pub(crate) fn glyph_id(&self, ch: char) -> u16 {
+        self.font_ref().charmap().map(ch)
+    }
+
+    pub(crate) fn advance(&self, ch: char, weight: FontWeight, css_size: f32) -> Option<f32> {
+        let gid = self.glyph_id(ch);
+        if gid == 0 {
+            return None;
+        }
+        let coords = self.coords_for(weight);
+        let adv = self
+            .font_ref()
+            .glyph_metrics(coords)
+            .scale(css_size)
+            .advance_width(gid);
+        Some((adv + self.trak_px(css_size)).max(0.0))
+    }
+
+    pub(crate) fn vertical_metrics(&self, weight: FontWeight, px_size: f32) -> (f32, f32) {
+        let m = self.font_ref().metrics(self.coords_for(weight)).scale(px_size);
+        (m.ascent, -m.descent)
     }
 
     fn font_ref(&self) -> FontRef<'static> {
@@ -117,12 +288,22 @@ impl Face {
             .collect()
     }
 
-    pub(crate) fn rasterize(&self, glyph: u16, px_size: u16) -> Option<RasterizedGlyph> {
+    pub(crate) fn rasterize(
+        &self,
+        glyph: u16,
+        weight: FontWeight,
+        px_size: u16,
+    ) -> Option<RasterizedGlyph> {
         thread_local! {
             static SCALER: RefCell<ScaleContext> = RefCell::new(ScaleContext::new());
         }
+        let coords = self.coords_for(weight);
         SCALER.with_borrow_mut(|ctx| {
-            let mut scaler = ctx.builder(self.font_ref()).size(f32::from(px_size)).build();
+            let mut builder = ctx.builder(self.font_ref()).size(f32::from(px_size));
+            if !coords.is_empty() {
+                builder = builder.normalized_coords(coords);
+            }
+            let mut scaler = builder.build();
             let image = Render::new(&[
                 Source::ColorOutline(0),
                 Source::ColorBitmap(StrikeWith::BestFit),

@@ -459,7 +459,7 @@ impl Builder<'_, '_> {
                 if checked {
                     mark = mark
                         .with_background(tokens.accent_color)
-                        .child(Element::icon(IconKind::Check, tokens.text_on_accent, 10.0));
+                        .child(Element::icon(IconKind::CheckBold, tokens.text_on_accent, 10.0));
                 } else {
                     mark = mark.with_border(Border::new(1.0, tokens.border_strong));
                 }
@@ -772,10 +772,10 @@ impl Builder<'_, '_> {
     fn alert(&self, kind: AlertKind, body: &[Block], key: &str, base: &TextStyle) -> Element {
         let (title, icon, dark, light) = match kind {
             AlertKind::Note => ("Note", IconKind::Info, 0x60a5fa, 0x2563eb),
-            AlertKind::Tip => ("Tip", IconKind::Sparkle, 0x34d399, 0x059669),
-            AlertKind::Important => ("Important", IconKind::MessageSquare, 0xa78bfa, 0x7c3aed),
+            AlertKind::Tip => ("Tip", IconKind::Lightbulb, 0x34d399, 0x059669),
+            AlertKind::Important => ("Important", IconKind::MessageSquareWarning, 0xa78bfa, 0x7c3aed),
             AlertKind::Warning => ("Warning", IconKind::AlertTriangle, 0xfbbf24, 0xb45309),
-            AlertKind::Caution => ("Caution", IconKind::AlertTriangle, 0xf87171, 0xdc2626),
+            AlertKind::Caution => ("Caution", IconKind::OctagonAlert, 0xf87171, 0xdc2626),
         };
         let (dark, light) = (crate::code::hex(dark), crate::code::hex(light));
         let fg = self.themed(dark, light);

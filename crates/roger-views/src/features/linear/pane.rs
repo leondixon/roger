@@ -54,6 +54,7 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
     } else {
         UiAction::ToggleLinearPane
     };
+    let hovered = ctx.is_hovered("linear-pill");
     let mut pill = Element::row(Role::Button)
         .with_test_id("linear-pill")
         .with_label(text.clone())
@@ -80,13 +81,22 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
             status_color(status, tokens),
             12.0,
         ))
-        .child(label(text, 11.0, FontWeight::Medium, tokens.text_muted));
+        .child(label(
+            text,
+            11.0,
+            FontWeight::Medium,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            },
+        ));
     if filtered {
         pill = pill.child(Element::icon(IconKind::Filter, tokens.text_muted, 10.0));
     }
     pill = pill.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 12.0));
-    if ctx.is_hovered("linear-pill") {
-        pill = pill.with_background(tokens.bg_surface_hover);
+    if hovered {
+        pill = pill.with_background(tokens.sidebar_row_hover);
     }
     pill
 }
@@ -144,6 +154,8 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
                 color: tokens.shadow_pop,
             })
             .on_escape(UiAction::ToggleLinearPane);
+    } else if state.canvas_mode == roger_core::CanvasMode::Orbit25 && !state.prefs.plain_view {
+        pane = pane.with_background(tokens.bg_chat.with_alpha(0.86));
     }
     if can_filter {
         pane = pane.child(view.footer()).children(filter_menu::menu(ctx));
@@ -247,6 +259,14 @@ impl Pane<'_, '_> {
         let filters = state.linear_filters();
         let count = filters.projects.len() + filters.initiatives.len();
 
+        let pane_active = overlay
+            || state.linear_loading()
+            || self.ctx.is_hovered("linear-pane")
+            || self.ctx.is_hovered("linear-pane-refresh")
+            || self.ctx.is_hovered("linear-pane-close")
+            || self.ctx.is_focused("linear-pane-refresh")
+            || self.ctx.is_focused("linear-pane-close");
+
         let mut title = Element::row(Role::Heading)
             .with_label("Linear")
             .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
@@ -254,7 +274,11 @@ impl Pane<'_, '_> {
                 "Linear",
                 11.0,
                 FontWeight::Medium,
-                tokens.text_secondary,
+                if pane_active {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_muted
+                },
             ));
         if state.linear_scope() == LinearIssueScope::All {
             title = title.child(label("All", 10.0, FontWeight::Medium, tokens.accent_text));
@@ -270,16 +294,9 @@ impl Pane<'_, '_> {
         }
 
         let loading = state.linear_loading();
-        let top = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .h(22.0)
-                    .gap(2.0)
-                    .align(Align::Center),
-            )
-            .child(title)
-            .child(spacer())
+        let actions = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
+            .with_effects(if pane_active { 1.0 } else { 0.0 }, 0.0, 0.0)
             .child(self.icon_button(
                 "linear-pane-refresh",
                 "Refresh Linear issues",
@@ -294,6 +311,17 @@ impl Pane<'_, '_> {
                 IconKind::ChevronDown,
                 Some(close(overlay)),
             ));
+        let top = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .h(22.0)
+                    .gap(2.0)
+                    .align(Align::Center),
+            )
+            .child(title)
+            .child(spacer())
+            .child(actions);
 
         let mut header = Element::column(Role::Region)
             .with_style(
@@ -395,29 +423,52 @@ impl Pane<'_, '_> {
         let mut card = Element::column(Role::Region)
             .with_test_id("linear-message")
             .with_label(title)
-            .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0).shrink(0.0))
+            .with_style(LayoutStyle::column().w_full().p(10.0).gap(3.0).shrink(0.0))
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
-            .child(paragraph(title, 11.0, tokens.text_primary, 1.35));
+            .child(label(title, 11.0, FontWeight::Medium, tokens.text_primary));
         if let Some(detail) = detail {
-            card = card.child(paragraph(detail, 11.0, tokens.text_secondary, 1.35));
+            card = card.child(paragraph(detail, 11.0, tokens.text_secondary, 1.45));
         }
         if let Some((id, text, action)) = button {
-            let mut button = Element::row(Role::Button)
+            let hovered = self.ctx.is_hovered(id);
+            let btn = Element::row(Role::Button)
                 .with_test_id(id)
                 .with_label(text)
                 .with_action(action)
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_radius(tokens.radius_sm)
-                .with_border(Border::new(1.0, tokens.border_medium))
-                .with_style(LayoutStyle::row().h(22.0).px(10.0).align(Align::Center))
-                .child(label(text, 11.0, FontWeight::Medium, tokens.text_primary));
-            if self.ctx.is_hovered(id) {
-                button = button.with_background(tokens.bg_surface_hover);
-            }
-            card = card.child(Element::row(Role::Region).child(button));
+                .with_background(if hovered {
+                    tokens.bg_surface_active
+                } else {
+                    tokens.bg_surface_hover
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_strong
+                    } else {
+                        tokens.border_medium
+                    },
+                ))
+                .with_style(LayoutStyle::row().h(22.0).px(8.0).align(Align::Center))
+                .child(label(
+                    text,
+                    11.0,
+                    FontWeight::Medium,
+                    if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_primary
+                    },
+                ));
+            card = card.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().margin(roger_core::Edges::new(5.0, 0.0, 0.0, 0.0)))
+                    .child(btn),
+            );
         }
         card
     }

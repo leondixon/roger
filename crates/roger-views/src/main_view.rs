@@ -24,8 +24,9 @@ use crate::features::cards::{
     unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
+use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
-use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
+use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
 
 pub struct RenderCtx<'a> {
     pub state: &'a AppState,
@@ -78,45 +79,6 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let mode_text = ctx.state.connection.mode_badge(ctx.state.read_only);
-    let (badge_bg, badge_border, badge_fg, badge_dot) = match &ctx.state.connection {
-        ConnectionStatus::Demo => (
-            tokens.bg_surface,
-            tokens.border_subtle,
-            tokens.text_muted,
-            tokens.text_muted,
-        ),
-        ConnectionStatus::Snapshot(_) => (
-            tokens.accent_soft,
-            tokens.accent_border,
-            tokens.accent_text,
-            tokens.accent_text,
-        ),
-        ConnectionStatus::Connected if ctx.state.read_only => (
-            tokens.warning.with_alpha(0.14),
-            tokens.warning.with_alpha(0.45),
-            tokens.warning,
-            tokens.warning,
-        ),
-        ConnectionStatus::Connected => (
-            tokens.success.with_alpha(0.14),
-            tokens.success.with_alpha(0.45),
-            tokens.success,
-            tokens.success,
-        ),
-        ConnectionStatus::Connecting | ConnectionStatus::Reconnecting { .. } => (
-            tokens.warning.with_alpha(0.14),
-            tokens.warning.with_alpha(0.45),
-            tokens.warning,
-            tokens.warning,
-        ),
-        ConnectionStatus::Offline(_) => (
-            tokens.danger.with_alpha(0.14),
-            tokens.danger.with_alpha(0.45),
-            tokens.danger,
-            tokens.danger,
-        ),
-    };
 
     let brand_icon = Element::row(Role::Region)
         .with_style(
@@ -130,41 +92,12 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         )
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(5.0)
-        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 18.0));
+        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0));
 
     let brand = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
         .child(brand_icon)
         .child(label("Roger", 13.5, FontWeight::Bold, tokens.text_strong));
-
-    let mode_badge = Element::row(Role::Badge)
-        .with_test_id("connection-mode-badge")
-        .with_label(format!("Connection mode: {mode_text}"))
-        .with_style(
-            LayoutStyle::row()
-                .h(20.0)
-                .px(8.0)
-                .gap(5.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
-        .with_background(badge_bg)
-        .with_border(Border::new(1.0, badge_border))
-        .with_radius(999.0)
-        .child(dot_el(badge_dot, 5.5))
-        .child(Element::text(
-            mode_text,
-            TextStyle {
-                font: FontKind::Mono,
-                size: 10.0,
-                weight: FontWeight::SemiBold,
-                line_height: 1.2,
-                color: badge_fg,
-                align: TextAlign::Center,
-                wrap: false,
-            },
-        ));
 
     Element::row(Role::Region)
         .with_test_id("titlebar")
@@ -175,14 +108,13 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
                 .h(44.0)
                 .padding(Edges::new(0.0, 12.0, 0.0, 88.0))
                 .align(Align::Center)
-                .justify(Justify::SpaceBetween)
+                .justify(Justify::Start)
                 .gap(7.0)
                 .shrink(0.0)
                 .clip(),
         )
         .with_background(tokens.bg_sidebar)
         .child(brand)
-        .child(mode_badge)
 }
 
 fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
@@ -222,23 +154,12 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     let dock_expanded = is_dock_expanded(ctx);
     let plain = ctx.state.prefs.plain_view;
 
-    let top_glow = Element::radial_glow(
-        0.5,
-        -0.14,
-        430.0,
-        190.0,
-        tokens.accent_color.with_alpha(0.08),
-    )
-    .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
+    let glow_tint = Color::from_rgba8(94, 106, 210, 255);
+    let top_glow = Element::radial_glow(0.5, -0.12, 602.0, 266.0, glow_tint.with_alpha(0.08))
+        .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 
-    let bottom_glow = Element::radial_glow(
-        0.5,
-        1.08,
-        310.0,
-        150.0,
-        tokens.accent_color.with_alpha(0.05),
-    )
-    .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
+    let bottom_glow = Element::radial_glow(0.5, 1.08, 434.0, 210.0, glow_tint.with_alpha(0.05))
+        .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 
     let mut frame = Element::column(Role::Region)
         .with_test_id("orchestrator-stage")
@@ -251,7 +172,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
                 .clip(),
         )
         .with_background(tokens.bg_chat)
-        .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(8.0)
         .children((!plain).then_some(top_glow))
         .children((!plain).then_some(bottom_glow));
@@ -425,32 +345,50 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(9.0)
+                .px(10.0)
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
-        .child(Element::icon(IconKind::Layers, tokens.text_muted, 11.0))
+        .with_radius(999.0)
+        .child(Element::icon(
+            IconKind::EyeOff,
+            if plain {
+                tokens.accent_text
+            } else if plain_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+            11.0,
+        ))
         .child(label(
             "Plain",
             11.0,
             FontWeight::Medium,
-            if plain_hovered {
+            if plain {
+                tokens.accent_text
+            } else if plain_hovered {
                 tokens.text_primary
             } else {
-                tokens.text_muted
+                tokens.text_secondary
             },
         ));
     if plain {
-        plain_btn = plain_btn.with_background(tokens.bg_surface_active);
+        plain_btn = plain_btn
+            .with_background(tokens.accent_soft)
+            .with_border(Border::new(1.0, tokens.accent_border));
     } else if plain_hovered {
-        plain_btn = plain_btn.with_background(tokens.bg_surface_hover);
-    } else if pill_bg.a > 0.0 {
-        plain_btn = plain_btn.with_background(pill_bg);
-    }
-    if pill_border.a > 0.0 {
-        plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
+        plain_btn = plain_btn
+            .with_background(tokens.bg_surface_hover)
+            .with_border(Border::new(1.0, tokens.border_medium));
+    } else {
+        if pill_bg.a > 0.0 {
+            plain_btn = plain_btn.with_background(pill_bg);
+        }
+        if pill_border.a > 0.0 {
+            plain_btn = plain_btn.with_border(Border::new(1.0, pill_border));
+        }
     }
 
     let mut seg_orbit = Element::row(Role::Button)
@@ -460,7 +398,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .h(24.0)
-                .px(8.0)
+                .px(9.0)
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -470,7 +408,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         } else {
             tokens.bg_surface_active
         })
-        .with_radius(6.0)
+        .with_radius(999.0)
         .with_action(UiAction::SetCanvasMode(CanvasMode::Orbit25))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
@@ -489,7 +427,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .child(seg_orbit);
     if pill_bg.a > 0.0 {
         segmented = segmented.with_background(pill_bg);
@@ -510,11 +448,19 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .with_action(UiAction::OpenSettings(SettingsSection::General))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(IconKind::Settings, tokens.text_muted, 12.0));
+        .child(Element::icon(
+            IconKind::Settings,
+            if gear_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
+            13.0,
+        ));
     if gear_hovered {
         gear_btn = gear_btn.with_background(tokens.bg_surface_hover);
     } else if pill_bg.a > 0.0 {
@@ -536,11 +482,11 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             LayoutStyle::row()
                 .h(28.0)
                 .px(10.0)
-                .gap(6.0)
+                .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(8.0)
+        .with_radius(999.0)
         .child(Element::icon(IconKind::Database, tokens.text_muted, 11.0))
         .child(label(
             repos_label,
@@ -2849,12 +2795,19 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         tokens,
     );
 
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    let bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+        86.0
+    } else {
+        16.0
+    };
+
     let mut row = Element::row(Role::Region)
         .with_test_id("bottom-left-controls")
         .with_label("Bottom left controls")
         .with_style(
             LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(16.0, 16.0))
+                .pos_absolute(AbsoluteInset::bl(bottom, 16.0))
                 .align(Align::Center)
                 .gap(6.0),
         )
@@ -2988,7 +2941,7 @@ fn frameless_icon_text_btn(
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(8.0)
+                .px(9.0)
                 .gap(6.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -2998,37 +2951,28 @@ fn frameless_icon_text_btn(
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(icon, fg, 14.0))
-        .child(label(text, 11.0, FontWeight::Regular, fg));
+        .child(label(text, 11.0, FontWeight::Medium, fg));
 
     if hovered {
-        el = el.with_background(tokens.bg_surface_hover);
+        el = el.with_background(tokens.sidebar_row_hover);
     }
     el
 }
 
 fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    let left_reserved = 196.0;
-    let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
-    let right_reserved = if is_dock_expanded(ctx) {
-        if elevated_dock {
-            328.0
-        } else {
-            284.0
-        }
+    let max_w = if is_quiet_light_orbit(ctx) {
+        500.0
     } else {
-        248.0
+        680.0
     };
-    let available_w = (stage_w - left_reserved - right_reserved).max(320.0);
-    let pill_w = available_w.min(640.0);
-    let centered_left = (stage_w - pill_w) * 0.5;
-    let max_left = (stage_w - right_reserved - pill_w).max(left_reserved);
-    let pill_left = centered_left.clamp(left_reserved, max_left);
+    let pill_w = (stage_w - 40.0).clamp(320.0, max_w);
+    let pill_left = ((stage_w - pill_w) * 0.5).max(20.0);
 
     let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
     if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
         launcher.style.inset = None;
-        launcher.style.margin = Edges::new(0.0, 0.0, 14.0, pill_left);
+        launcher.style.margin = Edges::new(0.0, 0.0, 10.0, pill_left);
     }
     launcher
 }

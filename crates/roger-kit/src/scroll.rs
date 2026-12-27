@@ -88,6 +88,8 @@ pub struct ScrollState {
     sticks: bool,
     pin_key: Option<String>,
     glide: Option<Point>,
+    #[serde(skip)]
+    reveal: f32,
     rows: RowHeights,
 }
 
@@ -101,6 +103,7 @@ impl Default for ScrollState {
             sticks: false,
             pin_key: None,
             glide: None,
+            reveal: 0.0,
             rows: RowHeights::default(),
         }
     }
@@ -145,6 +148,9 @@ impl ScrollState {
         }
         let moved = to != self.offset;
         self.offset = to;
+        if moved {
+            self.reveal = 0.85;
+        }
         moved
     }
 
@@ -154,11 +160,13 @@ impl ScrollState {
 
     pub(crate) fn scroll_by(&mut self, dx: f32, dy: f32) {
         self.glide = None;
+        self.reveal = 0.85;
         self.scroll_to(Point::new(self.offset.x + dx, self.offset.y + dy));
     }
 
     pub(crate) fn glide_by(&mut self, dx: f32, dy: f32) {
         let from = self.glide.unwrap_or(self.offset);
+        self.reveal = 0.85;
         self.glide = Some(self.clamp(Point::new(from.x + dx, from.y + dy)));
     }
 
@@ -187,6 +195,16 @@ impl ScrollState {
 
     pub(crate) fn is_moving(&self) -> bool {
         self.glide.is_some()
+    }
+
+    pub(crate) fn is_fading(&self) -> bool {
+        self.reveal > 0.0
+    }
+
+    pub(crate) fn tick_reveal(&mut self, raw_dt: f32) {
+        if self.glide.is_none() && self.reveal > 0.0 {
+            self.reveal = (self.reveal - raw_dt).max(0.0);
+        }
     }
 
     pub(crate) fn tick(&mut self, dt: f32) {
@@ -293,12 +311,21 @@ impl Scrolls {
 /// why: it only scrolls when its style bounds the height.
 pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Element {
     let state = ui.scroll.get(id);
-    let hovered = ui.is_scroll_active(id);
-    let ink = match (tokens.theme, hovered) {
-        (ThemeMode::Dark, false) => roger_core::Color::WHITE.with_alpha(0.12),
-        (ThemeMode::Dark, true) => roger_core::Color::WHITE.with_alpha(0.22),
-        (ThemeMode::Light, false) => roger_core::Color::BLACK.with_alpha(0.16),
-        (ThemeMode::Light, true) => roger_core::Color::BLACK.with_alpha(0.28),
+    let dragging = ui.is_scroll_active(id);
+    let reveal = state.map_or(0.0, |s| s.reveal);
+    let ink = if dragging {
+        match tokens.theme {
+            ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.22),
+            ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.28),
+        }
+    } else if reveal > 0.0 {
+        let fade = (reveal / 0.25).clamp(0.0, 1.0);
+        match tokens.theme {
+            ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.14 * fade),
+            ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.18 * fade),
+        }
+    } else {
+        roger_core::Color::TRANSPARENT
     };
     Element::column(Role::Region)
         .with_test_id(id)

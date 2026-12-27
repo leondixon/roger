@@ -3,7 +3,7 @@
 use crate::primitives::label;
 use crate::{kbd_chip, Interaction};
 use roger_core::{
-    Anchor, Border, Color, CursorKind, Ease, Edges, FontWeight, IconKind, LayerKind,
+    Anchor, Color, CursorKind, Ease, Edges, FontWeight, IconKind, LayerKind,
     ResolvedTokens, Role, Shadow, UiAction, UiCommand,
 };
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement};
@@ -36,12 +36,11 @@ impl Popovers {
 fn surface(content: Element, tokens: &ResolvedTokens) -> Element {
     content
         .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_lg)
         .with_shadow(Shadow {
             offset_x: 0.0,
-            offset_y: 8.0,
-            blur: 24.0,
+            offset_y: 10.0,
+            blur: 28.0,
             spread: 0.0,
             color: tokens.shadow_pop,
         })
@@ -155,7 +154,7 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
                 .shrink(0.0),
         );
     if active {
-        row = row.with_background(tokens.text_primary.with_alpha(0.08));
+        row = row.with_background(tokens.bg_surface_hover);
     }
     if let Some(checked) = item.checked {
         let tick = if checked { ink } else { Color::TRANSPARENT };

@@ -113,6 +113,11 @@ impl FontEngine {
         }
     }
 
+    fn primary_face(&self, kind: FontKind) -> Option<&'static faces::Face> {
+        self.font_for(kind)?;
+        faces::face(faces::primary(kind, false)).filter(|f| f.has_weight_axis())
+    }
+
     pub(crate) fn primary_has(&self, kind: FontKind, ch: char) -> bool {
         self.font_for(kind)
             .is_some_and(|font| font.glyph_id(ch) != GlyphId(0))
@@ -178,6 +183,16 @@ impl FontEngine {
             let space_adv =
                 self.measure_char_step(' ', None, font_kind, weight, px_size, inv_scale);
             return space_adv * 4.0;
+        }
+        if let Some(face) = self.primary_face(font_kind) {
+            let css_size = px_size * inv_scale;
+            if let Some(adv) = face.advance(ch, weight, css_size) {
+                return adv;
+            }
+            if ch == '↵' {
+                return css_size * 0.86;
+            }
+            return face.advance(' ', weight, css_size).unwrap_or(css_size * 0.5);
         }
         if let Some(font) = self.font_for(font_kind) {
             let scaled = font.as_scaled(Self::css_px_scale(font, px_size));
@@ -379,6 +394,9 @@ impl FontEngine {
     }
 
     pub(crate) fn vertical_metrics(&self, font_kind: FontKind, px_size: f32) -> (f32, f32) {
+        if let Some(face) = self.primary_face(font_kind) {
+            return face.vertical_metrics(FontWeight::Regular, px_size);
+        }
         if let Some(font) = self.font_for(font_kind) {
             let scaled = font.as_scaled(Self::css_px_scale(font, px_size));
             (scaled.ascent(), scaled.descent())
@@ -400,6 +418,18 @@ impl FontEngine {
         let clamped_px = px_size.clamp(8, 256);
         let scale_f = f32::from(clamped_px);
         let weight_bump = Self::extra_weight_advance(weight);
+
+        if let Some(face) = self.primary_face(font_kind) {
+            let gid = face.glyph_id(ch);
+            if gid == 0 {
+                if let Some(sym) = rasterize_symbol_glyph(ch, clamped_px, weight) {
+                    return Some(sym);
+                }
+            }
+            let mut raster = face.rasterize(gid, weight, clamped_px)?;
+            raster.advance = face.advance(ch, weight, scale_f).unwrap_or(0.0);
+            return Some(raster);
+        }
 
         if let Some(font) = self.font_for(font_kind) {
             let scale = Self::css_px_scale(font, scale_f);
@@ -469,18 +499,23 @@ impl FontEngine {
                 })
                 .collect();
         }
-        let px_size_f = f32::from(px_size);
+        let use_var_face = self.primary_face(style.font).is_some();
+        let (layout_size, layout_inv_scale) = if use_var_face {
+            (style.size.clamp(1.0, 256.0), 1.0)
+        } else {
+            (f32::from(px_size), inv_scale)
+        };
         let max_width = if bounds.width > 0.0 {
             Some(bounds.width)
         } else {
             None
         };
 
-        let lines = self.wrap_lines(text, style, max_width, px_size_f, inv_scale);
+        let lines = self.wrap_lines(text, style, max_width, layout_size, layout_inv_scale);
         let line_h = (style.size * style.line_height).ceil().max(1.0);
-        let (ascent_px, descent_px) = self.vertical_metrics(style.font, px_size_f);
-        let ascent = ascent_px * inv_scale;
-        let descent = descent_px * inv_scale;
+        let (ascent_px, descent_px) = self.vertical_metrics(style.font, layout_size);
+        let ascent = ascent_px * layout_inv_scale;
+        let descent = descent_px * layout_inv_scale;
         let leading = line_h - (ascent - descent);
         let first_baseline_y = bounds.y + leading * 0.5 + ascent;
 
@@ -513,18 +548,38 @@ impl FontEngine {
                         None,
                         style.font,
                         style.weight,
-                        px_size_f,
-                        inv_scale,
+                        layout_size,
+                        layout_inv_scale,
                     );
                     pen_x += step;
                     prev = None;
                     continue;
                 }
-                if let Some(font) = self.font_for(style.font) {
-                    let scaled = font.as_scaled(Self::css_px_scale(font, px_size_f));
+                if use_var_face {
+                    if !ch.is_control() && !ch.is_whitespace() {
+                        positioned.push(PositionedGlyph {
+                            ch,
+                            font: style.font,
+                            weight: style.weight,
+                            px_size,
+                            x: pen_x,
+                            y: baseline_y,
+                            shaped: None,
+                        });
+                    }
+                    pen_x += self.measure_char_step(
+                        ch,
+                        prev,
+                        style.font,
+                        style.weight,
+                        layout_size,
+                        layout_inv_scale,
+                    );
+                } else if let Some(font) = self.font_for(style.font) {
+                    let scaled = font.as_scaled(Self::css_px_scale(font, layout_size));
                     let gid = font.glyph_id(ch);
                     if let Some(p) = prev {
-                        pen_x += scaled.kern(font.glyph_id(p), gid) * inv_scale;
+                        pen_x += scaled.kern(font.glyph_id(p), gid) * layout_inv_scale;
                     }
                     if !ch.is_control() && !ch.is_whitespace() {
                         positioned.push(PositionedGlyph {
@@ -543,9 +598,9 @@ impl FontEngine {
                         Self::extra_weight_advance(style.weight)
                     };
                     if gid == GlyphId(0) && ch == '↵' {
-                        pen_x += px_size_f * inv_scale * 0.86 + extra;
+                        pen_x += layout_size * layout_inv_scale * 0.86 + extra;
                     } else {
-                        pen_x += scaled.h_advance(gid) * inv_scale + extra;
+                        pen_x += scaled.h_advance(gid) * layout_inv_scale + extra;
                     }
                 } else {
                     if !ch.is_control() && !ch.is_whitespace() {
@@ -564,8 +619,8 @@ impl FontEngine {
                         prev,
                         style.font,
                         style.weight,
-                        px_size_f,
-                        inv_scale,
+                        layout_size,
+                        layout_inv_scale,
                     );
                     pen_x += step;
                 }
@@ -729,8 +784,9 @@ impl GlyphRasterizer for FontEngine {
         weight: FontWeight,
         px_size: u16,
     ) -> Option<RasterizedGlyph> {
-        let mut raster = faces::face(glyph.face)?.rasterize(glyph.glyph, px_size.clamp(8, 256))?;
-        if !raster.is_color {
+        let face = faces::face(glyph.face)?;
+        let mut raster = face.rasterize(glyph.glyph, weight, px_size.clamp(8, 256))?;
+        if !raster.is_color && !face.has_weight_axis() {
             let alpha = std::mem::take(&mut raster.alpha);
             (raster.width, raster.alpha) =
                 embolden_horizontal(raster.width, raster.height, alpha, weight);

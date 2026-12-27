@@ -45,21 +45,25 @@ pub fn button(
             } else {
                 tokens.accent_color
             },
-            tokens.accent_border,
+            Color::TRANSPARENT,
             tokens.text_on_accent,
         ),
         ButtonVariant::Secondary => (
             if hovered {
-                tokens.bg_surface_hover
+                tokens.bg_surface_active
             } else {
-                tokens.bg_surface
+                tokens.bg_surface_hover
             },
             if hovered {
                 tokens.border_strong
             } else {
                 tokens.border_medium
             },
-            tokens.text_primary,
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
         ),
         ButtonVariant::Ghost => (
             if hovered {
@@ -67,24 +71,20 @@ pub fn button(
             } else {
                 Color::TRANSPARENT
             },
+            Color::TRANSPARENT,
             if hovered {
-                tokens.border_subtle
-            } else {
-                Color::TRANSPARENT
-            },
-            if hovered {
-                tokens.text_strong
+                tokens.text_primary
             } else {
                 tokens.text_secondary
             },
         ),
         ButtonVariant::Danger => (
             if hovered {
-                tokens.danger
+                tokens.danger_fill_hover
             } else {
                 tokens.danger_fill
             },
-            tokens.danger.with_alpha(0.55),
+            Color::TRANSPARENT,
             Color::WHITE,
         ),
     };
@@ -96,7 +96,7 @@ pub fn button(
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
-                .h(32.0)
+                .h(30.0)
                 .px(12.0)
                 .gap(6.0)
                 .align(Align::Center)
@@ -115,7 +115,7 @@ pub fn button(
         el = el.child(Element::icon(icon_kind, fg, 14.0));
     }
     if !text.is_empty() {
-        el = el.child(label(text, tokens.size_sm, FontWeight::Medium, fg));
+        el = el.child(label(text, 12.5, FontWeight::Medium, fg));
     }
     el
 }
@@ -145,13 +145,9 @@ pub fn chip_toggle(
             if hovered {
                 tokens.bg_surface_hover
             } else {
-                tokens.bg_surface
+                Color::TRANSPARENT
             },
-            if hovered {
-                tokens.border_medium
-            } else {
-                tokens.border_subtle
-            },
+            tokens.border_subtle,
             if hovered {
                 tokens.text_primary
             } else {
@@ -165,9 +161,9 @@ pub fn chip_toggle(
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
-                .h(28.0)
-                .px(10.0)
-                .gap(6.0)
+                .h(24.0)
+                .px(9.0)
+                .gap(5.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
@@ -182,10 +178,10 @@ pub fn chip_toggle(
         .with_cursor(CursorKind::Pointer);
 
     if let Some(icon_kind) = icon {
-        el = el.child(Element::icon(icon_kind, fg, 13.0));
+        el = el.child(Element::icon(icon_kind, fg, 11.0));
     }
     if !text.is_empty() {
-        el = el.child(label(text, tokens.size_sm, FontWeight::Medium, fg));
+        el = el.child(label(text, tokens.size_xs, FontWeight::Medium, fg));
     }
     el
 }
@@ -533,7 +529,7 @@ pub fn button_with_kbd(
         ),
         ButtonVariant::Danger => (
             if hovered {
-                tokens.danger
+                tokens.danger_fill_hover
             } else {
                 tokens.danger_fill
             },
@@ -549,7 +545,7 @@ pub fn button_with_kbd(
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
-                .h(28.0)
+                .h(26.0)
                 .padding(Edges::xy(10.0, 0.0))
                 .gap(6.0)
                 .align(Align::Center)
@@ -592,7 +588,7 @@ pub fn send_button(
     tokens: &ResolvedTokens,
 ) -> Element {
     let fill = if !enabled {
-        tokens.bg_surface_active
+        tokens.bg_surface_active.with_alpha(0.7)
     } else if amber {
         if hovered {
             match tokens.theme {
@@ -609,7 +605,7 @@ pub fn send_button(
     };
 
     let icon_color = if !enabled {
-        tokens.text_secondary.with_alpha(0.6)
+        tokens.text_secondary.with_alpha(0.7)
     } else if amber && tokens.theme == ThemeMode::Dark {
         Color::from_rgba8(0x14, 0x12, 0x10, 0xff)
     } else {
@@ -637,7 +633,7 @@ pub fn send_button(
         } else {
             CursorKind::Default
         })
-        .child(Element::icon(IconKind::ArrowUp, icon_color, size * 0.52))
+        .child(Element::icon(IconKind::ArrowUp, icon_color, (size * 0.533).round()))
 }
 
 #[allow(clippy::too_many_arguments)]

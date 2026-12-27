@@ -186,18 +186,20 @@ pub fn kbd_chip(text: &str, on_primary: bool, tokens: &ResolvedTokens) -> Elemen
     let bg = if on_primary {
         Color::rgba(1.0, 1.0, 1.0, 0.18)
     } else {
-        tokens.bg_selected
+        tokens.bg_surface_active
     };
     let fg = if on_primary {
-        tokens.text_on_accent.with_alpha(0.85)
+        tokens.text_on_accent.with_alpha(0.9)
     } else {
-        tokens.text_primary.with_alpha(0.85)
+        tokens.text_secondary
     };
     Element::row(Role::Region)
         .with_label(text)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(5.0, 1.0))
+                .min_w(16.0)
+                .h(16.0)
+                .padding(Edges::xy(4.0, 0.0))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
@@ -207,10 +209,10 @@ pub fn kbd_chip(text: &str, on_primary: bool, tokens: &ResolvedTokens) -> Elemen
         .child(Element::text(
             text,
             TextStyle {
-                font: FontKind::Mono,
-                size: 10.0,
+                font: FontKind::Sans,
+                size: 10.5,
                 weight: FontWeight::Medium,
-                line_height: 1.25,
+                line_height: 1.33,
                 color: fg,
                 align: TextAlign::Center,
                 wrap: false,

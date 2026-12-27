@@ -102,9 +102,9 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
     let id = toast_test_id(toast.id);
     let (name, icon, color) = match toast.variant {
         ToastVariant::Info => ("Notice", IconKind::Info, tokens.accent_text),
-        ToastVariant::Success => ("Success", IconKind::Check, tokens.success),
+        ToastVariant::Success => ("Success", IconKind::CircleCheck, tokens.success),
         ToastVariant::Warning => ("Warning", IconKind::AlertTriangle, tokens.warning),
-        ToastVariant::Error => ("Error", IconKind::AlertTriangle, tokens.danger),
+        ToastVariant::Error => ("Error", IconKind::CircleAlert, tokens.danger),
     };
     let mut card = Element::row(Role::Region)
         .with_label(name)
@@ -117,13 +117,13 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
                 .shrink(0.0),
         )
         .with_background(tokens.bg_elevated)
-        .with_radius(10.0)
+        .with_radius(tokens.radius_md)
         .with_shadow(Shadow {
             offset_x: 0.0,
-            offset_y: 8.0,
-            blur: 24.0,
+            offset_y: 12.0,
+            blur: 32.0,
             spread: 0.0,
-            color: tokens.shadow_pop,
+            color: tokens.shadow_toast,
         })
         .child(Element::icon(icon, color, 15.0))
         .child(
@@ -134,23 +134,35 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
         .with_test_id(id.clone());
     if let Some(action) = &toast.action {
         let action_id = format!("{id}-action");
-        card = card.child(button(
-            &action_id,
-            action.label.clone(),
-            ButtonVariant::Secondary,
-            None,
-            ShellAction::RunToastAction(toast.id).into(),
-            ctx.is_hovered(&action_id),
-            ctx.is_focused(&action_id),
-            tokens,
-        ));
+        card = card.child(
+            button(
+                &action_id,
+                action.label.clone(),
+                ButtonVariant::Secondary,
+                None,
+                ShellAction::RunToastAction(toast.id).into(),
+                ctx.is_hovered(&action_id),
+                ctx.is_focused(&action_id),
+                tokens,
+            )
+            .with_style(
+                LayoutStyle::row()
+                    .h(22.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(tokens.radius_sm),
+        );
     }
     card.child(icon_button(
         ctx,
         &format!("{id}-dismiss"),
         "Dismiss notification",
         IconKind::X,
-        24.0,
+        22.0,
         UiAction::from(ShellAction::DismissToast(toast.id)),
     ))
 }

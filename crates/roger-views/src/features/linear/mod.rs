@@ -35,23 +35,27 @@ pub fn elements(ctx: &RenderCtx<'_>) -> Vec<Element> {
 
 pub(crate) fn status_icon(status: Option<TicketStatus>) -> IconKind {
     match status {
-        Some(TicketStatus::InProgress) => IconKind::CircleDot,
-        Some(TicketStatus::InReview) => IconKind::TicketInReview,
-        Some(TicketStatus::Done) => IconKind::Check,
-        Some(TicketStatus::Cancelled) => IconKind::X,
+        Some(TicketStatus::Triage) => IconKind::TicketTriage,
+        Some(TicketStatus::Backlog) => IconKind::TicketBacklog,
         Some(TicketStatus::Todo) => IconKind::TicketTodo,
-        Some(TicketStatus::Backlog | TicketStatus::Triage) | None => IconKind::TicketBacklog,
+        Some(TicketStatus::InProgress) => IconKind::TicketInProgress,
+        Some(TicketStatus::InReview) => IconKind::TicketInReview,
+        Some(TicketStatus::Done) => IconKind::TicketDone,
+        Some(TicketStatus::Cancelled) => IconKind::TicketCancelled,
+        None => IconKind::TicketUnknown,
     }
 }
 
 pub(crate) fn status_color(status: Option<TicketStatus>, tokens: &ResolvedTokens) -> Color {
     match status {
-        Some(TicketStatus::InProgress) => tokens.accent_text,
-        Some(TicketStatus::InReview) => tokens.merged,
-        Some(TicketStatus::Done) => tokens.success,
-        Some(TicketStatus::Triage) => tokens.warning,
-        Some(TicketStatus::Todo) | None => tokens.text_secondary,
-        Some(TicketStatus::Backlog | TicketStatus::Cancelled) => tokens.text_muted,
+        Some(TicketStatus::Triage) => tokens.ticket_triage,
+        Some(TicketStatus::Backlog) => tokens.ticket_backlog,
+        Some(TicketStatus::Todo) => tokens.ticket_todo,
+        Some(TicketStatus::InProgress) => tokens.ticket_in_progress,
+        Some(TicketStatus::InReview) => tokens.ticket_in_review,
+        Some(TicketStatus::Done) => tokens.ticket_done,
+        Some(TicketStatus::Cancelled) => tokens.ticket_cancelled,
+        None => tokens.text_muted,
     }
 }
 

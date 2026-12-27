@@ -8,8 +8,8 @@ pub use tray::{hover_preview, tray};
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, ComposerAction, CursorKind, EditorSpan, IconKind, ResolvedTokens, Role, SubmitKey,
-    UiAction, UiCommand,
+    Border, ComposerAction, CursorKind, EditorSpan, IconKind, ResolvedTokens, Role, Shadow,
+    SubmitKey, UiAction, UiCommand,
 };
 use roger_kit::{composer_spans, send_button, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -76,6 +76,11 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         FieldProps {
             value: Some(props.value),
             placeholder: props.placeholder,
+            size: if props.draft == LAUNCHER_DRAFT {
+                ctx.tokens.size_ui
+            } else {
+                ctx.tokens.size_base
+            },
             lines: props.lines.clone(),
             submit_key,
             on_submit: Some(props.submit.clone()),
@@ -92,8 +97,8 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
             LayoutStyle::column()
                 .grow(1.0)
                 .min_w(0.0)
-                .min_h(30.0)
-                .px(4.0)
+                .min_h(28.0)
+                .px(2.0)
                 .py(4.0)
                 .justify(Justify::Center),
         )
@@ -157,17 +162,24 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let has_content = props.has_content(ctx);
     if let Some(stop) = props.stop.as_ref().filter(|_| !has_content) {
         let id = format!("{}-stop", prefix(props));
-        return icon_button(
-            ctx,
-            &id,
-            stop.label,
-            IconKind::Stop,
-            30.0,
-            stop.action.clone(),
-        )
-        .with_tooltip(stop.label)
-        .with_background(tokens.bg_surface_active)
-        .with_border(Border::new(1.0, tokens.border_medium));
+        return Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(stop.label)
+            .with_tooltip(stop.label)
+            .with_action(stop.action.clone())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_radius(15.0)
+            .with_background(tokens.danger.with_alpha(0.14))
+            .with_style(
+                LayoutStyle::row()
+                    .w(30.0)
+                    .h(30.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(Element::icon(IconKind::Stop, tokens.danger, 11.0));
     }
     let id = format!("{}-send", prefix(props));
     let key = if ctx.state.send_with_cmd_enter {
@@ -212,13 +224,19 @@ pub fn composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         .child(attach_button(ctx, props))
         .child(field(ctx, props))
         .child(send(ctx, props));
+    let is_launcher = props.draft == LAUNCHER_DRAFT;
     let mut pill = Element::column(Role::Region)
         .with_test_id(surface)
         .with_style(
             LayoutStyle::column()
                 .gap(6.0)
-                .min_h(46.0)
-                .padding(roger_core::Edges::new(7.0, 8.0, 7.0, 10.0)),
+                .min_h(44.0)
+                .padding(roger_core::Edges::new(
+                    if has_chips { 9.0 } else { 7.0 },
+                    8.0,
+                    7.0,
+                    10.0,
+                )),
         )
         .with_action(UiAction::Ui(UiCommand::Focus {
             id: props.field.to_string(),
@@ -233,7 +251,16 @@ pub fn composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
                 tokens.border_medium
             },
         ))
-        .with_radius(if has_chips { 18.0 } else { 23.0 });
+        .with_radius(if has_chips { 18.0 } else { 24.0 });
+    if is_launcher {
+        pill = pill.with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 14.0,
+            blur: 38.0,
+            spread: 0.0,
+            color: tokens.shadow_pill,
+        });
+    }
     if let Some(chips) = chips {
         pill = pill.child(chips);
     }

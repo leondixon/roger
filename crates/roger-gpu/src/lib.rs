@@ -884,16 +884,53 @@ impl UiRenderer {
                     icon,
                     color,
                 } => {
-                    icons::emit_icon(
-                        &mut self.instances,
-                        current_clip,
-                        *bounds,
-                        scale,
-                        *icon,
-                        *color,
-                    );
+                    if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a <= 0.0 {
+                        continue;
+                    }
+                    let bw = bounds.width * scale;
+                    let bh = bounds.height * scale;
+                    let side = bw.min(bh).round().clamp(4.0, 256.0);
+                    let px_size = side as u16;
+                    if let Some(cached) =
+                        self.atlas
+                            .get_or_insert_icon(queue, *icon, px_size, icons::rasterize_icon)
+                    {
+                        let ox = bounds.x * scale + (bw - side) * 0.5;
+                        let oy = bounds.y * scale + (bh - side) * 0.5;
+                        self.instances.push(glyph_quad(
+                            &cached,
+                            [ox, oy],
+                            current_clip,
+                            color.to_array(),
+                        ));
+                    }
                 }
                 PaintCommand::PixelArt { bounds, sprite } => {
+                    let logical_s = bounds.width.min(bounds.height);
+                    if *sprite == roger_core::PixelSpriteKind::RogerAppIcon
+                        && logical_s > 0.0
+                        && logical_s <= 48.0
+                    {
+                        let bw = bounds.width * scale;
+                        let bh = bounds.height * scale;
+                        let side = bw.min(bh).round().clamp(4.0, 256.0);
+                        let px_size = side as u16;
+                        if let Some(cached) = self.atlas.get_or_insert_sprite(
+                            queue,
+                            px_size,
+                            sprites::rasterize_roger_app_icon,
+                        ) {
+                            let ox = bounds.x * scale + (bw - side) * 0.5;
+                            let oy = bounds.y * scale + (bh - side) * 0.5;
+                            self.instances.push(glyph_quad(
+                                &cached,
+                                [ox, oy],
+                                current_clip,
+                                [1.0, 1.0, 1.0, 1.0],
+                            ));
+                            continue;
+                        }
+                    }
                     sprites::emit_pixel_art(
                         &mut self.instances,
                         current_clip,

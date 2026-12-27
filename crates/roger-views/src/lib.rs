@@ -207,7 +207,7 @@ mod tests {
             }
 
             let titlebar = frame.ui_tree.find_by_test_id("titlebar").unwrap();
-            assert_eq!(titlebar.children.len(), 2);
+            assert_eq!(titlebar.children.len(), 1);
 
             let card = frame.ui_tree.find_by_test_id("active-deck-card").unwrap();
             let cta = frame.ui_tree.find_by_test_id("decision-next-step").unwrap();
