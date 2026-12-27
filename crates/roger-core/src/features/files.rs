@@ -8,6 +8,7 @@ pub enum FilesAction {
     SortColumn(usize),
     ResetSort,
     ToggleRawView,
+    SetRawView(bool),
     SetBackdrop(FileBackdrop),
     ReloadPreview,
     Zoom(ImageZoom),

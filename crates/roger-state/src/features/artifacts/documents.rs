@@ -2,6 +2,9 @@ use crate::features::artifacts::design;
 use crate::logic::threads::design_canvas::is_design_kind;
 use crate::client::ApiError;
 use crate::features::artifacts::ArtifactsState;
+use crate::logic::integrations::file_viewer::{
+    json_extension_for_artifact, parse_json_for_viewer, JsonView,
+};
 use crate::logic::plan::artifact_side_chats::{
     add_side_chat_quotes, next_artifact_side_chat_after_discard, side_chats_for_artifact,
 };
@@ -24,6 +27,7 @@ use roger_protocol::{
     UpdateArtifactBody,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -67,6 +71,43 @@ struct SentComments {
     content: String,
 }
 
+#[derive(Debug, Clone)]
+struct CachedJson {
+    source_len: usize,
+    head: [u8; 64],
+    tail: [u8; 64],
+    view: Arc<JsonView>,
+}
+
+fn json_fingerprint(source: &str) -> (usize, [u8; 64], [u8; 64]) {
+    let bytes = source.as_bytes();
+    let mut head = [0u8; 64];
+    let mut tail = [0u8; 64];
+    let head_len = bytes.len().min(64);
+    head[..head_len].copy_from_slice(&bytes[..head_len]);
+    let tail_start = bytes.len().saturating_sub(64);
+    let tail_len = bytes.len() - tail_start;
+    tail[..tail_len].copy_from_slice(&bytes[tail_start..]);
+    (bytes.len(), head, tail)
+}
+
+impl CachedJson {
+    fn new(source: &str, view: JsonView) -> Self {
+        let (source_len, head, tail) = json_fingerprint(source);
+        Self {
+            source_len,
+            head,
+            tail,
+            view: Arc::new(view),
+        }
+    }
+
+    fn matches(&self, source: &str) -> bool {
+        let (source_len, head, tail) = json_fingerprint(source);
+        self.source_len == source_len && self.head == head && self.tail == tail
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentState {
@@ -77,6 +118,8 @@ pub struct DocumentState {
     pub saving: Option<String>,
     #[serde(skip)]
     compare: Option<Arc<Comparison>>,
+    #[serde(skip)]
+    json_cache: HashMap<String, CachedJson>,
     pub restoring: bool,
     comments_toggled: HashMap<String, bool>,
     pub selected_comment: Option<String>,
@@ -93,6 +136,10 @@ pub struct DocumentState {
 impl DocumentState {
     pub fn mode(&self, artifact_id: &str) -> DocMode {
         self.modes.get(artifact_id).copied().unwrap_or_default()
+    }
+
+    pub fn explicit_mode(&self, artifact_id: &str) -> Option<DocMode> {
+        self.modes.get(artifact_id).copied()
     }
 
     pub fn comparison(&self, artifact_id: &str) -> Option<&Comparison> {
@@ -306,12 +353,86 @@ impl AppState {
         self.features.artifacts.drafts.contains_key(artifact_id)
     }
 
+    pub fn is_json_artifact(&self, artifact: &OrchArtifact) -> bool {
+        if json_extension_for_artifact(artifact, None).is_some() {
+            return true;
+        }
+        let Some(source) = self
+            .side_chat_draft(&artifact.id)
+            .or_else(|| self.document_text(&artifact.id))
+        else {
+            return false;
+        };
+        if let Some(cached) = self.features.artifacts.documents.json_cache.get(&artifact.id) {
+            if cached.matches(source) {
+                return true;
+            }
+        }
+        json_extension_for_artifact(artifact, Some(source)).is_some()
+    }
+
+    pub fn artifact_json_view<'a>(
+        &'a self,
+        artifact: &OrchArtifact,
+        source: &str,
+    ) -> Option<Cow<'a, JsonView>> {
+        if let Some(cached) = self.features.artifacts.documents.json_cache.get(&artifact.id) {
+            if cached.matches(source) {
+                return Some(Cow::Borrowed(cached.view.as_ref()));
+            }
+        }
+        let ext = json_extension_for_artifact(artifact, Some(source))?;
+        Some(Cow::Owned(parse_json_for_viewer(source, Some(ext))))
+    }
+
+    pub(crate) fn sync_artifact_json(&mut self, artifact_id: &str) {
+        let Some(artifact) = self.artifact(artifact_id).cloned() else {
+            self.features
+                .artifacts
+                .documents
+                .json_cache
+                .remove(artifact_id);
+            return;
+        };
+        let Some(source) = self
+            .side_chat_draft(artifact_id)
+            .or_else(|| self.document_text(artifact_id))
+            .map(str::to_string)
+        else {
+            self.features
+                .artifacts
+                .documents
+                .json_cache
+                .remove(artifact_id);
+            return;
+        };
+        if let Some(cached) = self.features.artifacts.documents.json_cache.get(artifact_id) {
+            if cached.matches(&source) {
+                return;
+            }
+        }
+        if let Some(ext) = json_extension_for_artifact(&artifact, Some(&source)) {
+            let view = parse_json_for_viewer(&source, Some(ext));
+            self.features
+                .artifacts
+                .documents
+                .json_cache
+                .insert(artifact_id.to_string(), CachedJson::new(&source, view));
+        } else {
+            self.features
+                .artifacts
+                .documents
+                .json_cache
+                .remove(artifact_id);
+        }
+    }
+
     pub fn is_markdown_artifact(&self, artifact_id: &str) -> bool {
         let Some(artifact) = self.artifact(artifact_id) else {
             return false;
         };
         match artifact.kind.as_str() {
-            "spec" | "doc" => true,
+            "spec" | "doc" => !self.is_json_artifact(artifact),
             "mermaid" => self
                 .document_text(artifact_id)
                 .is_some_and(is_markdown_document),
@@ -427,6 +548,7 @@ impl AppState {
 
     pub(crate) fn load_document(&mut self, artifact_id: &str) {
         let artifact_id = artifact_id.to_string();
+        self.sync_artifact_json(&artifact_id);
         self.enqueue(ArtifactCommand::Revisions {
             artifact_id: artifact_id.clone(),
         });
@@ -440,6 +562,7 @@ impl AppState {
     }
 
     pub(crate) fn document_changed(&mut self, artifact_id: &str) {
+        self.sync_artifact_json(artifact_id);
         if self.features.artifacts.open.as_deref() != Some(artifact_id) {
             return;
         }
@@ -478,7 +601,8 @@ impl AppState {
         }
         let artifacts = &mut self.features.artifacts;
         artifacts.documents.bases.insert(artifact_id.clone(), base);
-        artifacts.drafts.insert(artifact_id, text);
+        artifacts.drafts.insert(artifact_id.clone(), text);
+        self.sync_artifact_json(&artifact_id);
     }
 
     fn forget_draft(&mut self, artifact_id: &str) {
@@ -486,6 +610,7 @@ impl AppState {
         artifacts.drafts.remove(artifact_id);
         artifacts.documents.bases.remove(artifact_id);
         artifacts.documents.conflicts.remove(artifact_id);
+        self.sync_artifact_json(artifact_id);
     }
 
     pub(crate) fn discard_draft(&mut self, artifact_id: &str) -> Option<BackendEffect> {
@@ -833,13 +958,40 @@ impl AppState {
                     if let Some(base) = documents.bases.get_mut(&artifact_id) {
                         base.text = disk.clone();
                     }
-                    artifacts.drafts.insert(artifact_id, disk);
+                    artifacts.drafts.insert(artifact_id.clone(), disk);
                 }
+                self.sync_artifact_json(&artifact_id);
                 None
             }
             D::Copy(artifact_id) => {
                 let text = self.document_text(&artifact_id)?.to_string();
                 self.set_success_toast("Copied");
+                Some(BackendEffect::Native(NativeAction::CopyText(text)))
+            }
+            D::CopyFormatted {
+                artifact_id,
+                record_line,
+            } => {
+                let artifact = self.artifact(&artifact_id)?;
+                let source = self
+                    .side_chat_draft(&artifact_id)
+                    .or_else(|| self.document_text(&artifact_id))?;
+                let json = self.artifact_json_view(artifact, source)?;
+                let (key, text) = match (record_line, json.as_ref()) {
+                    (None, JsonView::Document { formatted, .. }) => (
+                        format!("artifact-formatted-{artifact_id}"),
+                        formatted.clone(),
+                    ),
+                    (Some(line), JsonView::Lines { records, .. }) => {
+                        let record = records.iter().find(|r| r.line == line)?;
+                        (
+                            format!("artifact-record-{artifact_id}-{line}"),
+                            record.formatted.clone(),
+                        )
+                    }
+                    _ => return None,
+                };
+                self.mark_copied(key);
                 Some(BackendEffect::Native(NativeAction::CopyText(text)))
             }
             D::SaveToDisk(artifact_id) => {

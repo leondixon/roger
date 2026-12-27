@@ -564,3 +564,98 @@ fn an_image_is_zoomed_dragged_and_sized() {
         ]),
     );
 }
+
+#[test]
+fn thread_json_files_and_artifacts_switch_between_formatted_and_source() {
+    let mut app = harness(live());
+    let effects = open(&mut app, Some("t1"), "data/config.jsonc", None);
+    let command = effects.into_iter().next().expect("expected read command");
+    app.state_mut().apply_response(
+        &command,
+        roger_protocol::ApiResponse::Review(roger_protocol::ReviewReply::ReadFile(Box::new(
+            roger_protocol::TaskFileResponse {
+                path: "data/config.jsonc".into(),
+                display_path: "data/config.jsonc".into(),
+                content: Some("{ // comment\n  \"enabled\": true,\n  \"count\": 3,\n}".into()),
+                ..Default::default()
+            },
+        ))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "file-mode-formatted", "selected": true },
+            { "op": "assert_node", "test_id": "file-json-summary", "label_contains": "Object · 2 keys" }
+        ]),
+    );
+    shots(&mut app, "thread-json");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "file-mode-source" },
+            { "op": "assert_node", "test_id": "file-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "file-json-summary" },
+            { "op": "click", "test_id": "file-mode-formatted" },
+            { "op": "assert_node", "test_id": "file-json-summary" }
+        ]),
+    );
+    app.take_effects();
+    click(&mut app, "file-copy-formatted");
+    let Some(NativeAction::CopyText(copied)) = native(&mut app).pop() else {
+        panic!("expected formatted JSON copy");
+    };
+    assert!(copied.contains("\"enabled\": true"), "{copied}");
+
+    let mut state = live();
+    state.artifacts = vec![
+        OrchArtifact {
+            id: "a_json".into(),
+            task_id: "t1".into(),
+            kind: "doc".into(),
+            title: "response.json".into(),
+            content: Some("{\"ok\":true,\"items\":[1,2]}".into()),
+            ..Default::default()
+        },
+        OrchArtifact {
+            id: "a_bad".into(),
+            task_id: "t1".into(),
+            kind: "doc".into(),
+            title: "broken.json".into(),
+            content: Some("{broken".into()),
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_action(InspectorAction::ShowArtifact("a_json".into()).into());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-mode-read", "selected": true },
+            { "op": "assert_node", "test_id": "artifact-json-summary", "label_contains": "Object · 2 keys" },
+            { "op": "click", "test_id": "artifact-mode-source" },
+            { "op": "assert_node", "test_id": "artifact-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "artifact-json-summary" },
+            { "op": "click", "test_id": "artifact-mode-read" },
+            { "op": "assert_node", "test_id": "artifact-json-summary" }
+        ]),
+    );
+    app.take_effects();
+    click(&mut app, "artifact-copy-formatted");
+    let Some(NativeAction::CopyText(copied)) = native(&mut app).pop() else {
+        panic!("expected formatted artifact JSON copy");
+    };
+    assert!(copied.contains("\n  \"ok\": true"), "{copied}");
+
+    app.state_mut()
+        .apply_action(InspectorAction::ShowArtifact("a_bad".into()).into());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "artifact-json-summary" },
+            { "op": "click", "test_id": "artifact-mode-read" },
+            { "op": "assert_node", "test_id": "artifact-json-error" }
+        ]),
+    );
+}

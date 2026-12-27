@@ -1,4 +1,7 @@
-use super::{chat, comments, diagram, editing, export, lines, markdown, revisions, selection, text};
+use super::{
+    chat, comments, diagram, editing, export, json_viewer, lines, markdown, revisions, selection,
+    text,
+};
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{DocMode, Edges, Role};
@@ -96,6 +99,9 @@ fn inset(child: Element) -> Element {
 fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source: &str) -> Element {
     if ctx.state.is_diagram_artifact(&artifact.id) {
         return diagram::view(ctx, artifact, source);
+    }
+    if let Some(json) = ctx.state.artifact_json_view(artifact, source) {
+        return json_viewer::build_artifact(ctx, artifact, &json);
     }
     if artifact.kind == "script" {
         return script_lines(ctx, artifact, source);

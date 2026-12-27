@@ -1,7 +1,8 @@
 use crate::features::inspector::OpenFile;
 use crate::logic::integrations::file_target::{find_artifact_for_path, is_image_path};
 use crate::logic::integrations::file_viewer::{
-    parse_csv_table, parse_json_for_viewer, CsvTable, JsonView, MAX_TABLE_ROWS,
+    json_extension_for_path, parse_csv_table, parse_json_for_viewer, CsvTable, JsonView,
+    MAX_TABLE_ROWS,
 };
 use crate::logic::integrations::table_view::{
     csv_delimiter_for_path, detect_numeric_columns, parse_numeric_cell,
@@ -82,6 +83,9 @@ impl AppState {
             }
             FilesAction::ToggleRawView => {
                 self.features.files.show_raw = !self.features.files.show_raw;
+            }
+            FilesAction::SetRawView(raw) => {
+                self.features.files.show_raw = raw;
             }
             FilesAction::SetBackdrop(backdrop) => self.features.files.backdrop = backdrop,
             FilesAction::ReloadPreview => self.features.files.reloads += 1,
@@ -203,8 +207,11 @@ impl AppState {
                 let tabs = extension.is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
                 self.load_table(content, if tabs { '\t' } else { ',' });
             }
-            "json" if line.is_none() => {
-                self.features.files.json = Some(parse_json_for_viewer(content, extension));
+            "json" => {
+                let view = parse_json_for_viewer(content, extension);
+                let show_raw = line.is_some() || !view.parses();
+                self.features.files.json = Some(view);
+                self.features.files.show_raw = show_raw;
             }
             _ => {}
         }
@@ -213,9 +220,6 @@ impl AppState {
     }
 
     pub(crate) fn thread_file_read(&mut self, path: &str) {
-        let Some(delimiter) = csv_delimiter_for_path(path) else {
-            return;
-        };
         let Some(open) = self.features.inspector.open_file.as_ref() else {
             return;
         };
@@ -227,10 +231,17 @@ impl AppState {
         else {
             return;
         };
-        let show_raw = open.line.is_some();
+        let has_line = open.line.is_some();
         let content = content.to_string();
-        self.load_table(&content, delimiter);
-        self.features.files.show_raw = show_raw;
+        if let Some(delimiter) = csv_delimiter_for_path(path) {
+            self.load_table(&content, delimiter);
+            self.features.files.show_raw = has_line;
+        } else if let Some(ext) = json_extension_for_path(path) {
+            let view = parse_json_for_viewer(&content, Some(ext));
+            let show_raw = has_line || !view.parses();
+            self.features.files.json = Some(view);
+            self.features.files.show_raw = show_raw;
+        }
     }
 
     fn load_table(&mut self, content: &str, delimiter: char) {
@@ -466,5 +477,68 @@ mod tests {
         assert!(state.features.files.show_raw);
         assert_eq!(state.features.files.numeric_columns, vec![false, true]);
         assert_eq!(state.features.files.table.as_ref().unwrap().rows.len(), 2);
+    }
+
+    #[test]
+    fn thread_json_files_default_to_formatted_when_valid_and_source_when_invalid() {
+        let mut state = AppState::empty_live(crate::DEFAULT_BACKEND_URL, false);
+        let open_and_read = |state: &mut AppState, path: &str, content: &str, line: Option<u32>| {
+            state.apply_action(
+                InspectorAction::OpenFile {
+                    task_id: Some("otask_1".into()),
+                    path: path.into(),
+                    line,
+                    line_end: None,
+                }
+                .into(),
+            );
+            let cmd: ApiCommand = ReviewCommand::ReadFile {
+                task_id: "otask_1".into(),
+                path: path.into(),
+            }
+            .into();
+            state.apply_response(
+                &cmd,
+                roger_protocol::ApiResponse::Review(roger_protocol::ReviewReply::ReadFile(
+                    Box::new(roger_protocol::TaskFileResponse {
+                        path: path.into(),
+                        display_path: path.into(),
+                        content: Some(content.into()),
+                        ..Default::default()
+                    }),
+                )),
+            );
+        };
+
+        open_and_read(&mut state, "config.jsonc", "{ // note\n  \"a\": 1,\n}", None);
+        assert!(!state.features.files.show_raw);
+        assert!(matches!(
+            state.features.files.json.as_ref(),
+            Some(JsonView::Document { error: None, .. })
+        ));
+        state.apply_action(FilesAction::SetRawView(true).into());
+        assert!(state.features.files.show_raw);
+        state.apply_action(FilesAction::SetRawView(false).into());
+        assert!(!state.features.files.show_raw);
+
+        open_and_read(&mut state, "broken.json", "{not valid", None);
+        assert!(state.features.files.show_raw);
+        assert!(matches!(
+            state.features.files.json.as_ref(),
+            Some(JsonView::Document { error: Some(_), .. })
+        ));
+
+        open_and_read(&mut state, "events.jsonl", "{\"id\":1}\n{\"id\":2}\n", None);
+        assert!(!state.features.files.show_raw);
+        assert!(matches!(
+            state.features.files.json.as_ref(),
+            Some(JsonView::Lines { records, .. }) if records.len() == 2
+        ));
+
+        open_and_read(&mut state, "bad.jsonl", "plain text\nmore text\n", None);
+        assert!(state.features.files.show_raw);
+
+        open_and_read(&mut state, "config.json", "{\"a\":1}", Some(1));
+        assert!(state.features.files.show_raw);
     }
 }

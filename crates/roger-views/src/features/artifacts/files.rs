@@ -1,14 +1,13 @@
-use super::{lines, table_viewer};
-use crate::features::widgets::{banner, empty_state, loading, small_button, text_line, wrapped};
+use super::{editing, json_viewer, lines, table_viewer};
+use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction,
-    FontWeight, IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis,
-    ShellAction, Size, UiAction, WebAuth, WebContent,
+    Border, Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction, FontWeight,
+    IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis, ShellAction, Size,
+    UiAction, WebAuth, WebContent,
 };
 use roger_kit::{
-    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, virtual_list,
-    ButtonVariant, Tone,
+    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, ButtonVariant, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
@@ -18,7 +17,7 @@ use roger_protocol::{
 use roger_state::features::files::{is_markdown_path, FILE_LINES};
 use roger_state::features::inspector::OpenFile;
 use roger_state::logic::integrations::file_target::{is_image_path, resolve_doc_relative_path};
-use roger_state::logic::integrations::file_viewer::{format_file_size, JsonView};
+use roger_state::logic::integrations::file_viewer::format_file_size;
 use roger_state::logic::threads::age::format_full_timestamp;
 use roger_text::highlight::Language;
 use roger_text::md::{ImageKeys, MdOptions};
@@ -129,7 +128,7 @@ fn chat_file(ctx: &RenderCtx<'_>, open: &OpenFile) -> Vec<Element> {
     };
     let textual = open.line.is_some()
         || file.is_markdown
-        || matches!(file.viewer_kind.as_str(), "code" | "text");
+        || matches!(file.viewer_kind.as_str(), "code" | "text" | "json");
     let Some(content) = file.content.as_deref().filter(|_| textual) else {
         return vec![path_line(ctx, &file.display_path), rich(ctx, file)];
     };
@@ -212,7 +211,9 @@ fn text(
     } = source;
     let files = &ctx.state.features.files;
     let mut head = path_line(ctx, path).child(roger_kit::spacer());
-    if files.table.is_some() {
+    if files.json.is_some() {
+        head = head.child(json_mode_switch(ctx, !files.show_raw));
+    } else if files.table.is_some() {
         let toggle_label = if files.show_raw { "Table" } else { "Raw" };
         head = head.child(
             small_button(
@@ -239,6 +240,14 @@ fn text(
         FileCopy::Content,
     ));
     let mut parts = vec![head];
+    if let Some(json) = files.json.as_ref().filter(|_| !files.show_raw) {
+        if truncated {
+            let notice = "Preview truncated to the first section of the file.";
+            parts.push(note(ctx, "file-truncated", notice.to_string()));
+        }
+        parts.push(json_viewer::build_file(ctx, path, json));
+        return parts;
+    }
     if let Some(table) = files.table.as_ref().filter(|_| !files.show_raw) {
         if truncated {
             let notice = "Preview truncated to the first section of the file.";
@@ -327,7 +336,7 @@ fn rich(ctx: &RenderCtx<'_>, file: &FileViewerContent) -> Element {
             None => binary(ctx, file, NO_PREVIEW),
         },
         "json" => match &files.json {
-            Some(json) => json_view(ctx, file, json),
+            Some(json) => json_viewer::build_file(ctx, &file.name, json),
             None => binary(ctx, file, NO_PREVIEW),
         },
         "font" => binary(ctx, file, "Font preview isn’t available here."),
@@ -752,124 +761,35 @@ fn binary(ctx: &RenderCtx<'_>, file: &FileViewerContent, reason: &str) -> Elemen
     stage
 }
 
-fn json_view(ctx: &RenderCtx<'_>, file: &FileViewerContent, json: &JsonView) -> Element {
+fn json_mode_switch(ctx: &RenderCtx<'_>, formatted: bool) -> Element {
     let tokens = ctx.tokens;
-    let (summary, error) = match json {
-        JsonView::Document { summary, error, .. } => (summary, error.as_deref()),
-        JsonView::Lines { summary, .. } => (summary, None),
-    };
-    let mut controls = bar().child(
-        badge(summary.clone(), Tone::Muted, tokens)
-            .with_test_id("file-json-summary")
-            .with_label(summary.clone()),
-    );
-    if let Some(error) = error {
-        controls = controls
-            .child(Element::icon(IconKind::AlertTriangle, tokens.danger, 12.0))
-            .child(
-                text_line(error, tokens.size_xs, tokens.danger)
-                    .with_test_id("file-json-error")
-                    .with_tooltip(error),
-            );
-    }
-    controls = controls.child(roger_kit::spacer());
-    if matches!(json, JsonView::Document { error: None, .. }) {
-        controls = controls.child(copy_button(
+    Element::row(Role::TabList)
+        .with_label("View mode")
+        .with_style(
+            LayoutStyle::row()
+                .gap(2.0)
+                .padding(Edges::all(2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .arrow_navigation(true)
+        .child(editing::seg_button(
             ctx,
-            "file-copy-formatted",
-            "Copy formatted",
-            "Copy formatted",
-            "file-formatted",
-            FileCopy::FormattedJson,
-        ));
-    }
-    let language = Language::from_fence("json");
-    let view = fill().child(controls);
-    match json {
-        JsonView::Document { formatted, .. } => {
-            let lines: Vec<&str> = formatted.split('\n').collect();
-            view.child(lines::list(
-                ctx,
-                lines::Code {
-                    list: FILE_LINES,
-                    row: "file-line",
-                    label: format!("Formatted JSON of {}", file.name),
-                    numbered: true,
-                    language,
-                    marked: None,
-                },
-                &lines,
-            ))
-        }
-        JsonView::Lines {
-            records,
-            is_truncated,
-            ..
-        } => {
-            let mut view = view;
-            if *is_truncated {
-                let notice = format!(
-                    "Showing first {} records. Switch to Source or Download for the full file.",
-                    records.len()
-                );
-                view = view.child(note(ctx, "file-json-truncated", notice));
-            }
-            if records.is_empty() {
-                return view.child(empty_state(
-                    ctx,
-                    "file-json-empty",
-                    "No JSON records found.",
-                    "",
-                    Vec::new(),
-                ));
-            }
-            let mut list = virtual_list(
-                ctx.ui,
-                "file-records",
-                records.len(),
-                96.0,
-                tokens,
-                |index| record(ctx, &records[index], language),
-            );
-            list.style.flex_grow = 1.0;
-            view.child(list.selection_region("file-records"))
-        }
-    }
-}
-
-fn record(
-    ctx: &RenderCtx<'_>,
-    record: &roger_state::logic::integrations::file_viewer::JsonlRecord,
-    language: Option<Language>,
-) -> Element {
-    let tokens = ctx.tokens;
-    let number = record.line;
-    let mut head = bar().child(badge(format!("Line {number}"), Tone::Muted, tokens));
-    if let Some(error) = &record.error {
-        head = head.child(text_line(error, tokens.size_xs, tokens.danger));
-    }
-    head = head.child(roger_kit::spacer()).child(copy_button(
-        ctx,
-        &format!("file-record-copy-{number}"),
-        "Copy",
-        &format!("Copy record on line {number}"),
-        &format!("file-record-{number}"),
-        FileCopy::Record(number),
-    ));
-    let region = format!("file-record-{number}");
-    let code = lines::Code {
-        list: &region,
-        row: &region,
-        label: String::new(),
-        language,
-        marked: None,
-        numbered: false,
-    };
-    let body = record.formatted.split('\n').enumerate();
-    Element::column(Role::ListItem)
-        .with_test_id(format!("file-record-{number}"))
-        .with_label(format!("Line {number}"))
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-        .child(head)
-        .children(body.map(|(index, line)| lines::line(ctx, &code, index, line)))
+            "file-mode-formatted",
+            "Formatted",
+            IconKind::Eye,
+            formatted,
+            FilesAction::SetRawView(false).into(),
+        ))
+        .child(editing::seg_button(
+            ctx,
+            "file-mode-source",
+            "Source",
+            IconKind::Code,
+            !formatted,
+            FilesAction::SetRawView(true).into(),
+        ))
 }

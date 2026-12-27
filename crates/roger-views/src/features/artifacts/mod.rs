@@ -8,6 +8,7 @@ pub mod editing;
 pub mod export;
 pub mod files;
 pub mod image_compare;
+pub mod json_viewer;
 pub mod lines;
 pub mod media;
 pub mod revisions;
