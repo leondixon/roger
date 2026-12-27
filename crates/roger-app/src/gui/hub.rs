@@ -1,11 +1,15 @@
+use roger_protocol::{SyncHubConfig, SyncState};
 use roger_shell::keychain::{SecretStore, HUB_KEYCHAIN_SERVICE};
+use roger_state::client::hub::SyncApiOutcome;
 use roger_state::clock::now_ms;
-use roger_state::features::settings::{
-    HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS,
+use roger_state::features::settings::hub::{
+    HUB_SYNC_BACKGROUND_INTERVAL_SECS, HUB_SYNC_VISIBLE_INTERVAL_SECS,
 };
+use roger_state::features::settings::{HUB_CHECK_INTERVAL_SECS, HUB_CHECK_MAX_BACKOFF_SECS};
 use roger_state::prefs::HubPrefs;
 use roger_state::{
-    probe_hub, validate_hub_address, HubEffect, HubEvent, HubProbeOutcome, HUB_PROBE_TIMEOUT,
+    probe_hub, validate_hub_address, BackendClient, HubEffect, HubEvent, HubProbeOutcome,
+    HUB_PROBE_TIMEOUT,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -19,6 +23,14 @@ pub(super) enum HubEventKind {
     Test,
     Connect,
     Poll,
+    Sync,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendLinkState {
+    Initial,
+    Connected,
+    Disconnected,
 }
 
 #[derive(Debug)]
@@ -31,12 +43,22 @@ pub(super) struct HubMessage {
 pub(super) struct HubManager {
     secrets: Arc<dyn SecretStore>,
     account: String,
+    local_client: Option<BackendClient>,
     poll_generation: u64,
     test_generation: u64,
     action_task: Option<AbortHandle>,
     poll_task: Option<AbortHandle>,
+    sync_config_task: Option<AbortHandle>,
+    sync_poll_task: Option<AbortHandle>,
+    connected_address: Option<String>,
+    hub_visible: bool,
+    backend_link: BackendLinkState,
+    pushed_successfully: bool,
+    sync_unsupported: bool,
     poll_base_interval: Duration,
     poll_max_backoff: Duration,
+    sync_visible_interval: Duration,
+    sync_background_interval: Duration,
     probe_timeout: Duration,
 }
 
@@ -59,16 +81,30 @@ fn backoff_delay(base: Duration, max: Duration, consecutive_failures: u32) -> Du
 }
 
 impl HubManager {
-    pub(super) fn new(secrets: Arc<dyn SecretStore>, data_dir: Option<&Path>) -> Self {
+    pub(super) fn new(
+        secrets: Arc<dyn SecretStore>,
+        data_dir: Option<&Path>,
+        local_client: Option<BackendClient>,
+    ) -> Self {
         Self {
             secrets,
             account: account_for_data_dir(data_dir),
+            local_client,
             poll_generation: 0,
             test_generation: 0,
             action_task: None,
             poll_task: None,
+            sync_config_task: None,
+            sync_poll_task: None,
+            connected_address: None,
+            hub_visible: false,
+            backend_link: BackendLinkState::Initial,
+            pushed_successfully: false,
+            sync_unsupported: false,
             poll_base_interval: Duration::from_secs(HUB_CHECK_INTERVAL_SECS),
             poll_max_backoff: Duration::from_secs(HUB_CHECK_MAX_BACKOFF_SECS),
+            sync_visible_interval: Duration::from_secs(HUB_SYNC_VISIBLE_INTERVAL_SECS),
+            sync_background_interval: Duration::from_secs(HUB_SYNC_BACKGROUND_INTERVAL_SECS),
             probe_timeout: HUB_PROBE_TIMEOUT,
         }
     }
@@ -84,12 +120,54 @@ impl HubManager {
         Self {
             secrets,
             account: account.into(),
+            local_client: None,
             poll_generation: 0,
             test_generation: 0,
             action_task: None,
             poll_task: None,
+            sync_config_task: None,
+            sync_poll_task: None,
+            connected_address: None,
+            hub_visible: false,
+            backend_link: BackendLinkState::Initial,
+            pushed_successfully: false,
+            sync_unsupported: false,
             poll_base_interval,
             poll_max_backoff,
+            sync_visible_interval: Duration::from_secs(HUB_SYNC_VISIBLE_INTERVAL_SECS),
+            sync_background_interval: Duration::from_secs(HUB_SYNC_BACKGROUND_INTERVAL_SECS),
+            probe_timeout,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_sync_timing(
+        secrets: Arc<dyn SecretStore>,
+        account: impl Into<String>,
+        local_client: Option<BackendClient>,
+        sync_visible_interval: Duration,
+        sync_background_interval: Duration,
+        probe_timeout: Duration,
+    ) -> Self {
+        Self {
+            secrets,
+            account: account.into(),
+            local_client,
+            poll_generation: 0,
+            test_generation: 0,
+            action_task: None,
+            poll_task: None,
+            sync_config_task: None,
+            sync_poll_task: None,
+            connected_address: None,
+            hub_visible: false,
+            backend_link: BackendLinkState::Initial,
+            pushed_successfully: false,
+            sync_unsupported: false,
+            poll_base_interval: Duration::from_secs(HUB_CHECK_INTERVAL_SECS),
+            poll_max_backoff: Duration::from_secs(HUB_CHECK_MAX_BACKOFF_SECS),
+            sync_visible_interval,
+            sync_background_interval,
             probe_timeout,
         }
     }
@@ -97,9 +175,10 @@ impl HubManager {
     pub(super) fn accept(&self, message: &HubMessage) -> bool {
         match message.kind {
             HubEventKind::Test => message.generation == self.test_generation,
-            HubEventKind::TokenStatus | HubEventKind::Connect | HubEventKind::Poll => {
-                message.generation == self.poll_generation
-            }
+            HubEventKind::TokenStatus
+            | HubEventKind::Connect
+            | HubEventKind::Poll
+            | HubEventKind::Sync => message.generation == self.poll_generation,
         }
     }
 
@@ -133,7 +212,15 @@ impl HubManager {
                 .as_deref()
                 .and_then(|raw| validate_hub_address(raw).ok())
             {
-                self.start_polling(runtime, address, true, send);
+                self.connected_address = Some(address.clone());
+                self.pushed_successfully = false;
+                self.sync_unsupported = false;
+                if self.local_client.is_some() {
+                    self.push_hub_config(runtime, address, Arc::clone(&send));
+                    self.start_sync_polling(runtime, false, send);
+                } else {
+                    self.start_polling(runtime, address, true, send);
+                }
             }
         }
     }
@@ -185,14 +272,27 @@ impl HubManager {
             }
             HubEffect::Connect { address, token } => {
                 self.stop_polling();
+                self.stop_sync_polling();
+                self.stop_sync_config();
+                if self
+                    .connected_address
+                    .as_deref()
+                    .is_some_and(|prev| prev != address)
+                {
+                    self.connected_address = None;
+                    self.delete_sync_hub(runtime);
+                }
                 if let Some(task) = self.action_task.take() {
                     task.abort();
                 }
                 self.poll_generation += 1;
+                self.pushed_successfully = false;
+                self.sync_unsupported = false;
                 let generation = self.poll_generation;
                 let secrets = Arc::clone(&self.secrets);
                 let account = self.account.clone();
                 let timeout = self.probe_timeout;
+                let local_client = self.local_client.clone();
                 let handle = runtime.spawn(async move {
                     let typed = token.clone();
                     let resolved = match resolve_token(Arc::clone(&secrets), account.clone(), token)
@@ -239,6 +339,15 @@ impl HubManager {
                         } else {
                             resolved.is_some()
                         };
+                        let sync_outcome = if let Some(client) = local_client {
+                            let config = SyncHubConfig {
+                                address: address.clone(),
+                                token: resolved.unwrap_or_default(),
+                            };
+                            Some(client.put_sync_hub(&config).await)
+                        } else {
+                            None
+                        };
                         send(HubMessage {
                             kind: HubEventKind::Connect,
                             generation,
@@ -249,6 +358,9 @@ impl HubManager {
                                 at_ms: now_ms(),
                             },
                         });
+                        if let Some(sync_outcome) = sync_outcome {
+                            emit_sync_outcome(sync_outcome, generation, &send);
+                        }
                     } else {
                         send(HubMessage {
                             kind: HubEventKind::Connect,
@@ -266,12 +378,18 @@ impl HubManager {
             }
             HubEffect::Disconnect => {
                 self.stop_polling();
+                self.stop_sync_polling();
+                self.stop_sync_config();
                 if let Some(task) = self.action_task.take() {
                     task.abort();
                 }
+                self.connected_address = None;
+                self.pushed_successfully = false;
+                self.sync_unsupported = false;
                 self.poll_generation += 1;
                 self.test_generation += 1;
                 self.delete_saved_token(runtime);
+                self.delete_sync_hub(runtime);
             }
             HubEffect::ClearToken => {
                 if let Some(task) = self.action_task.take() {
@@ -281,6 +399,218 @@ impl HubManager {
                 self.test_generation += 1;
                 self.delete_saved_token(runtime);
             }
+        }
+    }
+
+    pub(super) fn after_event(
+        &mut self,
+        runtime: &Runtime,
+        event: &HubEvent,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        match event {
+            HubEvent::ConnectFinished {
+                address,
+                outcome: HubProbeOutcome::Connected(_),
+                ..
+            } => {
+                self.connected_address = Some(address.clone());
+                if self.local_client.is_some() {
+                    if !self.sync_unsupported {
+                        self.start_sync_polling(runtime, false, send);
+                    }
+                } else {
+                    self.start_polling(runtime, address.clone(), false, send);
+                }
+            }
+            HubEvent::SyncStatusUpdated { .. } => {
+                self.pushed_successfully = true;
+                self.sync_unsupported = false;
+            }
+            HubEvent::SyncUnsupported => {
+                self.sync_unsupported = true;
+                self.stop_sync_polling();
+            }
+            HubEvent::SyncRefusedNonLoopback => {
+                self.stop_sync_polling();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn on_backend_reconnected(
+        &mut self,
+        runtime: &Runtime,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        if self.local_client.is_none() {
+            return;
+        }
+        let Some(address) = self.connected_address.clone() else {
+            return;
+        };
+        self.sync_unsupported = false;
+        self.pushed_successfully = false;
+        self.push_hub_config(runtime, address, Arc::clone(&send));
+        self.start_sync_polling(runtime, false, send);
+    }
+
+    fn next_backend_link(&self, is_connected: bool, is_disconnected: bool) -> BackendLinkState {
+        if is_connected {
+            BackendLinkState::Connected
+        } else if is_disconnected {
+            BackendLinkState::Disconnected
+        } else {
+            self.backend_link
+        }
+    }
+
+    pub(super) fn needs_sync_update(
+        &self,
+        hub_visible: bool,
+        is_connected: bool,
+        is_disconnected: bool,
+    ) -> bool {
+        self.hub_visible != hub_visible
+            || self.backend_link != self.next_backend_link(is_connected, is_disconnected)
+    }
+
+    pub(super) fn update_runtime_state(
+        &mut self,
+        runtime: &Runtime,
+        hub_visible: bool,
+        is_connected: bool,
+        is_disconnected: bool,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        let prev_visible = self.hub_visible;
+        let prev_link = self.backend_link;
+        let next_link = self.next_backend_link(is_connected, is_disconnected);
+        self.hub_visible = hub_visible;
+        self.backend_link = next_link;
+
+        if next_link == BackendLinkState::Connected && prev_link == BackendLinkState::Disconnected {
+            self.on_backend_reconnected(runtime, send);
+            return;
+        }
+        if next_link == BackendLinkState::Connected
+            && prev_link == BackendLinkState::Initial
+            && self.connected_address.is_some()
+            && !self.pushed_successfully
+            && !self.sync_unsupported
+        {
+            self.on_backend_reconnected(runtime, send);
+            return;
+        }
+        if hub_visible != prev_visible
+            && self.local_client.is_some()
+            && self.connected_address.is_some()
+            && !self.sync_unsupported
+        {
+            self.start_sync_polling(runtime, hub_visible, send);
+        }
+    }
+
+    fn push_hub_config(
+        &mut self,
+        runtime: &Runtime,
+        address: String,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        self.stop_sync_config();
+        let Some(client) = self.local_client.clone() else {
+            return;
+        };
+        let generation = self.poll_generation;
+        let secrets = Arc::clone(&self.secrets);
+        let account = self.account.clone();
+        let handle = runtime.spawn(async move {
+            let Ok(token) = resolve_token(secrets, account, None).await else {
+                return;
+            };
+            let config = SyncHubConfig {
+                address,
+                token: token.unwrap_or_default(),
+            };
+            let outcome = client.put_sync_hub(&config).await;
+            emit_sync_outcome(outcome, generation, &send);
+        });
+        self.sync_config_task = Some(handle.abort_handle());
+    }
+
+    fn delete_sync_hub(&self, runtime: &Runtime) {
+        let Some(client) = self.local_client.clone() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let _ = client.delete_sync_hub().await;
+        });
+    }
+
+    fn start_sync_polling(
+        &mut self,
+        runtime: &Runtime,
+        immediate: bool,
+        send: Arc<dyn Fn(HubMessage) + Send + Sync>,
+    ) {
+        self.stop_sync_polling();
+        let Some(client) = self.local_client.clone() else {
+            return;
+        };
+        let Some(address) = self.connected_address.clone() else {
+            return;
+        };
+        let generation = self.poll_generation;
+        let interval = if self.hub_visible {
+            self.sync_visible_interval
+        } else {
+            self.sync_background_interval
+        };
+        let secrets = Arc::clone(&self.secrets);
+        let account = self.account.clone();
+        let handle = runtime.spawn(async move {
+            if !immediate {
+                tokio::time::sleep(interval).await;
+            }
+            loop {
+                let mut outcome = client.get_sync_status().await;
+                // why: if the local backend restarted silently and lost its in-memory token, re-send PUT once.
+                if let SyncApiOutcome::Status(ref status) = outcome {
+                    if !status.on && status.state == SyncState::Off {
+                        if let Ok(token) =
+                            resolve_token(Arc::clone(&secrets), account.clone(), None).await
+                        {
+                            let config = SyncHubConfig {
+                                address: address.clone(),
+                                token: token.unwrap_or_default(),
+                            };
+                            outcome = client.put_sync_hub(&config).await;
+                        }
+                    }
+                }
+                let stop = matches!(
+                    outcome,
+                    SyncApiOutcome::NotSupported | SyncApiOutcome::RefusedNonLoopback
+                );
+                emit_sync_outcome(outcome, generation, &send);
+                if stop {
+                    break;
+                }
+                tokio::time::sleep(interval).await;
+            }
+        });
+        self.sync_poll_task = Some(handle.abort_handle());
+    }
+
+    fn stop_sync_polling(&mut self) {
+        if let Some(task) = self.sync_poll_task.take() {
+            task.abort();
+        }
+    }
+
+    fn stop_sync_config(&mut self) {
+        if let Some(task) = self.sync_config_task.take() {
+            task.abort();
         }
     }
 
@@ -353,10 +683,30 @@ impl HubManager {
 impl Drop for HubManager {
     fn drop(&mut self) {
         self.stop_polling();
+        self.stop_sync_polling();
+        self.stop_sync_config();
         if let Some(task) = self.action_task.take() {
             task.abort();
         }
     }
+}
+
+fn emit_sync_outcome(
+    outcome: SyncApiOutcome,
+    generation: u64,
+    send: &Arc<dyn Fn(HubMessage) + Send + Sync>,
+) {
+    let event = match outcome {
+        SyncApiOutcome::Status(status) => HubEvent::SyncStatusUpdated { status },
+        SyncApiOutcome::NotSupported => HubEvent::SyncUnsupported,
+        SyncApiOutcome::RefusedNonLoopback => HubEvent::SyncRefusedNonLoopback,
+        SyncApiOutcome::ReadOnly | SyncApiOutcome::Unavailable => return,
+    };
+    send(HubMessage {
+        kind: HubEventKind::Sync,
+        generation,
+        event,
+    });
 }
 
 async fn resolve_token(
@@ -566,5 +916,407 @@ mod tests {
             }
         }
         assert_eq!(store.get(HUB_KEYCHAIN_SERVICE, "test-acct").unwrap(), None);
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut buf = [0u8; 2048];
+        let mut expected_total: Option<usize> = None;
+        loop {
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+            if expected_total.is_none() {
+                if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header_end = pos + 4;
+                    let headers = String::from_utf8_lossy(&data[..header_end]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(header_end + content_len);
+                }
+            }
+            if let Some(total) = expected_total {
+                if data.len() >= total {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    async fn spawn_mock_local_sync(
+        mode: Arc<std::sync::Mutex<String>>,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mode = Arc::clone(&mode);
+                let requests = Arc::clone(&requests);
+                tokio::spawn(async move {
+                    let req = read_http_request(&mut stream).await;
+                    requests.lock().unwrap().push(req.clone());
+                    let current = mode.lock().unwrap().clone();
+                    let (status, body) = if current == "404" {
+                        ("404 Not Found", "")
+                    } else if !(req.contains("authorization: Bearer local-secret")
+                        || req.contains("Authorization: Bearer local-secret"))
+                    {
+                        ("401 Unauthorized", "")
+                    } else if req.starts_with("DELETE /api/sync/hub ") {
+                        (
+                            "200 OK",
+                            r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
+                        )
+                    } else if req.starts_with("GET /api/sync/status ") && current == "restarted" {
+                        *mode.lock().unwrap() = "ok".to_string();
+                        (
+                            "200 OK",
+                            r#"{"on":false,"hub_name":null,"state":"off","detail":null,"waiting":0,"last_synced_at":null,"clashes":0,"machines":[]}"#,
+                        )
+                    } else {
+                        (
+                            "200 OK",
+                            r#"{"on":true,"hub_name":"mini","state":"up_to_date","detail":null,"waiting":0,"last_synced_at":"2026-12-27T10:00:00Z","clashes":0,"machines":[]}"#,
+                        )
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[test]
+    fn connect_sends_put_polls_status_and_disconnect_sends_delete() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_hits = Arc::new(AtomicUsize::new(0));
+        let hub_url = rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+
+        let local_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_millis(40),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url.clone(),
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let msg1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(manager.accept(&msg1));
+        assert!(matches!(
+            msg1.event,
+            HubEvent::ConnectFinished {
+                outcome: HubProbeOutcome::Connected(_),
+                saved_token: true,
+                ..
+            }
+        ));
+        manager.after_event(&rt, &msg1.event, Arc::clone(&send));
+
+        let msg2 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(manager.accept(&msg2));
+        assert!(matches!(
+            msg2.event,
+            HubEvent::SyncStatusUpdated { ref status } if status.state == SyncState::UpToDate
+        ));
+        manager.after_event(&rt, &msg2.event, Arc::clone(&send));
+
+        manager.update_runtime_state(&rt, true, true, false, Arc::clone(&send));
+        let poll_msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(poll_msg.event, HubEvent::SyncStatusUpdated { .. }));
+
+        manager.handle(&rt, HubEffect::Disconnect, Arc::clone(&send));
+        std::thread::sleep(Duration::from_millis(80));
+        let snapshot = local_reqs.lock().unwrap().clone();
+        assert!(
+            snapshot.iter().any(|r| {
+                r.starts_with("PUT /api/sync/hub ")
+                    && r.contains(&hub_url)
+                    && r.contains("good-token")
+            }),
+            "expected PUT /api/sync/hub, got: {snapshot:?}"
+        );
+        assert!(
+            snapshot
+                .iter()
+                .any(|r| r.starts_with("GET /api/sync/status ")),
+            "expected GET /api/sync/status, got: {snapshot:?}"
+        );
+        assert!(
+            snapshot
+                .iter()
+                .any(|r| r.starts_with("DELETE /api/sync/hub ")),
+            "expected DELETE /api/sync/hub, got: {snapshot:?}"
+        );
+        let after_disconnect = local_reqs.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(local_reqs.lock().unwrap().len(), after_disconnect);
+    }
+
+    #[test]
+    fn startup_and_backend_restart_resend_put_to_local_backend() {
+        let rt = Runtime::new().unwrap();
+        let local_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        store
+            .set(HUB_KEYCHAIN_SERVICE, "test-acct", "saved-hub-token")
+            .unwrap();
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_millis(40),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        let prefs = HubPrefs {
+            address: Some("http://127.0.0.1:49999".into()),
+            connected: true,
+            hub_name: Some("mini".into()),
+            last_seen_ms: None,
+        };
+        manager.start_from_prefs(&rt, &prefs, Arc::clone(&send));
+        loop {
+            let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            manager.after_event(&rt, &msg.event, Arc::clone(&send));
+            if matches!(msg.event, HubEvent::SyncStatusUpdated { .. }) {
+                break;
+            }
+        }
+        let put_count = || {
+            local_reqs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("PUT /api/sync/hub "))
+                .count()
+        };
+        assert_eq!(put_count(), 1);
+
+        manager.update_runtime_state(&rt, false, true, false, Arc::clone(&send));
+        manager.update_runtime_state(&rt, false, false, true, Arc::clone(&send));
+        manager.update_runtime_state(&rt, false, true, false, Arc::clone(&send));
+        let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(msg.event, HubEvent::SyncStatusUpdated { .. }));
+        assert_eq!(put_count(), 2);
+
+        manager.on_backend_reconnected(&rt, Arc::clone(&send));
+        let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(msg.event, HubEvent::SyncStatusUpdated { .. }));
+        assert_eq!(put_count(), 3);
+
+        *local_mode.lock().unwrap() = "restarted".to_string();
+        manager.update_runtime_state(&rt, true, true, false, Arc::clone(&send));
+        let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(msg.event, HubEvent::SyncStatusUpdated { .. }));
+        assert!(put_count() >= 4);
+    }
+
+    #[test]
+    fn local_backend_404_stays_quiet_and_non_loopback_refuses_token() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_hits = Arc::new(AtomicUsize::new(0));
+        let hub_url = rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+
+        let local_mode = Arc::new(std::sync::Mutex::new("404".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url.clone(),
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let msg1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        manager.after_event(&rt, &msg1.event, Arc::clone(&send));
+        let msg2 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(msg2.event, HubEvent::SyncUnsupported);
+        manager.after_event(&rt, &msg2.event, Arc::clone(&send));
+
+        let after_404 = local_reqs.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(local_reqs.lock().unwrap().len(), after_404);
+
+        let non_loopback =
+            BackendClient::new("http://100.64.1.2:47821", Some("local-secret".into()));
+        let mut manager2 = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct-2",
+            Some(non_loopback),
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+        );
+        let (tx2, rx2) = std::sync::mpsc::channel::<HubMessage>();
+        let send2: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx2.send(msg);
+        });
+        manager2.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url,
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send2),
+        );
+        let _ = rx2.recv_timeout(Duration::from_secs(2)).unwrap();
+        let refused = rx2.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(refused.event, HubEvent::SyncRefusedNonLoopback);
+    }
+
+    #[test]
+    fn failed_connect_sends_no_put_and_address_change_sends_delete() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_hits = Arc::new(AtomicUsize::new(0));
+        let hub_url = rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+        let other_hub_url =
+            rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+
+        let local_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_secs(5),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url.clone(),
+                token: Some("wrong-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let failed = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            failed.event,
+            HubEvent::ConnectFinished {
+                outcome: HubProbeOutcome::WrongToken,
+                ..
+            }
+        ));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(local_reqs.lock().unwrap().is_empty());
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url,
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let ok1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        manager.after_event(&rt, &ok1.event, Arc::clone(&send));
+        let sync1 = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        manager.after_event(&rt, &sync1.event, Arc::clone(&send));
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: other_hub_url,
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let _ = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let reqs = local_reqs.lock().unwrap();
+        assert!(
+            reqs.iter().any(|r| r.starts_with("DELETE /api/sync/hub ")),
+            "expected DELETE when address changed, got: {reqs:?}"
+        );
     }
 }

@@ -51,7 +51,7 @@ use roger_shell::{
     toggle_macos_fullscreen, DockClicks, Swipes,
 };
 use roger_state::features::shell::QuickMessage;
-use roger_state::{AppState, BackendClient, ChatNotification, HubEffect, HubEvent, HubProbeOutcome};
+use roger_state::{AppState, BackendClient, ChatNotification, HubEffect};
 use roger_test::TestStep;
 use roger_tokens::TokenStore;
 use session::picked_events;
@@ -208,6 +208,7 @@ impl NativeApp {
         let hub = HubManager::new(
             hub_secret_store(native.headless.is_some()),
             native.data_dir.as_deref(),
+            opts.live_client.clone(),
         );
         Ok(Self {
             // why: an unattended run must not import or change the user's saved approvals.
@@ -523,6 +524,17 @@ impl NativeApp {
                 self.is_restarting = true;
                 event_loop.exit();
             }
+            if matches!(
+                event,
+                BackendEvent::DevReload {
+                    resumed_threads: Ok(_),
+                    ..
+                }
+            ) && !self.template.state.connection.is_demo()
+            {
+                let sender = self.hub_sender();
+                self.hub.on_backend_reconnected(&self.runtime, sender);
+            }
             for session in self.sessions.values_mut() {
                 if matches!(event, BackendEvent::ViewsBuilt) {
                     session.check_hot_reload_now();
@@ -554,6 +566,37 @@ impl NativeApp {
             for (id, request) in requests {
                 let result = self.perform(event_loop, id, request);
                 self.report(id, result);
+            }
+        }
+        if !self.template.state.connection.is_demo() {
+            let hub_visible = self
+                .sessions
+                .values()
+                .any(|session| session.state.is_hub_section_visible());
+            let is_connected = self
+                .sessions
+                .values()
+                .any(|session| session.state.connection.is_connected());
+            let is_disconnected = !is_connected
+                && self.sessions.values().any(|session| {
+                    matches!(
+                        session.state.connection,
+                        roger_state::ConnectionStatus::Reconnecting { .. }
+                            | roger_state::ConnectionStatus::Offline(_)
+                    )
+                });
+            if self
+                .hub
+                .needs_sync_update(hub_visible, is_connected, is_disconnected)
+            {
+                let sender = self.hub_sender();
+                self.hub.update_runtime_state(
+                    &self.runtime,
+                    hub_visible,
+                    is_connected,
+                    is_disconnected,
+                    sender,
+                );
             }
         }
     }
@@ -851,22 +894,12 @@ impl NativeApp {
                 if !self.hub.accept(&message) {
                     return Ok(());
                 }
-                let start_poll = match &message.event {
-                    HubEvent::ConnectFinished {
-                        address,
-                        outcome: HubProbeOutcome::Connected(_),
-                        ..
-                    } => Some(address.clone()),
-                    _ => None,
-                };
                 for session in self.sessions.values_mut() {
                     session.apply_hub_event(message.event.clone());
                 }
-                if let Some(address) = start_poll {
-                    let sender = self.hub_sender();
-                    self.hub
-                        .start_polling(&self.runtime, address, false, sender);
-                }
+                let sender = self.hub_sender();
+                self.hub
+                    .after_event(&self.runtime, &message.event, sender);
             }
             NativeAppEvent::Step(step) => self.step_received(event_loop, step),
             NativeAppEvent::ImageFetched { session, bytes } => {
