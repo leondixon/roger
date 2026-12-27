@@ -31,6 +31,25 @@ pub enum NativeAction {
         surface_id: String,
         json: String,
     },
+    CaptureScreenshot,
+    ToggleScreenRecording,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptureState {
+    #[default]
+    Idle,
+    Recording,
+    Encoding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureStatus {
+    pub state: CaptureState,
+    pub started_at_ms: Option<u64>,
+    pub max_duration_secs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +66,7 @@ pub enum NativeEvent {
     PerfSample(PerfSample),
     WindowFocused(bool),
     Web(WebEvent),
+    Capture(CaptureStatus),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

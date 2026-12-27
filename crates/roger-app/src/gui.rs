@@ -18,7 +18,7 @@ use effects::BackendLink;
 use frame::frame_interval_for_refresh;
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{CursorKind, FrameOutput, Point, Size, ThemeMode};
-use roger_gpu::{wgpu, GpuDevice, OffscreenRenderer, UiRenderer};
+use roger_gpu::{wgpu, FrameCapture, GpuDevice, OffscreenRenderer, UiRenderer};
 use roger_shell::web::WebHost;
 use roger_shell::{sync_macos_window_appearance, A11yEvent, AccessKitBridge};
 use roger_state::clock::now_ms;
@@ -141,6 +141,7 @@ struct RogerAppHandler {
     first_picture_ms: Option<f64>,
     window_state: Option<WindowRenderState>,
     offscreen: Option<Offscreen>,
+    frame_capture: FrameCapture,
     last_system_check: Option<Instant>,
     live_client: Option<BackendClient>,
     link: Option<BackendLink>,
@@ -221,6 +222,7 @@ impl RogerAppHandler {
             first_picture_ms: None,
             window_state: None,
             offscreen: None,
+            frame_capture: FrameCapture::new(),
             last_system_check: None,
             live_client,
             link,

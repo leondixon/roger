@@ -1,6 +1,7 @@
 //! why: sessions never call the system: they queue a [`NativeRequest`], get a [`NativeEvent`].
 
 mod actions;
+mod capture;
 mod headless;
 mod menu;
 mod quick_entry;
@@ -31,7 +32,7 @@ use roger_shell::clipboard::write_image;
 use roger_shell::dialogs::{
     pick_directory, pick_files, pick_save_path, show_message, MessageBox, SaveSuggestion,
 };
-use roger_shell::files::{describe_picked_file, BackendFile};
+use roger_shell::files::{describe_picked_file, prune_dev_captures, BackendFile};
 use roger_shell::keychain::hub_secret_store;
 use roger_shell::menu::{
     application_menu, context_menu, show_context_menu, AppMenu, AppMenuOptions, MenuCommand,
@@ -124,6 +125,15 @@ pub(super) enum NativeAppEvent {
         filename: String,
         bytes: Vec<u8>,
     },
+    WebSnapshotReady {
+        shot_id: u64,
+        index: usize,
+        png: Result<Vec<u8>>,
+    },
+    RecordingFinished {
+        session: SessionId,
+        result: Result<PathBuf>,
+    },
 }
 
 fn send(proxy: &EventLoopProxy<AppUserEvent>, event: NativeAppEvent) {
@@ -169,6 +179,10 @@ struct NativeApp {
     step: Option<PendingStep>,
     next_step: Option<std::sync::mpsc::Sender<()>>,
     failure: Option<anyhow::Error>,
+    next_shot_id: u64,
+    pending_screenshot: Option<capture::PendingScreenshot>,
+    recording: Option<capture::ActiveRecording>,
+    encoding_capture: bool,
 }
 
 pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
@@ -250,6 +264,10 @@ impl NativeApp {
             step: None,
             next_step: None,
             failure: None,
+            next_shot_id: 0,
+            pending_screenshot: None,
+            recording: None,
+            encoding_capture: false,
         })
     }
 
@@ -279,6 +297,9 @@ impl NativeApp {
             can_update: self.updater.status().enabled,
             is_dev: std::env::var("ROGER_DEV").is_ok_and(|v| v == "1"),
         };
+        if options.is_dev || self.template.state.is_dev_mode() {
+            prune_dev_captures(Duration::from_secs(24 * 3600));
+        }
         let menus = application_menu(options, |command| APP_COMMANDS.contains(&command))?;
         self.menu = Some(AppMenu::install(&menus, self.sender(NativeAppEvent::Menu))?);
         set_macos_dock_icon()?;
@@ -428,6 +449,7 @@ impl NativeApp {
         if Some(id) == self.quick {
             return self.hide_quick_entry(true);
         }
+        self.stop_recording_for_session(id);
         let saved = self.save_window_state(id);
         self.sessions.remove(&id);
         if self.main == Some(id) {
@@ -807,7 +829,8 @@ impl NativeApp {
         let target = match &event {
             NativeAppEvent::Session(id, _)
             | NativeAppEvent::ContextMenu(id, ..)
-            | NativeAppEvent::FileFetched { session: id, .. } => Some(*id),
+            | NativeAppEvent::FileFetched { session: id, .. }
+            | NativeAppEvent::RecordingFinished { session: id, .. } => Some(*id),
             _ => self.main,
         };
         let result = self.apply_native_event(event_loop, event);
@@ -912,6 +935,14 @@ impl NativeApp {
                 filename,
                 bytes,
             } => self.save_fetched(session, filename, bytes)?,
+            NativeAppEvent::WebSnapshotReady {
+                shot_id,
+                index,
+                png,
+            } => self.web_snapshot_ready(shot_id, index, png)?,
+            NativeAppEvent::RecordingFinished { session, result } => {
+                self.recording_finished(session, result)?
+            }
         }
         Ok(())
     }
@@ -1051,6 +1082,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             self.perf_watcher = None;
             tracing::warn!("{error:#}");
         }
+        self.tick_recording();
 
         let mut next = ControlFlow::Wait;
         for session in self.sessions.values_mut() {
@@ -1065,6 +1097,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             self.quick_visibility.idle_deadline(),
             self.perf_watcher.map(|(_, due)| due),
             self.quick_submits.front().map(|(_, until)| *until),
+            self.recording_deadline(),
         ];
         for deadline in own_deadlines.into_iter().flatten() {
             next = sooner(next, ControlFlow::WaitUntil(deadline));

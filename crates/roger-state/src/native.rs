@@ -1,8 +1,8 @@
 use crate::features::composer::LAUNCHER_DRAFT;
 use crate::AppState;
 use roger_core::{
-    AppUpdateState, AppUpdateStatus, InspectorTab, NativeEvent, PerfSample, QuickEntryStatus,
-    UiAction, WebEvent, WebEventKind,
+    AppUpdateState, AppUpdateStatus, CaptureStatus, InspectorTab, NativeEvent, PerfSample,
+    QuickEntryStatus, UiAction, WebEvent, WebEventKind,
 };
 use roger_protocol::{OrchEvent, OrchTask, ServerEvent};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ pub struct NativeState {
     pub perf_sample: Option<PerfSample>,
     pub window_focused: bool,
     pub web: HashMap<String, WebSurfaceState>,
+    #[serde(default)]
+    pub capture: CaptureStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -64,6 +66,7 @@ impl AppState {
                 }
             }
             NativeEvent::Web(event) => self.apply_web_event(event),
+            NativeEvent::Capture(status) => self.native.capture = status,
         }
         self.bump_rev();
     }
