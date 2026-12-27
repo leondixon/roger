@@ -19,11 +19,11 @@ impl Hasher for FxHasher {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            self.write_u64(u64::from_ne_bytes(chunk.try_into().unwrap()));
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            self.write_u64(u64::from_ne_bytes(chunk));
         }
-        for &b in chunks.remainder() {
+        for &b in rem {
             self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
     }
@@ -911,14 +911,13 @@ impl GlyphRasterizer for FontEngine {
 pub(crate) fn hash_text(text: &str) -> u64 {
     let bytes = text.as_bytes();
     let mut hash = 0x9e37_79b9_7f4a_7c15u64 ^ (bytes.len() as u64);
-    let mut chunks = bytes.chunks_exact(8);
-    for chunk in &mut chunks {
-        let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        let word = u64::from_ne_bytes(chunk);
         hash ^= word;
         hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         hash ^= hash >> 31;
     }
-    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut buf = [0u8; 8];
         buf[..rem.len()].copy_from_slice(rem);

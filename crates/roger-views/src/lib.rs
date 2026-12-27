@@ -53,11 +53,11 @@ pub fn render_view(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn clear_caches() {
     features::artifacts::clear_caches();
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_view_with(
     state: &AppState,
     tokens: &ResolvedTokens,

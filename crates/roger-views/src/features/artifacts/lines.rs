@@ -26,8 +26,9 @@ fn text_sig(text: &str) -> (usize, u64) {
     (bytes.len(), h.finish())
 }
 
-static LINE_CACHE: LazyLock<Mutex<VecDeque<((usize, u64), Arc<Vec<usize>>)>>> =
-    LazyLock::new(Mutex::default);
+type LineCacheEntry = ((usize, u64), Arc<Vec<usize>>);
+
+static LINE_CACHE: LazyLock<Mutex<VecDeque<LineCacheEntry>>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn clear_cache() {
     if let Ok(mut cache) = LINE_CACHE.lock() {

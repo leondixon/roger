@@ -1708,7 +1708,7 @@ fn flush_deferred_depth0(
     for (rel_idx, bind) in deferred.batches.drain(..) {
         image_batches.push((group_start + rel_idx, bind));
     }
-    instances.extend(deferred.quads.drain(..));
+    instances.append(&mut deferred.quads);
     let group_end = instances.len() as u32;
     pass_segments.push(PassSegment {
         target: Some(0),
@@ -1718,7 +1718,7 @@ fn flush_deferred_depth0(
     });
     let blit_start = instances.len() as u32;
     image_batches.push((blit_start, BatchBind::Group(0)));
-    instances.extend(deferred.blits.drain(..));
+    instances.append(&mut deferred.blits);
     let blit_end = instances.len() as u32;
     image_batches.push((blit_end, BatchBind::Blank));
     deferred.bboxes.clear();
@@ -1733,11 +1733,10 @@ fn hash_paint_list(paint_list: &PaintList) -> (u64, usize) {
     };
     let feed_bytes = |h: &mut u64, bytes: &[u8]| {
         mix(h, bytes.len() as u64);
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            mix(h, u64::from_ne_bytes(chunk.try_into().unwrap()));
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            mix(h, u64::from_ne_bytes(chunk));
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             let mut buf = [0u8; 8];
             buf[..rem.len()].copy_from_slice(rem);

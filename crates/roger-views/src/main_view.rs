@@ -809,7 +809,7 @@ fn build_orbit_card_strip(ctx: &RenderCtx<'_>) -> Option<Element> {
     }
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let strip_top = if stage_w < 1480.0 { 54.0 } else { 12.0 };
-    let strip = build_card_strip(ctx, &cards, is_quiet_light_orbit(ctx));
+    let strip = build_card_strip(ctx, cards, is_quiet_light_orbit(ctx));
     Some(
         Element::row(Role::Region)
             .with_style(
@@ -925,7 +925,7 @@ fn build_orbit_scene_data(
     let strip_hover = if is_card_open {
         None
     } else {
-        hovered_strip_task(ctx, &cards)
+        hovered_strip_task(ctx, cards)
     };
     let hovered_bot_task = if is_card_open {
         None
@@ -1272,7 +1272,7 @@ fn build_orbit_scene_data(
         is_still,
         turn: ctx.state.features.canvas.orbit_turn,
         parallax: ctx.state.features.canvas.orbit_parallax,
-        has_reply: reply_card(&cards).is_some(),
+        has_reply: reply_card(cards).is_some(),
         forging: ctx.state.is_roger_replying(),
         nod: events.nod.map_or(0, |seq| orbit_progress(ctx, seq)),
         beat_tick: if ctx.state.now_ms > 0 {
@@ -1635,7 +1635,7 @@ fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     let deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
-        .child(build_deck_nav(ctx, &cards, active_idx))
+        .child(build_deck_nav(ctx, cards, active_idx))
         .child({
             let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
             let thread = active_card.map_or("", |card| card.task_id.as_str());
