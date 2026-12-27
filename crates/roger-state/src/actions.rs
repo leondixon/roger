@@ -188,11 +188,6 @@ impl AppState {
                     AutonomyMode::Full
                 };
                 self.set_launcher_autonomy(next);
-                self.set_info_toast(if next.is_autonomous() {
-                    "Autonomous mode enabled".to_string()
-                } else {
-                    "Autonomous mode disabled".to_string()
-                });
                 None
             }
             UiAction::SetTheme(mode) => {

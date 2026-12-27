@@ -387,7 +387,7 @@ impl AppState {
                 self.features.cards.reply_cards.clear();
                 self.dispatched_messages.clear();
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
-                self.set_success_toast("Started a new conversation");
+                self.set_success_toast("Fresh Orchestrator session started");
             }
             ChatReply::ReadFile(file) => {
                 if let ChatCommand::ReadFile { path, .. } = command {

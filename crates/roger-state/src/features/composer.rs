@@ -124,11 +124,7 @@ impl AppState {
             ComposerAction::RemoveAttachment { draft, key } => {
                 let extras = self.features.composer.extras.get_mut(&draft)?;
                 let index = extras.attachments.iter().position(|a| a.key == key)?;
-                if let UploadState::Ready(file) = extras.attachments.remove(index).state {
-                    return self.request(ChatCommand::DeleteAttachment {
-                        filename: file.filename,
-                    });
-                }
+                extras.attachments.remove(index);
             }
             ComposerAction::AttachContext { draft, item } => {
                 let extras = self.features.composer.extras.entry(draft).or_default();
@@ -186,6 +182,8 @@ impl AppState {
             }
             ComposerAction::StopReply => {
                 let chat_id = self.chat.as_ref()?.id.clone();
+                self.features.composer.turns.clear();
+                self.clear_launch_echo();
                 let target = StreamTarget::Orchestrator {
                     chat_id: chat_id.clone(),
                 };
@@ -195,7 +193,26 @@ impl AppState {
                 }
                 return Some(stop);
             }
-            ComposerAction::NewSession => return self.request(ChatCommand::ResetOrchestrator {}),
+            ComposerAction::NewSession => {
+                self.features.composer.queue.clear();
+                self.features.composer.turns.clear();
+                self.clear_launch_echo();
+                if self.is_roger_replying() {
+                    if let Some(chat_id) = self.chat.as_ref().map(|chat| chat.id.clone()) {
+                        let target = StreamTarget::Orchestrator {
+                            chat_id: chat_id.clone(),
+                        };
+                        if self.features.chats.is_local(&target) {
+                            self.pending_effects.push(BackendEffect::StopStream(target));
+                        }
+                        return self.request_batch([
+                            ChatCommand::Stop { chat_id }.into(),
+                            ChatCommand::ResetOrchestrator {}.into(),
+                        ]);
+                    }
+                }
+                return self.request(ChatCommand::ResetOrchestrator {});
+            }
         }
         None
     }
@@ -1107,5 +1124,57 @@ mod tests {
         assert_eq!(inserted_range("fix now", "fix @a now"), 4..7);
         assert_eq!(inserted_range("aa", "aaa"), 2..3);
         assert_eq!(inserted_range("né", "n"), 1..1);
+    }
+
+    #[test]
+    fn reset_stops_an_active_reply_before_resetting() {
+        let mut state = live();
+        let chat_id = state.chat.as_ref().unwrap().id.clone();
+        typed(&mut state, "first request");
+        state.apply_action(UiAction::SubmitComposer);
+        state.take_effects();
+
+        let effect = state.apply_action(ComposerAction::NewSession.into());
+        assert_eq!(
+            effect,
+            Some(BackendEffect::Batch(vec![
+                ChatCommand::Stop { chat_id }.into(),
+                ChatCommand::ResetOrchestrator {}.into(),
+            ]))
+        );
+        assert!(state.features.composer.queue.is_empty());
+        assert!(state.features.composer.turns.is_empty());
+    }
+
+    #[test]
+    fn removing_a_ready_attachment_does_not_delete_it_on_the_backend() {
+        let mut state = live();
+        state.apply_action(
+            ComposerAction::AddFiles {
+                draft: LAUNCHER_DRAFT.into(),
+                paths: vec!["/tmp/notes.txt".into()],
+            }
+            .into(),
+        );
+        state.take_effects();
+        state.apply_upload(
+            LAUNCHER_DRAFT,
+            "file-1",
+            Ok(Attachment {
+                id: "att-1".into(),
+                filename: "notes.txt".into(),
+                original_name: "notes.txt".into(),
+                ..Default::default()
+            }),
+        );
+        let effect = state.apply_action(
+            ComposerAction::RemoveAttachment {
+                draft: LAUNCHER_DRAFT.into(),
+                key: "file-1".into(),
+            }
+            .into(),
+        );
+        assert_eq!(effect, None);
+        assert!(state.take_effects().is_empty());
     }
 }
