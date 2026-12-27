@@ -19,11 +19,12 @@ use crate::features::cards::{
     beside_side_chat, shown_side_chat, plan_edit_button, plan_editor,
     build_approval_card, build_blocked_card, build_card_strip, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
-    build_review_card, card_names, note_dock, plan_reply_pane, plan_reply_strip, unblocked_strip, under_parent,
+    build_review_card, card_names, flat_composer, note_dock, plan_reply_pane, plan_reply_strip, step_note, unblocked_strip, under_parent,
     unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
+use roger_state::logic::plan::plan_sections::find_display_section_by_heading;
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
 
 pub struct RenderCtx<'a> {
@@ -1490,25 +1491,38 @@ fn build_card_head(
         .project_name_for(task.and_then(|t| t.project_id.as_deref()))
         .filter(|s| !s.is_empty());
 
+    let is_issue_key = task.and_then(assigned_issue_key).is_some();
+    let ticket_el = if is_issue_key {
+        label(ticket, 11.0, FontWeight::SemiBold, tokens.text_primary)
+    } else {
+        Element::text(
+            ticket,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 11.0,
+                weight: FontWeight::Medium,
+                line_height: 1.3,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        )
+    };
+
     let mut line1 = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .align(Align::Center)
-                .gap(8.0)
+                .gap(7.0)
                 .clip(),
         )
         .child(
-            hstack(5.0)
+            hstack(6.0)
                 .child(dot_el(dot_color, 6.0))
                 .child(label(card.kind.label(), 11.0, FontWeight::SemiBold, dot_color)),
         )
-        .child(label(
-            ticket,
-            11.0,
-            FontWeight::SemiBold,
-            tokens.accent_text,
-        ));
+        .child(ticket_el);
 
     if card.kind == DeckCardKind::Review {
         let is_repoless = task.is_some_and(OrchTask::is_repoless);
@@ -1535,7 +1549,7 @@ fn build_card_head(
                     task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
                     11.0,
                     FontWeight::Medium,
-                    tokens.text_strong,
+                    tokens.text_primary,
                 ));
             }
         } else {
@@ -1543,7 +1557,7 @@ fn build_card_head(
                 task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
                 11.0,
                 FontWeight::Medium,
-                tokens.text_strong,
+                tokens.text_primary,
             ));
         }
     } else {
@@ -1551,19 +1565,60 @@ fn build_card_head(
             task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
             11.0,
             FontWeight::Medium,
-            tokens.text_strong,
+            tokens.text_primary,
         ));
         if let Some(proj) = project.as_deref() {
             line1 = line1.child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
+        }
+        if let Some(branch) = task.and_then(|t| t.branch.as_deref()).filter(|s| !s.is_empty()) {
+            line1 = line1.child(
+                hstack(4.0)
+                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                    .child(Element::text(
+                        branch,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )),
+            );
         }
     }
     for chip in source_thread_chips(ctx, task, "card") {
         line1 = line1.child(chip);
     }
 
+    let plan_version = card
+        .decision_id
+        .as_deref()
+        .filter(|_| card.kind == DeckCardKind::Plan)
+        .and_then(|decision_id| ctx.state.plan_artifact(decision_id, &card.task_id))
+        .filter(|artifact| artifact.version >= 2)
+        .map(|artifact| {
+            let suffix = if artifact.edited_by_user { " · You" } else { "" };
+            Element::text(
+                format!("v{}{suffix}", artifact.version),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.accent_text,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+        });
+
     let line2 = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
-        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)));
+        .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
+        .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)))
+        .children(plan_version);
 
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
@@ -1819,15 +1874,16 @@ fn build_plan_card(
     let artifacts = decision.and_then(|decision| {
         build_plan_artifact_stage(ctx, decision, &card.task_id, plan_step == 0)
     });
-    let base = base
+    let mut base = base
         .child(divider(tokens))
         .child(stepper)
         .child(divider(tokens))
         .child(body)
-        .children(artifacts)
-        .child(divider(tokens))
-        .child(note_dock)
-        .child(divider(tokens));
+        .children(artifacts);
+    if !asking {
+        base = base.child(divider(tokens)).child(note_dock);
+    }
+    let base = base.child(divider(tokens));
     let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
         Some(bar) => base.child(bar),
         None => base,
@@ -1899,9 +1955,6 @@ fn plan_step_tab(
 }
 
 fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
-    if let Some(editor) = plan_editor(ctx, card) {
-        return editor;
-    }
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
     let ticket_title = if ticket == "FRUIT-5" {
@@ -1928,7 +1981,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                     font: FontKind::Sans,
                     size: 17.0,
                     weight: FontWeight::SemiBold,
-                    line_height: 1.3,
+                    line_height: 1.32,
                     color: tokens.text_strong,
                     align: TextAlign::Left,
                     wrap: true,
@@ -1952,11 +2005,11 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                     LayoutStyle::row()
                         .align(Align::Center)
                         .gap(4.0)
-                        .px(4.0)
-                        .py(2.0)
+                        .px(6.0)
+                        .py(3.0)
                         .shrink(0.0),
                 )
-                .with_radius(4.0)
+                .with_radius(6.0)
                 .with_background(if ctx.is_hovered("plan-full-screen") {
                     tokens.bg_surface_hover
                 } else {
@@ -1967,7 +2020,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                     11.0,
                     FontWeight::Medium,
                     if ctx.is_hovered("plan-full-screen") {
-                        tokens.text_primary
+                        tokens.text_strong
                     } else {
                         tokens.text_muted
                     },
@@ -1975,7 +2028,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .child(Element::icon(
                     IconKind::ArrowUpRight,
                     if ctx.is_hovered("plan-full-screen") {
-                        tokens.text_primary
+                        tokens.text_strong
                     } else {
                         tokens.text_muted
                     },
@@ -2032,6 +2085,36 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
         artifact_id: artifact.id.clone(),
     });
 
+    let mut top = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+        .child(title_row);
+    if ctx.state.connection.is_demo() {
+        top = top.child(linear_box);
+    } else if let Some(context) =
+        issue.and_then(|key| ticket_context(ctx, card.decision_id.as_deref()?, key))
+    {
+        top = top.child(context);
+    }
+    let summary_text = ctx
+        .state
+        .decision_by_id(decision_id)
+        .map(|decision| decision.summary.as_str())
+        .filter(|summary| !summary.trim().is_empty());
+    if let Some(summary) = summary_text.filter(|_| !ctx.state.connection.is_demo()) {
+        let marks = crate::features::status_chips::status_marks(ctx);
+        let markdown = MarkdownView {
+            size: 13.0,
+            line_height: 1.55,
+            statuses: Some(&marks),
+            ..MarkdownView::new("plan-doc-summary")
+        };
+        top = top.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().shrink(0.0))
+                .child(markdown.view(summary, tokens)),
+        );
+    }
+
     let mut body = scroll_area(ctx.ui, "plan-document", tokens)
         .with_label("Plan")
         .with_style(
@@ -2039,17 +2122,15 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
                 .w_full()
                 .padding(Edges::xy(22.0, 20.0))
                 .gap(16.0)
+                .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
         )
-        .child(title_row);
-    if ctx.state.connection.is_demo() {
-        body = body.child(linear_box);
-    } else if let Some(context) =
-        issue.and_then(|key| ticket_context(ctx, card.decision_id.as_deref()?, key))
-    {
-        body = body.child(context);
+        .child(top);
+
+    if let Some(editor) = plan_editor(ctx, card) {
+        return body.child(editor);
     }
 
     if card.task_id == "otask_fruit_5" {
@@ -2253,8 +2334,14 @@ fn build_plan_step_decision(
     decision: Option<&OrchDecision>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut container = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip());
+    let mut container = scroll_area(ctx.ui, "plan-decision-body", tokens).with_style(
+        LayoutStyle::column()
+            .w_full()
+            .grow(1.0)
+            .shrink(1.0)
+            .min_h(0.0)
+            .clip(),
+    );
 
     if let Some(dec) = decision {
         let questions = plan_questions(dec);
@@ -2272,8 +2359,8 @@ fn build_plan_step_decision(
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .padding(Edges::new(20.0, 22.0, 14.0, 22.0))
-                    .gap(8.0)
+                    .padding(Edges::new(20.0, 22.0, 16.0, 22.0))
+                    .gap(6.0)
                     .shrink(0.0),
             )
             .child(label(
@@ -2300,7 +2387,7 @@ fn build_plan_step_decision(
 
         let view_in_plan_hovered = ctx.is_hovered("plan-view-in-plan");
         let view_in_plan_fg = if view_in_plan_hovered {
-            tokens.text_primary
+            tokens.text_strong
         } else {
             tokens.text_muted
         };
@@ -2312,12 +2399,12 @@ fn build_plan_step_decision(
             .with_cursor(CursorKind::Pointer)
             .with_style(
                 LayoutStyle::row()
-                    .padding(Edges::xy(4.0, 2.0))
+                    .padding(Edges::xy(6.0, 3.0))
                     .gap(4.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_radius(4.0)
+            .with_radius(6.0)
             .child(label("View in Plan", 11.0, FontWeight::Medium, view_in_plan_fg))
             .child(Element::icon(IconKind::ArrowUpRight, view_in_plan_fg, 11.0));
         if view_in_plan_hovered {
@@ -2325,72 +2412,108 @@ fn build_plan_step_decision(
         }
 
         let anchored_context = section_heading.map(|heading| {
-        let anchored_top = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
-            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0))
-            .child(label(
-                "Plan section",
-                11.0,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ))
-            .child(label(
-                heading,
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ))
-            .child(spacer())
-            .child(view_in_plan_btn);
+            let anchored_top = Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(6.0))
+                .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 13.0))
+                .child(label(
+                    "Plan section",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                ))
+                .child(label(
+                    heading,
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                ))
+                .child(spacer())
+                .child(view_in_plan_btn);
 
-        let mut anchored_context = Element::column(Role::Region)
-            .with_test_id("plan-anchored-context")
-            .with_label(format!("Plan section {heading}"))
+            let mut anchored_context = Element::column(Role::Region)
+                .with_test_id("plan-anchored-context")
+                .with_label(format!("Plan section {heading}"))
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(22.0, 8.0))
+                        .gap(6.0)
+                        .shrink(0.0),
+                )
+                .child(anchored_top);
+            if ctx.state.connection.is_demo() {
+                let anchored_body = Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::new(0.0, 0.0, 0.0, 18.0))
+                            .gap(5.0)
+                            .align(Align::Center),
+                    )
+                    .child(inline_code_pill("totals", tokens))
+                    .child(label(
+                        "in",
+                        12.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    ))
+                    .child(inline_code_pill("src/cart.js", tokens))
+                    .child(label(
+                        "adds the fee after any discount.",
+                        12.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    ));
+                anchored_context = anchored_context.child(anchored_body);
+            } else if let Some(section) = ctx
+                .state
+                .features
+                .cards
+                .plan_view
+                .as_ref()
+                .and_then(|view| find_display_section_by_heading(&view.sections, heading))
+                .filter(|section| !section.body.trim().is_empty())
+            {
+                let marks = crate::features::status_chips::status_marks(ctx);
+                let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
+                let md = MarkdownView {
+                    size: 12.0,
+                    line_height: 1.55,
+                    statuses: Some(&marks),
+                    ..MarkdownView::new(&excerpt_key)
+                };
+                let excerpt_body = Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .padding(Edges::new(4.0, 0.0, 4.0, 18.0))
+                            .shrink(0.0),
+                    )
+                    .child(md.view(&section.body, tokens));
+                anchored_context = anchored_context.child(excerpt_body);
+            }
+            anchored_context
+        });
+
+        let list = decision_option_list(ctx, dec, "Plan decision options").child(divider(tokens));
+        let inline_note = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .padding(Edges::xy(22.0, 8.0))
-                    .gap(6.0)
+                    .padding(Edges::xy(22.0, 14.0))
                     .shrink(0.0),
             )
-            .child(anchored_top);
-        if ctx.state.connection.is_demo() {
-            let anchored_body = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::new(0.0, 0.0, 0.0, 18.0))
-                        .gap(5.0)
-                        .align(Align::Center),
-                )
-                .child(inline_code_pill("totals", tokens))
-                .child(label(
-                    "in",
-                    12.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                ))
-                .child(inline_code_pill("src/cart.js", tokens))
-                .child(label(
-                    "adds the fee after any discount.",
-                    12.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                ));
-            anchored_context = anchored_context.child(anchored_body);
-        }
-        anchored_context
-        });
+            .child(step_note(
+                ctx,
+                &dec.id,
+                "Add a note or nuance for this decision… (optional)",
+            ));
 
-        let list = decision_option_list(ctx, dec, "Plan decision options");
-
-        container = container
-            .child(header)
-            .child(divider(tokens));
+        container = container.child(header).child(divider(tokens));
         if let Some(anchored_context) = anchored_context {
-            container = container.child(anchored_context);
+            container = container.child(anchored_context).child(divider(tokens));
         }
-        container = container.child(list);
+        container = container.child(list).child(inline_note);
     }
 
     container
@@ -2504,11 +2627,12 @@ fn build_plan_step_approve(
         .child(paragraph(summary_text, 13.0, tokens.text_primary, 1.45))
         .child(settled_header);
 
-    let mut body = Element::column(Role::Region)
+    let mut body = scroll_area(ctx.ui, "plan-approve-body", tokens)
         .with_style(
             LayoutStyle::column()
                 .w_full()
                 .padding(Edges::new(0.0, 0.0, 14.0, 0.0))
+                .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
@@ -2692,12 +2816,38 @@ fn build_decision_card(
     let later_questions =
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
-    let dec_note_dock = note_dock(
-        ctx,
-        "decision-note",
-        note_id,
-        "Anything to add? (optional nuance, pasted image, or quote)",
-    );
+    let field = roger_state::fields::note_field(note_id);
+    let draft = roger_state::features::cards::decision_draft_key(note_id);
+    let dec_note = Element::column(Role::Region)
+        .with_test_id("decision-note-dock")
+        .with_style(LayoutStyle::column().w_full().px(22.0).py(12.0).shrink(0.0))
+        .child(flat_composer(
+            ctx,
+            &crate::features::composer::Composer {
+                field: &field,
+                draft: &draft,
+                value: ctx.state.decision_note(note_id),
+                placeholder: "Anything to add? (optional nuance, pasted image, or quote)",
+                lines: 1..=5,
+                submit: CardsAction::SubmitNote.into(),
+                send_label: "Send decision",
+                stop: None,
+                catch_all: false,
+            },
+        ));
+    let dec_body = scroll_area(ctx.ui, "decision-card-body", tokens)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .child(top_body)
+        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
+        .child(radio_list)
+        .child(dec_note);
 
     let footer = Element::row(Role::Region)
         .with_style(
@@ -2745,10 +2895,7 @@ fn build_decision_card(
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))
         .child(divider(tokens))
-        .child(top_body)
-        .children(decision.and_then(|decision| build_decision_artifact_stage(ctx, decision)))
-        .child(radio_list)
-        .child(dec_note_dock)
+        .child(dec_body)
         .child(divider(tokens))
         .child(footer)
 }

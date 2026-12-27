@@ -62,7 +62,7 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
         } else {
             tokens.border_subtle
         });
-    let mut flat = Element::column(Role::Region)
+    let flat = Element::column(Role::Region)
         .with_test_id(surface)
         .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
         .with_action(UiAction::Ui(UiCommand::Focus {
