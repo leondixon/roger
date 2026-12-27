@@ -103,14 +103,6 @@ impl StickToBottomState {
         self.programmatic_mode = ProgrammaticScrollMode::Auto;
     }
 
-    pub fn unpin(&mut self) {
-        self.clear_programmatic_scroll();
-        self.pinned = false;
-        let dist = self.distance_from_bottom();
-        self.show_jump_pill = dist > self.pill_threshold;
-        self.save_current_position();
-    }
-
     /// Handles a user mouse-wheel delta (`delta_y < 0` scrolls upward).
     pub fn on_wheel(&mut self, delta_y: f32) {
         if delta_y < 0.0 {

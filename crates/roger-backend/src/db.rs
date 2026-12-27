@@ -280,46 +280,22 @@ impl Database {
         )
         .map_err(|e| format!("init schema: {e}"))?;
 
-        Self::ensure_column(&conn, "projects", "default_branch", "TEXT")?;
-        Self::ensure_column(
+        Self::ensure_columns(
             &conn,
             "projects",
-            "default_use_worktree",
-            "INTEGER NOT NULL DEFAULT 1",
+            &[
+                ("default_branch", "TEXT"),
+                ("default_use_worktree", "INTEGER NOT NULL DEFAULT 1"),
+                ("auto_push_on_merge", "INTEGER NOT NULL DEFAULT 1"),
+                ("linear_team_keys_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("linear_project_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("ticket_prefix", "TEXT NOT NULL DEFAULT ''"),
+                ("run_commands_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("default_node_id", "TEXT"),
+            ],
         )?;
         Self::migrate_projects_default_use_worktree_once(&conn)?;
-        Self::ensure_column(
-            &conn,
-            "projects",
-            "auto_push_on_merge",
-            "INTEGER NOT NULL DEFAULT 1",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "projects",
-            "linear_team_keys_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "projects",
-            "linear_project_ids_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "projects",
-            "ticket_prefix",
-            "TEXT NOT NULL DEFAULT ''",
-        )?;
         Self::migrate_projects_ticket_prefix(&conn)?;
-        Self::ensure_column(
-            &conn,
-            "projects",
-            "run_commands_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(&conn, "projects", "default_node_id", "TEXT")?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS worker_nodes (
                 id TEXT PRIMARY KEY,
@@ -342,65 +318,42 @@ impl Database {
             );",
         )
         .map_err(|e| format!("init worker_nodes: {e}"))?;
-        Self::ensure_column(
+        Self::ensure_columns(
             &conn,
             "worker_nodes",
-            "auto_sync_configs",
-            "INTEGER NOT NULL DEFAULT 1",
+            &[
+                ("auto_sync_configs", "INTEGER NOT NULL DEFAULT 1"),
+                ("synced_config_hash", "TEXT"),
+                ("synced_config_at", "TEXT"),
+            ],
         )?;
-        Self::ensure_column(&conn, "worker_nodes", "synced_config_hash", "TEXT")?;
-        Self::ensure_column(&conn, "worker_nodes", "synced_config_at", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "title_locked", "INTEGER NOT NULL DEFAULT 0")?;
-        Self::ensure_column(&conn, "chats", "topic_divergence_json", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "dismissed_divergence_message_id", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "work_overlap_json", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "dismissed_overlap_work_id", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "routing_suggestion_json", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "dismissed_routing_key", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "agent_id", "TEXT NOT NULL DEFAULT 'claude'")?;
-        Self::ensure_column(&conn, "chats", "branch", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "worktree_path", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "handoff_from_chat_id", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "parent_chat_id", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "quoted_text", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "archived", "INTEGER NOT NULL DEFAULT 0")?;
-        Self::ensure_column(&conn, "chats", "is_orchestrator", "INTEGER NOT NULL DEFAULT 0")?;
-        Self::ensure_column(&conn, "chats", "context_usage_json", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "created_by", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "inbox_state", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "inbox_badge", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "inbox_summary", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "inbox_draft_prompt", "TEXT")?;
-        Self::ensure_column(&conn, "chats", "inbox_context_json", "TEXT")?;
-        Self::ensure_column(
+        Self::ensure_columns(
+            &conn,
+            "chats",
+            &[
+                ("title_locked", "INTEGER NOT NULL DEFAULT 0"),
+                ("agent_id", "TEXT NOT NULL DEFAULT 'claude'"),
+                ("branch", "TEXT"),
+                ("worktree_path", "TEXT"),
+                ("handoff_from_chat_id", "TEXT"),
+                ("parent_chat_id", "TEXT"),
+                ("quoted_text", "TEXT"),
+                ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                ("is_orchestrator", "INTEGER NOT NULL DEFAULT 0"),
+                ("context_usage_json", "TEXT"),
+                ("created_by", "TEXT"),
+            ],
+        )?;
+        Self::ensure_columns(
             &conn,
             "chat_messages",
-            "thoughts_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "chat_messages",
-            "tool_calls_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "chat_messages",
-            "plan_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "chat_messages",
-            "context_items_json",
-            "TEXT NOT NULL DEFAULT '[]'",
-        )?;
-        Self::ensure_column(
-            &conn,
-            "chat_messages",
-            "hidden",
-            "INTEGER NOT NULL DEFAULT 0",
+            &[
+                ("thoughts_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("tool_calls_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("plan_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("context_items_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("hidden", "INTEGER NOT NULL DEFAULT 0"),
+            ],
         )?;
         crate::coordination::work::init_work_tables(&conn)?;
         crate::coordination::orchestrator::init_orchestrator_tables(&conn)?;
@@ -420,11 +373,10 @@ impl Database {
         f(&conn)
     }
 
-    fn ensure_column(
+    fn ensure_columns(
         conn: &Connection,
         table: &str,
-        column: &str,
-        definition: &str,
+        columns: &[(&str, &str)],
     ) -> Result<(), String> {
         let mut stmt = conn
             .prepare(&format!("PRAGMA table_info({table})"))
@@ -434,12 +386,14 @@ impl Database {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        if !existing.iter().any(|c| c == column) {
-            conn.execute(
-                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
-                [],
-            )
-            .map_err(|e| format!("alter table {table} add {column}: {e}"))?;
+        for &(column, definition) in columns {
+            if !existing.iter().any(|c| c == column) {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                    [],
+                )
+                .map_err(|e| format!("alter table {table} add {column}: {e}"))?;
+            }
         }
         Ok(())
     }

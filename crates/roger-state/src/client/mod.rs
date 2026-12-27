@@ -165,36 +165,6 @@ impl BackendClient {
         serde_json::from_value(read_json(key, builder).await?)
             .map_err(|error| ApiError::unreadable(key, error))
     }
-
-    pub async fn fetch_media(&self, url: &str) -> Result<Vec<u8>, ApiError> {
-        let target = self.resolve_media_url(url);
-        let owned = self.owns_url(&target);
-        let failed = |error: reqwest::Error| {
-            let error = error.without_url();
-            if owned {
-                ApiError::transport("load media", &error)
-            } else {
-                ApiError::media_host(&error)
-            }
-        };
-        // why: this client's default headers carry the backend token, which no other host may
-        // see.
-        let http = if owned {
-            self.http.clone()
-        } else {
-            reqwest::Client::builder()
-                .connect_timeout(CONNECT_TIMEOUT)
-                .build()
-                .map_err(failed)?
-        };
-        let response = http.get(&target).send().await.map_err(failed)?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.map_err(failed)?;
-            return Err(ApiError::from_body(status.as_u16(), &body));
-        }
-        Ok(response.bytes().await.map_err(failed)?.to_vec())
-    }
 }
 
 async fn read_json(key: &str, builder: reqwest::RequestBuilder) -> Result<Value, ApiError> {

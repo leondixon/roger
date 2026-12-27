@@ -1,6 +1,5 @@
 use crate::OrchTask;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct LinearComment {
@@ -212,42 +211,6 @@ pub struct LinearIssuesResponse {
     pub issues: Vec<LinearIssue>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct LinearCommentBody {
-    pub body: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct LinearUpdateBody {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub priority: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct LinearCommentResponse {
-    #[serde(default)]
-    pub approved: bool,
-    #[serde(default)]
-    pub edited: bool,
-    pub issue_id: String,
-    pub comment: LinearComment,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct LinearUpdateResponse {
-    #[serde(default)]
-    pub approved: bool,
-    #[serde(default)]
-    pub edited: bool,
-    pub issue: LinearIssue,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SlackConversationKind {
@@ -377,13 +340,6 @@ pub struct SlackChannelsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct SlackHistoryResponse {
-    pub channel: String,
-    #[serde(default)]
-    pub messages: Vec<SlackMessage>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct SlackThreadsResponse {
     #[serde(default)]
     pub threads: Vec<SlackThread>,
@@ -405,30 +361,6 @@ pub struct SlackConversationResponse {
 pub struct SlackReplyResponse {
     pub thread: SlackThread,
     pub message: SlackThreadMessage,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct SlackPostBody {
-    pub channel: String,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_ts: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct SlackPostResponse {
-    #[serde(default)]
-    pub approved: bool,
-    #[serde(default)]
-    pub edited: bool,
-    pub channel: String,
-    pub message: SlackMessage,
-    #[serde(default)]
-    pub channel_changed: bool,
-    #[serde(default)]
-    pub sent_to: Option<String>,
-    #[serde(default)]
-    pub tracking_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

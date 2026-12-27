@@ -221,11 +221,8 @@ impl Default for ComputeMonitor {
 
 impl ComputeMonitor {
     pub fn new() -> Self {
-        let mut system = System::new();
-        system.refresh_cpu_usage();
-        system.refresh_memory();
         Self {
-            system: Mutex::new(system),
+            system: Mutex::new(System::new()),
             inner: Mutex::new(MonitorInner::new()),
             changed: Arc::new(Notify::new()),
         }

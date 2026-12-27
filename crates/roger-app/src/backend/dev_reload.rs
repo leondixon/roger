@@ -343,7 +343,7 @@ impl DevBuild {
     }
 
     async fn build_views(&self) -> Result<Built> {
-        self.build_beside_app("roger-views").await?;
+        self.build_views_cdylib().await?;
         let mut changes = changes_between(&self.root, &self.sources, &source_times(&self.root));
         changes.retain(|(target, _)| *target == App);
         if !changes.is_empty() {
@@ -355,6 +355,26 @@ impl DevBuild {
             .and_then(|_| std::fs::rename(&partial, &self.views_dylib))
             .with_context(|| format!("failed to hand over {}", built.display()))?;
         Ok(Built::Views)
+    }
+
+    async fn build_views_cdylib(&self) -> Result<()> {
+        let profile_dir = self.exe.parent().context("the app has no folder")?;
+        let target_dir = profile_dir.parent().context("the app is not in a target folder")?;
+        let target_dir = target_dir.to_str().context("the target folder is not UTF-8")?;
+        let mut args = vec![
+            "rustc",
+            "-p",
+            VIEWS_CRATE,
+            "--lib",
+            "--crate-type",
+            "cdylib",
+            "--target-dir",
+            target_dir,
+        ];
+        if profile_dir.ends_with("release") {
+            args.push("--release");
+        }
+        cargo_run(&self.root, &self.home, &args).await
     }
 
     async fn build_beside_app(&self, package: &str) -> Result<()> {
@@ -376,6 +396,12 @@ fn modified(path: &Path) -> Result<SystemTime> {
 }
 
 async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> Result<()> {
+    let mut full_args = vec!["build", "-p", package];
+    full_args.extend_from_slice(args);
+    cargo_run(root, home, &full_args).await
+}
+
+async fn cargo_run(root: &Path, home: &Path, args: &[&str]) -> Result<()> {
     let path = augmented_path(home, std::env::var_os("PATH"));
     // why: a bare name together with a changed PATH makes the standard library fork, and macOS can
     // kill a child forked from a process with this many threads before it runs cargo.
@@ -392,7 +418,6 @@ async fn cargo_build(root: &Path, home: &Path, package: &str, args: &[&str]) -> 
         }
     }
     let mut child = command
-        .args(["build", "-p", package])
         .args(args)
         .current_dir(root)
         .env("PATH", path)

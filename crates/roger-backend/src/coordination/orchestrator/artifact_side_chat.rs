@@ -27,14 +27,14 @@ use axum::{
 };
 use base64::Engine;
 use chrono::Utc;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio_stream::wrappers::ReceiverStream;
+use crate::http::ReceiverStream;
 use uuid::Uuid;
 
 const ARTIFACT_EDIT_OPEN: &str = "<artifact-edit>";
@@ -47,39 +47,10 @@ const MAX_QUOTE_TEXT_CHARS: usize = 2_000;
 const MAX_QUOTE_HTML_CHARS: usize = 600;
 const MAX_FOLLOWUP_EXCHANGE_CHARS: usize = 3_000;
 
-type ApiError = (StatusCode, String);
-
-fn internal(e: String) -> ApiError {
-    (StatusCode::INTERNAL_SERVER_ERROR, e)
-}
-
-fn conflict(msg: impl Into<String>) -> ApiError {
-    (StatusCode::CONFLICT, msg.into())
-}
-
-fn not_found(msg: impl Into<String>) -> ApiError {
-    (StatusCode::NOT_FOUND, msg.into())
-}
-
-fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": msg.into() }))).into_response()
-}
-
-fn respond<T: IntoResponse>(result: Result<T, ApiError>) -> Response {
-    match result {
-        Ok(body) => body.into_response(),
-        Err((status, msg)) => err_resp(status, msg),
-    }
-}
-
-fn deserialize_optional_nullable<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
-}
+use super::side_chat_common::{
+    conflict, deserialize_optional_nullable, emit_sse, err_resp, internal, not_found, respond,
+    strip_tagged_edits, ApiError, EditTagScanner, ScannerEvent,
+};
 
 pub(super) fn artifact_side_chat_session_id(artifact_id: &str, chat_id: &str) -> String {
     format!("aschat_{artifact_id}__{chat_id}")
@@ -144,60 +115,22 @@ struct ParsedArtifactEdit {
     content_edits: Vec<OrchPlanEdit>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ScannerEvent {
-    Text(String),
-    EditBlock(String),
-}
+#[derive(Debug)]
+pub(super) struct ArtifactEditScanner(EditTagScanner);
 
-#[derive(Debug, Default)]
-pub(super) struct ArtifactEditScanner {
-    buffer: String,
-    in_tag: bool,
+impl Default for ArtifactEditScanner {
+    fn default() -> Self {
+        Self(EditTagScanner::new(ARTIFACT_EDIT_OPEN, ARTIFACT_EDIT_CLOSE))
+    }
 }
 
 impl ArtifactEditScanner {
     pub(super) fn push(&mut self, chunk: &str) -> Vec<ScannerEvent> {
-        self.buffer.push_str(chunk);
-        let mut out = Vec::new();
-        loop {
-            if !self.in_tag {
-                if let Some(pos) = self.buffer.find(ARTIFACT_EDIT_OPEN) {
-                    if pos > 0 {
-                        out.push(ScannerEvent::Text(self.buffer[..pos].to_string()));
-                    }
-                    self.buffer.drain(..pos + ARTIFACT_EDIT_OPEN.len());
-                    self.in_tag = true;
-                    continue;
-                }
-                let partial = (1..ARTIFACT_EDIT_OPEN.len())
-                    .rev()
-                    .find(|len| self.buffer.ends_with(&ARTIFACT_EDIT_OPEN[..*len]))
-                    .unwrap_or(0);
-                let safe_len = self.buffer.len() - partial;
-                if safe_len > 0 {
-                    out.push(ScannerEvent::Text(self.buffer[..safe_len].to_string()));
-                    self.buffer.drain(..safe_len);
-                }
-                break;
-            } else if let Some(pos) = self.buffer.find(ARTIFACT_EDIT_CLOSE) {
-                out.push(ScannerEvent::EditBlock(self.buffer[..pos].to_string()));
-                self.buffer.drain(..pos + ARTIFACT_EDIT_CLOSE.len());
-                self.in_tag = false;
-                continue;
-            } else {
-                break;
-            }
-        }
-        out
+        self.0.push(chunk)
     }
 
     pub(super) fn finish(self) -> Vec<ScannerEvent> {
-        if !self.in_tag && !self.buffer.is_empty() {
-            vec![ScannerEvent::Text(self.buffer)]
-        } else {
-            Vec::new()
-        }
+        self.0.finish()
     }
 }
 
@@ -219,48 +152,8 @@ fn parse_artifact_edit_block(raw: &str) -> Option<ParsedArtifactEdit> {
     Some(parsed)
 }
 
-fn strip_fence_opener(text: &str) -> Option<&str> {
-    let text = text.trim_end();
-    text.strip_suffix("```json")
-        .or_else(|| text.strip_suffix("```xml"))
-}
-
 pub(super) fn strip_artifact_edits(content: &str) -> String {
-    let mut out = String::new();
-    let mut rest = content;
-    while let Some(start) = rest.find(ARTIFACT_EDIT_OPEN) {
-        let head = &rest[..start];
-        let after_open = &rest[start + ARTIFACT_EDIT_OPEN.len()..];
-        let tail = after_open
-            .find(ARTIFACT_EDIT_CLOSE)
-            .map(|end| &after_open[end + ARTIFACT_EDIT_CLOSE.len()..]);
-        let fenced_head = strip_fence_opener(head);
-        match tail {
-            Some(tail) => {
-                let (head, tail) = match (fenced_head, tail.trim_start().strip_prefix("```")) {
-                    (Some(head), Some(tail)) => (head, tail),
-                    _ => (head, tail),
-                };
-                out.push_str(head);
-                rest = tail;
-            }
-            None => {
-                out.push_str(fenced_head.unwrap_or(head));
-                rest = "";
-            }
-        }
-    }
-    let partial = (1..ARTIFACT_EDIT_OPEN.len())
-        .rev()
-        .find(|len| rest.ends_with(&ARTIFACT_EDIT_OPEN[..*len]));
-    match partial {
-        Some(len) => {
-            let head = &rest[..rest.len() - len];
-            out.push_str(strip_fence_opener(head).unwrap_or(head));
-        }
-        None => out.push_str(rest),
-    }
-    out.trim().to_string()
+    strip_tagged_edits(content, ARTIFACT_EDIT_OPEN, ARTIFACT_EDIT_CLOSE)
 }
 
 struct RecomputedArtifactBranch {
@@ -685,12 +578,6 @@ Whenever the user asks for or agrees to a change to this artifact, emit small fo
     }
 
     sections.join("\n")
-}
-
-async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, event_name: &str, data: String) {
-    let _ = tx
-        .send(Ok(Event::default().event(event_name).data(data)))
-        .await;
 }
 
 pub(super) async fn stop_task_side_chats(state: &AppState, task_id: &str) {

@@ -187,7 +187,6 @@ impl Interaction {
             focus: FocusState {
                 focused_test_id: focused.map(str::to_string),
                 hovered_test_id: hovered.map(str::to_string),
-                ..FocusState::default()
             },
             ..Self::default()
         }

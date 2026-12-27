@@ -8,7 +8,6 @@ use roger_protocol::{
 pub const USAGE_WARNING_PCT: f64 = 25.0;
 pub const USAGE_DANGER_PCT: f64 = 10.0;
 pub const USAGE_FOCUS_THROTTLE_MS: i64 = 2 * MINUTE_MS;
-pub const USAGE_POLL_INTERVAL_MS: i64 = 5 * MINUTE_MS;
 pub const FIVE_HOUR_WINDOW_MS: i64 = 5 * 60 * MINUTE_MS;
 pub const WEEKLY_WINDOW_MS: i64 = 7 * DAY_MS;
 

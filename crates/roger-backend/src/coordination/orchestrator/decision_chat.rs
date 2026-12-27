@@ -25,7 +25,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio_stream::wrappers::ReceiverStream;
+use crate::http::ReceiverStream;
 
 const MAX_GOAL_CONTEXT_CHARS: usize = 1_600;
 const MAX_SUMMARY_CONTEXT_CHARS: usize = 1_200;
@@ -33,9 +33,7 @@ const MAX_ANCHORED_SECTION_CHARS: usize = 3_500;
 const MAX_PLAN_SPEC_CONTEXT_CHARS: usize = 6_000;
 const MAX_NOTE_CONTEXT_CHARS: usize = 1_000;
 
-fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": msg.into() }))).into_response()
-}
+use super::side_chat_common::{emit_sse, err_resp};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct DecisionChatQuery {
@@ -360,12 +358,6 @@ pub(super) fn read_only_settings(state: &AppState) -> AppSettings {
     settings.claude_permission_mode = "plan".to_string();
     settings.acp_permission_mode = "default".to_string();
     settings
-}
-
-async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, event_name: &str, data: String) {
-    let _ = tx
-        .send(Ok(Event::default().event(event_name).data(data)))
-        .await;
 }
 
 pub async fn evict_decision_chat_sessions(state: &AppState, decision_id: &str) {

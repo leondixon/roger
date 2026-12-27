@@ -914,14 +914,6 @@ impl TerminalManager {
         Ok(info)
     }
 
-    pub async fn session_pid(&self, id: &str) -> Option<u32> {
-        let session = {
-            let map = self.sessions.lock().await;
-            map.get(id).cloned()
-        }?;
-        session.lock().ok().map(|g| g.child_pid)
-    }
-
     pub async fn list_sessions(&self, chat_id: Option<&str>) -> Vec<TerminalSessionInfo> {
         let map = self.sessions.lock().await;
         let mut out: Vec<TerminalSessionInfo> = map

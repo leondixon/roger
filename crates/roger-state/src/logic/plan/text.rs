@@ -1,21 +1,8 @@
+pub(super) use crate::logic::text::{
+    collapse_spaces, is_space, parse_timestamp_ms, trim, trim_end, trim_start, utf16_len,
+    utf16_prefix,
+};
 use std::borrow::Cow;
-
-// why: JS `\s` and `trim` include the BOM and exclude NEL, unlike `char::is_whitespace`.
-pub(super) fn is_space(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
-}
-
-pub(super) fn trim(text: &str) -> &str {
-    text.trim_matches(is_space)
-}
-
-pub(super) fn trim_start(text: &str) -> &str {
-    text.trim_start_matches(is_space)
-}
-
-pub(super) fn trim_end(text: &str) -> &str {
-    text.trim_end_matches(is_space)
-}
 
 pub(super) fn is_blank(text: &str) -> bool {
     text.chars().all(is_space)
@@ -33,41 +20,8 @@ pub(super) fn normalize_newlines(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn collapse_spaces(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_run = false;
-    for c in text.chars() {
-        if is_space(c) {
-            if !in_run {
-                out.push(' ');
-            }
-            in_run = true;
-        } else {
-            out.push(c);
-            in_run = false;
-        }
-    }
-    out
-}
-
 pub(super) fn collapse_and_trim(text: &str) -> String {
     collapse_spaces(trim(text))
-}
-
-pub(super) fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
-}
-
-/// why: limits count UTF-16 units, and a character must not be split.
-pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
-    let mut used = 0;
-    for (at, c) in text.char_indices() {
-        used += c.len_utf16();
-        if used > max {
-            return &text[..at];
-        }
-    }
-    text
 }
 
 pub(super) fn ellipsize(text: &str, max: usize) -> String {
@@ -116,12 +70,6 @@ pub(super) fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) ->
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| &text[prefix.len()..])
-}
-
-pub(super) fn strip_suffix_ignore_ascii_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
-    let at = text.len().checked_sub(suffix.len())?;
-    let tail = text.get(at..)?;
-    tail.eq_ignore_ascii_case(suffix).then(|| &text[..at])
 }
 
 fn leading_count(text: &str, pred: impl Fn(char) -> bool) -> usize {
@@ -218,87 +166,6 @@ impl FenceTracker {
             (Some(_), _) => FenceLine::Inside,
         }
     }
-}
-
-pub(super) fn parse_timestamp_ms(value: &str) -> Option<i64> {
-    let number = |range: std::ops::Range<usize>| -> Option<i64> {
-        let digits = value.get(range)?;
-        digits
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| digits.parse().ok())?
-    };
-    let bytes = value.as_bytes();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    if bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let days = days_from_civil(year, month, day);
-    if bytes.len() == 10 {
-        return Some(days * 86_400_000);
-    }
-    if !matches!(bytes[10], b'T' | b't' | b' ') || bytes.get(13) != Some(&b':') {
-        return None;
-    }
-    let (hour, minute) = (number(11..13)?, number(14..16)?);
-    let mut at = 16;
-    let mut second = 0;
-    let mut millis = 0;
-    if bytes.get(at) == Some(&b':') {
-        second = number(17..19)?;
-        at = 19;
-        if bytes.get(at) == Some(&b'.') {
-            let digits = leading_count(&value[at + 1..], |c| c.is_ascii_digit());
-            if digits == 0 {
-                return None;
-            }
-            for place in 0..3 {
-                let digit = if place < digits {
-                    i64::from(bytes[at + 1 + place] - b'0')
-                } else {
-                    0
-                };
-                millis = millis * 10 + digit;
-            }
-            at += 1 + digits;
-        }
-    }
-    if hour > 24 || minute > 59 || second > 59 {
-        return None;
-    }
-    let offset_minutes = match value.get(at..)? {
-        "" | "Z" | "z" => 0,
-        zone => {
-            let sign = match zone.as_bytes()[0] {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            let minutes_at = if zone.as_bytes().get(3) == Some(&b':') {
-                at + 4
-            } else {
-                at + 3
-            };
-            if bytes.len() != minutes_at + 2 {
-                return None;
-            }
-            sign * (number(at + 1..at + 3)? * 60 + number(minutes_at..minutes_at + 2)?)
-        }
-    };
-    let minutes = days * 1440 + hour * 60 + minute - offset_minutes;
-    Some((minutes * 60 + second) * 1000 + millis)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

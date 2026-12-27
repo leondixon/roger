@@ -103,8 +103,6 @@ impl ThreadDockSection {
 
 pub const COMPLETED_THREAD_TTL_MS: i64 = 5 * 60 * 1000;
 pub const DEFAULT_HUD_MAX_ROWS: usize = 7;
-/// why: so aged-out completed threads fade without a reload.
-pub const HUD_TICK_INTERVAL_MS: i64 = 15_000;
 pub const FAILED_THREADS_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, PartialEq)]

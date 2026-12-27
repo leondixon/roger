@@ -349,10 +349,6 @@ impl<R: ViewRenderer> TestHarness<R> {
         &self.renderer
     }
 
-    pub fn renderer_mut(&mut self) -> &mut R {
-        &mut self.renderer
-    }
-
     pub fn viewport(&self) -> Size {
         self.viewport
     }

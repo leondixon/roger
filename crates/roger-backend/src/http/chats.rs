@@ -28,7 +28,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use tokio_stream::wrappers::ReceiverStream;
+use crate::http::ReceiverStream;
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<AppState> {

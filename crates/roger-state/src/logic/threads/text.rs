@@ -2,24 +2,10 @@ use std::cmp::Ordering;
 use std::iter::Peekable;
 use std::str::Chars;
 
+pub(super) use crate::logic::text::{collapse_whitespace, utf16_len, utf16_prefix};
+
 pub(super) fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
-}
-
-pub(super) fn utf16_len(text: &str) -> usize {
-    text.chars().map(char::len_utf16).sum()
-}
-
-/// why: limits count UTF-16 units, and a character must not be split.
-pub(super) fn utf16_prefix(text: &str, max: usize) -> &str {
-    let mut units = 0;
-    for (index, c) in text.char_indices() {
-        units += c.len_utf16();
-        if units > max {
-            return &text[..index];
-        }
-    }
-    text
 }
 
 pub(super) fn starts_with_ci(text: &str, prefix: &str) -> bool {
@@ -41,10 +27,6 @@ pub(super) fn contains_word_ci(text: &str, word: &str) -> bool {
 
 pub(super) fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
-}
-
-pub(super) fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn base_letters(c: char) -> Option<&'static str> {

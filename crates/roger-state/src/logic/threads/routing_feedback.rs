@@ -57,16 +57,6 @@ impl ModelTier {
         }
     }
 
-    pub fn short_title(self) -> &'static str {
-        match self {
-            Self::Sub => "Fast",
-            Self::Main => "Specs",
-            Self::Build => "Build",
-            Self::Chat => "Chat",
-            Self::Modeling3d => "3D",
-        }
-    }
-
     pub fn description(self) -> &'static str {
         match self {
             Self::Sub => "Lookups, triage, audits",

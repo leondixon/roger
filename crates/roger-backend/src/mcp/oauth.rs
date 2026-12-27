@@ -3,11 +3,8 @@
 
 use crate::mcp::registry::{host_label, is_secure_url, same_origin};
 use crate::mcp::secrets::SecretStore;
-use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, AuthorizationMetadataSource, AuthorizationRequest,
-    AuthorizationSession, CredentialStore, InMemoryCredentialStore, OAuthClientConfig,
-    StoredCredentials,
-};
+use base64::Engine;
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,6 +57,17 @@ pub struct CallbackQuery {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+struct StoredCredentials {
+    client_id: String,
+    #[serde(default)]
+    token_response: Option<serde_json::Value>,
+    #[serde(default)]
+    token_received_at: Option<u64>,
+    #[serde(default)]
+    issuer: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Grant {
     /// The server the sign-in was given for; it is never sent to another origin.
     url: String,
@@ -80,17 +88,53 @@ struct Tokens {
 impl Grant {
     fn tokens(&self) -> Option<Tokens> {
         let response = self.credentials.token_response.as_ref()?;
-        serde_json::from_value(serde_json::to_value(response).ok()?).ok()
+        serde_json::from_value(response.clone()).ok()
     }
+}
+
+#[derive(Clone, Deserialize)]
+struct ProtectedResourceMetadata {
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+    #[serde(default)]
+    scopes_supported: Option<Vec<String>>,
+}
+
+#[derive(Clone, Deserialize)]
+struct AuthServerMetadata {
+    #[serde(default)]
+    issuer: Option<String>,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    #[serde(default)]
+    registration_endpoint: Option<String>,
+    #[serde(default)]
+    scopes_supported: Option<Vec<String>>,
+    #[serde(default)]
+    code_challenge_methods_supported: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct ClientRegistration {
+    client_id: String,
+    #[serde(default)]
+    client_secret: Option<String>,
+}
+
+enum RefreshError {
+    Rejected,
+    Transient,
 }
 
 struct Pending {
     slot: GrantSlot,
     attempt: u64,
     url: String,
+    client_id: String,
     client_secret: Option<String>,
-    session: AuthorizationSession,
-    credentials: InMemoryCredentialStore,
+    token_endpoint: String,
+    issuer: Option<String>,
+    code_verifier: String,
 }
 
 #[derive(Default)]
@@ -117,6 +161,7 @@ pub struct McpOAuth {
     events: broadcast::Sender<GrantEvent>,
     secrets: SecretStore,
     redirect_uri: String,
+    http: reqwest::Client,
     state: Arc<Mutex<State>>,
 }
 
@@ -144,10 +189,15 @@ pub(crate) fn drop_stale_grant(
 
 impl McpOAuth {
     pub fn new(secrets: SecretStore, port: u16) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_default();
         Self {
             events: broadcast::channel(64).0,
             secrets,
             redirect_uri: format!("http://127.0.0.1:{port}/oauth/mcp/callback"),
+            http,
             state: Arc::default(),
         }
     }
@@ -164,22 +214,13 @@ impl McpOAuth {
         }
         let host = host_label(url);
         let attempt = self.supersede(&slot);
-        let (session, credentials, client_secret) = match self.authorize(url, &host).await {
+        let (auth_url, state_key, pending) = match self.authorize(&slot, attempt, url, &host).await {
             Ok(started) => started,
             Err(e) => {
                 self.stop_waiting(&slot).await;
                 return Err(e);
             }
         };
-        let auth_url = session.get_authorization_url().to_string();
-        let state_key = reqwest::Url::parse(&auth_url)
-            .ok()
-            .and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "state")
-                    .map(|(_, v)| v.into_owned())
-            })
-            .ok_or_else(|| format!("{host} returned an unusable sign-in page"))?;
 
         {
             let mut state = self.state();
@@ -190,17 +231,7 @@ impl McpOAuth {
             {
                 return Err(REPLACED.into());
             }
-            state.pending.insert(
-                state_key.clone(),
-                Pending {
-                    slot: slot.clone(),
-                    attempt,
-                    url: url.to_string(),
-                    client_secret,
-                    session,
-                    credentials,
-                },
-            );
+            state.pending.insert(state_key.clone(), pending);
             self.publish(&mut state, &slot, GrantStatus::Waiting);
         }
 
@@ -214,16 +245,11 @@ impl McpOAuth {
 
     async fn authorize(
         &self,
+        slot: &GrantSlot,
+        attempt: u64,
         url: &str,
         host: &str,
-    ) -> Result<
-        (
-            AuthorizationSession,
-            InMemoryCredentialStore,
-            Option<String>,
-        ),
-        String,
-    > {
+    ) -> Result<(String, String, Pending), String> {
         let unreachable = || format!("Roger couldn't read {host}'s sign-in details.");
         let unregistrable = || {
             format!(
@@ -231,49 +257,135 @@ impl McpOAuth {
             )
         };
 
-        let mut manager = AuthorizationManager::new(url)
+        let (metadata, resource_scopes) = self
+            .discover(url)
             .await
             .map_err(|_| unreachable())?;
-        let resolution = manager
-            .resolve_metadata()
+        let Some(registration_endpoint) = metadata.registration_endpoint.as_deref() else {
+            return Err(unregistrable());
+        };
+        if let Some(methods) = &metadata.code_challenge_methods_supported {
+            if !methods.iter().any(|m| m == "S256") {
+                return Err(format!(
+                    "{host} doesn't support the secure sign-in Roger needs."
+                ));
+            }
+        }
+        let scopes = resource_scopes
+            .or(metadata.scopes_supported.clone())
+            .unwrap_or_default();
+
+        let mut reg_body = serde_json::json!({
+            "client_name": "Roger",
+            "redirect_uris": [&self.redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "client_secret_post",
+        });
+        if !scopes.is_empty() {
+            reg_body["scope"] = serde_json::Value::String(scopes.join(" "));
+        }
+        let reg_resp = self
+            .http
+            .post(registration_endpoint)
+            .json(&reg_body)
+            .send()
             .await
             .map_err(|_| unreachable())?;
-        if resolution.metadata.registration_endpoint.is_none() {
+        if !reg_resp.status().is_success() {
             return Err(unregistrable());
         }
-        manager.set_metadata(resolution.metadata);
-        let scopes = manager.select_scopes(None, &[]);
-        let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-        // Registered here rather than by the session, which would not hand back a client secret
-        // that later refreshes need.
-        let client = manager
-            .register_client("Roger", &self.redirect_uri, &scope_refs)
-            .await
-            .map_err(|e| match e {
-                AuthError::RegistrationFailed(detail)
-                    if detail.starts_with("HTTP request error") =>
-                {
-                    unreachable()
-                }
-                AuthError::PkceUnsupported => {
-                    format!("{host} doesn't support the secure sign-in Roger needs.")
-                }
-                _ => unregistrable(),
-            })?;
+        let client: ClientRegistration = reg_resp.json().await.map_err(|_| unregistrable())?;
 
-        let credentials = InMemoryCredentialStore::new();
-        manager.set_credential_store(credentials.clone());
-        let mut request = AuthorizationRequest::new(&self.redirect_uri)
-            .with_client_name("Roger")
-            .with_preregistered_client(client.client_id)
-            .with_scopes(scopes);
-        if let Some(secret) = &client.client_secret {
-            request = request.with_client_secret(secret);
-        }
-        let session = AuthorizationSession::new(manager, request)
-            .await
+        let code_verifier = random_urlsafe(32)
             .map_err(|_| format!("Roger couldn't start a sign-in to {host}."))?;
-        Ok((session, credentials, client.client_secret))
+        let digest = ring::digest::digest(&ring::digest::SHA256, code_verifier.as_bytes());
+        let code_challenge =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
+        let state_key = random_urlsafe(24)
+            .map_err(|_| format!("Roger couldn't start a sign-in to {host}."))?;
+
+        let mut auth_url = reqwest::Url::parse(&metadata.authorization_endpoint)
+            .map_err(|_| format!("{host} returned an unusable sign-in page"))?;
+        {
+            let mut pairs = auth_url.query_pairs_mut();
+            pairs.append_pair("response_type", "code");
+            pairs.append_pair("client_id", &client.client_id);
+            pairs.append_pair("redirect_uri", &self.redirect_uri);
+            pairs.append_pair("state", &state_key);
+            pairs.append_pair("code_challenge", &code_challenge);
+            pairs.append_pair("code_challenge_method", "S256");
+            if !scopes.is_empty() {
+                pairs.append_pair("scope", &scopes.join(" "));
+            }
+        }
+
+        let pending = Pending {
+            slot: slot.clone(),
+            attempt,
+            url: url.to_string(),
+            client_id: client.client_id,
+            client_secret: client.client_secret,
+            token_endpoint: metadata.token_endpoint,
+            issuer: metadata.issuer,
+            code_verifier,
+        };
+        Ok((auth_url.to_string(), state_key, pending))
+    }
+
+    async fn discover(&self, url: &str) -> Result<(AuthServerMetadata, Option<Vec<String>>), ()> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| ())?;
+        let origin = url_origin(&parsed).ok_or(())?;
+        let path = parsed.path().trim_end_matches('/');
+
+        let mut prm_urls = Vec::new();
+        if !path.is_empty() {
+            prm_urls.push(format!("{origin}/.well-known/oauth-protected-resource{path}"));
+        }
+        prm_urls.push(format!("{origin}/.well-known/oauth-protected-resource"));
+
+        let mut auth_base = origin.clone();
+        let mut resource_scopes = None;
+        for candidate in prm_urls {
+            if let Ok(resp) = self.http.get(&candidate).send().await {
+                if resp.status().is_success() {
+                    if let Ok(prm) = resp.json::<ProtectedResourceMetadata>().await {
+                        if let Some(first) = prm.authorization_servers.into_iter().next() {
+                            auth_base = first;
+                        }
+                        resource_scopes = prm.scopes_supported;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let as_parsed = reqwest::Url::parse(&auth_base).map_err(|_| ())?;
+        let as_origin = url_origin(&as_parsed).ok_or(())?;
+        let as_path = as_parsed.path().trim_end_matches('/');
+        let as_urls = if as_path.is_empty() {
+            vec![
+                format!("{as_origin}/.well-known/oauth-authorization-server"),
+                format!("{as_origin}/.well-known/openid-configuration"),
+            ]
+        } else {
+            vec![
+                format!("{as_origin}/.well-known/oauth-authorization-server{as_path}"),
+                format!("{as_origin}/.well-known/openid-configuration{as_path}"),
+                format!("{as_origin}{as_path}/.well-known/openid-configuration"),
+            ]
+        };
+
+        for candidate in as_urls {
+            if let Ok(resp) = self.http.get(&candidate).send().await {
+                if resp.status().is_success() {
+                    if let Ok(meta) = resp.json::<AuthServerMetadata>().await {
+                        return Ok((meta, resource_scopes));
+                    }
+                }
+            }
+        }
+        Err(())
     }
 
     /// Handles the browser's return. `state` is single use and names the slot.
@@ -318,19 +430,41 @@ impl McpOAuth {
             });
         }
         let code = query.code.filter(|c| !c.is_empty()).ok_or_else(failed)?;
-        let state_key = query.state.ok_or_else(failed)?;
-        pending
-            .session
-            .handle_callback_with_issuer(&code, &state_key, query.iss.as_deref())
+        if let (Some(iss), Some(expected)) = (query.iss.as_deref(), pending.issuer.as_deref()) {
+            if iss != expected {
+                return Err(failed());
+            }
+        }
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", self.redirect_uri.as_str()),
+            ("code_verifier", pending.code_verifier.as_str()),
+            ("client_id", pending.client_id.as_str()),
+        ];
+        if let Some(secret) = pending.client_secret.as_deref() {
+            form.push(("client_secret", secret));
+        }
+        let resp = self
+            .http
+            .post(&pending.token_endpoint)
+            .form(&form)
+            .send()
             .await
             .map_err(|_| failed())?;
-        let credentials = pending
-            .credentials
-            .load()
-            .await
-            .ok()
-            .flatten()
-            .ok_or_else(failed)?;
+        if !resp.status().is_success() {
+            return Err(failed());
+        }
+        let token_response: serde_json::Value = resp.json().await.map_err(|_| failed())?;
+        if token_response.get("access_token").and_then(|v| v.as_str()).is_none() {
+            return Err(failed());
+        }
+        let credentials = StoredCredentials {
+            client_id: pending.client_id,
+            token_response: Some(token_response),
+            token_received_at: Some(now_secs()),
+            issuer: pending.issuer,
+        };
 
         let entry = self.slot(&pending.slot);
         let _guard = entry.lock.lock().await;
@@ -405,7 +539,7 @@ impl McpOAuth {
             return Ok(None);
         }
 
-        match self.refresh(&grant).await {
+        match self.refresh(&grant, tokens.refresh_token.as_deref().unwrap()).await {
             Ok(credentials) => {
                 grant.credentials = credentials;
                 let fresh = grant.tokens().map(|t| t.access_token);
@@ -417,49 +551,82 @@ impl McpOAuth {
                 }
                 Ok(fresh)
             }
-            Err(AuthError::TokenRefreshRejected(_)) => {
+            Err(RefreshError::Rejected) => {
                 self.delete(slot).await?;
                 self.publish(&mut self.state(), slot, ended);
                 Ok(None)
             }
-            // The authorization server changed. Kept, in case discovery was only half up.
-            Err(AuthError::AuthorizationRequired) => {
-                self.publish(&mut self.state(), slot, ended);
-                Ok(None)
-            }
-            Err(_) if still_valid => Ok(Some(tokens.access_token)),
-            Err(_) => Err(format!(
+            Err(RefreshError::Transient) if still_valid => Ok(Some(tokens.access_token)),
+            Err(RefreshError::Transient) => Err(format!(
                 "Roger couldn't reach {host} to renew your sign-in."
             )),
         }
     }
 
-    async fn refresh(&self, grant: &Grant) -> Result<StoredCredentials, AuthError> {
-        let mut manager = AuthorizationManager::new(grant.url.as_str()).await?;
-        let resolution = manager.resolve_metadata().await?;
-        // Guessed endpoints mean discovery failed just now, unless the sign-in used them too.
-        if resolution.source == AuthorizationMetadataSource::LegacyEndpointFallback
-            && grant.credentials.issuer.as_deref()
-                != Some(resolution.metadata.token_endpoint.as_str())
-        {
-            return Err(AuthError::TokenRefreshFailed(
-                "discovery unavailable".into(),
-            ));
+    async fn refresh(
+        &self,
+        grant: &Grant,
+        refresh_token: &str,
+    ) -> Result<StoredCredentials, RefreshError> {
+        let (metadata, _) = self
+            .discover(&grant.url)
+            .await
+            .map_err(|_| RefreshError::Transient)?;
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", grant.credentials.client_id.as_str()),
+        ];
+        if let Some(secret) = grant.client_secret.as_deref() {
+            form.push(("client_secret", secret));
         }
-        manager.set_metadata(resolution.metadata);
-        let mut client = OAuthClientConfig::new(
-            grant.credentials.client_id.clone(),
-            self.redirect_uri.clone(),
-        );
-        if let Some(secret) = &grant.client_secret {
-            client = client.with_client_secret(secret.clone());
+        let resp = self
+            .http
+            .post(&metadata.token_endpoint)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|_| RefreshError::Transient)?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(RefreshError::Rejected);
         }
-        manager.configure_client(client)?;
-        let store = InMemoryCredentialStore::new();
-        store.save(grant.credentials.clone()).await?;
-        manager.set_credential_store(store.clone());
-        manager.refresh_token().await?;
-        store.load().await?.ok_or(AuthError::AuthorizationRequired)
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            let err_code = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+            if matches!(
+                err_code.as_deref(),
+                Some("invalid_grant" | "invalid_client" | "unauthorized_client")
+            ) {
+                return Err(RefreshError::Rejected);
+            }
+            return Err(RefreshError::Transient);
+        }
+        if !status.is_success() {
+            return Err(RefreshError::Transient);
+        }
+        let mut token_response: serde_json::Value =
+            resp.json().await.map_err(|_| RefreshError::Transient)?;
+        if token_response.get("access_token").and_then(|v| v.as_str()).is_none() {
+            return Err(RefreshError::Transient);
+        }
+        if let Some(obj) = token_response.as_object_mut() {
+            if !obj.contains_key("refresh_token") {
+                obj.insert(
+                    "refresh_token".into(),
+                    serde_json::Value::String(refresh_token.to_string()),
+                );
+            }
+        }
+        Ok(StoredCredentials {
+            client_id: grant.credentials.client_id.clone(),
+            token_response: Some(token_response),
+            token_received_at: Some(now_secs()),
+            issuer: metadata.issuer.or_else(|| grant.credentials.issuer.clone()),
+        })
     }
 
     /// Marks a sign-in as no longer working, unless the user is already signing in again.
@@ -624,6 +791,21 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+fn random_urlsafe(len: usize) -> Result<String, ()> {
+    let mut bytes = vec![0u8; len];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| ())?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn url_origin(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    let origin = match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    };
+    Some(origin)
 }
 
 #[cfg(test)]

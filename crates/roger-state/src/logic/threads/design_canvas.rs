@@ -15,10 +15,6 @@ pub fn is_editable_kind(kind: &str) -> bool {
     matches!(kind, "spec" | "doc" | "mermaid" | "script")
 }
 
-pub fn is_versioned_kind(kind: &str) -> bool {
-    is_design_kind(kind) || is_editable_kind(kind)
-}
-
 pub fn artifact_kind_label(kind: &str) -> &'static str {
     match kind {
         "spec" => "Spec",

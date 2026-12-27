@@ -7,8 +7,6 @@ const TIMED_OUT: &str = "Roger's backend took too long to answer. Try again.";
 const CONNECTION_LOST: &str = "The connection to Roger's backend was lost. Try again.";
 const UNREADABLE: &str =
     "Roger's backend sent a reply this app can't read. Restart Roger, then try again.";
-const HOST_UNREACHABLE: &str =
-    "The server holding this file can't be reached. Check your connection, then try again.";
 
 /// why: shown to the user, so it is the backend's own explanation when it gave one.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -37,11 +35,6 @@ impl ApiError {
         } else {
             CONNECTION_LOST
         })
-    }
-
-    pub(super) fn media_host(error: &reqwest::Error) -> Self {
-        tracing::warn!(detail = %chain(error), "could not load media from another host");
-        Self::local(HOST_UNREACHABLE)
     }
 
     pub(super) fn unreadable(request: &str, error: impl std::fmt::Display) -> Self {

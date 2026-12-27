@@ -1164,7 +1164,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     res
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub async fn spawn_worker_server_for_test(
     data_dir: PathBuf,
     token: String,
@@ -1173,7 +1173,7 @@ pub async fn spawn_worker_server_for_test(
     spawn_updatable_worker_for_test(data_dir, token, register_mock_agent, None).await
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub async fn spawn_updatable_worker_for_test(
     data_dir: PathBuf,
     token: String,

@@ -288,15 +288,10 @@ impl OffscreenRenderer {
 }
 
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
     let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().context("failed writing PNG header")?;
-        writer
-            .write_image_data(rgba)
-            .context("failed encoding PNG pixel data")?;
-    }
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .context("failed encoding PNG pixel data")?;
     Ok(out)
 }

@@ -400,10 +400,6 @@ impl Terminal {
         self.term.selection = Some(selection);
     }
 
-    pub fn clear_selection(&mut self) {
-        self.term.selection = None;
-    }
-
     pub fn selected_text(&self) -> Option<String> {
         self.term.selection_to_string().filter(|text| !text.is_empty())
     }

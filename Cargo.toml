@@ -39,10 +39,10 @@ serde_json = "1.0"
 toml = "0.8"
 thiserror = "2.0"
 anyhow = "1.0"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process", "fs", "signal"] }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio-tungstenite = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio-tungstenite = "0.29"
 url = "2.5"
 regex = "1"
 taffy = "0.14"
@@ -53,7 +53,6 @@ pollster = "0.4"
 bytemuck = { version = "1.25", features = ["derive"] }
 ab_glyph = "0.2"
 unicode-segmentation = "1.12"
-png = "0.17"
 harfrust = "0.16"
 swash = "0.2"
 memmap2 = "0.9"
@@ -71,7 +70,6 @@ arboard = "3.7"
 libloading = "0.8"
 clap = { version = "4.6", features = ["derive"] }
 parking_lot = "0.12"
-ring = "0.17"
 rusty-leveldb = "4.0"
 crc32c = "0.6"
 tempfile = "3"
@@ -81,18 +79,21 @@ sha2 = "0.10"
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSPanel", "NSView", "NSColor", "NSApplication", "NSResponder", "NSGraphics", "NSAppearance", "NSButton", "NSControl", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSRunningApplication", "NSScreen", "NSAccessibility", "NSSpellChecker"] }
-objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSString", "NSArray", "NSUserDefaults", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSOperation", "NSData", "NSDictionary", "NSError", "NSRunLoop", "NSBundle", "NSSet"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSColor", "NSApplication", "NSResponder", "NSAppearance", "NSToolbar", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSWorkspace", "NSAlert", "NSImage", "NSBitmapImageRep", "NSScreen", "NSSpellChecker"] }
+objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSString", "NSArray", "NSUserDefaults", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSData", "NSDictionary", "NSError", "NSRunLoop", "NSBundle"] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CAShapeLayer", "CATransaction"] }
 objc2-core-graphics = { version = "0.3", features = ["CGPath"] }
 objc2-web-kit = "0.3"
 objc2-user-notifications = "0.3"
 
 [profile.dev]
-opt-level = 2
+opt-level = 0
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
