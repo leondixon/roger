@@ -802,8 +802,15 @@ impl Pane<'_, '_> {
             )
         };
         let start_bg = mix(tokens.bg_elevated, tokens.accent_color, 0.16);
+        let start_inset = AbsoluteInset {
+            top: Some(6.0),
+            right: Some(4.0),
+            bottom: None,
+            left: None,
+        };
         let start_style = if link.is_some() {
             LayoutStyle::row()
+                .pos_absolute(start_inset)
                 .w(18.0)
                 .h(18.0)
                 .align(Align::Center)
@@ -811,6 +818,7 @@ impl Pane<'_, '_> {
                 .shrink(0.0)
         } else {
             LayoutStyle::row()
+                .pos_absolute(start_inset)
                 .h(18.0)
                 .px(7.0)
                 .align(Align::Center)

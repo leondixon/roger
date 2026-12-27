@@ -1912,6 +1912,7 @@ fn build_card_head(
     let narrow = deck_card_inner_width(ctx, false, false) < 580.0;
     let mut extra_line: Option<Element> = None;
 
+    let mut line2_branch: Option<Element> = None;
     if card.kind == DeckCardKind::Review {
         let is_repoless = task.is_some_and(OrchTask::is_repoless);
         if !is_repoless {
@@ -1949,12 +1950,15 @@ fn build_card_head(
             ));
         }
     } else {
-        line1 = line1.child(label(
-            task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
-            11.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
+        line1 = line1.child(
+            label(
+                task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
+                11.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        );
         let proj_el = project
             .as_deref()
             .map(|proj| label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
@@ -1964,30 +1968,34 @@ fn build_card_head(
             .map(|branch| {
                 hstack(4.0)
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(Element::text(
-                        branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    ))
+                    .child(
+                        Element::text(
+                            branch,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    )
             });
         if narrow {
-            if proj_el.is_some() || branch_el.is_some() {
+            if proj_el.is_some() {
                 extra_line = Some(
                     Element::row(Role::Region)
                         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0).clip())
-                        .children(proj_el)
-                        .children(branch_el),
+                        .children(proj_el),
                 );
             }
+            line2_branch = branch_el;
         } else {
-            line1 = line1.children(proj_el).children(branch_el);
+            line1 = line1.children(proj_el);
+            line2_branch = branch_el;
         }
     }
     for chip in source_thread_chips(ctx, task, "card") {
@@ -2017,7 +2025,8 @@ fn build_card_head(
         });
 
     let line2 = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
+        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(10.0).clip())
+        .children(line2_branch)
         .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)))
         .children(plan_version);
 
