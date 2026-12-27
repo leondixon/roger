@@ -20,7 +20,7 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -29,24 +29,7 @@ const MAX_SUBJECT_CHARS: usize = 120;
 const COLS: &str = "id, channel_id, channel_label, channel_kind, thread_ts, task_id, work_key, subject, permalink, last_read_ts, last_added_ts, last_reply_at, unread_count, created_at, updated_at";
 const LINK_HELP: &str = "That doesn't look like a Slack message link. In Slack, open the message's menu, choose \"Copy link\" and paste it here.";
 
-#[derive(Debug, Clone, Serialize)]
-pub struct SlackThread {
-    pub id: String,
-    pub channel_id: String,
-    pub channel_label: String,
-    pub channel_kind: ConversationKind,
-    pub thread_ts: String,
-    pub task_id: Option<String>,
-    pub work_key: Option<String>,
-    pub subject: String,
-    pub permalink: Option<String>,
-    pub last_read_ts: Option<String>,
-    pub last_added_ts: Option<String>,
-    pub last_reply_at: Option<String>,
-    pub unread_count: usize,
-    pub created_at: String,
-    pub updated_at: String,
-}
+pub use crate::models::SlackThread;
 
 #[derive(Debug, Clone)]
 struct TaskLink {

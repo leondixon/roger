@@ -44,7 +44,7 @@ use super::types::{
 };
 use crate::coordination::sandbox;
 use crate::events::ServerEvent;
-use crate::http::workspace::stream_file_range;
+use crate::workspace::file_range::stream_file_range;
 use crate::app::AppState;
 use crate::models::{Attachment, ChangeGuideResponse, GitDiffResponse, RankingState, UpdateChatReq};
 use crate::workspace::{

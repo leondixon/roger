@@ -146,6 +146,24 @@ pub fn build_system_prompt_with_workspace(
     parts.join("\n")
 }
 
+/// Agents stream each text block between tool calls without its own separator,
+/// so without this break consecutive blocks run together.
+pub(crate) fn with_paragraph_break(
+    text: String,
+    after_tool_call: &mut bool,
+    accumulated: &str,
+) -> String {
+    if !*after_tool_call || text.trim().is_empty() {
+        return text;
+    }
+    *after_tool_call = false;
+    if accumulated.trim().is_empty() || accumulated.ends_with('\n') || text.starts_with('\n') {
+        text
+    } else {
+        format!("\n\n{text}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +252,31 @@ mod tests {
             msgs.push(message(&format!("hr{i}"), "assistant", false));
         }
         assert_eq!(turn_ids(&msgs), ["u1", "a1", "u2", "a2"]);
+    }
+
+    #[test]
+    fn separates_text_blocks_around_tool_calls() {
+        let mut chat = String::new();
+        let mut after_tool_call = false;
+        for (tool_call_first, text) in [
+            (false, "Checking servers."),
+            (true, " "),
+            (false, "Building the check."),
+            (false, " Done."),
+        ] {
+            after_tool_call |= tool_call_first;
+            let out = with_paragraph_break(text.to_string(), &mut after_tool_call, &chat);
+            chat.push_str(&out);
+        }
+        assert_eq!(chat, "Checking servers. \n\nBuilding the check. Done.");
+    }
+
+    #[test]
+    fn a_reply_that_starts_with_a_tool_call_has_no_leading_break() {
+        let mut after_tool_call = true;
+        assert_eq!(
+            with_paragraph_break("Done.".to_string(), &mut after_tool_call, ""),
+            "Done."
+        );
     }
 }

@@ -30,7 +30,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex};
-use crate::http::ReceiverStream;
+use crate::runtime::ReceiverStream;
 use uuid::Uuid;
 
 const DEFAULT_TITLE: &str = "New chat";

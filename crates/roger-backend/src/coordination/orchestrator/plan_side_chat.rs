@@ -32,7 +32,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use crate::http::ReceiverStream;
+use crate::runtime::ReceiverStream;
 use uuid::Uuid;
 
 const PLAN_EDIT_OPEN: &str = "<plan-edit>";

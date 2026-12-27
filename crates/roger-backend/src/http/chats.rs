@@ -1,4 +1,6 @@
 use crate::app::{ActiveStreamEntry, AppState, AuthContext};
+use crate::llm::with_paragraph_break;
+use crate::workspace::attachments::{sanitize_attachment_filename, write_attachment};
 use crate::workspace::locate::resolve_chat_workspace;
 use super::{err_resp, MAX_ATTACHMENT_BYTES};
 use crate::coordination::orchestrator::bus::resolve_orchestrator_dispatcher_agent_and_model;
@@ -27,7 +29,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
-use crate::http::ReceiverStream;
+use crate::runtime::ReceiverStream;
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<AppState> {
@@ -1168,25 +1170,6 @@ async fn stream_chat_message(
 // Attachments
 // ============================================================================
 
-fn sanitize_attachment_filename(filename: &str) -> Result<&str, String> {
-    if filename.is_empty() || filename.len() > 200 {
-        return Err("Invalid filename".into());
-    }
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-        return Err("Invalid filename".into());
-    }
-    if !filename
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-    {
-        return Err("Invalid filename".into());
-    }
-    if filename.starts_with('.') {
-        return Err("Invalid filename".into());
-    }
-    Ok(filename)
-}
-
 #[derive(Deserialize)]
 struct RawAttachmentQuery {
     name: Option<String>,
@@ -1215,33 +1198,6 @@ async fn save_attachment_bytes(
             format!("Write failed: {e}"),
         ),
     }
-}
-
-pub(crate) async fn write_attachment(
-    attachments_dir: &std::path::Path,
-    name: String,
-    mime: String,
-    bytes: &[u8],
-) -> std::io::Result<Attachment> {
-    let ext = name
-        .rsplit('.')
-        .next()
-        .filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("bin");
-    let id = format!("att-{}", Uuid::new_v4());
-    let filename = format!("{id}.{ext}");
-    tokio::fs::write(attachments_dir.join(&filename), bytes).await?;
-    let is_image = mime.starts_with("image/");
-    Ok(Attachment {
-        id,
-        filename: filename.clone(),
-        original_name: name,
-        mime,
-        size: bytes.len() as u64,
-        url: format!("/api/attachments/{filename}"),
-        is_image,
-        created_at: Utc::now().to_rfc3339(),
-    })
 }
 
 async fn upload_attachment(
@@ -1357,20 +1313,6 @@ async fn delete_attachment(
 }
 
 
-/// Agents stream each text block between tool calls without its own separator,
-/// so without this break consecutive blocks run together.
-pub(crate) fn with_paragraph_break(text: String, after_tool_call: &mut bool, accumulated: &str) -> String {
-    if !*after_tool_call || text.trim().is_empty() {
-        return text;
-    }
-    *after_tool_call = false;
-    if accumulated.trim().is_empty() || accumulated.ends_with('\n') || text.starts_with('\n') {
-        text
-    } else {
-        format!("\n\n{text}")
-    }
-}
-
 async fn forward_chat_delta(
     state: &AppState,
     chat_id: &str,
@@ -1400,32 +1342,6 @@ async fn forward_chat_delta(
 mod stream_tests {
     use super::*;
     use serde_json::Value;
-
-    #[test]
-    fn separates_text_blocks_around_tool_calls() {
-        let mut chat = String::new();
-        let mut after_tool_call = false;
-        for (tool_call_first, text) in [
-            (false, "Checking servers."),
-            (true, " "),
-            (false, "Building the check."),
-            (false, " Done."),
-        ] {
-            after_tool_call |= tool_call_first;
-            let out = with_paragraph_break(text.to_string(), &mut after_tool_call, &chat);
-            chat.push_str(&out);
-        }
-        assert_eq!(chat, "Checking servers. \n\nBuilding the check. Done.");
-    }
-
-    #[test]
-    fn a_reply_that_starts_with_a_tool_call_has_no_leading_break() {
-        let mut after_tool_call = true;
-        assert_eq!(
-            with_paragraph_break("Done.".to_string(), &mut after_tool_call, ""),
-            "Done."
-        );
-    }
 
     #[tokio::test]
     async fn dev_reload_prepare_cancels_active_streams_and_writes_handoff() {

@@ -14,7 +14,7 @@ use crate::coordination::orchestrator::runner::{
 use crate::coordination::orchestrator::store::{self, CreateOrchTaskParams};
 use crate::coordination::orchestrator::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use crate::coordination::orchestrator::OrchEvent;
-use crate::http::chats::write_attachment;
+use crate::workspace::attachments::write_attachment;
 use crate::app::AppState;
 use crate::models::Attachment;
 use axum::{

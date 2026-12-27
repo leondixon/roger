@@ -91,31 +91,7 @@ fn choose_token(
         })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConversationKind {
-    Channel,
-    PrivateChannel,
-    Dm,
-    GroupDm,
-    Unknown,
-}
-
-impl ConversationKind {
-    pub fn is_direct(self) -> bool {
-        matches!(self, Self::Dm | Self::GroupDm)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Channel => "channel",
-            Self::PrivateChannel => "private_channel",
-            Self::Dm => "dm",
-            Self::GroupDm => "group_dm",
-            Self::Unknown => "unknown",
-        }
-    }
-}
+pub use crate::models::ConversationKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlackChannel {

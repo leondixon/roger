@@ -14,7 +14,7 @@ use crate::app::AppState;
 use crate::models::{AppSettings, TierModelChoice};
 use crate::runtime::build_team::{direct_build, BuildTeam};
 use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};
-use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow, ProviderLimitState};
+use crate::runtime::provider_limits::{self, LimitProvider, LimitWindow};
 use crate::setup::{EngineState, SetupEngine};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -56,32 +56,7 @@ struct EngineSnapshot {
     saved_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TierChoices {
-    pub dispatcher: TierModelChoice,
-    pub main: TierModelChoice,
-    pub build: TierModelChoice,
-    pub sub: TierModelChoice,
-    pub chat: TierModelChoice,
-    pub modeling_3d: TierModelChoice,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProfileDefaults {
-    pub claude_limit: Option<TierChoices>,
-    pub antigravity_limit: Option<TierChoices>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProviderLimitsStatus {
-    pub auto_switch: bool,
-    pub claude: ProviderLimitState,
-    pub antigravity: ProviderLimitState,
-    pub active_profile: &'static str,
-    pub all_exhausted: bool,
-    pub effective: TierChoices,
-    pub defaults: ProfileDefaults,
-}
+pub use crate::models::{ProfileDefaults, ProviderLimitsStatus, TierChoices};
 
 fn read_snapshot(db: &Database) -> Option<EngineSnapshot> {
     let read = db.with_conn(|conn| {

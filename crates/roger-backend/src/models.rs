@@ -1316,3 +1316,192 @@ pub struct FileViewerContent {
 // ============================================================================
 // UI State & Command Bridge
 // ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoSubmodule {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub file_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoAppNode {
+    pub id: String,
+    pub label: String,
+    pub root_path: String,
+    /// `"app" | "package_group" | "infra" | "tooling"`
+    pub kind: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    pub file_count: usize,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoAppEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_edge_kind")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoDomainNode {
+    pub id: String,
+    pub label: String,
+    /// Visual/architectural layer: `"ui" | "api" | "core" | "data" | "infra" | "docs" | "tools"`
+    pub layer: String,
+    pub summary: String,
+    pub globs: Vec<String>,
+    pub entry_points: Vec<String>,
+    #[serde(default)]
+    pub submodules: Vec<RepoSubmodule>,
+    #[serde(default)]
+    pub contracts: Vec<String>,
+    pub file_count: usize,
+    #[serde(default)]
+    pub personal_commits_30d: u32,
+    #[serde(default)]
+    pub total_commits_30d: u32,
+    #[serde(default)]
+    pub last_touched_at: Option<String>,
+    /// Optional owning app container ID when this repo is a monorepo.
+    #[serde(default)]
+    pub app_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoDomainEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: String,
+    /// `"dependency" | "data_flow" | "config"`
+    #[serde(default = "default_edge_kind")]
+    pub kind: String,
+}
+
+pub(crate) fn default_edge_kind() -> String {
+    "dependency".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectRepoIndex {
+    pub project_id: String,
+    pub repo_name: String,
+    pub repo_path: String,
+    pub structural_hash: String,
+    pub architecture_summary: String,
+    pub domains: Vec<RepoDomainNode>,
+    pub edges: Vec<RepoDomainEdge>,
+    /// `"config"` when loaded from `.roger/domains.json`, `"ai_refined"` after AI refinement, otherwise `"inferred"`.
+    pub source: String,
+    pub total_files: usize,
+    pub indexed_at: String,
+    #[serde(default)]
+    pub indexer_version: u32,
+    #[serde(default)]
+    pub is_monorepo: bool,
+    #[serde(default)]
+    pub apps: Vec<RepoAppNode>,
+    #[serde(default)]
+    pub app_edges: Vec<RepoAppEdge>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProviderLimitState {
+    pub exhausted: bool,
+    pub in_credit_usage: bool,
+    pub reason: Option<String>,
+    pub resets_at: Option<String>,
+    pub detected_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TierChoices {
+    pub dispatcher: TierModelChoice,
+    pub main: TierModelChoice,
+    pub build: TierModelChoice,
+    pub sub: TierModelChoice,
+    pub chat: TierModelChoice,
+    pub modeling_3d: TierModelChoice,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileDefaults {
+    pub claude_limit: Option<TierChoices>,
+    pub antigravity_limit: Option<TierChoices>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderLimitsStatus {
+    pub auto_switch: bool,
+    pub claude: ProviderLimitState,
+    pub antigravity: ProviderLimitState,
+    pub active_profile: &'static str,
+    pub all_exhausted: bool,
+    pub effective: TierChoices,
+    pub defaults: ProfileDefaults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationKind {
+    Channel,
+    PrivateChannel,
+    Dm,
+    GroupDm,
+    Unknown,
+}
+
+impl ConversationKind {
+    pub fn is_direct(self) -> bool {
+        matches!(self, Self::Dm | Self::GroupDm)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Channel => "channel",
+            Self::PrivateChannel => "private_channel",
+            Self::Dm => "dm",
+            Self::GroupDm => "group_dm",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlackThread {
+    pub id: String,
+    pub channel_id: String,
+    pub channel_label: String,
+    pub channel_kind: ConversationKind,
+    pub thread_ts: String,
+    pub task_id: Option<String>,
+    pub work_key: Option<String>,
+    pub subject: String,
+    pub permalink: Option<String>,
+    pub last_read_ts: Option<String>,
+    pub last_added_ts: Option<String>,
+    pub last_reply_at: Option<String>,
+    pub unread_count: usize,
+    pub created_at: String,
+    pub updated_at: String,
+}
