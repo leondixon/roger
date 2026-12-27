@@ -149,10 +149,9 @@ fn bar() -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
-            .min_h(36.0)
             .shrink(0.0)
-            .px(12.0)
-            .gap(8.0)
+            .padding(Edges::new(12.0, 16.0, 12.0, 20.0))
+            .gap(12.0)
             .align(Align::Center),
     )
 }
@@ -160,7 +159,7 @@ fn bar() -> Element {
 fn path_line(ctx: &RenderCtx<'_>, path: &str) -> Element {
     let tokens = ctx.tokens;
     bar().child(
-        text_line(path, tokens.size_xs, tokens.text_muted)
+        roger_kit::mono_line(path, tokens.size_xs, tokens.text_muted)
             .with_test_id("file-path")
             .with_tooltip(path),
     )

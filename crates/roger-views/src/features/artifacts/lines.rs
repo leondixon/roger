@@ -1,6 +1,7 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, FontKind, FontWeight, RichText, Role, Selectable, TextAlign, TextSpan, TextStyle,
+    BlockBreak, Edges, FontKind, FontWeight, RichText, Role, Selectable, TextAlign, TextSpan,
+    TextStyle,
 };
 use roger_kit::{code::token_color, virtual_list};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
@@ -28,6 +29,7 @@ pub fn list(ctx: &RenderCtx<'_>, code: Code<'_>, lines: &[&str]) -> Element {
         |index| line(ctx, &code, index, lines[index].trim_end_matches('\r')),
     );
     list.style.flex_grow = 1.0;
+    list.style.padding = Edges::xy(0.0, 14.0);
     let region = code.list.to_string();
     list.with_label(code.label).selection_region(region)
 }
@@ -44,6 +46,8 @@ pub fn line(ctx: &RenderCtx<'_>, code: &Code<'_>, index: usize, line: &str) -> E
         wrap: true,
     };
     let number = TextStyle {
+        size: 11.0,
+        line_height: (SIZE * LINE_HEIGHT) / 11.0,
         color: tokens.text_muted,
         align: TextAlign::Right,
         wrap: false,
@@ -77,9 +81,18 @@ pub fn line(ctx: &RenderCtx<'_>, code: &Code<'_>, index: usize, line: &str) -> E
         },
         ..Default::default()
     };
-    let mut gutter = Element::text((index + 1).to_string(), number);
-    gutter.style.width = Dim::Px(44.0);
-    gutter.style.flex_shrink = 0.0;
+    let gutter = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(48.0)
+                .padding(Edges::new(0.0, 14.0, 0.0, 0.0))
+                .shrink(0.0)
+                .align(Align::Start),
+        )
+        .child(
+            Element::text((index + 1).to_string(), number)
+                .with_style(LayoutStyle::default().grow(1.0)),
+        );
     let mut text = Element::rich_text(RichText::new(&style, spans)).with_selectable(select);
     text.style.flex_grow = 1.0;
     text.style.min_width = Dim::Px(0.0);
@@ -95,8 +108,7 @@ pub fn line(ctx: &RenderCtx<'_>, code: &Code<'_>, index: usize, line: &str) -> E
             LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
-                .px(20.0)
-                .gap(14.0)
+                .padding(Edges::new(0.0, 18.0, 0.0, if code.numbered { 0.0 } else { 20.0 }))
                 .align(Align::Start),
         )
         .children(code.numbered.then_some(gutter))

@@ -212,12 +212,22 @@ fn row(
             } else {
                 " among the ranked changes"
             };
-            stacked(vec![wrapped(
-                format!("Nothing stands out as needing review{among}."),
-                tokens.size_sm,
-                tokens.text_secondary,
-            )])
-            .with_test_id("guide-none-stand-out")
+            Element::row(Role::Region)
+                .with_test_id("guide-none-stand-out")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .gap(6.0)
+                        .padding(Edges::xy(0.0, 6.0))
+                        .align(Align::Center),
+                )
+                .child(Element::icon(IconKind::CheckCircle2, tokens.text_muted, 13.0))
+                .child(wrapped(
+                    format!("Nothing stands out as needing review{among}."),
+                    11.5,
+                    tokens.text_muted,
+                ))
         }
         GuideItem::Story(story) => story_head(ctx, guide, doc, story),
         GuideItem::AllReviewed => stacked(vec![text_line(
@@ -378,22 +388,38 @@ fn head(
     if to_review > 0 {
         let done = ctx.state.guide_reviewed_count(&task.id, doc);
         let progress = format!("{done} of {to_review} reviewed");
-        let filled = 160.0 * done as f32 / to_review as f32;
-        rows.push(inline(vec![
+        let pct = (done as f32 / to_review as f32 * 100.0).clamp(0.0, 100.0);
+        rows.push(
             Element::row(Role::Region)
-                .with_label("Review progress")
-                .with_value(progress.clone())
-                .with_style(LayoutStyle::row().w(160.0).h(4.0).shrink(0.0).clip())
-                .with_background(tokens.bg_surface_active)
-                .with_radius(2.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .gap(10.0)
+                        .align(Align::Center),
+                )
                 .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(filled).h(4.0).shrink(0.0))
-                        .with_background(tokens.success),
+                    Element::row(Role::Region)
+                        .with_label("Review progress")
+                        .with_value(progress.clone())
+                        .with_style(LayoutStyle::row().grow(1.0).h(2.0).min_w(0.0).clip())
+                        .with_background(tokens.border_medium)
+                        .with_radius(2.0)
+                        .child(
+                            Element::container(Role::Region)
+                                .with_style(LayoutStyle::default().h(2.0).shrink(0.0))
+                                .with_background(tokens.accent_color)
+                                .with_style({
+                                    let mut s = LayoutStyle::default().h(2.0).shrink(0.0);
+                                    s.width = Dim::Percent(pct);
+                                    s
+                                }),
+                        ),
+                )
+                .child(
+                    text_line(progress, 11.0, tokens.text_muted).with_test_id("guide-progress"),
                 ),
-            text_line(progress, tokens.size_xs, tokens.text_secondary)
-                .with_test_id("guide-progress"),
-        ]));
+        );
     }
     let rank = |id: &str, text: &str| {
         small_button(

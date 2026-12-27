@@ -20,7 +20,7 @@ use crate::features::widgets::{empty_state, icon_button, loading, small_button, 
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, IconKind,
-    InspectorAction, MdEvent, Role,
+    InspectorAction, MdEvent, NativeAction, Role, UiAction,
 };
 use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -82,19 +82,33 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let mut actions = Vec::new();
     let versioned = is_versioned_artifact(artifact);
     if !versioned {
-        if let Some(path) = artifact.path.as_deref().filter(|_| artifact.kind != "url") {
-            let shown = if artifact.kind == "image" {
-                path.to_string()
-            } else {
-                path.rsplit('/').next().unwrap_or(path).to_string()
-            };
+        if artifact.kind == "url" {
+            let link_text = artifact
+                .path
+                .as_deref()
+                .or(artifact.content.as_deref())
+                .unwrap_or("")
+                .to_string();
+            actions.push(
+                small_button(
+                    ctx,
+                    "artifact-copy-link",
+                    "Copy",
+                    ButtonVariant::Ghost,
+                    Some(IconKind::Copy),
+                    UiAction::Native(NativeAction::CopyText(link_text)),
+                )
+                .with_label("Copy link")
+                .with_tooltip("Copy link"),
+            );
+        } else if let Some(path) = artifact.path.as_deref() {
             actions.push(
                 Element::row(Role::Region)
                     .with_style(LayoutStyle::row().max_w(220.0).clip())
                     .with_test_id("artifact-path")
                     .with_tooltip(path.to_string())
                     .child(
-                        roger_kit::mono_line(shown, tokens.size_2xs, tokens.text_muted).ellipsis(),
+                        roger_kit::mono_line(path, tokens.size_2xs, tokens.text_muted).ellipsis(),
                     ),
             );
         }

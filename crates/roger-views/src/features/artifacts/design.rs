@@ -498,6 +498,7 @@ fn editor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
 }
 
 fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignView>) -> Element {
+    let tokens = ctx.tokens;
     let stage = Element::row(Role::Region)
         .with_test_id("design-stage")
         .with_style(
@@ -507,10 +508,12 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
                 .h_full()
                 .min_w(0.0)
                 .min_h(0.0)
+                .padding(Edges::all(16.0))
                 .justify(Justify::Center)
                 .align(Align::Stretch)
                 .clip(),
-        );
+        )
+        .with_background(tokens.bg_chat);
     let base = ctx.state.backend_url.trim_end_matches('/');
     if base.is_empty() {
         return stage.child(empty_state(
@@ -552,14 +555,31 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
     )
     .with_label(format!("Design preview: {}", artifact.title));
     page.style.height = Dim::Percent(100.0);
-    page.style.width = match view.map_or_else(DesignViewport::default, |view| view.viewport) {
+    page.style.width = Dim::Percent(100.0);
+    page.style.flex_grow = 1.0;
+    page.style.min_width = Dim::Px(0.0);
+    page.style.min_height = Dim::Px(0.0);
+
+    let mut shell_style = LayoutStyle::column()
+        .h_full()
+        .shrink(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .clip();
+    shell_style.width = match view.map_or_else(DesignViewport::default, |view| view.viewport) {
         DesignViewport::Desktop => Dim::Percent(100.0),
         DesignViewport::Tablet => Dim::Px(768.0),
         DesignViewport::Mobile => Dim::Px(390.0),
     };
-    page.style.flex_shrink = 1.0;
-    page.style.min_width = Dim::Px(0.0);
-    stage.child(page)
+    shell_style.max_width = Dim::Percent(100.0);
+    let shell = Element::column(Role::Region)
+        .with_test_id("design-frame")
+        .with_style(shell_style)
+        .with_background(Color::WHITE)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(tokens.radius_md)
+        .child(page);
+    stage.child(shell)
 }
 
 fn pin_form(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: &DesignView) -> Option<Element> {

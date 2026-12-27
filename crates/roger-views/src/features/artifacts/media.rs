@@ -1,10 +1,10 @@
-use crate::features::widgets::{empty_state, small_button, text_line};
+use crate::features::widgets::{empty_state, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    CursorKind, Edges, IconKind, NativeAction, ObjectFit, Role, ShellAction, Size, UiAction,
-    WebAuth, WebContent,
+    CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, ObjectFit, RichText, Role,
+    ShellAction, Size, TextAlign, TextSpan, TextStyle, UiAction, WebAuth, WebContent,
 };
-use roger_kit::{scroll_area, ButtonVariant};
+use roger_kit::{mono_line, scroll_area, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
     artifact_download_path, artifact_media_path, ArtifactCommand, Attachment, OrchArtifact,
@@ -175,32 +175,55 @@ pub fn link(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> El
     let safe = path.starts_with("https://") || path.starts_with("http://");
     let mut rows = Vec::new();
     if safe {
-        rows.push(small_button(
-            ctx,
-            "artifact-url",
-            path,
-            ButtonVariant::Secondary,
-            Some(IconKind::ExternalLink),
-            UiAction::Native(NativeAction::OpenExternal(path.to_string())),
-        ));
+        let style = TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_xs,
+            weight: FontWeight::Regular,
+            line_height: 1.4,
+            color: tokens.accent_text,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let mut span = TextSpan::new(path, &style);
+        span.underline = true;
+        rows.push(
+            Element::row(Role::Button)
+                .with_test_id("artifact-url")
+                .with_label(path)
+                .with_style(LayoutStyle::row().gap(6.0).shrink(0.0).align(Align::Center))
+                .with_action(UiAction::Native(NativeAction::OpenExternal(
+                    path.to_string(),
+                )))
+                .with_focusable(true)
+                .with_focused(ctx.is_focused("artifact-url"))
+                .with_cursor(CursorKind::Pointer)
+                .child(Element::icon(IconKind::ExternalLink, tokens.accent_text, 12.0))
+                .child(Element::rich_text(RichText::new(&style, vec![span]))),
+        );
     } else if !path.is_empty() {
-        rows.push(text_line(path, tokens.size_sm, tokens.text_muted));
+        rows.push(mono_line(path, tokens.size_xs, tokens.text_muted));
     }
     if let Some(content) = artifact.content.as_deref().filter(|c| !c.is_empty()) {
         let key = format!("orch-art-{}", artifact.id);
         rows.push(super::markdown(ctx, task, key, content));
     }
-    let mut area = scroll_area(ctx.ui, "artifact-link", tokens).children(rows);
-    area.style.flex_grow = 1.0;
-    Element::column(Role::Region)
-        .with_label(artifact.title.clone())
+    let inner = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
-                .grow(1.0)
                 .w_full()
-                .min_h(0.0)
-                .padding(Edges::xy(20.0, 12.0))
-                .clip(),
+                .max_w(860.0)
+                .shrink(0.0)
+                .padding(Edges::new(28.0, 36.0, 44.0, 36.0))
+                .gap(12.0)
+                .align(Align::Start),
         )
+        .children(rows);
+    let mut area = scroll_area(ctx.ui, "artifact-link", tokens).child(inner);
+    area.style.flex_grow = 1.0;
+    area.style.width = roger_layout::Dim::Percent(100.0);
+    area.style.align_items = Align::Center;
+    Element::column(Role::Region)
+        .with_label(artifact.title.clone())
+        .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
         .child(area)
 }
