@@ -95,7 +95,7 @@ impl AppState {
             .prefs
             .shortcuts
             .iter()
-            .filter(|binding| binding.enabled && !dialog)
+            .filter(|binding| binding.enabled && !dialog && !self.inspector_open())
             .find(|binding| matches_accelerator(press, &binding.keys, cfg!(target_os = "macos")))
             .map(|binding| {
                 let ShortcutAction::Command { command } = binding.action;
@@ -119,7 +119,7 @@ impl AppState {
         if dialog {
             return None;
         }
-        if press.meta && !press.alt && (press.code == "KeyS" || matches!(press.key, "s" | "S")) {
+        if primary && !press.alt && (press.code == "KeyS" || matches!(press.key, "s" | "S")) {
             return self.artifact_save_shortcut();
         }
         let back = |key: &str| key == "ArrowLeft" || key == "BracketLeft" || key == "[";
@@ -137,11 +137,13 @@ impl AppState {
                 return Some(ShellAction::NavigateForward.into());
             }
         }
-        let covered = self.inspector_task_id.is_some() || self.linear_pane_open;
+        let covered = self.inspector_open()
+            || self.linear_pane_open
+            || self.canvas_mode != roger_core::CanvasMode::Cards;
         if covered {
             return None;
         }
-        let plain_cmd = press.meta && !press.alt && !press.shift && !press.ctrl;
+        let plain_cmd = primary && !press.alt && !press.shift;
         if plain_cmd && !context.in_launcher && !context.held {
             match (press.code, press.key) {
                 ("Digit1", _) | (_, "1") => return self.card_primary_action(),
@@ -163,7 +165,7 @@ impl AppState {
         let shell = &self.features.shell;
         let primary = press.meta || press.ctrl;
         let action = if let Some(lightbox) = &shell.lightbox {
-            if primary && press.code == "KeyC" {
+            if primary && !press.shift && !press.alt && press.code == "KeyC" {
                 let url = lightbox.current().url.clone();
                 return Some(UiAction::Native(NativeAction::CopyImage { url }));
             }

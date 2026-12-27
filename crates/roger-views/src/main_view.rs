@@ -123,10 +123,11 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(6.0)
         .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0));
 
-    let brand = Element::row(Role::Region)
+    let mut brand = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
-        .child(brand_icon)
-        .child(Element::text(
+        .child(brand_icon);
+    if ctx.viewport.width > 680.0 {
+        brand = brand.child(Element::text(
             "Roger",
             TextStyle {
                 font: FontKind::Sans,
@@ -138,6 +139,7 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
                 wrap: false,
             },
         ));
+    }
 
     Element::row(Role::Region)
         .with_test_id("titlebar")

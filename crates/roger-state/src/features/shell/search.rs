@@ -568,6 +568,8 @@ mod tests {
     fn arrows_leave_the_deck_alone_while_typing_or_behind_the_inspector() {
         let mut state = state();
         let left = press("ArrowLeft", "");
+        assert_eq!(state.key_action(&left, KeyContext::default()), None);
+        state.canvas_mode = roger_core::CanvasMode::Cards;
         let typing = KeyContext {
             editing: true,
             in_launcher: false,

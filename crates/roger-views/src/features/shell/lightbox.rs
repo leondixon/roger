@@ -527,6 +527,11 @@ fn stage(ctx: &RenderCtx<'_>, lightbox: &Lightbox) -> Element {
     }
     Element::column(Role::Region)
         .with_test_id("lightbox-stage")
+        .with_tooltip(if lightbox.can_pan() {
+            "Drag to pan · ⌘+scroll to zoom"
+        } else {
+            "⌘+scroll to zoom"
+        })
         .zoom_on_wheel()
         .with_focusable(false)
         .with_style(style)
