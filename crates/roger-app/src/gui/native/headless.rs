@@ -179,6 +179,19 @@ impl RogerAppHandler {
                 let at = self.point_on(test_id)?;
                 self.move_pointer(event_loop, at);
             }
+            TestStep::PointerDown { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.move_pointer(event_loop, at);
+                self.press(event_loop, ElementState::Pressed, MouseButton::Left);
+            }
+            TestStep::PointerUp { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.move_pointer(event_loop, at);
+                self.press(event_loop, ElementState::Released, MouseButton::Left);
+            }
+            TestStep::PointerLeave => {
+                self.send_input(InputEvent::PointerLeave);
+            }
             TestStep::Drag { from, to } => {
                 let (start, end) = (self.point_on(from)?, self.center_of(to)?);
                 self.move_pointer(event_loop, start);

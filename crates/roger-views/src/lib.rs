@@ -1419,4 +1419,58 @@ mod tests {
             .height;
         assert!((reduced_h - short_h).abs() < 1.0, "reduced motion must jump to {short_h}, got {reduced_h}");
     }
+
+    #[test]
+    fn bottom_left_settings_and_models_show_active_pressed_background_only() {
+        let state = AppState::demo();
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let bg_of = |ui: &roger_kit::Interaction, id: &str| -> Option<roger_core::Color> {
+            let frame = render_view_with(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                ui,
+                0,
+                &engine,
+            );
+            let bounds = frame.ui_tree.find_by_test_id(id).expect("button").bounds;
+            frame.paint_list.commands.iter().find_map(|c| match c {
+                PaintCommand::Rect {
+                    bounds: rb, fill, ..
+                } if (rb.x - bounds.x).abs() < 0.5
+                    && (rb.y - bounds.y).abs() < 0.5
+                    && (rb.width - bounds.width).abs() < 0.5
+                    && (rb.height - bounds.height).abs() < 0.5 =>
+                {
+                    Some(*fill)
+                }
+                _ => None,
+            })
+        };
+
+        for id in ["open-settings-btn", "open-models-btn"] {
+            let rest_ui = roger_kit::Interaction::with_focus(None, None);
+            assert_eq!(bg_of(&rest_ui, id), None);
+
+            let hover_ui = roger_kit::Interaction::with_focus(None, Some(id));
+            assert_eq!(bg_of(&hover_ui, id), Some(tokens.sidebar_row_hover));
+
+            let mut press_ui = roger_kit::Interaction::with_focus(None, Some(id));
+            press_ui.pressed_test_id = Some(id.to_string());
+            assert_eq!(bg_of(&press_ui, id), Some(tokens.bg_selected));
+        }
+
+        let hover_other = roger_kit::Interaction::with_focus(None, Some("dock-collapse-btn"));
+        let mut press_other = roger_kit::Interaction::with_focus(None, Some("dock-collapse-btn"));
+        press_other.pressed_test_id = Some("dock-collapse-btn".to_string());
+        assert_eq!(
+            bg_of(&hover_other, "dock-collapse-btn"),
+            bg_of(&press_other, "dock-collapse-btn")
+        );
+    }
 }

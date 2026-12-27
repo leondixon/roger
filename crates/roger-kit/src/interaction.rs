@@ -150,6 +150,8 @@ pub struct Interaction {
     pub popovers: Popovers,
     pub drag: DragState,
     pub motion: Motions,
+    #[serde(default)]
+    pub pressed_test_id: Option<String>,
     now: f64,
     advanced_at: f64,
     keyboard: bool,
@@ -201,6 +203,10 @@ impl Interaction {
 
     pub fn is_hovered(&self, id: &str) -> bool {
         self.focus.hovered_test_id.as_deref() == Some(id)
+    }
+
+    pub fn is_pressed(&self, id: &str) -> bool {
+        self.pressed_test_id.as_deref() == Some(id)
     }
 
     /// why: a view must not mark focus itself while the frame draws the ring.
@@ -815,6 +821,7 @@ impl Interaction {
     pub fn cancel_pointer(&mut self) {
         self.cancel_drag();
         self.capture = None;
+        self.pressed_test_id = None;
         self.selection.release();
     }
 
@@ -914,6 +921,7 @@ impl Interaction {
     pub fn handle(&mut self, event: &InputEvent, host: &mut Host<'_>) -> Response {
         self.now = host.now;
         let hovered = self.focus.hovered_test_id.clone();
+        let pressed = self.pressed_test_id.clone();
         let handled = match event {
             InputEvent::PointerMove(p) => self.pointer_moved(*p, host),
             InputEvent::PointerDown {
@@ -932,9 +940,14 @@ impl Interaction {
                 self.pointer = Some(*point);
                 self.pointer_up(*point, host.frame)
             }
-            InputEvent::PointerUp { .. } | InputEvent::Resize(_) => false,
+            InputEvent::PointerUp { .. } => {
+                self.pressed_test_id = None;
+                false
+            }
+            InputEvent::Resize(_) => false,
             InputEvent::PointerLeave => {
                 self.pointer = None;
+                self.pressed_test_id = None;
                 self.set_hovered(None);
                 true
             }
@@ -990,7 +1003,7 @@ impl Interaction {
         };
         Response {
             actions: self.take_actions(),
-            handled,
+            handled: handled || pressed != self.pressed_test_id,
             hover_changed: hovered != self.focus.hovered_test_id,
             repaint: std::mem::take(&mut self.repaint_only),
         }
@@ -1141,13 +1154,21 @@ impl Interaction {
                 state.scroll_to(to)
             }
             Some(Capture::Press {
+                id: press_id,
                 drag: Some((id, payload)),
                 origin,
                 ..
             }) => {
                 if (p.x - origin.x).hypot(p.y - origin.y) < DRAG_THRESHOLD {
+                    let still_over = press_id.as_deref().is_some_and(|want| {
+                        press_target(host.frame, p).and_then(|h| h.test_id.as_deref()) == Some(want)
+                    });
+                    if !still_over {
+                        self.pressed_test_id = None;
+                    }
                     return false;
                 }
+                self.pressed_test_id = None;
                 if let Some(scroll) = pan_target(&payload) {
                     let scroll = scroll.to_string();
                     let from = self.scroll.entry(&scroll).offset();
@@ -1178,9 +1199,18 @@ impl Interaction {
             {
                 // why: a drag that starts on a link must not open it.
                 self.capture = None;
+                self.pressed_test_id = None;
                 false
             }
-            Some(Capture::Press { .. }) => false,
+            Some(Capture::Press { id, .. }) => {
+                let still_over = id.as_deref().is_some_and(|want| {
+                    press_target(host.frame, p).and_then(|h| h.test_id.as_deref()) == Some(want)
+                });
+                if !still_over {
+                    self.pressed_test_id = None;
+                }
+                false
+            }
             Some(Capture::Pan { .. }) => self.pan(p),
             Some(Capture::Text) => {
                 self.selection
@@ -1303,6 +1333,7 @@ impl Interaction {
         modifiers: Modifiers,
         host: &mut Host<'_>,
     ) -> bool {
+        self.pressed_test_id = None;
         let frame = host.frame;
         let hit = press_target(frame, p);
         self.popovers.tooltip = None;
@@ -1438,6 +1469,7 @@ impl Interaction {
         if !in_overlay {
             self.selection.clear();
         }
+        self.pressed_test_id = hit.test_id.clone();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
             action: shifted.or_else(|| hit.action.clone()),
@@ -1463,6 +1495,7 @@ impl Interaction {
     }
 
     fn pointer_up(&mut self, p: Point, frame: &FrameOutput) -> bool {
+        self.pressed_test_id = None;
         match self.capture.take() {
             None => false,
             Some(Capture::Select { .. } | Capture::Thumb { .. } | Capture::Pan { .. }) => true,

@@ -53,6 +53,10 @@ impl<'a> RenderCtx<'a> {
         self.hovered_test_id == Some(test_id)
     }
 
+    pub fn is_pressed(&self, test_id: &str) -> bool {
+        self.ui.is_pressed(test_id)
+    }
+
     pub fn wall_time_sec(&self) -> f32 {
         let t = self.ui.motion.now() as f32;
         if t > 0.0 { t } else { self.time_sec }
@@ -3600,6 +3604,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         IconKind::Settings,
         UiAction::OpenSettings(SettingsSection::General),
         ctx.is_hovered("open-settings-btn"),
+        ctx.is_pressed("open-settings-btn"),
         tokens,
     )
     .with_tooltip("Settings (⌘,)");
@@ -3610,6 +3615,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         IconKind::Cpu,
         UiAction::OpenSetup(SetupStep::Models),
         ctx.is_hovered("open-models-btn"),
+        ctx.is_pressed("open-models-btn"),
         tokens,
     )
     .with_tooltip("Choose models");
@@ -3764,9 +3770,10 @@ fn frameless_icon_text_btn(
     icon: IconKind,
     action: UiAction,
     hovered: bool,
+    pressed: bool,
     tokens: &ResolvedTokens,
 ) -> Element {
-    let fg = if hovered {
+    let fg = if pressed || hovered {
         tokens.text_primary
     } else {
         tokens.text_muted
@@ -3789,7 +3796,9 @@ fn frameless_icon_text_btn(
         .child(Element::icon(icon, fg, 14.0))
         .child(label(text, 11.0, FontWeight::Medium, fg));
 
-    if hovered {
+    if pressed {
+        el = el.with_background(tokens.bg_selected);
+    } else if hovered {
         el = el.with_background(tokens.sidebar_row_hover);
     }
     el

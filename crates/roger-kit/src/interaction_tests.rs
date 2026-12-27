@@ -789,6 +789,34 @@ fn clicks_need_release_on_the_same_element() {
 }
 
 #[test]
+fn pressed_test_id_sets_on_down_and_clears_on_up_leave_and_cancel() {
+    let mut d = Driver::new(App::default(), pointer_view);
+    let (btn, away) = (d.bounds("other").center(), d.bounds("bin").center());
+    assert_eq!(d.ui.pressed_test_id.as_deref(), None);
+
+    d.down(btn, PointerButton::Primary);
+    assert!(d.ui.is_pressed("other"));
+    d.up(btn);
+    assert_eq!(d.ui.pressed_test_id.as_deref(), None);
+
+    d.down(btn, PointerButton::Primary);
+    assert!(d.ui.is_pressed("other"));
+    d.send(InputEvent::PointerMove(away));
+    assert_eq!(d.ui.pressed_test_id.as_deref(), None);
+    d.up(away);
+
+    d.down(btn, PointerButton::Primary);
+    assert!(d.ui.is_pressed("other"));
+    d.send(InputEvent::PointerLeave);
+    assert_eq!(d.ui.pressed_test_id.as_deref(), None);
+
+    d.down(btn, PointerButton::Primary);
+    assert!(d.ui.is_pressed("other"));
+    d.ui.cancel_pointer();
+    assert_eq!(d.ui.pressed_test_id.as_deref(), None);
+}
+
+#[test]
 fn double_and_right_click() {
     let mut d = Driver::new(App::default(), pointer_view);
     d.click("row");
