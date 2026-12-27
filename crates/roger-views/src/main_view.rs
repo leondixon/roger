@@ -52,6 +52,11 @@ impl<'a> RenderCtx<'a> {
     pub fn is_hovered(&self, test_id: &str) -> bool {
         self.hovered_test_id == Some(test_id)
     }
+
+    pub fn wall_time_sec(&self) -> f32 {
+        let t = self.ui.motion.now() as f32;
+        if t > 0.0 { t } else { self.time_sec }
+    }
 }
 
 pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
@@ -86,7 +91,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
         root = root.child(
             inspector
-                .with_motion("inspector-open", 0.0, 1.0, 140, Ease::Out)
+                .with_motion("inspector-open", 0.0, 1.0, 100, Ease::Out)
                 .with_effects(shown, 0.0, 0.0),
         );
     }
@@ -618,7 +623,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             let dot_alpha = if ctx.ui.motion.reduced {
                 1.0
             } else {
-                0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+                0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
             };
             status_pill = status_pill
                 .child(dot_el(tokens.success, 6.0).with_effects(dot_alpha, 0.0, 0.0))
@@ -1230,7 +1235,7 @@ fn orbit_planet_label_row(
                     .align(Align::Center)
                     .justify(Justify::Center),
             )
-            .with_motion(name_key, target_op, target_op, 120, Ease::Out)
+            .with_motion(name_key, target_op, target_op, 100, Ease::Out)
             .with_effects(name_op, 0.0, 0.0)
             .child(content),
     )
@@ -1422,7 +1427,10 @@ fn build_orbit_interactive_layer(
     if ctx.state.orbit_focused_planet.is_some() {
         let hovered = ctx.is_hovered("orbit-whole-system");
         let whole_bg = if hovered {
-            tokens.bg_surface_hover
+            match tokens.theme {
+                ThemeMode::Dark => Color::rgba(30.0 / 255.0, 32.0 / 255.0, 38.0 / 255.0, 0.96),
+                ThemeMode::Light => Color::rgba(244.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 0.98),
+            }
         } else {
             tokens.glass_pill_bg
         };

@@ -110,6 +110,11 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     } else {
         tokens.text_muted
     };
+    let mut dot = dot_of(ink);
+    if live && !ctx.ui.motion.reduced {
+        let alpha = 0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.6).cos();
+        dot = dot.with_effects(alpha, 0.0, 0.0);
+    }
     Some(
         Element::row(Role::Region)
             .with_test_id("launcher-echo")
@@ -123,7 +128,7 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
                     .justify(Justify::Center)
                     .clip(),
             )
-            .child(dot_of(ink))
+            .child(dot)
             .child(label(
                 text,
                 11.0,

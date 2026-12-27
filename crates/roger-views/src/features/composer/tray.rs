@@ -37,7 +37,7 @@ fn pulse_alpha(ctx: &RenderCtx<'_>) -> f32 {
     if ctx.ui.motion.reduced {
         return 1.0;
     }
-    let phase = (ctx.time_sec / 1.8) * std::f32::consts::TAU;
+    let phase = (ctx.wall_time_sec() / 1.8) * std::f32::consts::TAU;
     0.675 + 0.325 * phase.cos()
 }
 

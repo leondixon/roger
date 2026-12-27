@@ -84,6 +84,10 @@ impl Motions {
         self.tweens.get(key).map_or(initial, |t| t.at(self.now))
     }
 
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
     pub fn is_animating(&self) -> bool {
         self.tweens.values().any(|t| !t.done(self.now))
     }

@@ -207,8 +207,9 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
     if ctx.ui.motion.reduced {
         return 0;
     }
-    if ctx.time_sec > 0.0 {
-        (ctx.time_sec / 0.18).floor() as u32
+    let t = ctx.wall_time_sec();
+    if t > 0.0 {
+        (t / 0.18).floor() as u32
     } else {
         ((ctx.state.now_ms.max(0) / 180) % 1_000_000) as u32
     }
@@ -223,7 +224,7 @@ fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
     } else {
         std::f32::consts::TAU
     };
-    let start = (ctx.time_sec * speed) % std::f32::consts::TAU;
+    let start = (ctx.wall_time_sec() * speed) % std::f32::consts::TAU;
     let sweep = std::f32::consts::TAU * 0.75;
     let steps = 18;
     let mut path = VectorPath::default();

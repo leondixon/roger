@@ -709,8 +709,11 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
     } else {
         tone.colors(tokens)
     };
-    let pulse =
-        0.35 + 0.65 * (0.5 + 0.5 * (ctx.time_sec * std::f32::consts::TAU / 1.5 + 2.1).cos());
+    let pulse = if ctx.ui.motion.reduced {
+        1.0
+    } else {
+        0.35 + 0.65 * (0.5 + 0.5 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.5).cos())
+    };
     let glyph = match step.status.as_str() {
         "done" => Element::icon(IconKind::Check, node_fg, 9.0),
         "in_progress" => Element::container(Role::Region)
