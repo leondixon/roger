@@ -586,14 +586,16 @@ mod tests {
             &engine,
         );
 
-        for id in ["active-deck-card", "toast-stack", "launcher-pill"] {
+        assert!(frame.ui_tree.find_by_test_id("active-deck-card").is_none());
+        assert!(frame.ui_tree.find_by_test_id("deck-header").is_none());
+        for id in ["toast-stack", "launcher-pill"] {
             let node = frame
                 .ui_tree
                 .find_by_test_id(id)
                 .unwrap_or_else(|| panic!("missing node '{id}'"));
             assert_in_viewport(node.bounds, viewport, id);
         }
-        assert!(frame
+        assert!(!frame
             .ui_tree
             .nodes
             .iter()

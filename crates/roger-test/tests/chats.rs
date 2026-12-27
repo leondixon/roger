@@ -1179,7 +1179,7 @@ fn catch_up_card_text_is_selectable_at_its_own_bounds_without_chrome() {
 }
 
 #[test]
-fn card_eyebrows_unblocked_strip_and_empty_card_are_selectable() {
+fn card_eyebrows_and_unblocked_strip_are_selectable() {
     let mut state = live();
     state.tasks = vec![OrchTask {
         id: "task-unb".into(),
@@ -1248,38 +1248,4 @@ fn card_eyebrows_unblocked_strip_and_empty_card_are_selectable() {
         .expect("unblocked note selection")
         .text
         .contains("Resume once metrics land."));
-
-    let mut empty = live();
-    empty.tasks.clear();
-    empty.decisions.clear();
-    let mut empty_harness = harness(empty);
-    dispatch(&mut empty_harness, UiAction::SetCanvasMode(CanvasMode::Cards));
-    frame(&mut empty_harness);
-    empty_harness.take_effects();
-
-    let caught_up = node_bounds_containing(&mut empty_harness, "All caught up");
-    drag_between(
-        &mut empty_harness,
-        Point::new(caught_up.x + 1.0, caught_up.y + caught_up.height * 0.5),
-        Point::new(caught_up.right() - 1.0, caught_up.y + caught_up.height * 0.5),
-    );
-    assert!(empty_harness
-        .ui()
-        .selection()
-        .expect("empty card heading selection")
-        .text
-        .contains("All caught up"));
-
-    let body = node_bounds_containing(&mut empty_harness, "Every active thread is running");
-    drag_between(
-        &mut empty_harness,
-        Point::new(body.x + 1.0, body.y + body.height * 0.5),
-        Point::new(body.right() - 1.0, body.y + body.height * 0.5),
-    );
-    assert!(empty_harness
-        .ui()
-        .selection()
-        .expect("empty card body selection")
-        .text
-        .contains("Every active thread"));
 }

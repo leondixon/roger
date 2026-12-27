@@ -23,8 +23,7 @@ use roger_core::{
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, button_with_kbd, divider, hstack, label, paragraph, scroll_area, scroll_axis,
-    scroll_into_view, ButtonVariant,
+    autonomy_toggle, hstack, label, scroll_area, scroll_axis, scroll_into_view,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchPlanSideChat, OrchTask};
@@ -53,19 +52,18 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .min_h(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
-    let deck_shell = Element::column(Role::Region)
+    let mut deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
-        .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out)
-        .child(build_deck_nav(ctx, cards, active_idx))
-        .child({
-            let mut card = build_deck_card(ctx, active_card, active_idx, cards.len());
-            let thread = active_card.map_or("", |card| card.task_id.as_str());
-            crate::features::status_chips::chip_references(ctx, thread, &mut card, false);
-            let region = active_card.map_or("empty-deck-card", |card| card.id.as_str());
-            make_card_text_selectable(&mut card, &format!("card-text:{region}"));
-            card
-        })
-        .children(crate::features::shell::deck_toasts(ctx));
+        .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out);
+    if let Some(card) = active_card {
+        let mut built = build_deck_card(ctx, card, active_idx, cards.len());
+        crate::features::status_chips::chip_references(ctx, &card.task_id, &mut built, false);
+        make_card_text_selectable(&mut built, &format!("card-text:{}", card.id));
+        deck_shell = deck_shell
+            .child(build_deck_nav(ctx, cards, active_idx))
+            .child(built);
+    }
+    deck_shell = deck_shell.children(crate::features::shell::deck_toasts(ctx));
 
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
@@ -438,7 +436,7 @@ fn deck_arrow_button(
 
 fn build_deck_card(
     ctx: &RenderCtx<'_>,
-    active_card: Option<&DeckCard>,
+    card: &DeckCard,
     active_idx: usize,
     total: usize,
 ) -> Element {
@@ -449,10 +447,6 @@ fn build_deck_card(
         blur: 14.0,
         spread: 0.0,
         color: Color::rgba(0.0, 0.0, 0.0, 0.16),
-    };
-
-    let Some(card) = active_card else {
-        return build_empty_deck_card(ctx, shadow);
     };
 
     let base = Element::column(Role::Region)
@@ -790,67 +784,6 @@ pub(super) fn build_card_head(
 pub(super) fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
     let task = ctx.state.task_by_id(&card.task_id)?;
     crate::features::status_chips::relations_strip(ctx, task, false)
-}
-
-fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
-    let tokens = ctx.tokens;
-    Element::column(Role::Region)
-        .selection_region("empty-deck-card")
-        .with_test_id("active-deck-card")
-        .with_label("All caught up")
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(22.0, 20.0))
-                .gap(12.0)
-                .clip(),
-        )
-        .with_background(tokens.bg_surface)
-        .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(12.0)
-        .with_shadow(shadow)
-        .child(
-            hstack(8.0)
-                .child(Element::icon(IconKind::Check, tokens.success, 16.0))
-                .child(
-                    Element::text(
-                        "All caught up",
-                        TextStyle {
-                            font: FontKind::Sans,
-                            size: 16.0,
-                            weight: FontWeight::SemiBold,
-                            line_height: 1.3,
-                            color: tokens.text_strong,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    )
-                    .with_role(Role::Heading),
-                ),
-        )
-        .child(divider(tokens))
-        .child(paragraph(
-            "Every active thread is running autonomously or waiting in Orbit.",
-            13.0,
-            tokens.text_secondary,
-            1.45,
-        ))
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
-                .child(button_with_kbd(
-                    "empty-open-orbit",
-                    "Open 2.5D Orbit",
-                    ButtonVariant::Secondary,
-                    Some(IconKind::Orbit),
-                    None,
-                    None,
-                    UiAction::SetCanvasMode(CanvasMode::Orbit25),
-                    ctx.is_hovered("empty-open-orbit"),
-                    ctx.is_focused("empty-open-orbit"),
-                    tokens,
-                )),
-        )
 }
 
 fn dot_el(color: Color, size: f32) -> Element {
