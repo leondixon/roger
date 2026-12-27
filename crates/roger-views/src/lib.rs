@@ -4,7 +4,9 @@ pub mod main_view;
 pub mod overlays;
 pub mod quick_entry;
 
-pub use abi::{roger_views_abi_version, roger_views_free_buf, roger_views_render_json};
+pub use abi::{
+    roger_views_abi_version, roger_views_free_buf, roger_views_render_json, roger_views_warmup,
+};
 
 use crate::main_view::{build_main_view, RenderCtx};
 use crate::quick_entry::build_quick_entry_view;
@@ -100,9 +102,17 @@ pub fn render_request(
     measurer: &dyn TextMeasurer,
 ) -> Result<HotViewRenderResponse, String> {
     let state: AppState = serde_json::from_str(&req.snapshot_json).map_err(|e| e.to_string())?;
+    render_request_with_state(&state, req, measurer)
+}
+
+pub(crate) fn render_request_with_state(
+    state: &AppState,
+    req: &HotViewRenderRequest,
+    measurer: &dyn TextMeasurer,
+) -> Result<HotViewRenderResponse, String> {
     let frame = if req.interaction_json.is_empty() {
         render_view(
-            &state,
+            state,
             &req.tokens,
             req.viewport,
             req.mode,
@@ -115,7 +125,7 @@ pub fn render_request(
     } else {
         let ui = serde_json::from_str(&req.interaction_json).map_err(|e| e.to_string())?;
         render_view_with(
-            &state,
+            state,
             &req.tokens,
             req.viewport,
             req.mode,
@@ -515,6 +525,7 @@ mod tests {
     #[test]
     fn c_abi_round_trips_request_and_frees_buffer() {
         assert_eq!(roger_views_abi_version(), HOT_VIEW_ABI_VERSION);
+        roger_views_warmup();
 
         let mut state = AppState::demo();
         state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
@@ -523,7 +534,8 @@ mod tests {
         let tokens = bundle.resolve(ThemeMode::Light, AccentName::Amber, 4);
         let req = HotViewRenderRequest {
             snapshot_json: serde_json::to_string(&state).unwrap(),
-            tokens,
+            snapshot_key: 42,
+            tokens: tokens.clone(),
             viewport: Size::new(1280.0, 820.0),
             mode: ViewMode::Main,
             time_sec: 2.0,
@@ -552,6 +564,56 @@ mod tests {
         unsafe {
             roger_views_free_buf(out_ptr, out_len);
         }
+
+        let cached_req = HotViewRenderRequest {
+            snapshot_json: String::new(),
+            snapshot_key: 42,
+            tokens: tokens.clone(),
+            viewport: Size::new(1280.0, 820.0),
+            mode: ViewMode::Main,
+            time_sec: 2.5,
+            focused_test_id: Some("launcher-input".to_string()),
+            hovered_test_id: None,
+            hot_reload_generation: 7,
+            interaction_json: String::new(),
+        };
+        let cached_bytes = serde_json::to_vec(&cached_req).unwrap();
+        let mut cached_len: usize = 0;
+        // SAFETY: `cached_bytes` is a valid slice and `cached_len` is a valid writable pointer.
+        let cached_ptr = unsafe {
+            roger_views_render_json(cached_bytes.as_ptr(), cached_bytes.len(), &mut cached_len)
+        };
+        assert!(!cached_ptr.is_null());
+        assert!(cached_len > 0);
+        // SAFETY: `roger_views_render_json` returned a valid non-null buffer of `cached_len` bytes.
+        let cached_resp_bytes = unsafe { std::slice::from_raw_parts(cached_ptr, cached_len) };
+        let cached_resp: HotViewRenderResponse = serde_json::from_slice(cached_resp_bytes).unwrap();
+        assert!(cached_resp.frame.ui_tree.find_by_test_id("active-deck-card").is_some());
+        // SAFETY: `cached_ptr` and `cached_len` were allocated by `roger_views_render_json` above.
+        unsafe {
+            roger_views_free_buf(cached_ptr, cached_len);
+        }
+
+        let miss_req = HotViewRenderRequest {
+            snapshot_json: String::new(),
+            snapshot_key: 999,
+            tokens,
+            viewport: Size::new(1280.0, 820.0),
+            mode: ViewMode::Main,
+            time_sec: 2.5,
+            focused_test_id: None,
+            hovered_test_id: None,
+            hot_reload_generation: 7,
+            interaction_json: String::new(),
+        };
+        let miss_bytes = serde_json::to_vec(&miss_req).unwrap();
+        let mut miss_len: usize = 123;
+        // SAFETY: `miss_bytes` is a valid slice and `miss_len` is a valid writable pointer.
+        let miss_ptr = unsafe {
+            roger_views_render_json(miss_bytes.as_ptr(), miss_bytes.len(), &mut miss_len)
+        };
+        assert!(miss_ptr.is_null());
+        assert_eq!(miss_len, 0);
 
         let mut err_len: usize = 99;
         // SAFETY: null input pointer is explicitly handled by `roger_views_render_json`; `err_len` is valid.

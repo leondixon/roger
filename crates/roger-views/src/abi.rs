@@ -1,18 +1,29 @@
-use crate::render_request;
+use crate::render_request_with_state;
 use roger_core::{HotViewRenderRequest, HOT_VIEW_ABI_VERSION};
+use roger_state::AppState;
 use roger_text::FontEngine;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static FONT_ENGINE: OnceLock<FontEngine> = OnceLock::new();
+static SNAPSHOT_CACHE: OnceLock<Mutex<Option<(u64, AppState)>>> = OnceLock::new();
 
 fn font_engine() -> &'static FontEngine {
     FONT_ENGINE.get_or_init(FontEngine::new)
 }
 
+fn snapshot_cache() -> &'static Mutex<Option<(u64, AppState)>> {
+    SNAPSHOT_CACHE.get_or_init(|| Mutex::new(None))
+}
+
 #[no_mangle]
 pub extern "C" fn roger_views_abi_version() -> u32 {
     HOT_VIEW_ABI_VERSION
+}
+
+#[no_mangle]
+pub extern "C" fn roger_views_warmup() {
+    let _ = font_engine();
 }
 
 #[no_mangle]
@@ -34,7 +45,31 @@ pub unsafe extern "C" fn roger_views_render_json(
     let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
     let rendered = catch_unwind(AssertUnwindSafe(|| {
         let req: HotViewRenderRequest = serde_json::from_slice(req_bytes).ok()?;
-        let response = render_request(&req, font_engine()).ok()?;
+        let response = if req.snapshot_json.is_empty() {
+            if req.snapshot_key == 0 {
+                return None;
+            }
+            let guard = snapshot_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (cached_key, cached_state) = guard.as_ref()?;
+            if *cached_key != req.snapshot_key {
+                return None;
+            }
+            render_request_with_state(cached_state, &req, font_engine()).ok()?
+        } else {
+            let state: AppState = serde_json::from_str(&req.snapshot_json).ok()?;
+            if req.snapshot_key != 0 {
+                let mut guard = snapshot_cache()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = Some((req.snapshot_key, state));
+                let (_, cached_state) = guard.as_ref()?;
+                render_request_with_state(cached_state, &req, font_engine()).ok()?
+            } else {
+                render_request_with_state(&state, &req, font_engine()).ok()?
+            }
+        };
         serde_json::to_vec(&response).ok()
     }));
 

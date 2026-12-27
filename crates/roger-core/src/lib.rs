@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const HOT_VIEW_ABI_VERSION: u32 = 2;
+pub const HOT_VIEW_ABI_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
@@ -1632,6 +1632,8 @@ pub struct ResolvedTokens {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotViewRenderRequest {
     pub snapshot_json: String,
+    #[serde(default)]
+    pub snapshot_key: u64,
     pub tokens: ResolvedTokens,
     pub viewport: Size,
     pub mode: ViewMode,

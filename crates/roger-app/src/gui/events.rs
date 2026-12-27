@@ -19,7 +19,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::Wake => {
-                if self.drain_live_events() {
+                if self.drain_live_events() || self.check_hot_reload() {
                     if let Some(ws) = &self.window_state {
                         ws.window.request_redraw();
                     }
