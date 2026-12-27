@@ -633,7 +633,12 @@ fn card(
         }))
         .child(head);
     if let Some(quote) = comment.quote.as_deref().filter(|q| !q.is_empty()) {
-        card = card.child(quoted(ctx, quote));
+        card = card.child(quoted(
+            ctx,
+            &artifact.id,
+            quote,
+            comment.heading.as_deref(),
+        ));
     }
     if editing {
         card = card.child(edit_box(ctx, id));
@@ -659,9 +664,25 @@ fn test_id_of(comment_id: &str) -> String {
     format!("comment-{comment_id}-file")
 }
 
-pub fn quoted(ctx: &RenderCtx<'_>, quote: &str) -> Element {
+pub fn quoted(
+    ctx: &RenderCtx<'_>,
+    artifact_id: &str,
+    quote: &str,
+    heading: Option<&str>,
+) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
+        .with_tooltip("⌘+Click to jump to section")
+        .on_cmd_click(
+            roger_core::ChatsAction::JumpToQuote {
+                quote: quote.to_string(),
+                region: None,
+                decision_id: None,
+                artifact_id: Some(artifact_id.to_string()),
+                heading: heading.map(str::to_string),
+            }
+            .into(),
+        )
         .with_style(LayoutStyle::column().w_full().padding(Edges::xy(8.0, 5.0)))
         .with_background(tokens.bg_chat)
         .with_border(Border::new(1.0, tokens.border_subtle))

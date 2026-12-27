@@ -487,6 +487,7 @@ fn masked_spec(spec: &EditorSpec) -> EditorSpec {
     EditorSpec {
         text: dots(&spec.text),
         spans: Vec::new(),
+        cmd_actions: Vec::new(),
         blocks: Vec::new(),
         selection: (at(spec.selection.0), at(spec.selection.1)),
         marked: spec.marked.map(|(from, to)| (at(from), at(to))),
@@ -682,6 +683,7 @@ fn emit_styled(
         supports_formatting: spec.supports_formatting,
         visual_lines: laid.visual_lines,
         slack_people: spec.slack_people.clone(),
+        cmd_actions: spec.cmd_actions.clone(),
         caret,
         caret_command,
     }
@@ -927,6 +929,7 @@ pub fn emit(
         supports_formatting: spec.supports_formatting,
         visual_lines: Vec::new(),
         slack_people: spec.slack_people.clone(),
+        cmd_actions: spec.cmd_actions.clone(),
         caret,
         caret_command,
     }

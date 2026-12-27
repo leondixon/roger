@@ -1627,6 +1627,58 @@ fn shift_click_runs_the_shift_action_and_a_plain_click_the_usual_one() {
     assert_eq!((d.fired("row"), d.fired("attach")), (1, 1));
 }
 
+#[test]
+fn cmd_click_runs_element_and_editor_actions() {
+    let view: View = |_, ui, tokens| {
+        let editor = text_field(
+            ui,
+            "note-field",
+            FieldProps {
+                value: Some("“quoted” note"),
+                cmd_actions: vec![roger_core::EditorSpanAction {
+                    start: 0,
+                    end: "“quoted”".len(),
+                    action: custom("editor-jump"),
+                }],
+                ..FieldProps::default()
+            },
+            tokens,
+        )
+        .with_style(LayoutStyle::default().h(28.0).w(240.0));
+        root()
+            .child(btn("quote-chip").on_cmd_click(custom("chip-jump")))
+            .child(editor)
+    };
+    let mut d = Driver::new(App::default(), view);
+
+    d.click("quote-chip");
+    assert_eq!((d.fired("quote-chip"), d.fired("chip-jump")), (1, 0));
+    let chip_pt = d.bounds("quote-chip").center();
+    d.send(InputEvent::PointerDown {
+        point: chip_pt,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    d.up(chip_pt);
+    assert_eq!((d.fired("quote-chip"), d.fired("chip-jump")), (1, 1));
+
+    let ed_bounds = d.bounds("note-field");
+    let quote_pt = Point::new(ed_bounds.x + 16.0, ed_bounds.y + ed_bounds.height / 2.0);
+    d.send(InputEvent::PointerDown {
+        point: quote_pt,
+        button: PointerButton::Primary,
+        modifiers: Modifiers {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    d.up(quote_pt);
+    assert_eq!(d.fired("editor-jump"), 1);
+}
+
 fn guarded_view(app: &App, _: &Interaction, _: &ResolvedTokens) -> Element {
     let merge = btn("merge").with_action(custom(&format!("merge {}", app.newest)));
     let mut card = Element::column(Role::Region)

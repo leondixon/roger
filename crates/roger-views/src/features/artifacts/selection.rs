@@ -176,7 +176,12 @@ pub fn quote_card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Elemen
             tokens.size_xs,
             tokens.text_muted,
         ))
-        .child(quoted(ctx, &quote.quote))
+        .child(quoted(
+            ctx,
+            &quote.artifact_id,
+            &quote.quote,
+            quote.heading.as_deref(),
+        ))
         .children(tray(ctx, &draft))
         .child(framed(ctx, editor, &field))
         .child(buttons);

@@ -643,6 +643,17 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         };
         let mark = Element::column(Role::Region)
             .with_test_id("artifact-chat-quote")
+            .with_tooltip("⌘+Click to jump to section")
+            .on_cmd_click(
+                roger_core::ChatsAction::JumpToQuote {
+                    quote: text.to_string(),
+                    region: None,
+                    decision_id: None,
+                    artifact_id: Some(artifact.id.clone()),
+                    heading: anchor.section_heading.clone(),
+                }
+                .into(),
+            )
             .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
             .child(
                 Element::column(Role::Region)
@@ -698,7 +709,7 @@ fn messages(
         let key = format!("artifact-chat:{}", message.id);
         if message.role == "user" {
             list = list.child(
-                said(ctx, &message.content, &message.quotes)
+                said(ctx, &artifact.id, &message.content, &message.quotes)
                     .children(attachment_strip(ctx, &key, &message.attachments)),
             );
             continue;
@@ -719,7 +730,7 @@ fn messages(
     }
     if let Some(live) = live {
         if let Some(prompt) = live.prompt.as_deref() {
-            list = list.child(said(ctx, prompt, &[]));
+            list = list.child(said(ctx, &artifact.id, prompt, &[]));
         }
         if !live.text.is_empty() {
             let key = format!("artifact-chat-live:{}", chat.id);
@@ -886,7 +897,12 @@ fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideCh
     intro.child(list)
 }
 
-fn said(ctx: &RenderCtx<'_>, content: &str, quotes: &[OrchSideChatQuote]) -> Element {
+fn said(
+    ctx: &RenderCtx<'_>,
+    artifact_id: &str,
+    content: &str,
+    quotes: &[OrchSideChatQuote],
+) -> Element {
     let tokens = ctx.tokens;
     let mut wrap = Element::column(Role::ListItem)
         .with_label(content)
@@ -905,11 +921,24 @@ fn said(ctx: &RenderCtx<'_>, content: &str, quotes: &[OrchSideChatQuote]) -> Ele
                 .shrink(0.0),
         );
         for quote in quotes {
-            chips = chips.child(badge(
-                format_quote_chip_label(quote, QUOTE_CHIP_LABEL_MAX),
-                Tone::Muted,
-                tokens,
-            ));
+            chips = chips.child(
+                badge(
+                    format_quote_chip_label(quote, QUOTE_CHIP_LABEL_MAX),
+                    Tone::Muted,
+                    tokens,
+                )
+                .with_tooltip("⌘+Click to jump to section")
+                .on_cmd_click(
+                    roger_core::ChatsAction::JumpToQuote {
+                        quote: quote.text.clone().unwrap_or_else(|| quote.label.clone()),
+                        region: None,
+                        decision_id: None,
+                        artifact_id: Some(artifact_id.to_string()),
+                        heading: quote.section_heading.clone(),
+                    }
+                    .into(),
+                ),
+            );
         }
         wrap = wrap.child(chips);
     }
@@ -1074,7 +1103,21 @@ fn input(
         column = column.child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-                .child(badge(name.clone(), Tone::Accent, tokens))
+                .child(
+                    badge(name.clone(), Tone::Accent, tokens)
+                        .with_test_id(format!("artifact-quote-chip-{}", quote.id))
+                        .with_tooltip("⌘+Click to jump to section")
+                        .on_cmd_click(
+                            roger_core::ChatsAction::JumpToQuote {
+                                quote: quote.text.clone().unwrap_or_else(|| quote.label.clone()),
+                                region: None,
+                                decision_id: None,
+                                artifact_id: Some(artifact.id.clone()),
+                                heading: quote.section_heading.clone(),
+                            }
+                            .into(),
+                        ),
+                )
                 .child(icon_button(
                     ctx,
                     &format!("artifact-quote-remove-{}", quote.id),

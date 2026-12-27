@@ -129,12 +129,13 @@ fn card_targets(ctx: &RenderCtx<'_>, region: &str) -> Option<Targets> {
     })
 }
 
-fn quote(ctx: &RenderCtx<'_>, field: &str, text: &str) -> UiAction {
+fn quote(ctx: &RenderCtx<'_>, field: &str, text: &str, region: Option<&str>) -> UiAction {
     let caret = ctx.ui.editors.get(field).map(|editor| editor.selection());
     ChatsAction::Quote {
         field: field.to_string(),
         text: text.to_string(),
         at: caret.map(|range| (range.start, range.end)),
+        region: region.map(str::to_string),
     }
     .into()
 }
@@ -143,6 +144,7 @@ fn quote_buttons(
     ctx: &RenderCtx<'_>,
     follow_up: Option<&str>,
     passage: &str,
+    region: Option<&str>,
     side_chat: Option<UiAction>,
 ) -> Vec<Element> {
     let button = |test_id: &str, text: &str, key: &str, icon, action| {
@@ -154,7 +156,7 @@ fn quote_buttons(
         "Quote",
         "Q",
         IconKind::Quote,
-        quote(ctx, follow_up.unwrap_or(LAUNCHER_FIELD), passage),
+        quote(ctx, follow_up.unwrap_or(LAUNCHER_FIELD), passage, region),
     )];
     if let Some(action) = side_chat {
         buttons.push(button(
@@ -171,7 +173,7 @@ fn quote_buttons(
             "To launcher",
             "L",
             IconKind::ArrowUp,
-            quote(ctx, LAUNCHER_FIELD, passage),
+            quote(ctx, LAUNCHER_FIELD, passage, region),
         ));
     }
     buttons
@@ -222,13 +224,17 @@ fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>)
 }
 
 pub fn quote_actions(ctx: &RenderCtx<'_>, passage: &str) -> Vec<Element> {
-    let follow_up = if ctx.state.inspector_task_id.is_some() {
-        inspector_targets(ctx, INSPECTOR_PASSAGE).and_then(|targets| targets.follow_up)
+    let (follow_up, region) = if ctx.state.inspector_task_id.is_some() {
+        (
+            inspector_targets(ctx, INSPECTOR_PASSAGE).and_then(|targets| targets.follow_up),
+            Some(INSPECTOR_PASSAGE.to_string()),
+        )
     } else {
         let card = ctx.state.selected_deck_card();
-        card.and_then(|card| card_field(ctx, &card))
+        let region = card.as_ref().map(|card| card_passage_region(&card.id));
+        (card.and_then(|card| card_field(ctx, &card)), region)
     };
-    quote_buttons(ctx, follow_up.as_deref(), passage, None)
+    quote_buttons(ctx, follow_up.as_deref(), passage, region.as_deref(), None)
 }
 
 pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -250,6 +256,12 @@ pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
         }
         .into()
     });
-    let buttons = quote_buttons(ctx, targets.follow_up.as_deref(), text, side_chat);
+    let buttons = quote_buttons(
+        ctx,
+        targets.follow_up.as_deref(),
+        text,
+        Some(region),
+        side_chat,
+    );
     Some(floating_bar(ctx, selected, buttons))
 }

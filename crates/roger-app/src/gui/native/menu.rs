@@ -159,6 +159,7 @@ mod tests {
             test_id: None,
             bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
             action: Some(action),
+            cmd_action: None,
             focusable: true,
             cursor: CursorKind::Default,
         }

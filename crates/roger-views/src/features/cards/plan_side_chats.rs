@@ -552,6 +552,18 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     )
                     .child(
                         Element::column(Role::Region)
+                            .with_test_id("plan-side-quote")
+                            .with_tooltip("⌘+Click to jump to section")
+                            .on_cmd_click(
+                                roger_core::ChatsAction::JumpToQuote {
+                                    quote: chat.highlight_text.clone(),
+                                    region: None,
+                                    decision_id: Some(chat.decision_id.clone()),
+                                    artifact_id: None,
+                                    heading: chat.section_heading.clone(),
+                                }
+                                .into(),
+                            )
                             .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
                             .child(
                                 Element::column(Role::Region)

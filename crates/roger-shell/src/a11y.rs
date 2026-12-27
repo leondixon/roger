@@ -465,6 +465,7 @@ mod tests {
                     supports_formatting: false,
                     visual_lines: Vec::new(),
                     slack_people: Vec::new(),
+                    cmd_actions: Vec::new(),
                     caret: roger_core::Rect::default(),
                     caret_command: None,
                 }],

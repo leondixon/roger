@@ -940,18 +940,49 @@ impl Interaction {
             let words: Vec<&str> = text.split_whitespace().collect();
             words.join(" ").to_lowercase()
         };
-        let Some(at) = texts
+        fn strip_quote(text: &str) -> &str {
+            let trimmed = text.trim();
+            let trimmed = trimmed
+                .strip_prefix('“')
+                .and_then(|rest| rest.strip_suffix('”'))
+                .unwrap_or(trimmed);
+            trimmed
+                .trim_end_matches('…')
+                .trim_end_matches("...")
+                .trim()
+        }
+        let is_quoted_block = |text: &str| {
+            let trimmed = text.trim();
+            trimmed.starts_with('“') && trimmed.ends_with('”')
+        };
+        let needles: Vec<String> = texts
             .iter()
-            .map(|text| tidy(text.trim().lines().next().unwrap_or_default()))
+            .map(|text| tidy(strip_quote(text.trim().lines().next().unwrap_or_default())))
             .filter(|needle| !needle.is_empty())
-            .find_map(|needle| map.blocks().find(|b| tidy(b.text).contains(&needle)))
-            .map(|block| block.origin)
-        else {
+            .collect();
+        let matched = needles
+            .iter()
+            .find_map(|needle| {
+                map.blocks()
+                    .find(|b| !is_quoted_block(b.text) && tidy(b.text).contains(needle))
+            })
+            .or_else(|| {
+                needles
+                    .iter()
+                    .find_map(|needle| map.blocks().find(|b| tidy(b.text).contains(needle)))
+            });
+        let Some(block) = matched else {
             return false;
         };
-        let mut y = at.y;
+        let mut y = block.origin.y;
         let mut moved = false;
-        let node = NodeId(passage.span.first);
+        let node = frame
+            .interaction
+            .texts
+            .iter()
+            .find(|t| t.key == block.key)
+            .map(|t| NodeId(t.span.first))
+            .unwrap_or(NodeId(passage.span.first));
         for region in frame.interaction.scrolls.iter().filter(|s| s.span.contains(node)) {
             let state = self.scroll.entry(&region.id);
             let from = state.offset();
@@ -1486,9 +1517,21 @@ impl Interaction {
         let took_focus = if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
             let was_focused = self.has_focus(id);
             self.set_focus(frame, id);
-            if frame.interaction.editor(id).is_some() {
+            if let Some(region) = frame.interaction.editor(id) {
                 self.selection.clear();
                 self.finish_editor_composition();
+                if modifiers.cmd && count == 1 && !region.cmd_actions.is_empty() {
+                    let text = self.editors.entry(id).text().to_string();
+                    let (offset, _) = Geometry::new(&text, region, host.measurer).offset_at(p);
+                    if let Some(found) = region
+                        .cmd_actions
+                        .iter()
+                        .find(|a| a.start <= offset && offset < a.end)
+                    {
+                        self.run(found.action.clone(), frame);
+                        return true;
+                    }
+                }
                 let from = (modifiers.shift && was_focused).then(|| {
                     let s = self.editors.entry(id);
                     let selection = s.selection();
@@ -1513,6 +1556,15 @@ impl Interaction {
             false
         };
 
+        let cmd_clicked = modifiers
+            .cmd
+            .then(|| {
+                hit.cmd_action.clone().or_else(|| {
+                    gestures(|g| g.on_cmd_click.is_some())
+                        .and_then(|g| g.gestures.on_cmd_click.clone())
+                })
+            })
+            .flatten();
         let shifted = modifiers
             .shift
             .then(|| gestures(|g| g.on_shift_click.is_some()))
@@ -1529,7 +1581,11 @@ impl Interaction {
                     hit.action.is_none() && overflows
                 })
             });
-        let wanted = hit.action.is_some() || hit.focusable || drag.is_some() || double.is_some();
+        let wanted = hit.action.is_some()
+            || cmd_clicked.is_some()
+            || hit.focusable
+            || drag.is_some()
+            || double.is_some();
         if !wanted
             && self
                 .selection
@@ -1551,7 +1607,7 @@ impl Interaction {
         self.pressed_test_id = hit.test_id.clone();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
-            action: shifted.or_else(|| hit.action.clone()),
+            action: cmd_clicked.or(shifted).or_else(|| hit.action.clone()),
             origin: p,
             drag,
             double,
@@ -1601,7 +1657,21 @@ impl Interaction {
                 // position in the tree.
                 let same = press_target(frame, p).is_some_and(|h| match &id {
                     Some(id) => h.test_id.as_ref() == Some(id),
-                    None => h.test_id.is_none() && h.action == action,
+                    None => {
+                        h.test_id.is_none()
+                            && (h.action == action
+                                || h.cmd_action == action
+                                || frame
+                                    .interaction
+                                    .gesture_at(h, |g| g.on_cmd_click.is_some())
+                                    .and_then(|g| g.gestures.on_cmd_click.as_ref())
+                                    == action.as_ref()
+                                || frame
+                                    .interaction
+                                    .gesture_at(h, |g| g.on_shift_click.is_some())
+                                    .and_then(|g| g.gestures.on_shift_click.as_ref())
+                                    == action.as_ref())
+                    }
                 });
                 if !same {
                     return true;

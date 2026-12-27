@@ -6,16 +6,18 @@ pub mod launcher;
 pub use menus::menus;
 pub use tray::{hover_preview, tray, unpadded_tray};
 
+use crate::features::chats::{card_passage_region, passage_region, INSPECTOR_PASSAGE};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, ComposerAction, CursorKind, Ease, EditorSpan, IconKind, ResolvedTokens, Role,
-    Shadow, SubmitKey, UiAction, UiCommand,
+    Border, ChatsAction, Color, ComposerAction, CursorKind, Ease, EditorSpan, EditorSpanAction,
+    IconKind, InspectorTab, ResolvedTokens, Role, Shadow, SubmitKey, UiAction, UiCommand,
 };
 use roger_kit::{composer_spans, send_button, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::composer::{DraftExtras, UploadState, LAUNCHER_DRAFT};
 use roger_state::fields::files_target;
 use roger_state::logic::plan::inline_quote::inline_quote_ranges;
+use roger_state::DeckCardKind;
 use std::ops::RangeInclusive;
 
 pub struct Stop<'a> {
@@ -75,6 +77,61 @@ fn spans(value: &str, tokens: &ResolvedTokens) -> Vec<EditorSpan> {
     spans
 }
 
+fn quote_jump_context(
+    ctx: &RenderCtx<'_>,
+    field: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    if let Some(task_id) = ctx.state.inspector_task_id.as_deref() {
+        let artifact_id = (ctx.state.inspector_tab == InspectorTab::Artifacts)
+            .then(|| ctx.state.effective_artifact(task_id).map(|a| a.id.clone()))
+            .flatten();
+        return (Some(INSPECTOR_PASSAGE.to_string()), None, artifact_id);
+    }
+    let card = ctx.state.selected_deck_card();
+    let decision_id = field
+        .strip_prefix("note:")
+        .map(str::to_string)
+        .or_else(|| {
+            field
+                .strip_prefix("step-note:")
+                .and_then(|rest| rest.split(':').next())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            card.as_ref()
+                .filter(|card| card.kind == DeckCardKind::Plan)
+                .and_then(|card| card.decision_id.clone())
+        });
+    let region = card.and_then(|card| {
+        if card.kind == DeckCardKind::Chat {
+            ctx.state
+                .active_standalone_chat()
+                .map(|chat| passage_region(&chat.id))
+        } else {
+            Some(card_passage_region(&card.id))
+        }
+    });
+    (region, decision_id, None)
+}
+
+fn quote_cmd_actions(ctx: &RenderCtx<'_>, field: &str, value: &str) -> Vec<EditorSpanAction> {
+    let (region, decision_id, artifact_id) = quote_jump_context(ctx, field);
+    inline_quote_ranges(value)
+        .map(|range| EditorSpanAction {
+            start: range.start,
+            end: range.end,
+            action: ChatsAction::JumpToQuote {
+                quote: value[range].to_string(),
+                region: region.clone(),
+                decision_id: decision_id.clone(),
+                artifact_id: artifact_id.clone(),
+                heading: None,
+            }
+            .into(),
+        })
+        .collect()
+}
+
 pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let submit_key = if ctx.state.send_with_cmd_enter {
         SubmitKey::CmdEnter
@@ -92,6 +149,7 @@ pub fn field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
             submit_key,
             on_submit: Some(props.submit.clone()),
             spans: spans(props.value, ctx.tokens),
+            cmd_actions: quote_cmd_actions(ctx, props.field, props.value),
             catch_all: props.catch_all,
             spellcheck: true,
             ..FieldProps::default()

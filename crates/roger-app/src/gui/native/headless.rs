@@ -205,6 +205,12 @@ impl RogerAppHandler {
                 self.click(event_loop, at, MouseButton::Left);
                 self.hold(event_loop, ModifiersState::empty());
             }
+            TestStep::CmdClick { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.hold(event_loop, ModifiersState::SUPER);
+                self.click(event_loop, at, MouseButton::Left);
+                self.hold(event_loop, ModifiersState::empty());
+            }
             TestStep::Hover { test_id } => {
                 let at = self.point_on(test_id)?;
                 self.last_layout_ms = 0.0;

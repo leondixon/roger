@@ -3,8 +3,9 @@
 use crate::floating::Placement;
 use crate::{Element, ElementKind};
 use roger_core::{
-    Anchor, Color, CursorKind, Ease, EditorBlock, EditorSpan, Gestures, LayerKind, MotionTarget,
-    Point, Role, RowWindow, ScrollAxis, Secrecy, SubmitKey, TextStyle, UiAction,
+    Anchor, Color, CursorKind, Ease, EditorBlock, EditorSpan, EditorSpanAction, Gestures,
+    LayerKind, MotionTarget, Point, Role, RowWindow, ScrollAxis, Secrecy, SubmitKey, TextStyle,
+    UiAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +85,8 @@ pub struct EditorSpec {
     pub selection_color: Color,
     pub caret_color: Color,
     pub spans: Vec<EditorSpan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cmd_actions: Vec<EditorSpanAction>,
     #[serde(default)]
     pub blocks: Vec<EditorBlock>,
     #[serde(default)]
@@ -158,6 +161,11 @@ impl Element {
 
     pub fn on_shift_click(mut self, action: UiAction) -> Self {
         self.gestures_mut().on_shift_click = Some(action);
+        self
+    }
+
+    pub fn on_cmd_click(mut self, action: UiAction) -> Self {
+        self.gestures_mut().on_cmd_click = Some(action);
         self
     }
 

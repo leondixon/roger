@@ -86,7 +86,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    fn plan_reading_mut(&mut self, decision_id: &str) -> &mut PlanReading {
+    pub(crate) fn plan_reading_mut(&mut self, decision_id: &str) -> &mut PlanReading {
         let reading = &mut self.features.cards.plan_reading;
         reading.entry(decision_id.to_string()).or_default()
     }
@@ -345,6 +345,52 @@ impl AppState {
             return None;
         }
         self.request(command)
+    }
+
+    pub(crate) fn focus_plan_quote_section(
+        &mut self,
+        decision_id: &str,
+        heading: Option<&str>,
+        needle: &str,
+    ) -> Option<String> {
+        if let Some(decision) = self.decision_by_id(decision_id).cloned() {
+            let title = decision.title.clone();
+            self.refresh_plan_view(decision_id, &decision.task_id, &title);
+        }
+        let view = self.features.cards.plan_view.as_ref()?;
+        let normalized_needle: String = needle
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let target = heading
+            .and_then(|h| find_display_section_by_heading(&view.sections, h))
+            .or_else(|| {
+                if normalized_needle.is_empty() {
+                    return None;
+                }
+                view.sections.iter().find(|section| {
+                    if section.status == PlanSectionStatus::Removed {
+                        return false;
+                    }
+                    let combined: String = format!("{}\n{}", section.heading, section.body)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_lowercase();
+                    combined.contains(&normalized_needle)
+                })
+            })
+            .map(|section| (section.id.clone(), section.status, section.heading.clone()));
+        let (id, status, matched_heading) = target?;
+        let reading = self.plan_reading_mut(decision_id);
+        reading.summary_open = false;
+        if status == PlanSectionStatus::Unchanged {
+            reading.changes_only = Some(false);
+        }
+        reading.section = Some(id);
+        reading.all_sections = false;
+        Some(matched_heading)
     }
 
     pub(crate) fn select_plan_section(&mut self, decision_id: &str, section_id: String) {

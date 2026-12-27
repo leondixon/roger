@@ -20,7 +20,7 @@ pub use interaction::{
     EditorVisualLine, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, GestureRegion, Gestures, ImeEvent, LayerKind, LayerRegion,
     MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
-    EditorSpan, Secrecy, TextNode, TextRegion, UiCommand,
+    EditorSpan, EditorSpanAction, Secrecy, TextNode, TextRegion, UiCommand,
 };
 pub use native::{
     AppUpdateState, AppUpdateStatus, CaptureState, CaptureStatus, NativeAction, NativeEvent,
@@ -1448,6 +1448,8 @@ pub struct HitRegion {
     pub test_id: Option<String>,
     pub bounds: Rect,
     pub action: Option<UiAction>,
+    #[serde(default)]
+    pub cmd_action: Option<UiAction>,
     pub focusable: bool,
     pub cursor: CursorKind,
 }

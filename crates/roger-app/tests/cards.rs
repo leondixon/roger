@@ -1513,3 +1513,160 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
     assert!(step3_tree.contains("Combat and gather clips"), "{step3_tree}");
     assert!(!step3_tree.contains("Stride cycle tunes walk tempo"), "{step3_tree}");
 }
+
+#[test]
+fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        highlight_text: "Round at the end of the sale".into(),
+        section_heading: Some("Refunds".into()),
+        status: "open".into(),
+        ..Default::default()
+    }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some(
+            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+                .into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1680.0, 900.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "click", "test_id": "plan-section-0" }
+        ]),
+    );
+    let before_tree = app.dump_tree().unwrap();
+    assert!(before_tree.contains("High-level overview paragraph"), "{before_tree}");
+
+    run(
+        &mut app,
+        json!([{ "op": "cmd_click", "test_id": "plan-side-quote" }]),
+    );
+    let after_tree = app.dump_tree().unwrap();
+    assert!(after_tree.contains("Round at the end of the sale"), "{after_tree}");
+    assert_eq!(
+        app.state().features.chats.highlighted_quote.as_deref(),
+        Some("Round at the end of the sale")
+    );
+}
+
+#[test]
+fn cmd_clicking_an_inline_quote_in_a_plan_note_jumps_to_its_section() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some(
+            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+                .into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state.apply_action(
+        roger_core::ChatsAction::Quote {
+            field: "note:odec_3".into(),
+            text: "Round at the end of the sale.".into(),
+            at: None,
+            region: Some("card-passage:decision:odec_3".into()),
+        }
+        .into(),
+    );
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1400.0, 900.0));
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-section-0" }]));
+    let before_tree = app.dump_tree().unwrap();
+    assert!(before_tree.contains("High-level overview paragraph"), "{before_tree}");
+
+    let note_bounds = bounds(&mut app, "note:odec_3");
+    let pt = roger_core::Point::new(
+        note_bounds.x + 24.0,
+        note_bounds.y + note_bounds.height / 2.0,
+    );
+    app.cmd_click_point(pt).unwrap();
+    let after_tree = app.dump_tree().unwrap();
+    assert!(after_tree.contains("Round at the end of the sale"), "{after_tree}");
+    assert_eq!(
+        app.state().features.chats.highlighted_quote.as_deref(),
+        Some("Round at the end of the sale.")
+    );
+}
+
+#[test]
+fn cmd_clicking_a_quote_span_in_a_sent_side_chat_message_jumps_to_its_section() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        highlight_text: "Overview note".into(),
+        section_heading: Some("Overview".into()),
+        status: "open".into(),
+        messages: vec![OrchDecisionChatMessage {
+            id: "m1".into(),
+            role: "user".into(),
+            content: "“Round at the end of the sale.” can we revisit this?".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some(
+            "## Overview\n\nHigh-level overview paragraph.\n\n## Refunds\n\nRound at the end of the sale.\n"
+                .into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1680.0, 900.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_1" },
+            { "op": "click", "test_id": "plan-section-0" }
+        ]),
+    );
+    let frame = app.render_frame().unwrap();
+    let quote_hit = frame
+        .hit_regions
+        .iter()
+        .find(|h| match h.cmd_action.as_ref() {
+            Some(UiAction::Feature(f)) => matches!(
+                **f,
+                roger_core::FeatureAction::Chats(roger_core::ChatsAction::JumpToQuote { .. })
+            ),
+            _ => false,
+        })
+        .expect("sent message quote span hit region");
+    app.cmd_click_point(quote_hit.bounds.center()).unwrap();
+    let after_tree = app.dump_tree().unwrap();
+    assert!(after_tree.contains("Round at the end of the sale"), "{after_tree}");
+    assert_eq!(
+        app.state().features.chats.highlighted_quote.as_deref(),
+        Some("Round at the end of the sale.")
+    );
+}

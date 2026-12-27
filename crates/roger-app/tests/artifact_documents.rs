@@ -747,3 +747,56 @@ fn a_diagram_fills_the_reading_view_with_its_source_in_an_isolated_page() {
         .expect("the preview has a page");
     assert!(preview.bounds.width > 200.0 && preview.bounds.height > 200.0);
 }
+
+#[test]
+fn cmd_clicking_a_side_chat_quote_scrolls_the_artifact_to_its_section() {
+    let mut long_doc = String::from("# Policy\n\n");
+    for i in 1..=25 {
+        long_doc.push_str(&format!(
+            "## Clause {i}\n\nStandard store policy paragraph number {i} with extra words.\n\n"
+        ));
+    }
+    long_doc.push_str("## Final Refunds\n\nLarger refunds go back to the card immediately.\n");
+
+    let mut state = live(artifact("doc", &long_doc));
+    let mut chat = side_chat("open");
+    chat.anchor = Some(OrchSideChatQuote {
+        id: "q_anchor".into(),
+        kind: "text".into(),
+        label: "Larger refunds go back to the card immediately.".into(),
+        text: Some("Larger refunds go back to the card immediately.".into()),
+        section_heading: Some("Final Refunds".into()),
+        ..Default::default()
+    });
+    state.features.chats.artifact_side_chats = vec![chat];
+    state
+        .features
+        .chats
+        .active_artifact_side_chat
+        .insert("brief".into(), "as_1".into());
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1400.0, 620.0));
+    click(&mut app, "artifact-side-chat");
+    let frame = app.render_frame().unwrap();
+    let before = frame
+        .interaction
+        .scroll("artifact-read-brief")
+        .map_or(0.0, |s| s.offset.y);
+    assert_eq!(before, 0.0);
+
+    app.cmd_click_test_id("artifact-chat-quote").unwrap();
+    let frame = app.render_frame().unwrap();
+    let after = frame
+        .interaction
+        .scroll("artifact-read-brief")
+        .map_or(0.0, |s| s.offset.y);
+    assert!(
+        after > 100.0,
+        "expected artifact scroll to move to quoted section, got {after}"
+    );
+    assert_eq!(
+        app.state().features.chats.highlighted_quote.as_deref(),
+        Some("Larger refunds go back to the card immediately.")
+    );
+}
