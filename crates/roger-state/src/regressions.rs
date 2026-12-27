@@ -559,3 +559,31 @@ fn a_choice_between_two_macs_shows_while_its_thread_works_and_changes_only_itsel
         assert_eq!(state.decision_by_id("v").unwrap().status, "pending");
     }
 }
+
+#[test]
+fn default_settings_keep_25d_orbit_while_explicit_modes_switch() {
+    let mut state = live();
+    assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+
+    state.apply_app_settings(roger_protocol::AppSettings {
+        orchestrator_canvas_mode: "orbit25".into(),
+        ..Default::default()
+    });
+    assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25);
+
+    state.apply_app_settings(roger_protocol::AppSettings {
+        orchestrator_canvas_mode: "network".into(),
+        ..Default::default()
+    });
+    assert_eq!(state.canvas_mode, CanvasMode::Cards);
+    assert_eq!(state.canvas_style, CanvasStyle::Classic);
+
+    state.apply_app_settings(roger_protocol::AppSettings {
+        orchestrator_canvas_mode: "orbit25light".into(),
+        ..Default::default()
+    });
+    assert_eq!(state.canvas_mode, CanvasMode::Orbit25);
+    assert_eq!(state.canvas_style, CanvasStyle::Orbit25Light);
+}
