@@ -108,7 +108,7 @@ impl Card<'_, '_> {
         };
         Act::new(id, text, self.merge(MergeChoice::RetryPush))
             .primary()
-            .icon(IconKind::ArrowUp)
+            .icon(IconKind::Upload)
             .tooltip(format!("Retry pushing {base} to origin/{base}"))
     }
 
@@ -138,28 +138,55 @@ fn bar(card: &Card, danger: bool, test_id: &str) -> Element {
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(PAD_X, 12.0))
-                .gap(8.0)
                 .shrink(0.0),
         )
         .with_background(tone.with_alpha(0.08))
-        .with_border(Border::new(1.0, tone.with_alpha(0.35)))
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                .with_background(tone.with_alpha(0.35)),
+        )
+}
+
+fn bar_inner() -> Element {
+    Element::column(Role::Region).with_style(
+        LayoutStyle::column()
+            .w_full()
+            .padding(Edges::xy(18.0, 11.0))
+            .gap(8.0)
+            .shrink(0.0),
+    )
+}
+
+fn indent(child: Element) -> Element {
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::new(0.0, 0.0, 0.0, 22.0))
+                .shrink(0.0),
+        )
+        .child(child)
 }
 
 fn heading(card: &Card, danger: bool, title: &str, detail: &str) -> Element {
     let tokens = card.ctx.tokens;
     Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
-        .child(Element::icon(
-            IconKind::AlertTriangle,
-            tone(card, danger),
-            14.0,
-        ))
+        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Start).shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().padding(Edges::new(2.0, 0.0, 0.0, 0.0)).shrink(0.0))
+                .child(Element::icon(
+                    IconKind::AlertTriangle,
+                    tone(card, danger),
+                    14.0,
+                )),
+        )
         .child(
             Element::column(Role::Region)
-                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
-                .child(paragraph(title, 12.5, tokens.text_strong, 1.35))
-                .child(paragraph(detail, 12.0, tokens.text_secondary, 1.4)),
+                .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0).gap(2.0))
+                .child(label(title, 12.0, FontWeight::SemiBold, tokens.text_strong))
+                .child(paragraph(detail, 11.5, tokens.text_primary, 1.4)),
         )
 }
 
@@ -178,22 +205,26 @@ fn push_recovery(card: &Card) -> Vec<Element> {
     let hint = format!(
         "Your merged commits are already on local '{base}' and the worktree was cleaned up. A message starts a new worktree from '{base}'. Roger never force-pushes."
     );
-    let actions = line()
-        .child(card.act(card.retry_push("review-bar-retry-push")))
-        .child(card.act(card.dismiss_push("review-bar-dismiss-push")));
+    let actions = indent(
+        line()
+            .child(card.act(card.retry_push("review-bar-retry-push")))
+            .child(card.act(card.dismiss_push("review-bar-dismiss-push"))),
+    );
+    let inner = bar_inner()
+        .child(heading(card, false, &title, error))
+        .child(actions)
+        .child(indent(paragraph(hint, 10.5, tokens.text_muted, 1.35)));
     let bar = bar(card, false, "review-push-recovery")
         .with_label(title.clone())
         .with_value(error)
-        .child(heading(card, false, &title, error))
-        .child(actions)
-        .child(paragraph(hint, 11.5, tokens.text_muted, 1.4));
+        .child(inner);
     vec![
         bar,
         Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .padding(Edges::new(0.0, PAD_X, 10.0, PAD_X))
+                    .padding(Edges::new(0.0, PAD_X, 6.0, PAD_X))
                     .shrink(0.0),
             )
             .child(card.composer()),
@@ -230,26 +261,38 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                 .with_label("Dismiss merge recovery options"),
         );
     }
-    let mut bar = bar(card, danger, "review-blocker")
-        .with_label(view.title.clone())
-        .with_value(view.detail.clone())
-        .child(top);
+    let mut inner = bar_inner().child(top);
 
     if !view.files.is_empty() {
         let all = card.state.is_some_and(|c| c.show_all_files);
         let shown = if all { view.files.len() } else { FILES_SHOWN };
         let shown = shown.min(view.files.len());
+        let status_color = if danger { tokens.danger } else { tokens.warning };
         let mut files = Vec::new();
         for file in &view.files[..shown] {
             let text = format!("{} {}", file.status, file.path);
             files.push(
-                label(
-                    text.clone(),
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                )
-                .with_tooltip(text),
+                Element::row(Role::Badge)
+                    .with_tooltip(text)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(7.0, 2.0))
+                            .gap(5.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.bg_surface)
+                    .with_radius(4.0)
+                    .child(roger_kit::mono_line(
+                        file.status.as_str(),
+                        10.5,
+                        status_color,
+                    ))
+                    .child(roger_kit::mono_line(
+                        file.path.as_str(),
+                        10.5,
+                        tokens.text_primary,
+                    )),
             );
         }
         let extra = view.total_files.saturating_sub(shown);
@@ -262,10 +305,30 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                     ReviewAction::ShowAllBlockerFiles(card.id()),
                 ))
             } else {
-                label(more, 11.0, FontWeight::Regular, tokens.text_muted)
+                label(more, 10.5, FontWeight::Regular, tokens.text_muted)
             });
         }
-        bar = bar.child(lines(files, 1).with_label("Affected files"));
+        let max_w = (crate::main_view::deck_card_inner_width(card.ctx, false, false) - 22.0)
+            .max(200.0);
+        let mut rows = Element::column(Role::Region)
+            .with_label("Affected files")
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+        let mut cur = line();
+        let mut used = 0.0;
+        for (index, chip) in files.into_iter().enumerate() {
+            let est = view
+                .files
+                .get(index)
+                .map_or(80.0, |f| (f.status.len() + f.path.len() + 1) as f32 * 6.8 + 20.0);
+            if used > 0.0 && used + est > max_w {
+                rows = rows.child(std::mem::replace(&mut cur, line()));
+                used = 0.0;
+            }
+            used += est + 6.0;
+            cur = cur.child(chip);
+        }
+        rows = rows.child(cur);
+        inner = inner.child(indent(rows));
     }
 
     let worktree = card.task.worktree_path.as_deref().filter(|p| !p.is_empty());
@@ -274,11 +337,11 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         let base = base.unwrap_or(&card.facts.base_branch);
         let steps =
             format!("Run `git rebase {base}` in this worktree, fix the conflicts and commit.");
-        bar = bar
-            .child(paragraph(steps, 12.0, tokens.text_secondary, 1.4))
-            .child(
+        inner = inner
+            .child(indent(paragraph(steps, 12.0, tokens.text_secondary, 1.4)))
+            .child(indent(
                 paragraph(path, 11.5, tokens.text_muted, 1.4).with_test_id("review-worktree-path"),
-            );
+            ));
     }
 
     let mut actions = Vec::new();
@@ -381,10 +444,14 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         let cancel = ReviewAction::DismissBlocker(id);
         actions.push(card.act(Act::new("review-cancel-blocker", "Cancel", cancel)));
     }
-    bar = bar.child(lines(actions, 5));
+    inner = inner.child(indent(lines(actions, 5)));
     if let Some(hint) = view.hint.filter(|_| !fixing) {
-        bar = bar.child(paragraph(hint, 11.5, tokens.text_muted, 1.4));
+        inner = inner.child(indent(paragraph(hint, 10.5, tokens.text_muted, 1.35)));
     }
+    let bar = bar(card, danger, "review-blocker")
+        .with_label(view.title.clone())
+        .with_value(view.detail.clone())
+        .child(inner);
     Some(bar)
 }
 
@@ -583,13 +650,14 @@ fn read_only_actions(card: &Card, right: Element) -> Element {
     let followup = ReviewAction::SendFollowup(id.clone());
     let followup = Act::new("audit-followup", sending, followup)
         .secondary()
+        .icon(IconKind::MessageSquare)
         .tooltip(tooltip);
     let followup = card.act(followup);
     let primary = card.read_only_primary();
     let start = ReviewAction::StartThreads(id);
     let start = Act::new("audit-start-thread", &primary.label, start)
         .primary()
-        .icon(IconKind::ChevronRight)
+        .icon(IconKind::ArrowRight)
         .kbd("⌘1")
         .tooltip(primary.tooltip.clone());
     let start = card.act(start);

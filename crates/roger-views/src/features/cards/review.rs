@@ -175,8 +175,8 @@ pub fn build_review_card(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(PAD_X, 20.0))
-                .gap(16.0)
+                .padding(Edges::new(18.0, PAD_X, 14.0, PAD_X))
+                .gap(12.0)
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -190,8 +190,8 @@ pub fn build_review_card(
     body = body.children(card.target_repo());
     if !card.facts.push_failed {
         body = body.child(card.composer());
+        body = body.child(card.status_line());
     }
-    body = body.child(card.status_line());
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
@@ -268,7 +268,7 @@ impl Card<'_, '_> {
         } else {
             ("Review", tokens.accent_text)
         };
-        let narrow = crate::main_view::deck_card_inner_width(ctx, false, false) < 580.0;
+        let narrow = crate::main_view::deck_card_inner_width(ctx, false, false) < 420.0;
         let row_style = || {
             LayoutStyle::row()
                 .gap(7.0)
@@ -770,12 +770,19 @@ impl Card<'_, '_> {
             .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(3.0))
             .child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(8.0).align(Align::Center))
-                    .child(
-                        paragraph(name.clone(), 12.5, tokens.text_primary, 1.35)
-                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-                    )
-                    .child(label(kind, 10.5, FontWeight::Medium, tokens.text_muted)),
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+                    .child(label(
+                        name.clone(),
+                        12.5,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    ))
+                    .child(label(
+                        kind.to_uppercase(),
+                        10.0,
+                        FontWeight::SemiBold,
+                        tokens.text_muted,
+                    )),
             );
         if let Some(holder) = holder {
             let title = strip_status_refs(&holder.title).into_owned();
@@ -889,15 +896,19 @@ impl Card<'_, '_> {
             id: menu_id.to_string(),
             anchor: AnchorTo::Node(chip.to_string()),
         });
-        let trigger = self
-            .button(
-                chip,
-                name,
-                ButtonVariant::Secondary,
-                Some(IconKind::ChevronDown),
-                toggle,
-            )
-            .with_label(format!("Target repository: {name}"));
+        let trigger = roger_kit::button_with_kbd(
+            chip,
+            name,
+            ButtonVariant::Secondary,
+            None,
+            Some(IconKind::ChevronDown),
+            None,
+            toggle,
+            ctx.is_hovered(chip),
+            ctx.is_focused(chip),
+            tokens,
+        )
+        .with_label(format!("Target repository: {name}"));
         let item = |id: String, name: &str, project: &str| {
             let pick = ReviewAction::SetTargetProject {
                 task_id: self.id(),
