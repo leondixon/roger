@@ -169,6 +169,33 @@ fn results_are_ticked_compared_and_continued() {
     }));
 }
 
+#[test]
+fn results_open_button_opens_inspector_on_artifact() {
+    let mut state = with_results();
+    state.artifacts.push(OrchArtifact {
+        id: "art-grid".into(),
+        task_id: "a".into(),
+        kind: "design".into(),
+        title: "Grid mockup".into(),
+        content: Some("<html><body>Grid</body></html>".into()),
+        ..Default::default()
+    });
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "results-pick-a" },
+            { "op": "click", "test_id": "results-open-a" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("a"));
+    assert_eq!(app.state().inspector_tab, roger_core::InspectorTab::Artifacts);
+    assert_eq!(
+        app.state().features.artifacts.open.as_deref(),
+        Some("art-grid")
+    );
+}
+
 fn with_reply() -> AppState {
     let mut state = live();
     state.chat = Some(Chat {

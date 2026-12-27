@@ -1,11 +1,12 @@
+use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
 use super::shell::{body, footer, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
-    AnchorTo, ArtifactsAction, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, ResultsAction, Role, TextAlign, TextStyle, ThemeMode, UiAction,
-    UiCommand,
+    AnchorTo, Border, CardsAction, Color, CornerRadii, CursorKind, Edges, FontKind, FontWeight,
+    IconKind, InspectorAction, InspectorTab, ResultsAction, Role, Shadow, TextAlign, TextStyle,
+    ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     badge, divider, hstack, label, popover, scroll_area, spacer, ButtonVariant, Tone,
@@ -26,17 +27,6 @@ const REPO_MENU: &str = "results-repo-menu";
 
 fn action(action: ResultsAction) -> UiAction {
     CardsAction::Results(action).into()
-}
-
-fn artifact_file_icon(kind: &str) -> IconKind {
-    match kind {
-        "design" => IconKind::Grid,
-        "script" => IconKind::Terminal,
-        "video" => IconKind::Play,
-        "diff" => IconKind::GitCompare,
-        "review_guide" => IconKind::ListChecks,
-        _ => IconKind::FileText,
-    }
 }
 
 struct Results<'a> {
@@ -108,7 +98,7 @@ impl<'a> Results<'a> {
                 .with_test_id(&id)
                 .with_label(artifact.title.as_str())
                 .with_tooltip(format!("{}: {}", artifact.kind, artifact.title))
-                .with_action(ArtifactsAction::Open(artifact.id.clone()).into())
+                .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
                 .with_focusable(true)
                 .with_focused(focused)
                 .with_cursor(CursorKind::Pointer)
@@ -123,7 +113,7 @@ impl<'a> Results<'a> {
                         .shrink(if inline { 1.0 } else { 0.0 })
                         .clip(),
                 )
-                .child(Element::icon(artifact_file_icon(&artifact.kind), fg, 12.0))
+                .child(Element::icon(artifact_display_icon(&artifact), fg, 12.0))
                 .child(label(artifact.title.as_str(), 11.0, FontWeight::Regular, fg).ellipsis());
             if hovered {
                 item = item.with_background(tokens.bg_selected);
@@ -160,7 +150,7 @@ impl<'a> Results<'a> {
 
     fn open(&self, sub: &OrchTask) -> UiAction {
         match self.result_artifact(sub) {
-            Some(artifact) => ArtifactsAction::Open(artifact.id.clone()).into(),
+            Some(artifact) => InspectorAction::ShowArtifact(artifact.id.clone()).into(),
             None => UiAction::OpenInspector {
                 task_id: sub.id.clone(),
                 tab: InspectorTab::Activity,
@@ -194,7 +184,7 @@ impl<'a> Results<'a> {
                     .shrink(0.0),
             )
             .child(Element::icon(
-                IconKind::ArrowUpRight,
+                IconKind::Maximize2,
                 if hovered {
                     tokens.text_strong
                 } else {
@@ -333,6 +323,12 @@ impl<'a> Results<'a> {
                     .clip(),
             )
             .with_background(tokens.bg_chat)
+            .with_radii(CornerRadii {
+                tl: 7.0,
+                tr: 7.0,
+                br: 0.0,
+                bl: 0.0,
+            })
             .child(Element::text(
                 shown,
                 TextStyle {
@@ -426,12 +422,24 @@ impl<'a> Results<'a> {
             )
             .with_background(tokens.bg_elevated)
             .with_radius(8.0)
-            .with_border(if checked {
-                Border::new(2.0, tokens.accent_color)
-            } else {
-                Border::new(1.0, tokens.border_subtle)
-            })
+            .with_border(Border::new(
+                1.0,
+                if checked {
+                    tokens.accent_color
+                } else {
+                    tokens.border_subtle
+                },
+            ))
             .child(main);
+        if checked {
+            tile = tile.with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 0.0,
+                spread: 1.0,
+                color: tokens.accent_color,
+            });
+        }
 
         if matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
             let retry = if state == SubthreadState::Failed {
@@ -478,7 +486,7 @@ impl<'a> Results<'a> {
         let columns = ((self.inner_w + 12.0) / 242.0).floor().max(1.0) as usize;
         let tile_w = ((self.inner_w - 12.0 * (columns.saturating_sub(1)) as f32) / columns as f32)
             .max(120.0);
-        let picture_h = (tile_w * 9.0 / 16.0).round();
+        let picture_h = ((tile_w - 2.0).max(118.0) * 9.0 / 16.0).floor();
         let mut grid = Element::column(Role::List)
             .with_label("Results")
             .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
@@ -714,7 +722,7 @@ impl<'a> Results<'a> {
                             comparing: true,
                         }),
                     )
-                    .icon(IconKind::Grid)
+                    .icon(IconKind::Columns2)
                     .enabled(self.picked.len() == 2)
                     .build(ctx),
                 );
@@ -730,7 +738,7 @@ impl<'a> Results<'a> {
                         anchor: AnchorTo::Node("results-repo".to_string()),
                     }),
                 )
-                .icon(IconKind::Folder)
+                .icon(IconKind::FolderGit2)
                 .enabled(!self.locked)
                 .build(ctx)
                 .with_tooltip("Start a linked Plan thread in a repository"),
@@ -917,7 +925,7 @@ fn results_head(ctx: &RenderCtx<'_>, right: Element) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .min_h(41.0)
+                .min_h(40.0)
                 .padding(Edges::xy(22.0, 6.0))
                 .align(Align::Center)
                 .gap(12.0)
@@ -968,7 +976,7 @@ pub fn build_results_card(
             }),
         )
         .variant(ButtonVariant::Ghost)
-        .icon(IconKind::ChevronLeft)
+        .icon(IconKind::ArrowLeft)
         .build(ctx),
         None => label(
             describe_result_counts(&results.subs),

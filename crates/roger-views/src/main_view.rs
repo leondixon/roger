@@ -1436,7 +1436,7 @@ pub(crate) fn deck_card_inner_width(
     let (_, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let max_w = deck_max_width(ctx, wide, compare_wide);
     let card_w = (canvas_w - right_inset * 2.0).max(280.0).min(max_w);
-    (card_w - 44.0).max(220.0)
+    (card_w - 46.0).max(220.0)
 }
 
 fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
@@ -1466,16 +1466,12 @@ fn build_deck_tab_pill(
     tokens: &ResolvedTokens,
 ) -> Element {
     let text = label_text.into();
-    let (bg, border, fg) = if selected {
-        (
-            tokens.bg_surface,
-            Some(Border::new(1.0, tokens.border_subtle)),
-            tokens.text_strong,
-        )
+    let (bg, border_color, fg) = if selected {
+        (tokens.bg_surface, tokens.border_subtle, tokens.text_strong)
     } else if hovered {
-        (tokens.bg_surface_hover, None, tokens.text_primary)
+        (tokens.bg_surface_hover, Color::TRANSPARENT, tokens.text_primary)
     } else {
-        (Color::TRANSPARENT, None, tokens.text_muted)
+        (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_muted)
     };
 
     let mut el = Element::row(Role::Tab)
@@ -1490,6 +1486,7 @@ fn build_deck_tab_pill(
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
+        .with_border(Border::new(1.0, border_color))
         .with_radius(6.0)
         .with_action(action)
         .with_focusable(true)
@@ -1500,9 +1497,6 @@ fn build_deck_tab_pill(
 
     if bg.a > 0.0 {
         el = el.with_background(bg);
-    }
-    if let Some(b) = border {
-        el = el.with_border(b);
     }
     el
 }

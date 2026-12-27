@@ -1,9 +1,10 @@
+use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
 use super::shell::{body, footer, head, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, CardsAction, DocumentsAction, FontWeight, IconKind, InspectorTab, MdEvent,
+    CardsAction, DocumentsAction, FontWeight, IconKind, InspectorAction, InspectorTab, MdEvent,
     Role, UiAction,
 };
 use roger_kit::{divider, label, stick_to_end, ButtonVariant};
@@ -70,9 +71,9 @@ fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
                 CardButton::new(
                     &id,
                     artifact.title.as_str(),
-                    UiAction::from(ArtifactsAction::Open(artifact.id.clone())),
+                    UiAction::from(InspectorAction::ShowArtifact(artifact.id.clone())),
                 )
-                .icon(IconKind::FileText)
+                .icon(artifact_display_icon(artifact))
                 .build(ctx),
             ),
         );

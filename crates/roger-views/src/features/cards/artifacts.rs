@@ -11,8 +11,31 @@ use roger_state::logic::review::review_card::{
     review_guide_tooltip, should_recommend_review_guide, DiffSizeStats,
 };
 use roger_state::logic::threads::design_canvas::artifact_kind_label;
+use roger_state::logic::threads::shell_script::is_shell_script_artifact;
+use roger_state::logic::threads::video::is_video_artifact;
 
 const TITLE_CHARS: usize = 28;
+
+pub(crate) fn artifact_display_icon(artifact: &OrchArtifact) -> IconKind {
+    if is_shell_script_artifact(artifact, None) {
+        return IconKind::Terminal;
+    }
+    if is_video_artifact(artifact) {
+        return IconKind::Film;
+    }
+    match artifact.kind.as_str() {
+        "spec" => IconKind::FileCode2,
+        "design" | "mockup" => IconKind::LayoutTemplate,
+        "mermaid" => IconKind::Network,
+        "script" => IconKind::Terminal,
+        "image" => IconKind::Image,
+        "video" => IconKind::Film,
+        "diff" => IconKind::GitCompare,
+        "review_guide" => IconKind::ListChecks,
+        "url" => IconKind::ExternalLink,
+        _ => IconKind::FileText,
+    }
+}
 
 #[derive(Default)]
 pub struct ArtifactStage<'a> {
@@ -191,7 +214,7 @@ fn stage_pill_shell(
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(9.0, 5.0))
+                .padding(Edges::xy(9.0, 4.0))
                 .gap(6.0)
                 .align(Align::Center)
                 .shrink(0.0),
@@ -239,14 +262,7 @@ fn pill(
 }
 
 fn artifact_pill(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> (Element, f32) {
-    let icon = match artifact.kind.as_str() {
-        "design" => IconKind::Grid,
-        "video" => IconKind::Play,
-        "script" => IconKind::Terminal,
-        "diff" => IconKind::GitCompare,
-        "review_guide" => IconKind::ListChecks,
-        _ => IconKind::FileText,
-    };
+    let icon = artifact_display_icon(artifact);
     let title = match artifact.title.char_indices().nth(TITLE_CHARS) {
         Some((end, _)) => format!("{}…", &artifact.title[..end]),
         None => artifact.title.clone(),
@@ -310,7 +326,7 @@ fn explainer_pill(
                 ctx,
                 "explainer-generate",
                 "Generate video",
-                Some(IconKind::Play),
+                Some(IconKind::Film),
                 explain?,
             );
             let title = "Generate a narrated visual showcase video";

@@ -4,8 +4,8 @@ use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ArtifactsAction, Border, ChatsAction, Color, CursorKind, Edges, FontWeight,
-    IconKind, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
+    InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     divider, label, menu, popover, scroll_area, scroll_axis, spacer, ButtonVariant, MenuItem,
@@ -399,7 +399,7 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
             title.clone(),
             format!("Open artifact: {title}"),
             IconKind::FileText,
-            ArtifactsAction::Open(artifact.id.clone()).into(),
+            InspectorAction::ShowArtifact(artifact.id.clone()).into(),
         ));
     }
     (!pills.is_empty()).then(|| {
