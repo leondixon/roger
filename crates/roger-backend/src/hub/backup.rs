@@ -11,8 +11,9 @@ const RETRY_DELAY_ON_ERROR: Duration = Duration::from_secs(60 * 60);
 pub const MAX_BACKUPS: usize = 14;
 pub const BACKUP_PREFIX: &str = "roger-hub-backup-";
 pub const BACKUP_SUFFIX: &str = ".db";
-const DEFAULT_PAGES_PER_STEP: c_int = 100;
-const DEFAULT_STEP_PAUSE: Duration = Duration::from_millis(25);
+// why: a write from another connection between steps restarts the copy, so a busy hub would never finish one.
+const ALL_PAGES_IN_ONE_STEP: c_int = c_int::MAX;
+const BUSY_RETRY_PAUSE: Duration = Duration::from_millis(25);
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn backups_dir(data_dir: &Path) -> PathBuf {
@@ -159,22 +160,6 @@ pub fn prune_old_backups(dir: &Path, keep: usize) -> Result<usize, String> {
 }
 
 pub fn create_backup(db_path: &Path, dir: &Path, now: DateTime<Utc>) -> Result<PathBuf, String> {
-    create_backup_with_step(
-        db_path,
-        dir,
-        now,
-        DEFAULT_PAGES_PER_STEP,
-        DEFAULT_STEP_PAUSE,
-    )
-}
-
-pub(crate) fn create_backup_with_step(
-    db_path: &Path,
-    dir: &Path,
-    now: DateTime<Utc>,
-    pages_per_step: c_int,
-    pause: Duration,
-) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let tmp_path = dir.join(format!(".roger-hub-backup-{}.tmp", Uuid::new_v4().simple()));
     create_private_empty_file(&tmp_path)?;
@@ -196,7 +181,7 @@ pub(crate) fn create_backup_with_step(
         let backup = Backup::new(&src, &mut dst)
             .map_err(|e| format!("start SQLite backup: {e}"))?;
         backup
-            .run_to_completion(pages_per_step, pause, None)
+            .run_to_completion(ALL_PAGES_IN_ONE_STEP, BUSY_RETRY_PAUSE, None)
             .map_err(|e| format!("run SQLite backup: {e}"))?;
         drop(backup);
 
@@ -394,20 +379,16 @@ mod tests {
         let writes_before = writes.load(Ordering::Relaxed);
 
         let bdir = backups_dir(&data_dir);
-        let backup_path = create_backup_with_step(
-            &data_dir.join("clankers.db"),
-            &bdir,
-            Utc::now(),
-            2,
-            Duration::from_millis(2),
-        )
-        .unwrap();
+        let mut backup_path = PathBuf::new();
+        for _ in 0..20 {
+            backup_path = create_backup(&data_dir.join("clankers.db"), &bdir, Utc::now()).unwrap();
+        }
 
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
         assert!(
             writes.load(Ordering::Relaxed) > writes_before,
-            "expected concurrent writes to progress while backup ran"
+            "expected writes to carry on between and during backups"
         );
 
         #[cfg(unix)]
