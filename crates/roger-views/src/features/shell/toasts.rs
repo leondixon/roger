@@ -102,9 +102,9 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
     let id = toast_test_id(toast.id);
     let (name, icon, color) = match toast.variant {
         ToastVariant::Info => ("Notice", IconKind::Info, tokens.accent_text),
-        ToastVariant::Success => ("Success", IconKind::Check, tokens.success),
+        ToastVariant::Success => ("Success", IconKind::CircleCheck, tokens.success),
         ToastVariant::Warning => ("Warning", IconKind::AlertTriangle, tokens.warning),
-        ToastVariant::Error => ("Error", IconKind::AlertTriangle, tokens.danger),
+        ToastVariant::Error => ("Error", IconKind::CircleAlert, tokens.danger),
     };
     let mut card = Element::row(Role::Region)
         .with_label(name)

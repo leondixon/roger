@@ -10,7 +10,7 @@ pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
         } else if update.is_error {
             IconKind::AlertTriangle
         } else {
-            IconKind::ArrowUp
+            IconKind::Download
         };
         pill(
             ctx,

@@ -1,4 +1,4 @@
-use roger_core::{FaceGlyph, FontKind, FontWeight, GlyphRasterizer, RasterizedGlyph};
+use roger_core::{FaceGlyph, FontKind, FontWeight, GlyphRasterizer, IconKind, RasterizedGlyph};
 use std::collections::HashMap;
 
 pub const ATLAS_SIZE: u32 = 2048;
@@ -101,6 +101,7 @@ pub struct GlyphAtlas {
     mask: Packer,
     color: Packer,
     cache: HashMap<GlyphKey, Option<CachedGlyph>>,
+    icon_cache: HashMap<(IconKind, u16), Option<CachedGlyph>>,
     evictions: u64,
 }
 
@@ -161,6 +162,7 @@ impl GlyphAtlas {
             mask: Packer::new(ATLAS_SIZE),
             color: Packer::new(COLOR_ATLAS_SIZE),
             cache: HashMap::new(),
+            icon_cache: HashMap::new(),
             evictions: 0,
         }
     }
@@ -186,6 +188,7 @@ impl GlyphAtlas {
         self.mask.clear();
         self.color.clear();
         self.cache.clear();
+        self.icon_cache.clear();
         self.evictions += 1;
     }
 
@@ -224,6 +227,36 @@ impl GlyphAtlas {
         });
         let cached = slot.map(|(x, y)| self.upload(queue, x, y, &glyph));
         self.cache.insert(key, cached);
+        cached
+    }
+
+    pub fn get_or_insert_icon(
+        &mut self,
+        queue: &wgpu::Queue,
+        icon: IconKind,
+        px_size: u16,
+        rasterize: impl FnOnce(IconKind, u16) -> Option<RasterizedGlyph>,
+    ) -> Option<CachedGlyph> {
+        let key = (icon, px_size);
+        if let Some(entry) = self.icon_cache.get(&key) {
+            return *entry;
+        }
+        let usable = rasterize(icon, px_size).filter(|r| {
+            let texel = if r.is_color { 4 } else { 1 };
+            r.width > 0
+                && r.height > 0
+                && r.alpha.len() >= r.width as usize * r.height as usize * texel
+        });
+        let Some(glyph) = usable else {
+            self.icon_cache.insert(key, None);
+            return None;
+        };
+        let slot = self.allocate_for(&glyph).or_else(|| {
+            self.clear();
+            self.allocate_for(&glyph)
+        });
+        let cached = slot.map(|(x, y)| self.upload(queue, x, y, &glyph));
+        self.icon_cache.insert(key, cached);
         cached
     }
 

@@ -222,7 +222,7 @@ fn loop_chip(ctx: &RenderCtx<'_>) -> Element {
         Chip {
             id: LOOP_TOGGLE,
             text,
-            icon: Some(IconKind::RotateCcw),
+            icon: Some(IconKind::Repeat),
             dot: None,
             active: config.is_some(),
             action: ComposerAction::EditLoop.into(),
@@ -240,15 +240,22 @@ fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
         (_, Some(found)) => found.name.clone(),
         _ => "Auto".to_string(),
     };
-    let color = found.and_then(|p| Color::parse_css(&p.color).ok());
+    let (icon, dot) = match (chosen, found) {
+        (Some(NO_REPO_PROJECT_ID), _) => (Some(IconKind::Search), None),
+        (_, Some(found)) => (
+            None,
+            Some(Color::parse_css(&found.color).unwrap_or(tokens.accent_color)),
+        ),
+        _ => (Some(IconKind::Folder), None),
+    };
     chip(
         ctx,
         Chip {
             id: "repo-chip",
             text,
-            icon: Some(IconKind::Folder),
-            dot: color.or(found.map(|_| tokens.accent_color)),
-            active: chosen.is_some() || ctx.state.repo_popover_open,
+            icon,
+            dot,
+            active: false,
             action: UiAction::ToggleRepoPopover,
             tooltip: "Optional project hint for new threads",
         },
@@ -364,7 +371,7 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
                     ctx,
                     &format!("repo-edit-{}", repo.id),
                     &format!("Edit {} settings", repo.name),
-                    IconKind::Settings,
+                    IconKind::Edit,
                     26.0,
                     edit.into(),
                 )),
@@ -395,7 +402,7 @@ fn node_chip(ctx: &RenderCtx<'_>) -> Element {
         Chip {
             id: NODE_CHIP,
             text: node_name(ctx).to_string(),
-            icon: Some(IconKind::Cpu),
+            icon: Some(IconKind::Server),
             dot: None,
             active: ctx.state.features.composer.node_id.is_some(),
             action: UiAction::Ui(UiCommand::TogglePopover {

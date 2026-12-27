@@ -35,12 +35,14 @@ pub fn elements(ctx: &RenderCtx<'_>) -> Vec<Element> {
 
 pub(crate) fn status_icon(status: Option<TicketStatus>) -> IconKind {
     match status {
-        Some(TicketStatus::InProgress) => IconKind::CircleDot,
-        Some(TicketStatus::InReview) => IconKind::TicketInReview,
-        Some(TicketStatus::Done) => IconKind::Check,
-        Some(TicketStatus::Cancelled) => IconKind::X,
+        Some(TicketStatus::Triage) => IconKind::TicketTriage,
+        Some(TicketStatus::Backlog) => IconKind::TicketBacklog,
         Some(TicketStatus::Todo) => IconKind::TicketTodo,
-        Some(TicketStatus::Backlog | TicketStatus::Triage) | None => IconKind::TicketBacklog,
+        Some(TicketStatus::InProgress) => IconKind::TicketInProgress,
+        Some(TicketStatus::InReview) => IconKind::TicketInReview,
+        Some(TicketStatus::Done) => IconKind::TicketDone,
+        Some(TicketStatus::Cancelled) => IconKind::TicketCancelled,
+        None => IconKind::TicketUnknown,
     }
 }
 
