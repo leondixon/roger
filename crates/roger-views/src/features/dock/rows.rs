@@ -178,7 +178,7 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
 fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
     let color = ctx.tokens.text_primary.with_alpha(0.75);
     let center = size * 0.5;
-    let radius = (size - 1.5) * 0.5;
+    let radius = (size - 1.0) * 0.5;
     let speed = if ctx.ui.motion.reduced {
         std::f32::consts::TAU / 3.0
     } else {
@@ -200,7 +200,7 @@ fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
     let cmd = PaintCommand::Path {
         path: path.into(),
         fill: None,
-        stroke: Some(Stroke::new(1.5, color)),
+        stroke: Some(Stroke::new(1.0, color)),
     };
     Element::container(Role::Region)
         .with_style(LayoutStyle::default().w(size).h(size).shrink(0.0))
@@ -329,26 +329,29 @@ fn meta(
     section: ThreadDockSection,
     task: &OrchTask,
     open_subs: &[&OrchTask],
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let state = dock.ctx.state;
     if section == ThreadDockSection::Blocked {
-        return Some(state.blocked_row_detail(task));
+        return Some((state.blocked_row_detail(task), true));
     }
     if section == ThreadDockSection::Queued {
         if let Some(reason) = task.queue_reason.as_deref().filter(|r| !r.is_empty()) {
-            return Some(reason.to_string());
+            return Some((reason.to_string(), true));
         }
         if is_compute_paused_task(task) {
-            return Some("Paused for compute — will resume automatically".to_string());
+            return Some((
+                "Paused for compute — will resume automatically".to_string(),
+                true,
+            ));
         }
     }
     if !open_subs.is_empty() {
-        return Some(describe_group_progress(task, open_subs));
+        return Some((describe_group_progress(task, open_subs), false));
     }
     let models = state.features.settings.models.as_ref();
     let model = format_compact_task_model_label(&task.model, models)?;
     if section != ThreadDockSection::Working && !needs_card(section) {
-        return Some(model.label);
+        return Some((model.label, false));
     }
     // why: the merge pill already says when a merge is queued.
     let status = if task.merge_queued {
@@ -360,7 +363,7 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some(format!("{status} · {}", model.label))
+    Some((format!("{status} · {}", model.label), false))
 }
 
 #[derive(Clone, Copy)]
@@ -738,7 +741,7 @@ fn row_is_crew_highlighted(dock: &Dock<'_, '_>, task_id: &str) -> Option<CrewIde
 }
 
 enum DetailSpec {
-    Plain(String, Color),
+    Plain(String, Color, bool),
     Split {
         prefix: String,
         prefix_color: Color,
@@ -755,6 +758,7 @@ struct Line<'a> {
     detail: Option<DetailSpec>,
     age: Option<String>,
     crew_tag: Option<(&'static str, Color)>,
+    hide_trailing: bool,
     indicator: Element,
     selected: bool,
     crew_highlighted: bool,
@@ -841,10 +845,14 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
             );
         }
         match detail {
-            DetailSpec::Plain(body, color) => {
+            DetailSpec::Plain(body, color, ellipsis) => {
                 let ink = if flagged { tokens.spark } else { color };
-                detail_row = detail_row
-                    .child(text_line(body, 9.5, FontWeight::Medium, 1.25, ink).ellipsis());
+                let line_el = text_line(body, 9.5, FontWeight::Medium, 1.25, ink);
+                detail_row = detail_row.child(if ellipsis {
+                    line_el.ellipsis()
+                } else {
+                    line_el
+                });
             }
             DetailSpec::Split {
                 prefix,
@@ -915,21 +923,31 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                     wrap: false,
                 },
             ));
-        main = main.child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
-                .child(tag),
-        );
+        let mut tag_wrap = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
+            .child(tag);
+        if line.hide_trailing {
+            tag_wrap = tag_wrap.with_effects(0.0, 0.0, 0.0);
+        }
+        main = main.child(tag_wrap);
     } else if let Some(age) = line.age {
-        main = main.child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
-                        .child(text_line(age, 10.0, FontWeight::Regular, 1.45, tokens.text_muted)),
-                ),
-        );
+        let mut age_wrap = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().h(16.0).align(Align::Center).shrink(0.0))
+                    .child(text_line(
+                        age,
+                        10.0,
+                        FontWeight::Regular,
+                        1.45,
+                        tokens.text_muted,
+                    )),
+            );
+        if line.hide_trailing {
+            age_wrap = age_wrap.with_effects(0.0, 0.0, 0.0);
+        }
+        main = main.child(age_wrap);
     }
     main
 }
@@ -1051,9 +1069,8 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         ThreadDockSection::Completed | ThreadDockSection::Ended
     );
     let has_merge_pill = describe_merge_pill(task).is_some();
-    let age = (settled && !has_merge_pill && !open_row)
-        .then(|| format_thread_age(task, ctx.state.now_ms));
-    let crew_tag = crew_highlight.filter(|_| !open_row && !has_merge_pill).map(|id| {
+    let age = (settled && !has_merge_pill).then(|| format_thread_age(task, ctx.state.now_ms));
+    let crew_tag = crew_highlight.filter(|_| !has_merge_pill).map(|id| {
         (
             id.bot.name(),
             Color::parse_css(id.accent()).unwrap_or(tokens.accent_text),
@@ -1074,9 +1091,10 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         ticket,
         title,
         detail: meta(dock, section, task, &open_subs)
-            .map(|text| DetailSpec::Plain(text, detail_color)),
+            .map(|(text, ellipsis)| DetailSpec::Plain(text, detail_color, ellipsis)),
         age,
         crew_tag,
+        hide_trailing: open_row,
         indicator: indicator(dock, section, task),
         selected: is_selected(ctx, dock, &task.id),
         crew_highlighted: crew_highlight.is_some(),
@@ -1298,6 +1316,7 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
             } else {
                 tokens.text_muted
             },
+            true,
         )
     } else {
         DetailSpec::Split {
@@ -1317,8 +1336,9 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
         ticket,
         title,
         detail: Some(detail),
-        age: (!open).then(|| format_thread_age(task, ctx.state.now_ms)),
+        age: Some(format_thread_age(task, ctx.state.now_ms)),
         crew_tag: None,
+        hide_trailing: open,
         indicator: Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
