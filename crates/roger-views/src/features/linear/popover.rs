@@ -148,7 +148,12 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     let shown = issue_preview(issue);
     let mut meta = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-        .child(mono_line(&shown.code, 11.0, tokens.accent_text));
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+                .child(Element::icon(IconKind::Ticket, tokens.accent_text, 11.0))
+                .child(mono_line(&shown.code, 11.0, tokens.accent_text)),
+        );
     if !shown.status.is_empty() {
         let status = linear_ticket_status(shown.status_type.as_deref(), &shown.status);
         let color = status_color(status, tokens);
@@ -226,12 +231,12 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     );
     if !shown.assignee.is_empty() {
         footer = footer.child(
-            chip(IconKind::CircleDot, &shown.assignee)
+            chip(IconKind::User, &shown.assignee)
                 .with_label(format!("Assignee: {}", shown.assignee)),
         );
     }
     for name in shown.labels.iter().take(SHOWN_LABELS) {
-        footer = footer.child(chip(IconKind::Flag, name));
+        footer = footer.child(chip(IconKind::Tag, name));
     }
     if shown.labels.len() > SHOWN_LABELS {
         footer = footer.child(label(

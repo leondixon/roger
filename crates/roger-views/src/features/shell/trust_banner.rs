@@ -1,7 +1,7 @@
 use crate::features::settings::widgets::tone_soft_bg;
 use crate::main_view::RenderCtx;
 use roger_core::{Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{focus_ringed, hstack, label, paragraph, spacer, ButtonVariant, Tone};
+use roger_kit::{hstack, label, paragraph, spacer, ButtonVariant, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use std::path::Path;
 
@@ -73,7 +73,6 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
             btn = btn.child(Element::icon(IconKind::Refresh, fg, 12.0));
         }
         btn = btn.child(label(text, 12.0, FontWeight::Medium, fg));
-        let btn = focus_ringed(btn, ctx.is_focused(id), tokens);
         if prompt.saving.is_some() {
             btn.with_disabled(true).with_effects(0.6, 0.0, 0.0)
         } else {
@@ -81,7 +80,7 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
         }
     };
     let heading = hstack(8.0)
-        .child(Element::icon(IconKind::Lock, tokens.warning, 14.0))
+        .child(Element::icon(IconKind::ShieldQuestion, tokens.warning, 14.0))
         .child(label(
             title.clone(),
             12.0,

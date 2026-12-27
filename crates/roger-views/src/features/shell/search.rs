@@ -1,11 +1,12 @@
+use super::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, CursorKind, Edges, FontKind, FontWeight, IconKind, LayerKind, RichText, Role,
-    SearchFilter, Shadow, ShellAction, SpanChip, TextAlign, TextSpan, TextStyle, UiAction,
+    Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind, RichText, Role, SearchFilter,
+    Shadow, ShellAction, SpanChip, TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{divider, focus_ringed, label, paragraph, scroll_area};
-use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
+use roger_kit::{divider, label, paragraph, scroll_area};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::shell::{search_hit_id, Search, SearchHit, ThreadPreview};
 
 const WIDE_WINDOW: f32 = 820.0;
@@ -23,16 +24,16 @@ fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element
     let fg = if hovered {
         tokens.text_primary
     } else {
-        tokens.text_muted
+        tokens.text_secondary
     };
-    let btn = Element::row(Role::Button)
+    Element::row(Role::Button)
         .with_test_id(test_id)
         .with_label("Close")
         .with_action(action)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_background(bg)
-        .with_radius(6.0)
+        .with_radius(tokens.radius_md)
         .with_style(
             LayoutStyle::row()
                 .w(28.0)
@@ -41,8 +42,7 @@ fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element
                 .align(Align::Center)
                 .justify(Justify::Center),
         )
-        .child(Element::icon(IconKind::X, fg, 15.0));
-    focus_ringed(btn, ctx.is_focused(test_id), tokens)
+        .child(Element::icon(IconKind::X, fg, 16.0))
 }
 
 fn search_kbd(text: &str, muted: bool, ctx: &RenderCtx<'_>) -> Element {
@@ -68,28 +68,52 @@ fn search_kbd(text: &str, muted: bool, ctx: &RenderCtx<'_>) -> Element {
 }
 
 pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let search = ctx.state.features.shell.search.as_ref()?;
+    let search = ctx.state.features.shell.search.as_ref();
+    let open = search.is_some();
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: "search-backdrop",
+            open,
+            dismiss: Some(ShellAction::CloseSearch.into()),
+            autofocus: open.then(|| "search-input".to_string()),
+            top_anchored: true,
+        },
+        || match search {
+            Some(search) => search_card(ctx, search),
+            None => Element::column(Role::Dialog)
+                .with_test_id("search-card")
+                .with_style(LayoutStyle::column().w(0.0).h(0.0)),
+        },
+    )
+}
+
+fn search_card(ctx: &RenderCtx<'_>, search: &Search) -> Element {
     let tokens = ctx.tokens;
     let preview = (ctx.viewport.width >= WIDE_WINDOW)
         .then(|| search.highlighted())
         .flatten();
-    let width = if preview.is_some() { 740.0 } else { 560.0 };
-    let width = (ctx.viewport.width - 32.0).min(width);
-    let top = (ctx.viewport.height * 0.18).round();
+    let target_width = if preview.is_some() { 740.0 } else { 560.0 };
+    let target_width = (ctx.viewport.width - 32.0).min(target_width);
+    let width = ctx.ui.motion.value("search:width", target_width);
 
     let header = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::new(18.0, 18.0, 12.0, 18.0))
-                .align(Align::Center)
+                .padding(Edges::new(14.0, 12.0, 12.0, 18.0))
+                .align(Align::Start)
                 .gap(12.0)
                 .shrink(0.0),
         )
         .child(
             label("Search", 15.0, FontWeight::SemiBold, tokens.text_strong)
                 .with_role(Role::Heading)
-                .with_style(LayoutStyle::default().grow(1.0)),
+                .with_style(
+                    LayoutStyle::default()
+                        .grow(1.0)
+                        .margin(Edges::new(4.0, 0.0, 0.0, 0.0)),
+                ),
         )
         .child(close_button(
             ctx,
@@ -119,6 +143,7 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
         )
         .with_background(input_bg)
         .with_radius(tokens.radius_md)
+        .child(Element::icon(IconKind::Search, tokens.text_muted, 16.0))
         .child(
             text_field(
                 ctx.ui,
@@ -168,7 +193,7 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
         )
         .child(body);
 
-    let card = Element::column(Role::Dialog)
+    Element::column(Role::Dialog)
         .with_test_id("search-card")
         .with_label("Search")
         .with_style(LayoutStyle::column().w(width).shrink(0.0).clip())
@@ -181,34 +206,12 @@ pub fn search_palette(ctx: &RenderCtx<'_>) -> Option<Element> {
             spread: 0.0,
             color: tokens.shadow_modal,
         })
+        .with_motion("search:width", target_width, target_width, 180, Ease::Out)
         .child(header)
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))
-        .child(hints(ctx));
-
-    let mut backdrop = Element::column(Role::Region)
-        .with_test_id("search-backdrop")
-        .with_style(
-            LayoutStyle::column()
-                .w(ctx.viewport.width)
-                .h(ctx.viewport.height)
-                .padding(Edges::new(top, 0.0, 0.0, 0.0))
-                .align(Align::Center),
-        )
-        .with_background(Color::rgba(0.0, 0.0, 0.0, 0.50))
-        .with_layer(LayerSpec {
-            kind: LayerKind::Modal,
-            anchor: None,
-            placement: Placement::default(),
-            dismiss: Some(ShellAction::CloseSearch.into()),
-            takes_focus: true,
-            autofocus: Some("search-input".to_string()),
-            inert: false,
-        })
-        .child(card);
-    backdrop.action = Some(ShellAction::CloseSearch.into());
-    Some(backdrop)
+        .child(hints(ctx))
 }
 
 fn tabs(ctx: &RenderCtx<'_>, search: &Search) -> Element {
@@ -366,9 +369,9 @@ fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> E
     let tokens = ctx.tokens;
     let active = index == search.active;
     let icon = if hit.thread.is_some() {
-        IconKind::Layers
+        IconKind::Workflow
     } else {
-        IconKind::Bolt
+        IconKind::Command
     };
     let line = |text: &str, size: f32, weight, color| {
         highlighted(ctx, text, &search.query, size, weight, color, false)
@@ -478,9 +481,9 @@ fn highlighted(
 fn preview_pane(ctx: &RenderCtx<'_>, hit: &SearchHit, query: &str) -> Element {
     let tokens = ctx.tokens;
     let icon = if hit.thread.is_some() {
-        IconKind::Layers
+        IconKind::Workflow
     } else {
-        IconKind::Bolt
+        IconKind::Command
     };
     let head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(8.0).align(Align::Start).shrink(0.0))
@@ -640,7 +643,7 @@ fn thread_preview(
         ));
 
     if let Some(ticket) = &thread.ticket {
-        meta = meta.child(meta_text(ctx, IconKind::Layers, "Ticket", ticket));
+        meta = meta.child(meta_text(ctx, IconKind::SquareKanban, "Ticket", ticket));
     }
     if let Some(branch) = &thread.branch {
         meta = meta.child(meta_text(ctx, IconKind::GitBranch, "Branch", branch));

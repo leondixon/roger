@@ -1,7 +1,7 @@
 use crate::features::settings::widgets::{mix, tone_soft_bg};
 use crate::main_view::RenderCtx;
 use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{focus_ringed, label, paragraph, ButtonVariant, Tone};
+use roger_kit::{label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::shell::FirstLoad;
 
@@ -58,7 +58,7 @@ pub fn connection_banners(ctx: &RenderCtx<'_>) -> Option<Element> {
                 tokens.radius_sm,
             )
             .with_label("Reconnecting to backend…")
-            .child(Element::icon(IconKind::Refresh, tokens.warning, 14.0))
+            .child(Element::icon(IconKind::WifiOff, tokens.warning, 14.0))
             .child(
                 label(
                     "Reconnecting to backend…",
@@ -164,8 +164,7 @@ fn retry(
     if let Some(icon) = icon {
         btn = btn.child(Element::icon(icon, fg, 12.0));
     }
-    btn = btn.child(label("Retry", 11.0, FontWeight::Medium, fg));
-    focus_ringed(btn, ctx.is_focused(test_id), tokens)
+    btn.child(label("Retry", 11.0, FontWeight::Medium, fg))
 }
 
 pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -175,7 +174,7 @@ pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {
             .with_test_id("orchestrator-loading")
             .with_label("Loading Orchestrator")
             .with_style(LayoutStyle::row().gap(8.0).align(Align::Center))
-            .child(Element::icon(IconKind::Refresh, tokens.text_muted, 16.0))
+            .child(Element::icon(IconKind::Loader2, tokens.text_muted, 16.0))
             .child(label(
                 "Loading Orchestrator",
                 13.0,

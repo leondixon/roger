@@ -3,7 +3,7 @@ use roger_core::{
     Anchor, Border, CanvasMode, Color, CursorKind, FontKind, FontWeight, IconKind, Role, Shadow,
     ShellAction, TextAlign, TextStyle, ToastVariant, UiAction,
 };
-use roger_kit::{focus_ringed, label};
+use roger_kit::label;
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_state::features::shell::{toast_test_id, Toast};
 
@@ -186,7 +186,7 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
                     tokens.text_primary
                 },
             ));
-        card = card.child(focus_ringed(btn, ctx.is_focused(&action_id), tokens));
+        card = card.child(btn);
     }
     let dismiss_id = format!("{id}-dismiss");
     let dismiss_hovered = ctx.is_hovered(&dismiss_id);
@@ -219,5 +219,5 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
             },
             13.0,
         ));
-    card.child(focus_ringed(dismiss, ctx.is_focused(&dismiss_id), tokens))
+    card.child(dismiss)
 }

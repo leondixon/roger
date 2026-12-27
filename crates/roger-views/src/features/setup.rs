@@ -1,12 +1,13 @@
 use crate::features::settings::presets::{self, changed_badge, Tiers};
 use crate::features::settings::widgets::{column, fill, row, View};
 use crate::features::settings::Search;
+use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
     CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, SettingsSection, SetupAction,
     SetupStep, Shadow, UiAction,
 };
-use roger_kit::{divider, label, modal, paragraph, scroll_area, ButtonVariant, Tone};
+use roger_kit::{divider, label, paragraph, scroll_area, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
     SettingsCommand, SetupEngine, SetupEngineState, SetupInstallAction, SetupStatus, SetupTool,
@@ -46,9 +47,17 @@ fn listed(names: &[&str]) -> String {
 pub fn build_setup_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
     let state = ctx.state;
     let dismiss = (!state.setup_saving()).then_some(UiAction::CloseSetup);
-    modal(ctx.ui, MODAL, state.setup_open, dismiss.clone(), || {
-        card(ctx, dismiss)
-    })
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: MODAL,
+            open: state.setup_open,
+            dismiss: dismiss.clone(),
+            autofocus: None,
+            top_anchored: false,
+        },
+        || card(ctx, dismiss),
+    )
 }
 
 fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
@@ -75,24 +84,27 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
         )
     };
 
-    let mut close = view.icon_button(
-        "setup-close",
-        "Close setup",
-        IconKind::X,
-        UiAction::CloseSetup,
-    );
+    let mut close = view.modal_close_button("setup-close", "Close setup", UiAction::CloseSetup);
     close.action = dismiss;
     let header = row(12.0)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .padding(Edges::new(18.0, 18.0, 12.0, 18.0))
+                .padding(Edges::new(14.0, 12.0, 12.0, 18.0))
                 .gap(12.0)
                 .align(Align::Start)
                 .shrink(0.0),
         )
         .child(
             fill(4.0)
+                .with_style(
+                    LayoutStyle::column()
+                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .margin(Edges::new(4.0, 0.0, 0.0, 0.0)),
+                )
                 .child(
                     label(title, 15.0, FontWeight::SemiBold, tokens.text_strong)
                         .with_role(Role::Heading),
@@ -101,31 +113,33 @@ fn card(ctx: &RenderCtx<'_>, dismiss: Option<UiAction>) -> Element {
         )
         .child(close);
 
-    let mut body = column(8.0).with_style(
+    let mut body_inner = column(8.0).with_style(
         LayoutStyle::column()
             .w_full()
             .gap(8.0)
-            .p(18.0)
             .min_h(330.0)
             .shrink(0.0),
     );
-    body = body.children(check_error(&view));
-    body = match (status, &choices) {
-        (None, _) if ctx.state.connection.is_demo() => body.child(view.status(
+    body_inner = body_inner.children(check_error(&view));
+    body_inner = match (status, &choices) {
+        (None, _) if ctx.state.connection.is_demo() => body_inner.child(view.status(
             "Setup isn't available in the demo.",
             tokens.text_muted,
         )),
         (None, _) => {
             let command = SettingsCommand::SetupStatus { refresh: true };
             if ctx.state.load_error(command).is_none() {
-                body.child(view.status("Checking this Mac…", tokens.text_muted))
+                body_inner.child(view.status("Checking this Mac…", tokens.text_muted))
             } else {
-                body
+                body_inner
             }
         }
-        (Some(status), Some(choices)) => body.children(models(&view, status, choices)),
-        (Some(status), None) => body.children(engines(&view, status)),
+        (Some(status), Some(choices)) => body_inner.children(models(&view, status, choices)),
+        (Some(status), None) => body_inner.children(engines(&view, status)),
     };
+    let body = column(0.0)
+        .with_style(LayoutStyle::column().w_full().p(18.0).shrink(0.0))
+        .child(body_inner);
 
     let mut card_style = LayoutStyle::column()
         .w((ctx.viewport.width * 0.94).min(640.0))
@@ -273,7 +287,7 @@ impl ToolActions<'_> {
                     &format!("{prefix}-sign-in"),
                     "Sign in",
                     self.variant,
-                    None,
+                    Some(IconKind::LogIn),
                     UiAction::Run(Box::new(command.into())),
                 )
                 .with_label(format!("Sign in to {name}")),

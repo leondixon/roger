@@ -1,10 +1,11 @@
 use super::{press, tag, Press};
+use crate::features::settings::widgets::switch_sm_animated;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, LinearAction, NativeAction, Role, Shadow,
     UiAction, WaveSection,
 };
-use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer, switch_sm};
+use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{TicketWaveCandidate, TicketWaveResponse};
 use roger_state::features::linear::{wave_groups, WaveCard};
@@ -96,7 +97,7 @@ fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_radius(8.0)
-        .child(switch_sm(autopilot, tokens));
+        .child(switch_sm_animated(ctx.ui, "ticket-wave-autopilot", autopilot, tokens));
 
     let loading = wave.manager.is_loading;
     let mut refresh = Element::row(Role::Button)
@@ -326,9 +327,21 @@ fn pills(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate, chained: bool) -> Elem
         row = row.child(tag(item.priority_label.clone(), ink, background));
     }
     if let Some(repo) = item.target_project_name.as_deref() {
-        row = row
-            .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 9.0))
-            .child(tag(repo, plain.0, plain.1));
+        row = row.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(16.0)
+                        .px(5.0)
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(plain.1)
+                .with_radius(4.0)
+                .child(Element::icon(IconKind::GitBranch, plain.0, 9.0))
+                .child(label(repo, 10.0, FontWeight::Medium, plain.0)),
+        );
     }
     if !chained && item.unblock_count > 0 {
         row = row.child(tag(
@@ -338,7 +351,21 @@ fn pills(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate, chained: bool) -> Elem
         ));
     }
     if item.related_cluster_id.is_some() {
-        row = row.child(tag("related", tokens.accent_text, tokens.accent_soft));
+        row = row.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(16.0)
+                        .px(5.0)
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.accent_soft)
+                .with_radius(4.0)
+                .child(Element::icon(IconKind::Link2, tokens.accent_text, 9.0))
+                .child(label("related", 10.0, FontWeight::Medium, tokens.accent_text)),
+        );
     }
     if item.cycle_warning {
         row = row.child(tag(

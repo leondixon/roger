@@ -755,7 +755,7 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
             ctx,
             "slack-back",
             "All Slack threads",
-            IconKind::ChevronLeft,
+            IconKind::ArrowLeft,
             24.0,
             SlackAction::Back.into(),
         ))
@@ -798,7 +798,7 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
                 ctx,
                 "slack-unwatch",
                 "Stop watching",
-                IconKind::X,
+                IconKind::EyeOff,
                 24.0,
                 SlackAction::StopWatching(thread.id.clone()).into(),
             )

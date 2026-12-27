@@ -3,7 +3,7 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontWeight, IconKind, PixelSpriteKind, Role, Shadow,
     ShellAction, TextInputTarget, ThemeMode, UiAction,
 };
-use roger_kit::{composer_spans, focus_ringed, label, paragraph, scroll_area, text_field, FieldProps};
+use roger_kit::{composer_spans, label, paragraph, scroll_area, text_field, FieldProps};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::NO_REPO_PROJECT_ID;
 
@@ -169,7 +169,6 @@ fn footer(ctx: &RenderCtx<'_>) -> Element {
     if !can_send {
         send = send.with_effects(0.4, 0.0, 0.0);
     }
-    let send = focus_ringed(send, ctx.is_focused("launcher-send"), tokens);
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
