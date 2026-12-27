@@ -31,6 +31,7 @@ use axum::{
 };
 use serde_json::json;
 use std::env;
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -451,6 +452,57 @@ fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> S
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TopLevelAction {
+    Serve,
+    PrintVersion,
+    PrintHelp,
+    UsageError(String),
+}
+
+fn parse_top_level_args(args: &[OsString]) -> TopLevelAction {
+    if args.is_empty() {
+        return TopLevelAction::Serve;
+    }
+    let first = args[0].to_string_lossy();
+    match first.as_ref() {
+        "--version" | "-V" if args.len() == 1 => TopLevelAction::PrintVersion,
+        "--help" | "-h" | "help" if args.len() == 1 => TopLevelAction::PrintHelp,
+        "--version" | "-V" | "--help" | "-h" | "help" => {
+            let extra = args[1].to_string_lossy();
+            TopLevelAction::UsageError(format!("Unexpected argument '{extra}' after '{first}'"))
+        }
+        other => TopLevelAction::UsageError(format!("Unknown argument '{other}'")),
+    }
+}
+
+fn format_version_line() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match hub::build_commit() {
+        Some(commit) => format!("roger-backend {version} ({commit})"),
+        None => format!("roger-backend {version}"),
+    }
+}
+
+fn format_top_level_help() -> String {
+    format!(
+        "Usage:\n\
+         \x20 roger-backend                       Start the local Roger backend server\n\
+         \x20 roger-backend hub <subcommand>      Manage and run a Roger hub service\n\
+         \x20 roger-backend worker <subcommand>   Manage and run a remote Roger worker\n\
+         \x20 roger-backend --version | -V        Print version information and exit\n\
+         \x20 roger-backend --help | -h           Print this help message and exit\n\n\
+         Hub subcommands:    init, serve, status, install, uninstall\n\
+         Worker subcommands: init, serve, status, rotate, uninstall\n\n\
+         Environment (local backend mode):\n\
+         \x20 ROGER_PORT        Listening port (default: 47821)\n\
+         \x20 ROGER_BIND        Bind IP address (default: 127.0.0.1)\n\
+         \x20 ROGER_DATA_DIR    Data directory path\n\
+         \x20 ROGER_AUTH_TOKEN  Bearer token required for API requests (version {})",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn main() {
     if let Some(code) = runtime::build_slots::run_if_requested() {
         std::process::exit(code);
@@ -460,6 +512,22 @@ fn main() {
     }
     if let Some(code) = hub::cli::run_if_requested() {
         std::process::exit(code);
+    }
+    let extra_args: Vec<OsString> = env::args_os().skip(1).collect();
+    match parse_top_level_args(&extra_args) {
+        TopLevelAction::Serve => {}
+        TopLevelAction::PrintVersion => {
+            println!("{}", format_version_line());
+            std::process::exit(0);
+        }
+        TopLevelAction::PrintHelp => {
+            println!("{}", format_top_level_help());
+            std::process::exit(0);
+        }
+        TopLevelAction::UsageError(msg) => {
+            eprintln!("ERROR: {msg}\nRun `roger-backend --help` for usage.");
+            std::process::exit(2);
+        }
     }
     // Before the runtime starts: changing the environment is not safe once threads are running.
     let auth_token = take_auth_token();
@@ -855,5 +923,53 @@ mod auth_tests {
             extract_orchestrator_artifact_preview_id("/api/orchestrator"),
             None
         );
+    }
+
+    #[test]
+    fn test_top_level_args_parsing() {
+        let os = |items: &[&str]| -> Vec<OsString> {
+            items.iter().map(OsString::from).collect()
+        };
+        assert_eq!(parse_top_level_args(&os(&[])), TopLevelAction::Serve);
+        assert_eq!(
+            parse_top_level_args(&os(&["--version"])),
+            TopLevelAction::PrintVersion
+        );
+        assert_eq!(
+            parse_top_level_args(&os(&["-V"])),
+            TopLevelAction::PrintVersion
+        );
+        assert_eq!(
+            parse_top_level_args(&os(&["--help"])),
+            TopLevelAction::PrintHelp
+        );
+        assert_eq!(parse_top_level_args(&os(&["-h"])), TopLevelAction::PrintHelp);
+        assert_eq!(
+            parse_top_level_args(&os(&["help"])),
+            TopLevelAction::PrintHelp
+        );
+
+        assert!(matches!(
+            parse_top_level_args(&os(&["--unknown"])),
+            TopLevelAction::UsageError(msg) if msg.contains("--unknown")
+        ));
+        assert!(matches!(
+            parse_top_level_args(&os(&["bogus"])),
+            TopLevelAction::UsageError(msg) if msg.contains("bogus")
+        ));
+        assert!(matches!(
+            parse_top_level_args(&os(&["--version", "extra"])),
+            TopLevelAction::UsageError(msg) if msg.contains("extra")
+        ));
+
+        let ver = format_version_line();
+        assert!(ver.starts_with("roger-backend "));
+        assert!(ver.contains(env!("CARGO_PKG_VERSION")));
+
+        let help = format_top_level_help();
+        assert!(help.contains("--version"));
+        assert!(help.contains("--help"));
+        assert!(help.contains("hub"));
+        assert!(help.contains("worker"));
     }
 }
