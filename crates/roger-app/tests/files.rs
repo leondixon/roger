@@ -564,3 +564,223 @@ fn an_image_is_zoomed_dragged_and_sized() {
         ]),
     );
 }
+
+#[test]
+fn thread_json_files_and_artifacts_switch_between_formatted_and_source() {
+    let mut app = harness(live());
+    let effects = open(&mut app, Some("t1"), "data/config.jsonc", None);
+    let command = effects.into_iter().next().expect("expected read command");
+    app.state_mut().apply_response(
+        &command,
+        roger_protocol::ApiResponse::Review(roger_protocol::ReviewReply::ReadFile(Box::new(
+            roger_protocol::TaskFileResponse {
+                path: "data/config.jsonc".into(),
+                display_path: "data/config.jsonc".into(),
+                content: Some("{ // comment\n  \"enabled\": true,\n  \"count\": 3,\n}".into()),
+                ..Default::default()
+            },
+        ))),
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "file-mode-formatted", "selected": true },
+            { "op": "assert_node", "test_id": "file-json-summary", "label_contains": "Object · 2 keys" }
+        ]),
+    );
+    shots(&mut app, "thread-json");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "file-mode-source" },
+            { "op": "assert_node", "test_id": "file-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "file-json-summary" },
+            { "op": "click", "test_id": "file-mode-formatted" },
+            { "op": "assert_node", "test_id": "file-json-summary" }
+        ]),
+    );
+    app.take_effects();
+    click(&mut app, "file-copy-formatted");
+    let Some(NativeAction::CopyText(copied)) = native(&mut app).pop() else {
+        panic!("expected formatted JSON copy");
+    };
+    assert!(copied.contains("\"enabled\": true"), "{copied}");
+
+    let mut state = live();
+    state.artifacts = vec![
+        OrchArtifact {
+            id: "a_json".into(),
+            task_id: "t1".into(),
+            kind: "doc".into(),
+            title: "response.json".into(),
+            content: Some("{\"ok\":true,\"items\":[1,2]}".into()),
+            ..Default::default()
+        },
+        OrchArtifact {
+            id: "a_bad".into(),
+            task_id: "t1".into(),
+            kind: "doc".into(),
+            title: "broken.json".into(),
+            content: Some("{broken".into()),
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_action(InspectorAction::ShowArtifact("a_json".into()).into());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-mode-read", "selected": true },
+            { "op": "assert_node", "test_id": "artifact-json-summary", "label_contains": "Object · 2 keys" },
+            { "op": "click", "test_id": "artifact-mode-source" },
+            { "op": "assert_node", "test_id": "artifact-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "artifact-json-summary" },
+            { "op": "click", "test_id": "artifact-mode-read" },
+            { "op": "assert_node", "test_id": "artifact-json-summary" }
+        ]),
+    );
+    app.take_effects();
+    click(&mut app, "artifact-copy-formatted");
+    let Some(NativeAction::CopyText(copied)) = native(&mut app).pop() else {
+        panic!("expected formatted artifact JSON copy");
+    };
+    assert!(copied.contains("\n  \"ok\": true"), "{copied}");
+
+    app.state_mut()
+        .apply_action(InspectorAction::ShowArtifact("a_bad".into()).into());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-mode-source", "selected": true },
+            { "op": "assert_absent", "test_id": "artifact-json-summary" },
+            { "op": "click", "test_id": "artifact-mode-read" },
+            { "op": "assert_node", "test_id": "artifact-json-error" }
+        ]),
+    );
+}
+
+#[test]
+fn image_artifact_has_shared_toolbar_works_beside_compare_and_stays_above_followup() {
+    let mut state = live();
+    state.artifacts = vec![
+        OrchArtifact {
+            id: "img_v1".into(),
+            task_id: "t1".into(),
+            kind: "image".into(),
+            title: "Layout screenshot".into(),
+            path: Some("shots/layout.png".into()),
+            version: 1,
+            created_at: "2026-12-27T01:00:00Z".into(),
+            ..Default::default()
+        },
+        OrchArtifact {
+            id: "img_v2".into(),
+            task_id: "t1".into(),
+            kind: "image".into(),
+            title: "Layout screenshot".into(),
+            path: Some("shots/layout.png".into()),
+            version: 2,
+            created_at: "2026-12-27T02:00:00Z".into(),
+            ..Default::default()
+        },
+    ];
+    let mut app = harness(state);
+    app.state_mut()
+        .apply_action(InspectorAction::ShowArtifact("img_v2".into()).into());
+    let source = app.state().shown_image_source().unwrap();
+    app.state_mut().apply_action(
+        FilesAction::ImageMeasured {
+            source,
+            natural: Size::new(2000.0, 1400.0),
+        }
+        .into(),
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-version-tabs" },
+            { "op": "assert_node", "test_id": "image-compare-toggle" },
+            { "op": "assert_node", "test_id": "artifact-zoom-level", "label_contains": "Fit" },
+            { "op": "assert_node", "test_id": "artifact-zoom-fit", "selected": true },
+            { "op": "assert_node", "test_id": "artifact-dimensions", "label_contains": "2000 × 1400" },
+            { "op": "click", "test_id": "artifact-backdrop-dark" },
+            { "op": "assert_node", "test_id": "artifact-backdrop-dark", "selected": true },
+            { "op": "click", "test_id": "artifact-backdrop-light" },
+            { "op": "assert_node", "test_id": "artifact-backdrop-light", "selected": true }
+        ]),
+    );
+
+    for size in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
+        app.set_viewport(size);
+        let fit_frame = app.render_frame().unwrap();
+        let stage = fit_frame
+            .ui_tree
+            .find_by_test_id("artifact-stage")
+            .unwrap()
+            .bounds;
+        let image = fit_frame
+            .ui_tree
+            .find_by_test_id("artifact-image")
+            .unwrap()
+            .bounds;
+        let followup = fit_frame.ui_tree.find_by_test_id("files:t1").unwrap().bounds;
+        assert!(
+            stage.y + stage.height <= followup.y + 0.5,
+            "stage overlapped follow-up at {size:?}: stage={stage:?}, followup={followup:?}"
+        );
+        assert!(
+            image.y + image.height <= followup.y + 0.5,
+            "fit image pushed under follow-up at {size:?}: image={image:?}, followup={followup:?}"
+        );
+        assert!(
+            followup.y + followup.height <= size.height + 0.5,
+            "follow-up pushed out of viewport at {size:?}: followup={followup:?}"
+        );
+
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": "artifact-zoom-actual" },
+                { "op": "assert_node", "test_id": "artifact-zoom-level", "label_contains": "100%" },
+                { "op": "click", "test_id": "artifact-zoom-in" },
+                { "op": "assert_node", "test_id": "artifact-zoom-level", "label_contains": "125%" },
+                { "op": "click", "test_id": "artifact-zoom-out" },
+                { "op": "assert_node", "test_id": "artifact-zoom-level", "label_contains": "100%" }
+            ]),
+        );
+        let zoomed_frame = app.render_frame().unwrap();
+        let zoomed_stage = zoomed_frame
+            .interaction
+            .scroll("artifact-stage")
+            .unwrap()
+            .bounds;
+        let zoomed_followup = zoomed_frame
+            .ui_tree
+            .find_by_test_id("files:t1")
+            .unwrap()
+            .bounds;
+        assert!(
+            zoomed_stage.y + zoomed_stage.height <= zoomed_followup.y + 0.5,
+            "zoomed stage overlapped follow-up at {size:?}: stage={zoomed_stage:?}, followup={zoomed_followup:?}"
+        );
+        assert!(
+            zoomed_followup.y + zoomed_followup.height <= size.height + 0.5,
+            "follow-up pushed out of viewport when zoomed at {size:?}: followup={zoomed_followup:?}"
+        );
+        click(&mut app, "artifact-zoom-fit");
+    }
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "image-compare-toggle" },
+            { "op": "assert_node", "test_id": "artifact-compare" },
+            { "op": "click", "test_id": "compare-close" },
+            { "op": "assert_absent", "test_id": "artifact-compare" },
+            { "op": "assert_node", "test_id": "artifact-zoom-fit", "selected": true },
+            { "op": "assert_node", "test_id": "artifact-dimensions", "label_contains": "2000 × 1400" }
+        ]),
+    );
+}

@@ -28,6 +28,10 @@ pub enum DocumentAction {
     KeepEditing(String),
     UseFile(String),
     Copy(String),
+    CopyFormatted {
+        artifact_id: String,
+        record_line: Option<usize>,
+    },
     SaveToDisk(String),
     OpenExternally(String),
     Reveal(String),

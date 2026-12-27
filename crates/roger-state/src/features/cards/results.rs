@@ -6,7 +6,7 @@ use crate::logic::threads::subthreads::{
 use crate::{AppState, BackendEffect};
 use roger_core::ResultsAction;
 use roger_protocol::{
-    ContinueResultsBody, DecisionCommand, OrchDecision, OrchTask, OrchTaskStatus,
+    ContinueResultsBody, DecisionCommand, OrchDecision, OrchTask, OrchTaskStatus, ReviewCommand,
     SendTaskMessageBody, SpawnFollowupTaskBody, TaskCommand,
 };
 use serde::{Deserialize, Serialize};
@@ -113,11 +113,28 @@ impl AppState {
             ResultsAction::Compare {
                 decision_id,
                 comparing,
-            } => set_flag(
-                &mut self.features.cards.results.comparing,
-                decision_id,
-                comparing,
-            ),
+            } => {
+                set_flag(
+                    &mut self.features.cards.results.comparing,
+                    decision_id.clone(),
+                    comparing,
+                );
+                if comparing {
+                    let missing: Vec<String> = self
+                        .decision_by_id(&decision_id)
+                        .and_then(|decision| self.compared_results(decision))
+                        .into_iter()
+                        .flatten()
+                        .filter(|sub| {
+                            sub.has_git_context() && !self.task_diffs.contains_key(&sub.id)
+                        })
+                        .map(|sub| sub.id.clone())
+                        .collect();
+                    for task_id in missing {
+                        self.enqueue(ReviewCommand::Diff { task_id });
+                    }
+                }
+            }
             ResultsAction::ConfirmClose {
                 decision_id,
                 confirming,

@@ -170,6 +170,126 @@ fn results_are_ticked_compared_and_continued() {
 }
 
 #[test]
+fn results_compare_shows_aligned_facts_and_omits_empty_rows() {
+    let mut state = with_results();
+    let a = state.tasks.iter_mut().find(|t| t.id == "a").unwrap();
+    a.model = "claude-opus-4-6".into();
+    a.created_at = "2026-12-27T01:00:00Z".into();
+    a.updated_at = "2026-12-27T01:02:15Z".into();
+    a.loop_config = Some(OrchLoopConfig {
+        mode: LoopMode::ShellCheck,
+        verify_command: Some("cargo test".into()),
+        ..Default::default()
+    });
+    a.loop_state = Some(OrchLoopState {
+        iteration: 1,
+        phase: LoopPhase::Stopped,
+        last_check: Some(OrchLoopCheckResult {
+            iteration: 1,
+            passed: true,
+            exit_code: Some(0),
+            duration_ms: 1400,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let b = state.tasks.iter_mut().find(|t| t.id == "b").unwrap();
+    b.model = "claude-sonnet-4-6".into();
+    b.created_at = "2026-12-27T01:00:00Z".into();
+    b.updated_at = "2026-12-27T01:00:42Z".into();
+    b.latest_summary = "Line one\n\nLine two with extra detail\n\nLine three\n\nLine four".into();
+    state.task_diffs.insert(
+        "a".into(),
+        GitDiffResponse {
+            available: true,
+            files: vec![
+                GitDiffFile {
+                    path: "src/grid.rs".into(),
+                    additions: 90,
+                    deletions: 12,
+                    ..Default::default()
+                },
+                GitDiffFile {
+                    path: "src/card.rs".into(),
+                    additions: 30,
+                    deletions: 8,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    state.artifacts.push(OrchArtifact {
+        id: "art-grid".into(),
+        task_id: "a".into(),
+        kind: "doc".into(),
+        title: "Notes".into(),
+        content: Some("# Notes".into()),
+        ..Default::default()
+    });
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "results-pick-b" },
+            { "op": "click", "test_id": "results-compare" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-status", "label_contains": "Ready" },
+            { "op": "assert_node", "test_id": "results-compare-fact-b-status", "label_contains": "Ready" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-ran", "label_contains": "2m 15s" },
+            { "op": "assert_node", "test_id": "results-compare-fact-b-ran", "label_contains": "42s" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-files", "label_contains": "2 files (+120 -20)" },
+            { "op": "assert_node", "test_id": "results-compare-fact-b-files", "label_contains": "—" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-checks", "label_contains": "cargo test · passed (1.4s)" },
+            { "op": "assert_node", "test_id": "results-compare-fact-b-checks", "label_contains": "—" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-artifacts", "label_contains": "1" },
+            { "op": "assert_node", "test_id": "results-compare-fact-b-artifacts", "label_contains": "0" }
+        ]),
+    );
+    for size in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
+        app.set_viewport(size);
+        let frame = app.render_frame().unwrap();
+        for key in ["status", "model", "ran", "files", "checks", "artifacts"] {
+            let left = frame
+                .ui_tree
+                .find_by_test_id(&format!("results-compare-fact-a-{key}"))
+                .unwrap()
+                .bounds;
+            let right = frame
+                .ui_tree
+                .find_by_test_id(&format!("results-compare-fact-b-{key}"))
+                .unwrap()
+                .bounds;
+            assert!(
+                (left.y - right.y).abs() < 0.5,
+                "fact row {key} did not line up at {size:?}: left={left:?}, right={right:?}"
+            );
+        }
+    }
+
+    let mut bare = with_results();
+    for task in &mut bare.tasks {
+        task.model.clear();
+        task.created_at.clear();
+        task.updated_at.clear();
+    }
+    let mut bare_app = harness(bare);
+    run(
+        &mut bare_app,
+        json!([
+            { "op": "click", "test_id": "results-pick-b" },
+            { "op": "click", "test_id": "results-compare" },
+            { "op": "assert_node", "test_id": "results-compare-fact-a-status" },
+            { "op": "assert_absent", "test_id": "results-compare-fact-a-model" },
+            { "op": "assert_absent", "test_id": "results-compare-fact-a-ran" },
+            { "op": "assert_absent", "test_id": "results-compare-fact-a-files" },
+            { "op": "assert_absent", "test_id": "results-compare-fact-a-checks" },
+            { "op": "assert_absent", "test_id": "results-compare-fact-a-artifacts" }
+        ]),
+    );
+}
+
+#[test]
 fn results_open_button_opens_inspector_on_artifact() {
     let mut state = with_results();
     state.artifacts.push(OrchArtifact {

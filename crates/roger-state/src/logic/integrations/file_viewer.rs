@@ -1,3 +1,4 @@
+use roger_protocol::OrchArtifact;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -113,6 +114,89 @@ pub enum JsonView {
     },
 }
 
+impl JsonView {
+    pub fn parses(&self) -> bool {
+        match self {
+            Self::Document { error, .. } => error.is_none(),
+            Self::Lines { records, .. } => records.iter().any(|record| record.error.is_none()),
+        }
+    }
+}
+
+pub fn json_extension_for_path(path: &str) -> Option<&'static str> {
+    let lower = path.trim().to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        Some("json")
+    } else if lower.ends_with(".jsonc") {
+        Some("jsonc")
+    } else if lower.ends_with(".jsonl") {
+        Some("jsonl")
+    } else if lower.ends_with(".ndjson") {
+        Some("ndjson")
+    } else {
+        None
+    }
+}
+
+pub fn json_extension_for_language(language: &str) -> Option<&'static str> {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "json" => Some("json"),
+        "jsonc" => Some("jsonc"),
+        "jsonl" => Some("jsonl"),
+        "ndjson" => Some("ndjson"),
+        _ => None,
+    }
+}
+
+pub fn json_extension_for_content(content: &str) -> Option<&'static str> {
+    let trimmed = content.strip_prefix('\u{feff}').unwrap_or(content).trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let looks_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    if !looks_json {
+        return None;
+    }
+    if serde_json::from_str::<Value>(trimmed).is_ok() {
+        return Some("json");
+    }
+    let mut count = 0usize;
+    for line in trimmed
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(MAX_JSONL_RECORDS)
+    {
+        let line_looks_json = (line.starts_with('{') && line.ends_with('}'))
+            || (line.starts_with('[') && line.ends_with(']'));
+        if !line_looks_json || serde_json::from_str::<Value>(line).is_err() {
+            return None;
+        }
+        count += 1;
+    }
+    (count >= 2).then_some("jsonl")
+}
+
+pub fn json_extension_for_artifact(
+    artifact: &OrchArtifact,
+    content: Option<&str>,
+) -> Option<&'static str> {
+    if !matches!(artifact.kind.as_str(), "doc" | "spec" | "script") {
+        return None;
+    }
+    artifact.metadata["language"]
+        .as_str()
+        .and_then(json_extension_for_language)
+        .or_else(|| artifact.path.as_deref().and_then(json_extension_for_path))
+        .or_else(|| json_extension_for_path(&artifact.title))
+        .or_else(|| {
+            content
+                .or(artifact.content.as_deref())
+                .and_then(json_extension_for_content)
+        })
+}
+
 fn strip_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_string = false;
@@ -193,7 +277,7 @@ fn indent_json(source: &str) -> String {
                 }
             }
             '}' | ']' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 new_line(&mut out, depth);
                 out.push(c);
             }
@@ -444,5 +528,55 @@ mod tests {
         assert_eq!(format_media_duration(65.0), "1:05");
         assert_eq!(format_media_duration(3661.0), "1:01:01");
         assert_eq!(format_media_duration(f64::NAN), "");
+    }
+
+    #[test]
+    fn detects_json_extensions_and_artifact_payloads() {
+        assert_eq!(json_extension_for_path("dir/config.json"), Some("json"));
+        assert_eq!(json_extension_for_path("TSCONFIG.JSONC"), Some("jsonc"));
+        assert_eq!(json_extension_for_path("events.jsonl"), Some("jsonl"));
+        assert_eq!(json_extension_for_path("trace.ndjson"), Some("ndjson"));
+        assert_eq!(json_extension_for_path("notes.md"), None);
+
+        let doc = OrchArtifact {
+            id: "a1".into(),
+            kind: "doc".into(),
+            title: "Webhook response".into(),
+            content: Some("{\"status\":200,\"items\":[1,2]}".into()),
+            ..Default::default()
+        };
+        assert_eq!(json_extension_for_artifact(&doc, None), Some("json"));
+
+        let jsonl_doc = OrchArtifact {
+            id: "a2".into(),
+            kind: "doc".into(),
+            title: "Event stream".into(),
+            content: Some("{\"event\":\"open\"}\n{\"event\":\"close\"}\n".into()),
+            ..Default::default()
+        };
+        assert_eq!(json_extension_for_artifact(&jsonl_doc, None), Some("jsonl"));
+
+        let markdown = OrchArtifact {
+            id: "a3".into(),
+            kind: "doc".into(),
+            title: "Notes".into(),
+            content: Some("# Heading\n[link](https://example.com)".into()),
+            ..Default::default()
+        };
+        assert_eq!(json_extension_for_artifact(&markdown, None), None);
+
+        let image = OrchArtifact {
+            id: "a4".into(),
+            kind: "image".into(),
+            title: "shot.json".into(),
+            ..Default::default()
+        };
+        assert_eq!(json_extension_for_artifact(&image, None), None);
+
+        assert!(parse_json_for_viewer("{\"ok\":true}", Some("json")).parses());
+        assert!(!parse_json_for_viewer("{broken", Some("json")).parses());
+        assert!(parse_json_for_viewer("{\"a\":1}\n{bad}\n", Some("jsonl")).parses());
+        assert!(!parse_json_for_viewer("not json\nstill bad\n", Some("jsonl")).parses());
+        assert!(!parse_json_for_viewer("   \n", Some("jsonl")).parses());
     }
 }

@@ -1,7 +1,9 @@
 use super::text::{locale_cmp_numeric, utf16_len, utf16_prefix};
 use super::thread_blocking::is_thread_blocked;
 use super::time::parse_ms;
-use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus};
+use crate::logic::review::checks::{review_checks, ReviewCheckItem, ReviewCheckTone};
+use crate::logic::review::review_card::DiffSizeStats;
+use roger_protocol::{GitDiffResponse, OrchArtifact, OrchTask, OrchTaskStatus, TaskTestRun};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -233,6 +235,175 @@ pub fn summary_line(summary: &str) -> String {
         .replace('`', "")
         .trim()
         .to_owned()
+}
+
+pub struct CompareFactInput<'a> {
+    pub task: &'a OrchTask,
+    pub has_card: bool,
+    pub model_label: String,
+    pub now_ms: i64,
+    pub diff: Option<&'a GitDiffResponse>,
+    pub run: Option<&'a TaskTestRun>,
+    pub artifact_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareFactRow {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub values: [String; 2],
+}
+
+pub fn format_run_duration(elapsed_ms: i64) -> Option<String> {
+    if elapsed_ms <= 0 {
+        return None;
+    }
+    if elapsed_ms < 1_000 {
+        return Some("<1s".to_string());
+    }
+    let total_secs = elapsed_ms / 1_000;
+    if total_secs < 60 {
+        return Some(format!("{total_secs}s"));
+    }
+    let total_mins = total_secs / 60;
+    let secs = total_secs % 60;
+    if total_mins < 60 {
+        return Some(if secs == 0 {
+            format!("{total_mins}m")
+        } else {
+            format!("{total_mins}m {secs}s")
+        });
+    }
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    Some(if mins == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {mins}m")
+    })
+}
+
+fn task_run_duration(task: &OrchTask, now_ms: i64) -> Option<String> {
+    let start = parse_ms(&task.created_at)?;
+    let end = if task.status.is_active() {
+        now_ms
+    } else {
+        parse_ms(&task.updated_at)?
+    };
+    format_run_duration(end - start)
+}
+
+fn format_diff_fact(diff: Option<&GitDiffResponse>) -> Option<String> {
+    let stats = diff.and_then(DiffSizeStats::from_diff)?;
+    let noun = if stats.files == 1 { "file" } else { "files" };
+    Some(format!(
+        "{} {noun} (+{} -{})",
+        stats.files, stats.additions, stats.deletions
+    ))
+}
+
+fn format_check_item(item: &ReviewCheckItem) -> String {
+    if item.detail.is_empty() {
+        return item.label.clone();
+    }
+    let needs_passed = item.tone == ReviewCheckTone::Success
+        && item.detail != "passed"
+        && !item.detail.starts_with("exit 0");
+    if needs_passed {
+        format!("{} · passed ({})", item.label, item.detail)
+    } else {
+        format!("{} · {}", item.label, item.detail)
+    }
+}
+
+fn format_checks_fact(task: &OrchTask, run: Option<&TaskTestRun>) -> Option<String> {
+    let items = review_checks(task, run);
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        items
+            .iter()
+            .map(format_check_item)
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+fn push_optional_row(
+    rows: &mut Vec<CompareFactRow>,
+    key: &'static str,
+    label: &'static str,
+    pair: [Option<String>; 2],
+) {
+    let [a, b] = pair;
+    if a.is_none() && b.is_none() {
+        return;
+    }
+    rows.push(CompareFactRow {
+        key,
+        label,
+        values: [
+            a.unwrap_or_else(|| "—".to_string()),
+            b.unwrap_or_else(|| "—".to_string()),
+        ],
+    });
+}
+
+pub fn build_compare_fact_rows(pair: [CompareFactInput<'_>; 2]) -> Vec<CompareFactRow> {
+    let [a, b] = pair;
+    let mut rows = Vec::new();
+    push_optional_row(
+        &mut rows,
+        "status",
+        "Status",
+        [
+            Some(subthread_state_label(a.task, a.has_card).to_string()),
+            Some(subthread_state_label(b.task, b.has_card).to_string()),
+        ],
+    );
+    let model = |input: &CompareFactInput<'_>| {
+        let trimmed = input.model_label.trim();
+        if !trimmed.is_empty() {
+            Some(trimmed.to_string())
+        } else {
+            let fallback = input.task.model.trim();
+            (!fallback.is_empty()).then(|| fallback.to_string())
+        }
+    };
+    push_optional_row(&mut rows, "model", "Model", [model(&a), model(&b)]);
+    push_optional_row(
+        &mut rows,
+        "ran",
+        "Ran",
+        [
+            task_run_duration(a.task, a.now_ms),
+            task_run_duration(b.task, b.now_ms),
+        ],
+    );
+    push_optional_row(
+        &mut rows,
+        "files",
+        "Files",
+        [format_diff_fact(a.diff), format_diff_fact(b.diff)],
+    );
+    push_optional_row(
+        &mut rows,
+        "checks",
+        "Checks",
+        [
+            format_checks_fact(a.task, a.run),
+            format_checks_fact(b.task, b.run),
+        ],
+    );
+    if a.artifact_count > 0 || b.artifact_count > 0 {
+        rows.push(CompareFactRow {
+            key: "artifacts",
+            label: "Artifacts",
+            values: [a.artifact_count.to_string(), b.artifact_count.to_string()],
+        });
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -510,5 +681,119 @@ mod tests {
             ids(&block_candidates(&tasks, "parent", &[], now())),
             ["other"]
         );
+    }
+
+    #[test]
+    fn compare_fact_rows_align_both_sides_and_omit_rows_absent_on_both() {
+        let a = sub(
+            "A",
+            "completed",
+            json!({
+                "model": "claude-opus-4-6",
+                "created_at": "2026-12-23T17:50:00Z",
+                "updated_at": "2026-12-23T17:52:14Z",
+                "loop_config": { "mode": "shell_check", "verify_command": "cargo test" },
+                "loop_state": {
+                    "iteration": 1,
+                    "phase": "stopped",
+                    "last_check": { "iteration": 1, "passed": true, "exit_code": 0, "duration_ms": 1800 }
+                }
+            }),
+        );
+        let b = sub(
+            "B",
+            "ready_to_ship",
+            json!({
+                "model": "claude-sonnet-4-6",
+                "created_at": "2026-12-23T17:50:00Z",
+                "updated_at": "2026-12-23T17:50:48Z"
+            }),
+        );
+        let diff_a = GitDiffResponse {
+            available: true,
+            files: vec![
+                roger_protocol::GitDiffFile {
+                    path: "src/a.rs".into(),
+                    additions: 40,
+                    deletions: 12,
+                    ..Default::default()
+                },
+                roger_protocol::GitDiffFile {
+                    path: "src/b.rs".into(),
+                    additions: 5,
+                    deletions: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let rows = build_compare_fact_rows([
+            CompareFactInput {
+                task: &a,
+                has_card: false,
+                model_label: "Claude Opus 4.6".into(),
+                now_ms: now(),
+                diff: Some(&diff_a),
+                run: None,
+                artifact_count: 3,
+            },
+            CompareFactInput {
+                task: &b,
+                has_card: false,
+                model_label: "Claude Sonnet 4.6".into(),
+                now_ms: now(),
+                diff: None,
+                run: None,
+                artifact_count: 0,
+            },
+        ]);
+        let pairs: Vec<_> = rows
+            .iter()
+            .map(|r| (r.key, r.values[0].as_str(), r.values[1].as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("status", "Ready", "Ready"),
+                ("model", "Claude Opus 4.6", "Claude Sonnet 4.6"),
+                ("ran", "2m 14s", "48s"),
+                ("files", "2 files (+45 -14)", "—"),
+                ("checks", "cargo test · passed (1.8s)", "—"),
+                ("artifacts", "3", "0"),
+            ]
+        );
+
+        let bare_a = sub(
+            "A",
+            "completed",
+            json!({ "model": "", "created_at": "", "updated_at": "" }),
+        );
+        let bare_b = sub(
+            "B",
+            "failed",
+            json!({ "model": "", "created_at": "", "updated_at": "" }),
+        );
+        let bare = build_compare_fact_rows([
+            CompareFactInput {
+                task: &bare_a,
+                has_card: false,
+                model_label: String::new(),
+                now_ms: now(),
+                diff: None,
+                run: None,
+                artifact_count: 0,
+            },
+            CompareFactInput {
+                task: &bare_b,
+                has_card: false,
+                model_label: String::new(),
+                now_ms: now(),
+                diff: None,
+                run: None,
+                artifact_count: 0,
+            },
+        ]);
+        let bare_keys: Vec<_> = bare.iter().map(|r| r.key).collect();
+        assert_eq!(bare_keys, vec!["status"]);
     }
 }

@@ -23,7 +23,23 @@ pub fn mode(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> DocMode {
     if locked {
         return DocMode::Read;
     }
-    ctx.state.features.artifacts.documents.mode(&artifact.id)
+    if let Some(chosen) = ctx
+        .state
+        .features
+        .artifacts
+        .documents
+        .explicit_mode(&artifact.id)
+    {
+        return chosen;
+    }
+    if let Some(source) = ctx.state.document_text(&artifact.id) {
+        if let Some(view) = ctx.state.artifact_json_view(artifact, source) {
+            if !view.parses() {
+                return DocMode::Source;
+            }
+        }
+    }
+    DocMode::Read
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,7 +160,7 @@ pub fn toolbar(
     wrapped
 }
 
-fn seg_button(
+pub(super) fn seg_button(
     ctx: &RenderCtx<'_>,
     id: &str,
     text: &str,
@@ -192,15 +208,18 @@ fn seg_button(
 fn mode_tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let tokens = ctx.tokens;
     let shown = mode(ctx, artifact);
-    let script = artifact.kind == "script";
+    let is_json = ctx.state.is_json_artifact(artifact);
+    let script = artifact.kind == "script" && !is_json;
     let (read, edit) = if ctx.state.is_diagram_artifact(&artifact.id) {
         ("Diagram", "Source")
+    } else if is_json {
+        ("Formatted", "Source")
     } else if script {
         ("Formatted", "Edit")
     } else {
         ("Read", "Source")
     };
-    let split = (!script).then_some((
+    let split = (!script && !is_json).then_some((
         "artifact-mode-split",
         "Split Edit",
         IconKind::Columns2,

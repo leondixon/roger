@@ -249,6 +249,7 @@ impl AppState {
             (C::Content { artifact_id }, ArtifactReply::Content(content)) => {
                 let contents = &mut self.features.artifacts.contents;
                 contents.insert(artifact_id.clone(), *content);
+                self.sync_artifact_json(artifact_id);
             }
             (C::Update { artifact_id, body }, ArtifactReply::Update(reply)) => {
                 let artifacts = &mut self.features.artifacts;

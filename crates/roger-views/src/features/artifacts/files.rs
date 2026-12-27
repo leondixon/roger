@@ -1,24 +1,19 @@
-use super::{lines, table_viewer};
-use crate::features::widgets::{banner, empty_state, loading, small_button, text_line, wrapped};
+use super::{editing, json_viewer, lines, media, table_viewer};
+use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction,
-    FontWeight, IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis,
-    ShellAction, Size, UiAction, WebAuth, WebContent,
+    Border, DocumentsAction, Edges, FileCopy, FilesAction, FontWeight, IconKind, MdEvent,
+    NativeAction, Role, UiAction, WebAuth, WebContent,
 };
-use roger_kit::{
-    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, virtual_list,
-    ButtonVariant, Tone,
-};
+use roger_kit::{badge, label, rich::MarkdownView, scroll_area, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    chat_file_path, task_image_path, Attachment, ChatCommand, FileViewerContent, OrchTask,
-    ReviewCommand,
+    chat_file_path, task_image_path, ChatCommand, FileViewerContent, OrchTask, ReviewCommand,
 };
 use roger_state::features::files::{is_markdown_path, FILE_LINES};
 use roger_state::features::inspector::OpenFile;
 use roger_state::logic::integrations::file_target::{is_image_path, resolve_doc_relative_path};
-use roger_state::logic::integrations::file_viewer::{format_file_size, JsonView};
+use roger_state::logic::integrations::file_viewer::format_file_size;
 use roger_state::logic::threads::age::format_full_timestamp;
 use roger_text::highlight::Language;
 use roger_text::md::{ImageKeys, MdOptions};
@@ -75,7 +70,7 @@ fn thread_file(
 ) -> Vec<Element> {
     if is_image_path(&open.path) {
         let source = task_image_path(task_id, &open.path);
-        return vec![picture(ctx, &source, &open.path, None)];
+        return vec![picture(ctx, &source, &open.path, None, task.is_some())];
     }
     let Some(file) = &open.file else {
         let command = ReviewCommand::ReadFile {
@@ -129,7 +124,7 @@ fn chat_file(ctx: &RenderCtx<'_>, open: &OpenFile) -> Vec<Element> {
     };
     let textual = open.line.is_some()
         || file.is_markdown
-        || matches!(file.viewer_kind.as_str(), "code" | "text");
+        || matches!(file.viewer_kind.as_str(), "code" | "text" | "json");
     let Some(content) = file.content.as_deref().filter(|_| textual) else {
         return vec![path_line(ctx, &file.display_path), rich(ctx, file)];
     };
@@ -212,7 +207,9 @@ fn text(
     } = source;
     let files = &ctx.state.features.files;
     let mut head = path_line(ctx, path).child(roger_kit::spacer());
-    if files.table.is_some() {
+    if files.json.is_some() {
+        head = head.child(json_mode_switch(ctx, !files.show_raw));
+    } else if files.table.is_some() {
         let toggle_label = if files.show_raw { "Table" } else { "Raw" };
         head = head.child(
             small_button(
@@ -239,6 +236,14 @@ fn text(
         FileCopy::Content,
     ));
     let mut parts = vec![head];
+    if let Some(json) = files.json.as_ref().filter(|_| !files.show_raw) {
+        if truncated {
+            let notice = "Preview truncated to the first section of the file.";
+            parts.push(note(ctx, "file-truncated", notice.to_string()));
+        }
+        parts.push(json_viewer::build_file(ctx, path, json));
+        return parts;
+    }
     if let Some(table) = files.table.as_ref().filter(|_| !files.show_raw) {
         if truncated {
             let notice = "Preview truncated to the first section of the file.";
@@ -315,7 +320,7 @@ fn markdown_body(
 fn rich(ctx: &RenderCtx<'_>, file: &FileViewerContent) -> Element {
     let files = &ctx.state.features.files;
     match file.viewer_kind.as_str() {
-        "image" | "svg" => picture(ctx, &file.raw_url, &file.name, Some(file)),
+        "image" | "svg" => picture(ctx, &file.raw_url, &file.name, Some(file), false),
         "html" => match &file.content {
             Some(html) => page(ctx, file, html),
             None => binary(ctx, file, NO_PREVIEW),
@@ -327,7 +332,7 @@ fn rich(ctx: &RenderCtx<'_>, file: &FileViewerContent) -> Element {
             None => binary(ctx, file, NO_PREVIEW),
         },
         "json" => match &files.json {
-            Some(json) => json_view(ctx, file, json),
+            Some(json) => json_viewer::build_file(ctx, &file.name, json),
             None => binary(ctx, file, NO_PREVIEW),
         },
         "font" => binary(ctx, file, "Font preview isn’t available here."),
@@ -347,218 +352,31 @@ fn picture(
     source: &str,
     name: &str,
     file: Option<&FileViewerContent>,
+    has_followup: bool,
 ) -> Element {
-    let tokens = ctx.tokens;
-    let backdrop = ctx.state.features.files.backdrop;
-    let lightbox = ShellAction::OpenLightbox {
-        images: vec![Attachment {
-            id: source.to_string(),
-            filename: name.to_string(),
-            original_name: name.to_string(),
-            mime: file.map_or_else(|| "image/png".to_string(), |file| file.mime.clone()),
-            url: source.to_string(),
-            is_image: true,
-            ..Default::default()
-        }],
-        index: 0,
+    let rail_w = if has_followup && ctx.state.features.artifacts.rail {
+        284.0
+    } else {
+        0.0
     };
-    let files = &ctx.state.features.files;
-    let natural = files.image_size(source);
-    let zoom = files.zoom;
-    let mut controls = bar().with_label("Image controls");
-    let step = |test_id: &str, text: &str, icon: Option<IconKind>, name: &str, to: ImageZoom, pressed: bool| {
-        let variant = if pressed {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        };
-        small_button(
-            ctx,
-            test_id,
-            text,
-            variant,
-            icon,
-            FilesAction::Zoom(to).into(),
-        )
-        .with_label(name)
-        .with_selected(pressed)
-        .with_tooltip(name.to_string())
-    };
-    let level = zoom.map_or_else(|| "Fit".to_string(), |percent| format!("{percent}%"));
-    controls = controls
-        .child(step("file-zoom-out", "", Some(IconKind::ZoomOut), "Zoom out", ImageZoom::Out, false))
-        .child(
-            text_line(level, tokens.size_xs, tokens.text_secondary)
-                .with_test_id("file-zoom-level"),
-        )
-        .child(step("file-zoom-in", "", Some(IconKind::ZoomIn), "Zoom in", ImageZoom::In, false))
-        .child(step(
-            "file-zoom-fit",
-            "Fit",
-            Some(IconKind::Maximize),
-            "Fit image to panel",
-            ImageZoom::Fit,
-            zoom.is_none(),
-        ))
-        .child(step(
-            "file-zoom-actual",
-            "100%",
-            Some(IconKind::Scan),
-            "Actual pixel size (100%)",
-            ImageZoom::Actual,
-            zoom == Some(100),
-        ));
-    for (test_id, text, choice) in [
-        ("file-backdrop-dark", "Dark", FileBackdrop::Dark),
-        ("file-backdrop-light", "Light", FileBackdrop::Light),
-    ] {
-        let active = backdrop == choice;
-        let next = if active { FileBackdrop::Theme } else { choice };
-        let variant = if active {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        };
-        controls = controls.child(
-            small_button(
-                ctx,
-                test_id,
-                text,
-                variant,
-                None,
-                FilesAction::SetBackdrop(next).into(),
-            )
-            .with_selected(active)
-            .with_tooltip(format!("{text} background")),
-        );
-    }
-    controls = controls.child(roger_kit::spacer());
-    if let Some(natural) = natural {
-        let dimensions = format!("{} × {}", natural.width, natural.height);
-        controls = controls.child(badge(dimensions, Tone::Muted, tokens).with_test_id("file-dimensions"));
-    }
-    if file.is_some_and(|file| file.viewer_kind == "image") {
-        let copy = NativeAction::CopyImage {
-            url: source.to_string(),
-        };
-        controls = controls.child(
-            small_button(
-                ctx,
-                "file-copy-image",
-                "Copy",
-                ButtonVariant::Ghost,
-                Some(IconKind::Copy),
-                UiAction::Native(copy),
-            )
-            .with_label("Copy image"),
-        );
-    }
-    controls = controls.child(
-        small_button(
-            ctx,
-            "file-fullscreen",
-            "Fullscreen",
-            ButtonVariant::Ghost,
-            Some(IconKind::Maximize2),
-            lightbox.clone().into(),
-        )
-        .with_label("Open image fullscreen"),
-    );
-    let stage = match (natural, zoom) {
-        (Some(natural), Some(percent)) => zoomed(ctx, source, name, natural, percent),
-        (Some(natural), None) => {
-            let avail_w = (ctx.viewport.width - 32.0).max(1.0);
-            let avail_h = (ctx.viewport.height - 160.0).max(1.0);
-            let fit = (avail_w / natural.width.max(1.0))
-                .min(avail_h / natural.height.max(1.0))
-                .min(1.0);
-            let shown = Size::new(
-                (natural.width * fit).round().max(1.0),
-                (natural.height * fit).round().max(1.0),
-            );
-            let image = Element::image(source, shown, ObjectFit::Contain)
-                .with_test_id("file-image")
-                .with_label(format!("Image preview of {name}"))
-                .with_style(
-                    LayoutStyle::default()
-                        .w(shown.width)
-                        .h(shown.height)
-                        .shrink(0.0),
-                )
-                .with_focusable(true)
-                .with_action(lightbox.into());
-            Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .grow(1.0)
-                        .w_full()
-                        .min_h(0.0)
-                        .padding(Edges::all(16.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .clip(),
-                )
-                .child(image)
-        }
-        (None, _) => {
-            let image = Element::image(source, Size::new(1.0, 1.0), ObjectFit::Contain)
-                .with_test_id("file-image")
-                .with_label(format!("Image preview of {name}"))
-                .with_style(LayoutStyle::default().w(1.0).h(1.0).shrink(0.0))
-                .with_focusable(true)
-                .with_action(lightbox.into());
-            Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .grow(1.0)
-                        .w_full()
-                        .min_h(0.0)
-                        .padding(Edges::all(16.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .clip(),
-                )
-                .child(image)
-        }
-    };
-    let background = match backdrop {
-        FileBackdrop::Theme => tokens.bg_surface,
-        FileBackdrop::Dark => Color::BLACK,
-        FileBackdrop::Light => Color::WHITE,
-    };
-    fill()
-        .child(controls)
-        .child(stage.with_background(background))
-}
-
-fn zoomed(ctx: &RenderCtx<'_>, source: &str, name: &str, natural: Size, percent: u16) -> Element {
-    let scale = f32::from(percent) / 100.0;
-    let (width, height) = (
-        (natural.width * scale).round(),
-        (natural.height * scale).round(),
-    );
-    let image = Element::image(source, natural, ObjectFit::Contain)
-        .with_test_id("file-image")
-        .with_label(format!("Image preview of {name}"))
-        .with_style(LayoutStyle::default().w(width).h(height).shrink(0.0));
-    let mut sheet = Element::column(Role::Region)
-        .with_test_id("file-sheet")
-        .with_style(
-            LayoutStyle::column()
-                .w(width + 32.0)
-                .h(height + 32.0)
-                .shrink(0.0)
-                .align(Align::Center)
-                .justify(Justify::Center),
-        )
-        .child(image);
-    sheet.style.min_width = Dim::Percent(100.0);
-    sheet.style.min_height = Dim::Percent(100.0);
-    let area = scroll_area(ctx.ui, "file-stage", ctx.tokens).child(pannable(sheet, "file-stage"));
-    let mut area = scroll_axis(area, ScrollAxis::Both);
-    area.style.flex_grow = 1.0;
-    area.style.width = Dim::Percent(100.0);
-    area
+    let chrome_h = if has_followup { 210.0 } else { 170.0 };
+    media::picture(
+        ctx,
+        &media::PictureSpec {
+            prefix: "file",
+            source,
+            name,
+            mime: file.map_or("image/png", |file| file.mime.as_str()),
+            attachment_id: source,
+            image_label: format!("Image preview of {name}"),
+            copy_url: file
+                .is_some_and(|file| file.viewer_kind == "image")
+                .then_some(source),
+            rounded: false,
+            avail_w: (ctx.viewport.width - rail_w - 32.0).max(1.0),
+            avail_h: (ctx.viewport.height - chrome_h).max(1.0),
+        },
+    )
 }
 
 fn backend_url(ctx: &RenderCtx<'_>, path: &str) -> String {
@@ -752,124 +570,35 @@ fn binary(ctx: &RenderCtx<'_>, file: &FileViewerContent, reason: &str) -> Elemen
     stage
 }
 
-fn json_view(ctx: &RenderCtx<'_>, file: &FileViewerContent, json: &JsonView) -> Element {
+fn json_mode_switch(ctx: &RenderCtx<'_>, formatted: bool) -> Element {
     let tokens = ctx.tokens;
-    let (summary, error) = match json {
-        JsonView::Document { summary, error, .. } => (summary, error.as_deref()),
-        JsonView::Lines { summary, .. } => (summary, None),
-    };
-    let mut controls = bar().child(
-        badge(summary.clone(), Tone::Muted, tokens)
-            .with_test_id("file-json-summary")
-            .with_label(summary.clone()),
-    );
-    if let Some(error) = error {
-        controls = controls
-            .child(Element::icon(IconKind::AlertTriangle, tokens.danger, 12.0))
-            .child(
-                text_line(error, tokens.size_xs, tokens.danger)
-                    .with_test_id("file-json-error")
-                    .with_tooltip(error),
-            );
-    }
-    controls = controls.child(roger_kit::spacer());
-    if matches!(json, JsonView::Document { error: None, .. }) {
-        controls = controls.child(copy_button(
+    Element::row(Role::TabList)
+        .with_label("View mode")
+        .with_style(
+            LayoutStyle::row()
+                .gap(2.0)
+                .padding(Edges::all(2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .arrow_navigation(true)
+        .child(editing::seg_button(
             ctx,
-            "file-copy-formatted",
-            "Copy formatted",
-            "Copy formatted",
-            "file-formatted",
-            FileCopy::FormattedJson,
-        ));
-    }
-    let language = Language::from_fence("json");
-    let view = fill().child(controls);
-    match json {
-        JsonView::Document { formatted, .. } => {
-            let lines: Vec<&str> = formatted.split('\n').collect();
-            view.child(lines::list(
-                ctx,
-                lines::Code {
-                    list: FILE_LINES,
-                    row: "file-line",
-                    label: format!("Formatted JSON of {}", file.name),
-                    numbered: true,
-                    language,
-                    marked: None,
-                },
-                &lines,
-            ))
-        }
-        JsonView::Lines {
-            records,
-            is_truncated,
-            ..
-        } => {
-            let mut view = view;
-            if *is_truncated {
-                let notice = format!(
-                    "Showing first {} records. Switch to Source or Download for the full file.",
-                    records.len()
-                );
-                view = view.child(note(ctx, "file-json-truncated", notice));
-            }
-            if records.is_empty() {
-                return view.child(empty_state(
-                    ctx,
-                    "file-json-empty",
-                    "No JSON records found.",
-                    "",
-                    Vec::new(),
-                ));
-            }
-            let mut list = virtual_list(
-                ctx.ui,
-                "file-records",
-                records.len(),
-                96.0,
-                tokens,
-                |index| record(ctx, &records[index], language),
-            );
-            list.style.flex_grow = 1.0;
-            view.child(list.selection_region("file-records"))
-        }
-    }
-}
-
-fn record(
-    ctx: &RenderCtx<'_>,
-    record: &roger_state::logic::integrations::file_viewer::JsonlRecord,
-    language: Option<Language>,
-) -> Element {
-    let tokens = ctx.tokens;
-    let number = record.line;
-    let mut head = bar().child(badge(format!("Line {number}"), Tone::Muted, tokens));
-    if let Some(error) = &record.error {
-        head = head.child(text_line(error, tokens.size_xs, tokens.danger));
-    }
-    head = head.child(roger_kit::spacer()).child(copy_button(
-        ctx,
-        &format!("file-record-copy-{number}"),
-        "Copy",
-        &format!("Copy record on line {number}"),
-        &format!("file-record-{number}"),
-        FileCopy::Record(number),
-    ));
-    let region = format!("file-record-{number}");
-    let code = lines::Code {
-        list: &region,
-        row: &region,
-        label: String::new(),
-        language,
-        marked: None,
-        numbered: false,
-    };
-    let body = record.formatted.split('\n').enumerate();
-    Element::column(Role::ListItem)
-        .with_test_id(format!("file-record-{number}"))
-        .with_label(format!("Line {number}"))
-        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-        .child(head)
-        .children(body.map(|(index, line)| lines::line(ctx, &code, index, line)))
+            "file-mode-formatted",
+            "Formatted",
+            IconKind::Eye,
+            formatted,
+            FilesAction::SetRawView(false).into(),
+        ))
+        .child(editing::seg_button(
+            ctx,
+            "file-mode-source",
+            "Source",
+            IconKind::Code,
+            !formatted,
+            FilesAction::SetRawView(true).into(),
+        ))
 }
