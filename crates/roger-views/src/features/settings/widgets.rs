@@ -335,7 +335,7 @@ impl View<'_> {
 
     pub fn status(&self, text: &str, color: Color) -> Element {
         paragraph(text, 12.0, color, 1.4)
-            .with_role(Role::Alert)
+            .with_role(Role::Status)
             .with_label(text)
     }
 

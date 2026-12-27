@@ -889,6 +889,65 @@ mod tests {
     }
 
     #[test]
+    fn setup_status_messages_are_not_reported_as_inline_errors() {
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.apply_action(roger_core::UiAction::OpenSetup(
+            roger_core::SetupStep::Engines,
+        ));
+
+        let checking_frame = render(&state);
+        let checking = checking_frame
+            .ui_tree
+            .find_by_label("Checking this Mac…")
+            .unwrap();
+        assert_eq!(checking.role, Role::Status);
+        assert_eq!(inline_errors(&checking_frame.ui_tree), Vec::<String>::new());
+
+        let mut demo = roger_state::AppState::demo();
+        demo.setup_open = true;
+        let demo_frame = render(&demo);
+        let unavailable = demo_frame
+            .ui_tree
+            .find_by_label("Setup isn't available in the demo.")
+            .unwrap();
+        assert_eq!(unavailable.role, Role::Status);
+        assert_eq!(inline_errors(&demo_frame.ui_tree), Vec::<String>::new());
+
+        state.apply_failure(
+            &roger_protocol::ApiCommand::from(roger_protocol::SettingsCommand::SetupStatus {
+                refresh: true,
+            }),
+            &roger_state::ApiError::local("Backend unreachable"),
+        );
+        let failed_frame = render(&state);
+        let errors = inline_errors(&failed_frame.ui_tree);
+        assert!(
+            errors
+                .iter()
+                .any(|msg| msg.contains("Couldn't check this Mac. Backend unreachable")),
+            "expected setup load error banner to be reported as an inline error, got {errors:?}"
+        );
+    }
+
+    #[test]
     fn inline_errors_skip_non_error_alerts_and_button_labels() {
         let mut tree = UiTree::default();
         let alert = |tree: &mut UiTree, test_id: Option<&str>, label: &str| {

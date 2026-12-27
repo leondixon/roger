@@ -450,6 +450,12 @@ fn the_demo_says_setup_is_unavailable_instead_of_checking_forever() {
         "{tree}"
     );
     assert!(!tree.contains("Checking this Mac"), "{tree}");
+    let frame = app.render_frame().unwrap();
+    let notice = frame
+        .ui_tree
+        .find_by_label("Setup isn't available in the demo.")
+        .unwrap();
+    assert_eq!(notice.role, Role::Status);
     shots(&mut app, "setup-demo");
 }
 
