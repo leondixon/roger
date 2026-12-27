@@ -1,15 +1,16 @@
 use crate::features::artifacts::attachments::attachments;
+use crate::features::cards::note_composer_with_submit;
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::widgets::text_line;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorAction,
-    InspectorTab, Role, Shadow, TextAlign, TextStyle, ThemeMode, UiAction,
+    InspectorTab, Role, Shadow, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{badge, label, paragraph, scroll_area, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{badge, label, paragraph, scroll_area, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
-use roger_state::features::inspector::QUEUED_EDIT_FIELD;
+use roger_state::features::inspector::{queued_edit_draft, QUEUED_EDIT_FIELD};
 
 pub(crate) fn style_followup_stop(el: &mut Element, stop_id: &str, hovered: bool, danger: Color) {
     if el.test_id.as_deref() == Some(stop_id) {
@@ -351,7 +352,7 @@ fn queued_list(ctx: &RenderCtx<'_>, task: &OrchTask, editing: Option<&str>) -> E
         .clip();
     list.children(task.queued_messages.iter().map(|message| {
         if editing == Some(message.id.as_str()) {
-            queued_editor(ctx, task)
+            queued_editor(ctx, task, &message.id)
         } else {
             queued_row(ctx, task, message)
         }
@@ -459,29 +460,40 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
         .child(actions)
 }
 
-fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask, message_id: &str) -> Element {
     let tokens = ctx.tokens;
     let save = UiAction::from(InspectorAction::SaveQueuedEdit(task.id.clone()));
-    let field = text_field(
-        ctx.ui,
-        QUEUED_EDIT_FIELD,
-        FieldProps {
-            value: Some(ctx.state.field_text(QUEUED_EDIT_FIELD)),
-            placeholder: "Queued message",
-            lines: 1..=6,
-            on_submit: Some(save.clone()),
-            ..Default::default()
-        },
-        tokens,
-    )
-    .with_label("Edit queued message");
+    let draft = queued_edit_draft(message_id);
+    let value = ctx.state.field_text(QUEUED_EDIT_FIELD);
+    let has_files = !ctx.state.ready_attachments(&draft).is_empty();
+    let uploading = ctx.state.is_uploading(&draft);
+    let can_save = !uploading && (!value.trim().is_empty() || has_files);
+    let props = Composer {
+        field: QUEUED_EDIT_FIELD,
+        draft: &draft,
+        value,
+        placeholder: "Queued message",
+        lines: 1..=6,
+        submit: save.clone(),
+        send_label: "Save",
+        stop: None,
+        catch_all: false,
+    };
+    let composer_el = note_composer_with_submit(ctx, &props, false, Some(SubmitKey::Enter))
+        .with_label("Edit queued message");
     Element::column(Role::Region)
         .with_test_id("inspector-queued-editor")
-        .with_style(LayoutStyle::column().w_full().gap(6.0).p(8.0))
-        .with_background(tokens.bg_surface)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(7.0)
+                .padding(Edges::xy(9.0, 7.0)),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.accent_border))
         .with_radius(tokens.radius_md)
         .on_escape(InspectorAction::CancelQueuedEdit.into())
-        .child(field)
+        .child(composer_el)
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
@@ -499,13 +511,16 @@ fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                     None,
                     InspectorAction::CancelQueuedEdit.into(),
                 ))
-                .child(xs_button(
-                    ctx,
-                    "inspector-queued-save",
-                    "Save",
-                    ButtonVariant::Primary,
-                    None,
-                    save,
-                )),
+                .child(
+                    xs_button(
+                        ctx,
+                        "inspector-queued-save",
+                        "Save",
+                        ButtonVariant::Primary,
+                        None,
+                        save,
+                    )
+                    .with_disabled(!can_save),
+                ),
         )
 }

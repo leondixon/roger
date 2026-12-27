@@ -1,6 +1,6 @@
 use crate::features::composer::{attach_button, field, menus, send, surface_id, tray, Composer};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, CardsAction, Edges, Role, UiAction, UiCommand};
+use roger_core::{Border, CardsAction, Edges, Role, SubmitKey, UiAction, UiCommand};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::{decision_draft_key, decision_question_draft_key};
 use roger_state::fields::{note_field, step_note_field};
@@ -13,7 +13,7 @@ pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
-        .child(compact_field(ctx, props))
+        .child(compact_field(ctx, props, None))
         .child(send(ctx, props));
     let mut box_el = Element::column(Role::Region)
         .with_test_id(surface)
@@ -52,7 +52,7 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
     let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
         .child(attach_button(ctx, props))
-        .child(compact_field(ctx, props))
+        .child(compact_field(ctx, props, None))
         .child(send(ctx, props));
     let top_rule = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
@@ -83,25 +83,41 @@ pub(crate) fn flat_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Elemen
     flat.child(inner.child(row)).children(menus(ctx, props))
 }
 
-fn compact_field(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
+fn compact_field(
+    ctx: &RenderCtx<'_>,
+    props: &Composer<'_>,
+    submit_key: Option<SubmitKey>,
+) -> Element {
     let mut wrapped = field(ctx, props);
     for child in &mut wrapped.children {
         if let ElementKind::Editor(spec) = &mut child.kind {
             spec.style.size = 12.0;
             spec.style.line_height = 1.42;
+            if let Some(key) = submit_key {
+                spec.submit_key = key;
+            }
         }
     }
     wrapped
 }
 
 pub(crate) fn note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>, show_send: bool) -> Element {
+    note_composer_with_submit(ctx, props, show_send, None)
+}
+
+pub(crate) fn note_composer_with_submit(
+    ctx: &RenderCtx<'_>,
+    props: &Composer<'_>,
+    show_send: bool,
+    submit_key: Option<SubmitKey>,
+) -> Element {
     let tokens = ctx.tokens;
     let surface = surface_id(props);
     let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
     let chips = tray(ctx, props.draft);
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::End).gap(7.0))
-        .child(compact_field(ctx, props))
+        .child(compact_field(ctx, props, submit_key))
         .child(attach_button(ctx, props));
     if show_send {
         row = row.child(send(ctx, props));

@@ -316,6 +316,46 @@ impl AppState {
         extras.map(DraftExtras::ready_files).unwrap_or_default()
     }
 
+    pub fn is_uploading(&self, draft: &str) -> bool {
+        self.features
+            .composer
+            .extras
+            .get(draft)
+            .is_some_and(|extras| {
+                extras
+                    .attachments
+                    .iter()
+                    .any(|item| matches!(item.state, UploadState::Uploading))
+            })
+    }
+
+    pub(crate) fn seed_attachments(&mut self, draft: &str, attachments: &[Attachment]) {
+        if attachments.is_empty() {
+            self.features.composer.extras.remove(draft);
+            return;
+        }
+        let items = attachments
+            .iter()
+            .map(|att| PendingAttachment {
+                key: format!("att-{}", att.id),
+                name: if att.original_name.is_empty() {
+                    att.filename.clone()
+                } else {
+                    att.original_name.clone()
+                },
+                path: PathBuf::new(),
+                state: UploadState::Ready(att.clone()),
+            })
+            .collect();
+        self.features.composer.extras.insert(
+            draft.to_string(),
+            DraftExtras {
+                attachments: items,
+                context: Vec::new(),
+            },
+        );
+    }
+
     pub(crate) fn attachments_blocker(&self, draft: &str) -> Option<&'static str> {
         let attachments = &self.features.composer.extras.get(draft)?.attachments;
         attachments.iter().find_map(|a| match a.state {

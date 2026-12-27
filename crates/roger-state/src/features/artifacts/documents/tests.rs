@@ -395,6 +395,7 @@ fn comment_buttons_change_the_comment_shown() {
             annotation_id: "a".into(),
             body: UpdateAnnotationBody {
                 body: Some("reworded".into()),
+                attachments: Some(Vec::new()),
                 ..Default::default()
             },
         }
@@ -409,6 +410,44 @@ fn comment_buttons_change_the_comment_shown() {
         }
         .into()
     );
+
+    let mut with_att = comment("c_att", "open");
+    with_att.attachments = vec![Attachment {
+        id: "att-existing".into(),
+        original_name: "orig.png".into(),
+        ..Default::default()
+    }];
+    state
+        .features
+        .artifacts
+        .annotations
+        .insert("doc".into(), vec![with_att]);
+    apply(&mut state, DocumentAction::EditComment("c_att".into()));
+    let draft = comment_edit_draft("c_att");
+    assert_eq!(state.ready_attachments(&draft).len(), 1);
+    let new_file = Attachment {
+        id: "att-new".into(),
+        original_name: "extra.txt".into(),
+        ..Default::default()
+    };
+    state.apply_action(UiAction::DropFiles {
+        target: crate::fields::files_target(&draft),
+        paths: vec!["/tmp/extra.txt".into()],
+    });
+    let new_key = state.features.composer.extras[&draft]
+        .attachments
+        .last()
+        .unwrap()
+        .key
+        .clone();
+    state.apply_upload(&draft, &new_key, Ok(new_file));
+    let saved = command(apply(&mut state, DocumentAction::SaveComment));
+    assert!(matches!(
+        saved,
+        ApiCommand::Artifact(ArtifactCommand::UpdateAnnotation { annotation_id, body })
+            if annotation_id == "c_att"
+                && body.attachments.as_ref().is_some_and(|a| a.len() == 2)
+    ));
 }
 
 #[test]

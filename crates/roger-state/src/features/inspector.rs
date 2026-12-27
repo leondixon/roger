@@ -10,6 +10,10 @@ use std::collections::HashMap;
 
 pub const QUEUED_EDIT_FIELD: &str = "queued-edit";
 
+pub fn queued_edit_draft(message_id: &str) -> String {
+    format!("queued-edit:{message_id}")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenFile {
     pub task_id: Option<String>,
@@ -141,11 +145,16 @@ impl AppState {
                 task_id,
                 message_id,
             } => {
-                let content = self.queued_message(&task_id, &message_id)?.content.clone();
+                let message = self.queued_message(&task_id, &message_id)?.clone();
+                self.end_queued_edit();
+                let draft = queued_edit_draft(&message_id);
+                self.seed_attachments(&draft, &message.attachments);
                 let fields = &mut self.features.shell.fields;
-                fields.insert(QUEUED_EDIT_FIELD.to_string(), content);
+                fields.insert(QUEUED_EDIT_FIELD.to_string(), message.content);
                 self.features.inspector.queued_edit = Some(message_id);
-                None
+                Some(BackendEffect::Ui(roger_core::UiCommand::Focus {
+                    id: QUEUED_EDIT_FIELD.to_string(),
+                }))
             }
             InspectorAction::CancelQueuedEdit => {
                 self.end_queued_edit();
@@ -188,28 +197,43 @@ impl AppState {
     }
 
     pub(crate) fn end_queued_edit(&mut self) {
-        self.features.inspector.queued_edit = None;
+        if let Some(id) = self.features.inspector.queued_edit.take() {
+            self.features
+                .composer
+                .extras
+                .remove(&queued_edit_draft(&id));
+        }
         self.features.shell.fields.remove(QUEUED_EDIT_FIELD);
     }
 
     fn save_queued_edit(&mut self, task_id: String) -> Option<BackendEffect> {
         let message_id = self.features.inspector.queued_edit.clone()?;
-        let content = self.field_text(QUEUED_EDIT_FIELD).trim().to_string();
-        let message = self.queued_message(&task_id, &message_id)?;
-        if content.is_empty() && message.attachments.is_empty() {
+        let draft = queued_edit_draft(&message_id);
+        if let Some(blocker) = self.attachments_blocker(&draft) {
+            self.set_warning_toast(blocker);
             return None;
         }
-        if content == message.content {
+        let content = self.field_text(QUEUED_EDIT_FIELD).trim().to_string();
+        let attachments = self.ready_attachments(&draft);
+        let message = self.queued_message(&task_id, &message_id)?;
+        if content.is_empty() && attachments.is_empty() {
+            return None;
+        }
+        let same_attachments = attachments.len() == message.attachments.len()
+            && attachments
+                .iter()
+                .zip(&message.attachments)
+                .all(|(a, b)| a.id == b.id);
+        if content == message.content.trim() && same_attachments {
             self.end_queued_edit();
             return None;
         }
-        let attachments = Some(message.attachments.clone());
         let command = TaskCommand::UpdateQueued {
             task_id,
             message_id,
             body: UpdateQueuedMessageBody {
                 content,
-                attachments,
+                attachments: Some(attachments),
             },
         };
         if self.is_loading(command.clone()) {
@@ -496,5 +520,36 @@ mod tests {
             state.status_toast.as_deref(),
             Some("Updated queued message")
         );
+    }
+
+    #[test]
+    fn queued_edit_seeds_removes_and_adds_attachments() {
+        let mut state = live();
+        let edit = InspectorAction::EditQueued {
+            task_id: "t1".into(),
+            message_id: "q1".into(),
+        };
+        let save = || InspectorAction::SaveQueuedEdit("t1".into());
+        let draft = queued_edit_draft("q1");
+
+        state.apply_action(edit.into());
+        assert_eq!(state.ready_attachments(&draft).len(), 1);
+        let existing_key = state.features.composer.extras[&draft].attachments[0]
+            .key
+            .clone();
+        state.apply_action(
+            roger_core::ComposerAction::RemoveAttachment {
+                draft: draft.clone(),
+                key: existing_key,
+            }
+            .into(),
+        );
+        assert!(state.ready_attachments(&draft).is_empty());
+
+        let Some(TaskCommand::UpdateQueued { body, .. }) = sent(&mut state, save()) else {
+            panic!("expected update after removing attachment");
+        };
+        assert_eq!(body.content, "first");
+        assert_eq!(body.attachments, Some(Vec::new()));
     }
 }
