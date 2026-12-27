@@ -192,6 +192,31 @@ impl Card<'_, '_> {
         enabled: bool,
         action: McpCardAction,
     ) -> Element {
+        self.option_choice(id, title, hint, checked, enabled, true, action)
+    }
+
+    fn checkbox_option(
+        &self,
+        id: &str,
+        title: &str,
+        hint: &str,
+        checked: bool,
+        enabled: bool,
+        action: McpCardAction,
+    ) -> Element {
+        self.option_choice(id, title, hint, checked, enabled, false, action)
+    }
+
+    fn option_choice(
+        &self,
+        id: &str,
+        title: &str,
+        hint: &str,
+        checked: bool,
+        enabled: bool,
+        radio: bool,
+        action: McpCardAction,
+    ) -> Element {
         let tokens = self.ctx.tokens;
         let live = enabled && self.busy.is_none();
         let active = live && (self.ctx.is_hovered(id) || self.ctx.is_focused(id));
@@ -201,21 +226,64 @@ impl Card<'_, '_> {
                     .grow(1.0)
                     .shrink(1.0)
                     .min_w(0.0)
-                    .gap(1.0),
+                    .gap(2.0),
             )
             .child(label(
                 title,
-                12.0,
-                FontWeight::SemiBold,
+                12.5,
+                FontWeight::Medium,
                 tokens.text_primary,
             ));
         if !hint.is_empty() {
             words = words.child(self.note(hint));
         }
-        let mark = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w(14.0).h(14.0).shrink(0.0))
-            .with_border(Border::new(1.0, tokens.border_medium))
-            .with_radius(4.0);
+        let mark = if radio {
+            let dot = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(14.0)
+                        .h(14.0)
+                        .align(Align::Center)
+                        .justify(roger_layout::Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_radius(7.0);
+            if checked {
+                dot.with_background(tokens.accent_color).child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                        .with_background(tokens.text_on_accent)
+                        .with_radius(2.5),
+                )
+            } else {
+                dot.with_border(Border::new(1.5, tokens.text_muted))
+            }
+        } else {
+            let box_el = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(14.0)
+                        .h(14.0)
+                        .align(Align::Center)
+                        .justify(roger_layout::Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_radius(4.0);
+            if checked {
+                box_el
+                    .with_background(tokens.accent_color)
+                    .child(Element::icon(IconKind::Check, tokens.text_on_accent, 10.0))
+            } else {
+                box_el.with_border(Border::new(1.5, tokens.text_muted))
+            }
+        };
+        let bg = if checked {
+            tokens.accent_soft
+        } else if active {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        };
         let option = Element::row(Role::Switch)
             .with_test_id(id)
             .with_label(title)
@@ -228,30 +296,30 @@ impl Card<'_, '_> {
                 LayoutStyle::row()
                     .w_full()
                     .gap(10.0)
-                    .align(Align::Center)
-                    .px(10.0)
-                    .py(7.0)
+                    .align(Align::Start)
+                    .px(12.0)
+                    .py(10.0)
                     .shrink(0.0),
             )
-            .with_radius(tokens.radius_sm)
+            .with_radius(tokens.radius_md)
             .with_border(Border::new(
                 1.0,
                 if checked {
                     tokens.accent_border
                 } else {
-                    tokens.border_subtle
+                    tokens.border_medium
                 },
             ))
-            .with_background(if active {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            })
-            .child(if checked {
-                mark.child(Element::icon(IconKind::Check, tokens.accent_text, 11.0))
-            } else {
-                mark
-            })
+            .with_background(bg)
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(roger_core::Edges::new(2.0, 0.0, 0.0, 0.0))
+                            .shrink(0.0),
+                    )
+                    .child(mark),
+            )
             .child(words);
         if live {
             option.with_action(self.action(action))
@@ -723,9 +791,23 @@ impl Card<'_, '_> {
                     } else {
                         join_names(&agents)
                     };
-                    parts.push(self.note(format!(
-                        "Works for {who}. Roger keeps the sign-in encrypted on this Mac and adds it to each request itself, so agents and logs never see it."
-                    )));
+                    let tokens = ctx.tokens;
+                    parts.push(
+                        Element::column(Role::Region)
+                            .with_style(
+                                LayoutStyle::column()
+                                    .w_full()
+                                    .px(12.0)
+                                    .py(10.0)
+                                    .shrink(0.0),
+                            )
+                            .with_background(tokens.bg_surface_hover.with_alpha(0.55))
+                            .with_border(Border::new(1.0, tokens.border_subtle))
+                            .with_radius(tokens.radius_md)
+                            .child(self.note(format!(
+                                "Works for {who}. Roger keeps the sign-in encrypted on this Mac and adds it to each request itself, so agents and logs never see it."
+                            ))),
+                    );
                 }
             }
         }
@@ -863,7 +945,7 @@ impl Card<'_, '_> {
         let selection = self.ctx.state.mcp_access(self.setup);
         let mut parts = vec![self.subtitle("Agents")];
         for agent in agent_choices(self.setup, &self.ctx.state.agents) {
-            parts.push(self.option(
+            parts.push(self.checkbox_option(
                 &format!("mcp-agent-{}", agent.id),
                 &agent.label,
                 "",
