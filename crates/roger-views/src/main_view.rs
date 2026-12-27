@@ -1,9 +1,9 @@
 use roger_core::{
-    compute_orbit_scene, derive_dev_backend_update_display, Border, CanvasMode, CanvasStyle,
-    CardsAction, Color, CursorKind, DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight,
+    compute_orbit_scene, Border, CanvasMode, CanvasStyle,
+    CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight,
     IconKind, InspectorTab, OrbitBotInput, OrbitMood, OrbitPlanetInput, OrbitPose,
     OrbitSceneParams, PaintCommand, PixelSpriteKind, Rect, ResolvedTokens, RobotFace, Role, ScrollAxis,
-    SettingsSection, SetupStep, Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode,
+    Shadow, Size, TextAlign, TextInputTarget, TextStyle, ThemeMode,
     ThreadsDockView, UiAction,
 };
 use roger_core::orbit::{
@@ -137,7 +137,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
             cached_deck_cards: std::cell::OnceCell::new(),
         };
         root = root
-            .child(build_titlebar(&ws_ctx))
+            .child(crate::features::shell::build_titlebar(&ws_ctx))
             .children(crate::features::shell::connection_banners(&ws_ctx))
             .child(build_workspace_frame(&ws_ctx));
     }
@@ -164,64 +164,6 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::status_chips::inline_preview(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
-}
-
-fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-
-    let brand_icon = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w(22.0)
-                .h(22.0)
-                .p(1.0)
-                .margin(Edges::all(-1.0))
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0)
-                .clip(),
-        )
-        .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(6.0)
-        .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0));
-
-    let mut brand = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
-        .child(brand_icon);
-    if ctx.viewport.width > 680.0 {
-        brand = brand.child(
-            Element::text(
-                "Roger",
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 13.5,
-                    weight: FontWeight::Bold,
-                    line_height: 1.45,
-                    color: tokens.text_strong,
-                    align: TextAlign::Left,
-                    wrap: false,
-                },
-            )
-            .with_letter_spacing_em(-0.02),
-        );
-    }
-
-    Element::row(Role::Region)
-        .with_test_id("titlebar")
-        .with_label("Titlebar")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .h(44.0)
-                .padding(Edges::new(0.0, 12.0, 0.0, 88.0))
-                .align(Align::Center)
-                .justify(Justify::Start)
-                .gap(7.0)
-                .shrink(0.0)
-                .clip(),
-        )
-        .with_background(tokens.bg_sidebar)
-        .child(brand)
 }
 
 fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
@@ -366,7 +308,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 
     frame = frame
         .child(build_launcher_bar(ctx))
-        .child(build_bottom_left_controls(ctx));
+        .child(crate::features::shell::build_bottom_left_controls(ctx));
 
     frame = frame.children(crate::features::linear::elements(ctx));
 
@@ -858,8 +800,6 @@ struct OrbitSceneData {
     bots: Vec<OrbitBotMeta>,
     motions: Vec<OrbitMotionEntry>,
 }
-
-const MAX_DEV_ERROR_CHARS: usize = 90;
 
 fn reply_card(cards: &[DeckCard]) -> Option<usize> {
     cards
@@ -4193,222 +4133,6 @@ fn build_empty_deck_card(ctx: &RenderCtx<'_>, shadow: Shadow) -> Element {
         )
 }
 
-pub(crate) fn bottom_left_lifted(ctx: &RenderCtx<'_>) -> bool {
-    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
-        return true;
-    }
-    let has_update_pill = ctx.state.app_update_pill().is_some()
-        || ctx.state.agent_update_pill().is_some()
-        || derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status)).is_some();
-    stage_w < 1390.0 && has_update_pill
-}
-
-fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
-
-    let settings_btn = frameless_icon_text_btn(
-        "open-settings-btn",
-        "Settings",
-        IconKind::Settings,
-        UiAction::OpenSettings(SettingsSection::General),
-        ctx.is_hovered("open-settings-btn"),
-        ctx.is_pressed("open-settings-btn"),
-        tokens,
-    )
-    .with_tooltip("Settings (⌘,)");
-
-    let models_btn = frameless_icon_text_btn(
-        "open-models-btn",
-        "Models",
-        IconKind::Cpu,
-        UiAction::OpenSetup(SetupStep::Models),
-        ctx.is_hovered("open-models-btn"),
-        ctx.is_pressed("open-models-btn"),
-        tokens,
-    )
-    .with_tooltip("Choose models");
-
-    let target_bottom = if bottom_left_lifted(ctx) { 86.0 } else { 16.0 };
-    let bottom = ctx.ui.motion.value("bottom-left:bottom", target_bottom);
-
-    let mut row = Element::row(Role::Region)
-        .with_test_id("bottom-left-controls")
-        .with_label("Bottom left controls")
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(bottom, 16.0))
-                .align(Align::Center)
-                .gap(6.0),
-        )
-        .with_motion("bottom-left:bottom", target_bottom, target_bottom, 180, Ease::Out)
-        .child(settings_btn)
-        .child(models_btn)
-        .children(crate::features::shell::update_pills(ctx));
-
-    if let Some(dev_update) =
-        derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))
-    {
-        row = row.child(build_dev_backend_pill(ctx, &dev_update, tokens));
-    }
-
-    row
-}
-
-fn build_dev_backend_pill(
-    ctx: &RenderCtx<'_>,
-    display: &DevBackendUpdateDisplay,
-    tokens: &ResolvedTokens,
-) -> Element {
-    let hovered = ctx.is_hovered("dev-backend-pill");
-    let focused = ctx.is_focused("dev-backend-pill");
-    let target_opacity = if hovered || focused || display.busy || display.is_error {
-        1.0
-    } else {
-        0.78
-    };
-    let opacity = ctx
-        .ui
-        .motion
-        .value("dev-backend-pill:opacity", target_opacity);
-    let (bg, border_color, lead_icon, lead_color, tail_icon, tail_color) = if display.is_error {
-        (
-            if hovered {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            },
-            tokens.danger,
-            IconKind::AlertTriangle,
-            tokens.danger,
-            Some(IconKind::ArrowUpCircle),
-            tokens.accent_text,
-        )
-    } else if display.busy {
-        (
-            tokens.bg_surface,
-            tokens.border_medium,
-            IconKind::Refresh,
-            tokens.text_secondary,
-            Some(IconKind::Loader2),
-            tokens.accent_text,
-        )
-    } else {
-        (
-            if hovered {
-                tokens.bg_surface_hover
-            } else {
-                tokens.bg_surface
-            },
-            if hovered {
-                tokens.accent_border
-            } else {
-                tokens.border_subtle
-            },
-            IconKind::Refresh,
-            tokens.text_secondary,
-            Some(IconKind::ArrowUpCircle),
-            tokens.accent_text,
-        )
-    };
-
-    let mut pill = Element::row(Role::Button)
-        .with_test_id("dev-backend-pill")
-        .with_label(&display.aria_label)
-        .with_tooltip(&display.tooltip)
-        .with_disabled(display.busy)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(11.0)
-                .gap(7.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(bg)
-        .with_border(Border::new(1.0, border_color))
-        .with_radius(999.0)
-        .with_motion(
-            "dev-backend-pill:opacity",
-            target_opacity,
-            target_opacity,
-            100,
-            Ease::Out,
-        )
-        .with_effects(opacity, 0.0, 0.0)
-        .child(Element::icon(lead_icon, lead_color, 13.0))
-        .child(label(
-            &display.label,
-            11.5,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
-
-    if let Some(error) = &display.error {
-        // why: beside the other buttons, a pill this long would cover the composer.
-        pill.style = pill.style.pos_absolute(AbsoluteInset::bl(72.0, 0.0));
-        pill = pill.child(label(
-            truncate_chars(error, MAX_DEV_ERROR_CHARS),
-            11.5,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
-    }
-
-    if let Some(tail) = tail_icon {
-        pill = pill.child(Element::icon(tail, tail_color, 13.0));
-    }
-
-    if !display.busy {
-        pill = pill
-            .with_action(UiAction::ReloadDevBackend)
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer);
-    }
-
-    pill
-}
-
-fn frameless_icon_text_btn(
-    test_id: &str,
-    text: &str,
-    icon: IconKind,
-    action: UiAction,
-    hovered: bool,
-    pressed: bool,
-    tokens: &ResolvedTokens,
-) -> Element {
-    let fg = if pressed || hovered {
-        tokens.text_primary
-    } else {
-        tokens.text_muted
-    };
-    let mut el = Element::row(Role::Button)
-        .with_test_id(test_id)
-        .with_label(text)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .px(9.0)
-                .gap(6.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_radius(6.0)
-        .with_action(action)
-        .with_focusable(true)
-        .with_cursor(CursorKind::Pointer)
-        .child(Element::icon(icon, fg, 14.0))
-        .child(label(text, 11.0, FontWeight::Medium, fg));
-
-    if pressed {
-        el = el.with_background(tokens.bg_selected);
-    } else if hovered {
-        el = el.with_background(tokens.sidebar_row_hover);
-    }
-    el
-}
-
 fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let max_w = if is_quiet_light_orbit(ctx) {
@@ -4633,14 +4357,4 @@ fn decision_option_list_with(
         list = list.child(custom_wrap);
     }
     list
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
 }

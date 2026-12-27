@@ -32,7 +32,7 @@ fn is_linear_pane_id(id: &str) -> bool {
 }
 
 fn bottom(ctx: &RenderCtx<'_>) -> f32 {
-    if crate::main_view::bottom_left_lifted(ctx) {
+    if crate::features::shell::bottom_left_lifted(ctx) {
         LIFTED_BOTTOM
     } else {
         BOTTOM
@@ -145,7 +145,7 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
     );
     let target_bottom = bottom(ctx);
     let anim_bottom = ctx.ui.motion.value("linear-pane:bottom", target_bottom);
-    let lifted = crate::main_view::bottom_left_lifted(ctx);
+    let lifted = crate::features::shell::bottom_left_lifted(ctx);
     let clearance = match (overlay, lifted) {
         (true, true) => 170.0,
         (true, false) => 100.0,
