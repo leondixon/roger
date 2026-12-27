@@ -1863,22 +1863,18 @@ fn apply_tracking_inner(el: &mut Element, in_control: bool) {
     };
     if next {
         match &mut el.kind {
-            ElementKind::Text { style, .. } => {
-                if !style.font.is_explicit_tracking() {
-                    style.font = style.font.normal();
-                }
+            ElementKind::Text { style, .. } if !style.font.is_explicit_tracking() => {
+                style.font = style.font.normal();
             }
-            ElementKind::Editor(spec) => {
-                if !spec.style.font.is_explicit_tracking() {
-                    spec.style.font = spec.style.font.normal();
-                }
+            ElementKind::Editor(spec) if !spec.style.font.is_explicit_tracking() => {
+                spec.style.font = spec.style.font.normal();
             }
-            ElementKind::RichText { text, .. } => {
-                if text.spans.iter().any(|s| !s.font.is_explicit_tracking()) {
-                    for s in &mut Arc::make_mut(text).spans {
-                        if !s.font.is_explicit_tracking() {
-                            s.font = s.font.normal();
-                        }
+            ElementKind::RichText { text, .. }
+                if text.spans.iter().any(|s| !s.font.is_explicit_tracking()) =>
+            {
+                for s in &mut Arc::make_mut(text).spans {
+                    if !s.font.is_explicit_tracking() {
+                        s.font = s.font.normal();
                     }
                 }
             }
