@@ -568,6 +568,7 @@ impl AppState {
                 self.inspector_switcher_open = false;
                 self.action_in_repo_menu_open = false;
                 self.active_input = TextInputTarget::Launcher;
+                self.release_closed_inspector_caches();
                 None
             }
             UiAction::SelectInspectorTab(tab) => {
@@ -806,6 +807,7 @@ impl AppState {
                     self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
                     self.active_input = TextInputTarget::Launcher;
+                    self.release_closed_inspector_caches();
                 } else if self.linear_pane_open {
                     self.linear_pane_open = false;
                 } else if self.slack_panel_open {

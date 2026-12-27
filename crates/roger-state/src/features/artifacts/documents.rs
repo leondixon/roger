@@ -134,6 +134,10 @@ pub struct DocumentState {
 }
 
 impl DocumentState {
+    pub(crate) fn clear_json_cache(&mut self) {
+        self.json_cache.clear();
+    }
+
     pub fn mode(&self, artifact_id: &str) -> DocMode {
         self.modes.get(artifact_id).copied().unwrap_or_default()
     }
@@ -413,11 +417,11 @@ impl AppState {
         }
         if let Some(ext) = json_extension_for_artifact(&artifact, Some(&source)) {
             let view = parse_json_for_viewer(&source, Some(ext));
-            self.features
-                .artifacts
-                .documents
-                .json_cache
-                .insert(artifact_id.to_string(), CachedJson::new(&source, view));
+            let cache = &mut self.features.artifacts.documents.json_cache;
+            if cache.len() >= 4 && !cache.contains_key(artifact_id) {
+                cache.clear();
+            }
+            cache.insert(artifact_id.to_string(), CachedJson::new(&source, view));
         } else {
             self.features
                 .artifacts

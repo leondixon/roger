@@ -46,6 +46,8 @@ pub struct LinearState {
     pub statuses: StatusRefCache,
     watched: Vec<String>,
     pub(crate) shown: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) ref_scan_key: Option<u64>,
     pub wave: WaveCard,
     pub last_batch: Option<TicketBatchSpawnResponse>,
 }

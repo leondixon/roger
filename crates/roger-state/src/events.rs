@@ -7,6 +7,8 @@ use crate::AppState;
 use roger_core::{InspectorTab, ToastVariant, UiAction};
 use roger_protocol::*;
 
+const MAX_LIVE_TOOL_CALLS: usize = 128;
+
 /// why: a ready-to-ship thread's activity is a message for the user, so a finished turn keeps it.
 fn finish_turn(task: &mut OrchTask) {
     if task.status != OrchTaskStatus::ReadyToShip {
@@ -168,6 +170,10 @@ impl AppState {
                 if let Some(call) = tool_call {
                     let calls = inspector.tool_calls.entry(task_id.clone()).or_default();
                     upsert_by_id(calls, call, |call| &call.id);
+                    if calls.len() > MAX_LIVE_TOOL_CALLS {
+                        let excess = calls.len() - MAX_LIVE_TOOL_CALLS;
+                        calls.drain(..excess);
+                    }
                 }
                 if let Some(preview) = &delta_preview {
                     inspector.previews.insert(task_id.clone(), preview.clone());

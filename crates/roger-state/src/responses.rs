@@ -264,7 +264,11 @@ impl AppState {
         match (command, reply) {
             (_, ArtifactReply::Get(artifact)) => self.receive_artifact(*artifact),
             (C::Content { artifact_id }, ArtifactReply::Content(content)) => {
+                let open = self.features.artifacts.open.clone();
                 let contents = &mut self.features.artifacts.contents;
+                if contents.len() >= 4 && !contents.contains_key(artifact_id) {
+                    contents.retain(|id, _| open.as_deref() == Some(id.as_str()));
+                }
                 contents.insert(artifact_id.clone(), *content);
                 self.sync_artifact_json(artifact_id);
             }

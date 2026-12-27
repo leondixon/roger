@@ -133,6 +133,12 @@ type DocCache = HashMap<String, (u64, Arc<DiffDoc>)>;
 
 static DOCS: LazyLock<Mutex<DocCache>> = LazyLock::new(Mutex::default);
 
+pub(crate) fn clear_diff_doc_cache() {
+    DOCS.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 impl AppState {
     pub fn diff_doc(&self, task_id: &str) -> Option<Arc<DiffDoc>> {
         let diff = self.task_diffs.get(task_id)?;

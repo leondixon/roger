@@ -14,9 +14,13 @@ use crate::AppState;
 use roger_protocol::{
     AttachedContextItem, LinearWorkspace, StatusRefFound, StatusRefItem, StatusRefTone,
 };
+use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 
 const LINK: &str = "](status:";
+const MAX_REF_SCAN_BYTES: usize = 256 * 1024;
+const MAX_REF_SCAN_MESSAGES: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceChip {
@@ -159,7 +163,7 @@ fn collect_mentioned(
     workspace: Option<&LinearWorkspace>,
     out: &mut BTreeSet<String>,
 ) {
-    if text.is_empty() {
+    if text.is_empty() || text.len() > MAX_REF_SCAN_BYTES {
         return;
     }
     for chunk in plain_markdown_chunks(text) {
@@ -338,8 +342,11 @@ impl AppState {
             for text in texts {
                 collect_mentioned(text, workspace, &mut shown);
             }
-            for message in self.task_messages.get(&task.id).into_iter().flatten() {
-                collect_mentioned(&message.content, workspace, &mut shown);
+            if let Some(messages) = self.task_messages.get(&task.id) {
+                let start = messages.len().saturating_sub(MAX_REF_SCAN_MESSAGES);
+                for message in &messages[start..] {
+                    collect_mentioned(&message.content, workspace, &mut shown);
+                }
             }
         }
         if let Some(view) = &self.features.cards.plan_view {
@@ -375,13 +382,82 @@ impl AppState {
                 collect_mentioned(text, workspace, &mut shown);
             }
         }
-        for message in &self.features.chats.messages {
+        let chat_start = self
+            .features
+            .chats
+            .messages
+            .len()
+            .saturating_sub(MAX_REF_SCAN_MESSAGES);
+        for message in &self.features.chats.messages[chat_start..] {
             collect_mentioned(&message.content, workspace, &mut shown);
         }
         shown
     }
 
+    fn shown_references_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.selected_deck_index.hash(&mut h);
+        self.inspector_task_id.hash(&mut h);
+        self.features.artifacts.open.hash(&mut h);
+        self.features
+            .artifacts
+            .open
+            .as_deref()
+            .and_then(|id| self.artifact_text(id))
+            .map(str::len)
+            .hash(&mut h);
+        self.features
+            .files
+            .content
+            .as_ref()
+            .map(|f| (&f.path, f.content.as_deref().map(str::len)))
+            .hash(&mut h);
+        self.features
+            .cards
+            .plan_view
+            .as_ref()
+            .map(|v| (v.version, v.text().len(), v.sections.len()))
+            .hash(&mut h);
+        self.features.chats.messages.len().hash(&mut h);
+        self.features
+            .chats
+            .messages
+            .last()
+            .map(|m| (&m.id, m.content.len()))
+            .hash(&mut h);
+        self.features.cards.reply_cards.len().hash(&mut h);
+        self.features
+            .cards
+            .reply_cards
+            .last()
+            .map(|r| (&r.id, r.turns.len()))
+            .hash(&mut h);
+        self.decisions.len().hash(&mut h);
+        for d in &self.decisions {
+            (&d.id, &d.status, &d.created_at, d.summary.len(), d.question.len()).hash(&mut h);
+        }
+        self.artifacts.len().hash(&mut h);
+        for a in &self.artifacts {
+            (&a.id, a.version, &a.updated_at).hash(&mut h);
+        }
+        if let Some(tid) = self.inspector_task_id.as_deref() {
+            self.task_messages.get(tid).map(Vec::len).hash(&mut h);
+        }
+        if let Some(ws) = &self.features.linear.workspace {
+            (&ws.url_key, &ws.team_keys).hash(&mut h);
+        }
+        self.features.chats.plan_side_chats.len().hash(&mut h);
+        self.features.cards.plan_replies.len().hash(&mut h);
+        self.decision_chats.len().hash(&mut h);
+        h.finish()
+    }
+
     pub(crate) fn watch_shown_references(&mut self) {
+        let key = self.shown_references_key();
+        if self.features.linear.ref_scan_key == Some(key) {
+            return;
+        }
+        self.features.linear.ref_scan_key = Some(key);
         let (threads, issues): (BTreeSet<String>, BTreeSet<String>) = self
             .shown_references()
             .into_iter()
@@ -531,5 +607,57 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, vec![50, 15]);
+    }
+
+    #[test]
+    fn skips_oversized_artifacts_caps_live_tool_calls_and_releases_caches_on_close() {
+        let mut state = live();
+        state.features.linear.workspace = Some(LinearWorkspace {
+            url_key: "acme".into(),
+            team_keys: vec!["ENG".into()],
+        });
+        state.features.artifacts.open = Some("art_big".into());
+        state.features.artifacts.contents.insert(
+            "art_big".into(),
+            roger_protocol::ArtifactContentResponse {
+                path: "big.json".into(),
+                display_path: "big.json".into(),
+                content: Some("ENG-999 ".repeat(40_000)),
+                truncated: false,
+                disk_path: None,
+            },
+        );
+        state.tick(1_000);
+        assert!(state.features.linear.shown.is_empty());
+        assert!(state.features.linear.ref_scan_key.is_some());
+
+        for i in 0..200usize {
+            state.apply_orch_event(roger_protocol::OrchEvent::TaskProgress {
+                task_id: "otask_1".into(),
+                activity: format!("step {i}"),
+                tool_call: Some(roger_protocol::ToolCallRecord {
+                    id: format!("tc_{i}"),
+                    title: format!("run {i}"),
+                    ..Default::default()
+                }),
+                delta_preview: None,
+            });
+        }
+        let calls = state.features.inspector.tool_calls.get("otask_1").unwrap();
+        assert_eq!(calls.len(), 128);
+        assert_eq!(calls.first().unwrap().id, "tc_72");
+        assert_eq!(calls.last().unwrap().id, "tc_199");
+
+        state.inspector_task_id = Some("otask_1".into());
+        state.task_messages.insert(
+            "otask_1".into(),
+            vec![roger_protocol::OrchTaskMessage {
+                id: "m1".into(),
+                ..Default::default()
+            }],
+        );
+        state.apply_action(roger_core::UiAction::CloseInspector);
+        assert!(state.features.artifacts.contents.is_empty());
+        assert!(state.task_messages.is_empty());
     }
 }
