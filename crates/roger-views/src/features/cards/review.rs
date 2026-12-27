@@ -3,22 +3,23 @@ mod decide;
 mod run;
 
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
-use crate::features::cards::{flat_composer, model_flag, wrap_head_items, HeadItem};
+use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
 use crate::features::status_chips::{relations_strip, status_marks};
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
-use roger_core::{MdEvent, CardsAction, HoldAction, 
-    AnchorTo, ArtifactStageAction, Border, Color, CursorKind, DocumentsAction, Edges, FontKind,
-    FontWeight, IconKind, InspectorAction, InspectorTab, ReviewAction, Role, SpanChip, TextAlign,
-    TextSpan, TextStyle, UiAction, UiCommand,
+use roger_core::{
+    AnchorTo, ArtifactStageAction, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges,
+    FontKind, FontWeight, HoldAction, IconKind, InspectorAction, InspectorTab, MdEvent,
+    PaintCommand, Point, ReviewAction, Role, SpanChip, Stroke, TextAlign, TextSpan, TextStyle,
+    UiAction, UiCommand, VectorPath,
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
     badge, button, button_with_kbd, divider, hstack, label, menu, mode_toggle, paragraph,
     rich::MarkdownView, scroll_area, spacer, ButtonVariant, MenuItem, Tone,
 };
-use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
+use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
 use roger_state::features::review::{
     review_draft, review_field, ReviewBusy, ReviewCard, ReviewFacts,
@@ -269,17 +270,21 @@ impl Card<'_, '_> {
         };
         let mut items = vec![HeadItem::without_sep(
             hstack(6.0)
+                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
                 .child(dot(color))
                 .child(label(kind, 11.0, FontWeight::SemiBold, color).with_test_id("review-kind")),
-            12.0 + kind.chars().count() as f32 * 5.6,
+            12.0 + measure_head_text(kind, FontKind::Sans, 11.0, FontWeight::SemiBold),
         )];
         if facts.read_only && !facts.push_failed {
-            items.push(HeadItem::new(meta("Read-only".to_string()), 50.0));
+            items.push(HeadItem::new(
+                meta("Read-only".to_string()).with_style(LayoutStyle::default().shrink(0.0)),
+                measure_head_text("Read-only", FontKind::Sans, 11.0, FontWeight::Regular),
+            ));
         }
         if is_auto_fix_task(task) {
             items.push(HeadItem::without_sep(
                 badge("Auto-fix", Tone::Accent, tokens),
-                52.0,
+                measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
             ));
         }
         if let Some(loop_badge) = describe_task_loop_badge(task) {
@@ -290,7 +295,9 @@ impl Card<'_, '_> {
                 LoopBadgeTone::Danger => Tone::Danger,
                 LoopBadgeTone::Neutral => Tone::Neutral,
             };
-            let width = loop_badge.label.chars().count() as f32 * 5.8 + 14.0;
+            let width =
+                measure_head_text(&loop_badge.label, FontKind::Sans, 10.5, FontWeight::Medium)
+                    + 14.0;
             let chip = badge(loop_badge.label, tone, tokens);
             items.push(HeadItem::without_sep(
                 chip.with_tooltip(loop_badge.detail),
@@ -298,9 +305,10 @@ impl Card<'_, '_> {
             ));
         }
         if let Some(key) = assigned_issue_key(task) {
-            let width = key.chars().count() as f32 * 5.8;
+            let width = measure_head_text(key, FontKind::Sans, 11.0, FontWeight::SemiBold);
             items.push(HeadItem::new(
                 label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
+                    .with_style(LayoutStyle::default().shrink(0.0))
                     .with_tooltip(format!("This thread is assigned {key}")),
                 width,
             ));
@@ -312,7 +320,7 @@ impl Card<'_, '_> {
                 .map(|p| (p.id.clone(), p.ticket_prefix.clone()))
                 .collect();
             if let Some(id) = internal_ticket_id(task, &prefixes) {
-                let width = id.chars().count() as f32 * 6.2;
+                let width = measure_head_text(&id, FontKind::Mono, 11.0, FontWeight::Medium);
                 items.push(HeadItem::new(
                     Element::text(
                         id,
@@ -334,10 +342,12 @@ impl Card<'_, '_> {
         }
         for source in &task.source_task_ids {
             let name = ctx.state.format_source_thread_ref(source);
-            let width = (name.chars().count() + 5) as f32 * 6.2 + 12.0;
+            let label_str = format!("From {name}");
+            let width =
+                measure_head_text(&label_str, FontKind::Mono, 11.0, FontWeight::Medium) + 14.0;
             let chip = self.button(
                 &format!("card-source-chip-{source}"),
-                format!("From {name}"),
+                label_str,
                 ButtonVariant::Ghost,
                 None,
                 self.open(source, InspectorTab::Activity),
@@ -351,9 +361,11 @@ impl Card<'_, '_> {
         let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
         match branch.filter(|_| !facts.no_diff && !facts.read_only) {
             Some(branch) => {
-                let width = 15.0 + branch.chars().count() as f32 * 6.2;
+                let width =
+                    15.0 + measure_head_text(branch, FontKind::Mono, 11.0, FontWeight::Regular);
                 items.push(HeadItem::new(
                     hstack(4.0)
+                        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                         .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                         .child(Element::text(
                             branch,
@@ -372,15 +384,20 @@ impl Card<'_, '_> {
             }
             None => {
                 if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                    let width = project.chars().count() as f32 * 5.3;
-                    items.push(HeadItem::new(meta(project), width));
+                    let width =
+                        measure_head_text(&project, FontKind::Sans, 11.0, FontWeight::Regular);
+                    items.push(HeadItem::new(
+                        meta(project).with_style(LayoutStyle::default().shrink(0.0)),
+                        width,
+                    ));
                 }
             }
         }
         if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
-            let width = 15.0 + node.chars().count() as f32 * 5.3;
+            let width = 15.0 + measure_head_text(node, FontKind::Sans, 11.0, FontWeight::Regular);
             items.push(HeadItem::new(
                 hstack(4.0)
+                    .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
                     .with_tooltip(format!("Runs on {node}"))
                     .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
                     .child(meta(node.to_string())),
@@ -398,7 +415,8 @@ impl Card<'_, '_> {
             } else {
                 model_text.as_str()
             };
-            let width = shown.chars().count() as f32 * 5.3 + 16.0;
+            let width =
+                measure_head_text(shown, FontKind::Sans, 11.0, FontWeight::Regular) + 18.0;
             items.push(HeadItem::new(model, width));
         }
 
@@ -433,7 +451,9 @@ impl Card<'_, '_> {
             .with_style(LayoutStyle::default().shrink(0.0)),
         );
 
-        let right_w = pos_text.chars().count() as f32 * 6.4 + if settled { 12.0 } else { 88.0 };
+        let right_w =
+            measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
+                + if settled { 12.0 } else { 88.0 };
         let left = wrap_head_items(
             items,
             crate::main_view::deck_card_inner_width(ctx, false, false) - right_w,
@@ -775,7 +795,6 @@ impl Card<'_, '_> {
         let mut rows = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
-                    .w_full()
                     .margin(Edges::xy(-PAD_X, 0.0))
                     .shrink(0.0),
             )
@@ -879,32 +898,73 @@ impl Card<'_, '_> {
             copy = copy.child(paragraph(error.clone(), 11.0, tokens.danger, 1.4));
         }
 
-        let border = if selected {
-            Border::new(1.5, tokens.accent_text)
-        } else if started {
-            Border::new(1.5, Color::TRANSPARENT)
+        let tick = if holder.is_some() {
+            let x0 = 0.75;
+            let y0 = 0.75;
+            let x1 = 14.25;
+            let y1 = 14.25;
+            let r = 3.25;
+            let path = VectorPath::default()
+                .move_to(Point::new(x0 + r, y0))
+                .line_to(Point::new(x1 - r, y0))
+                .quad_to(Point::new(x1, y0), Point::new(x1, y0 + r))
+                .line_to(Point::new(x1, y1 - r))
+                .quad_to(Point::new(x1, y1), Point::new(x1 - r, y1))
+                .line_to(Point::new(x0 + r, y1))
+                .quad_to(Point::new(x0, y1), Point::new(x0, y1 - r))
+                .line_to(Point::new(x0, y0 + r))
+                .quad_to(Point::new(x0, y0), Point::new(x0 + r, y0))
+                .close();
+            let cmd = PaintCommand::Path {
+                path: path.into(),
+                fill: None,
+                stroke: Some(Stroke {
+                    width: 1.5,
+                    color: tokens.border_medium.with_alpha(tokens.border_medium.a * 0.72),
+                    dash: Some((3.0, 2.5)),
+                }),
+            };
+            Element::container(Role::Region)
+                .with_style(
+                    LayoutStyle::default()
+                        .w(15.0)
+                        .h(15.0)
+                        .margin(Edges::new(1.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(
+                    Element::drawing(vec![cmd])
+                        .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+                )
         } else {
-            Border::new(1.5, tokens.border_medium)
+            let border = if selected {
+                Border::new(1.5, tokens.accent_text)
+            } else if started {
+                Border::new(1.5, Color::TRANSPARENT)
+            } else {
+                Border::new(1.5, tokens.border_medium)
+            };
+            let mut tick = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(15.0)
+                        .h(15.0)
+                        .margin(Edges::new(1.0, 0.0, 0.0, 0.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_border(border)
+                .with_radius(4.0);
+            if selected {
+                tick = tick
+                    .with_background(tokens.accent_text)
+                    .child(Element::icon(IconKind::Check, tokens.bg_surface, 11.0));
+            } else if started {
+                tick = tick.child(Element::icon(IconKind::Check, tokens.success, 12.0));
+            }
+            tick
         };
-        let mut tick = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w(15.0)
-                    .h(15.0)
-                    .margin(Edges::new(1.0, 0.0, 0.0, 0.0))
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .shrink(0.0),
-            )
-            .with_border(border)
-            .with_radius(4.0);
-        if selected {
-            tick = tick
-                .with_background(tokens.accent_text)
-                .child(Element::icon(IconKind::Check, tokens.bg_surface, 11.0));
-        } else if started {
-            tick = tick.child(Element::icon(IconKind::Check, tokens.success, 12.0));
-        }
 
         let role = if locked {
             Role::ListItem
