@@ -3605,6 +3605,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "roger-sync"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "roger-test"
 version = "0.1.0-alpha.1"
 dependencies = [

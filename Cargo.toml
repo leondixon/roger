@@ -13,6 +13,7 @@ members = [
     "crates/roger-test",
     "crates/roger-views",
     "crates/roger-app",
+    "crates/roger-sync",
     "crates/roger-backend",
 ]
 
@@ -33,6 +34,7 @@ roger-kit = { path = "crates/roger-kit" }
 roger-shell = { path = "crates/roger-shell" }
 roger-test = { path = "crates/roger-test" }
 roger-views = { path = "crates/roger-views" }
+roger-sync = { path = "crates/roger-sync" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
