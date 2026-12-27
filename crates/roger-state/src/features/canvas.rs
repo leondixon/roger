@@ -134,6 +134,7 @@ fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
             Some(OrbitSign::Review)
         }
         DeckCardKind::Blocked
+        | DeckCardKind::Failed
         | DeckCardKind::Chat
         | DeckCardKind::Reply
         | DeckCardKind::McpSetup => None,
@@ -241,7 +242,7 @@ impl AppState {
         let mut signs: HashMap<&str, OrbitSign> = HashMap::new();
         let mut card_keys: HashMap<String, String> = HashMap::new();
         for card in &cards {
-            if card.kind != DeckCardKind::Blocked {
+            if !matches!(card.kind, DeckCardKind::Blocked | DeckCardKind::Failed) {
                 for id in card.task_ids() {
                     card_keys
                         .entry(id.to_string())

@@ -971,6 +971,12 @@ impl AppState {
                 self.features.shell.lightbox.as_mut()?.drag(&event);
                 None
             }
+            UiAction::Drag(event)
+                if event.id == crate::features::artifacts::image_compare::IMAGE_COMPARE_SLIDER =>
+            {
+                self.drag_image_compare_slider(&event);
+                None
+            }
             UiAction::Drag(event) if event.id.starts_with(ORBIT_DRAG) => {
                 self.turn_orbit(&event);
                 None

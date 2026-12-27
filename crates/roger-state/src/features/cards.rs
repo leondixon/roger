@@ -314,6 +314,7 @@ impl AppState {
                     .into()
                 })
             }),
+            DeckCardKind::Failed => Some(roger_core::DockAction::Resume(card.task_id).into()),
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval

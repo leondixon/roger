@@ -7,11 +7,13 @@ pub mod document;
 pub mod editing;
 pub mod export;
 pub mod files;
+pub mod image_compare;
 pub mod lines;
 pub mod media;
 pub mod revisions;
 pub mod selection;
 pub mod script;
+pub mod table_viewer;
 
 use crate::features::inspector::header::{compact_badge, pill_chip};
 use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};
@@ -384,7 +386,17 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
     if is_video_artifact(artifact) {
         media::video(ctx, artifact)
     } else if artifact.kind == "image" {
-        media::image(ctx, artifact)
+        let groups = group_artifact_versions(ctx.state.artifacts_for_task(&task.id));
+        let compared = groups
+            .iter()
+            .find(|group| group.versions.iter().any(|v| v.id == artifact.id))
+            .and_then(|group| image_compare::active_compare(ctx, &group.versions));
+        match compared {
+            Some((before, after, v_before, v_after, state)) => {
+                image_compare::build(ctx, before, after, v_before, v_after, state)
+            }
+            None => media::image(ctx, artifact),
+        }
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
     } else if is_design_kind(&artifact.kind) {
@@ -444,6 +456,9 @@ fn version_tabs(
                 ctx.state.utc_offset_minutes,
             )),
         );
+    }
+    if let Some(compare_btn) = image_compare::trigger_button(ctx, &group.versions, artifact) {
+        row = row.child(roger_kit::spacer()).child(compare_btn);
     }
     Some(row)
 }

@@ -134,11 +134,23 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
         let title = format!("Show {hidden} older {noun} in full-screen viewer");
         pills.push((more.0.with_tooltip(title), more.1));
     }
-    if pills.is_empty() {
+    let thumbs = super::review_thumbnail_strip(ctx, &stage.artifacts);
+    if pills.is_empty() && thumbs.is_none() {
         return None;
     }
     let max_width = crate::main_view::deck_card_inner_width(ctx, false, false).max(240.0);
-    Some(wrap(pills, max_width))
+    let wrapped = (!pills.is_empty()).then(|| wrap(pills, max_width));
+    match (thumbs, wrapped) {
+        (Some(thumbs), Some(wrapped)) => Some(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+                .child(thumbs)
+                .child(wrapped),
+        ),
+        (Some(thumbs), None) => Some(thumbs),
+        (None, Some(wrapped)) => Some(wrapped),
+        (None, None) => None,
+    }
 }
 
 fn wrap(pills: Vec<(Element, f32)>, max_width: f32) -> Element {

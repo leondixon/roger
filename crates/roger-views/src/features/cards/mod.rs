@@ -2,6 +2,7 @@ mod approval;
 mod artifacts;
 mod ask;
 mod blocked;
+mod failed;
 mod head;
 mod hold;
 mod mcp;
@@ -16,6 +17,7 @@ mod results;
 mod review;
 mod shell;
 mod strip;
+mod thumbnails;
 mod ticket;
 mod unblocked;
 
@@ -26,6 +28,7 @@ pub use artifacts::{
     DiffPills,
 };
 pub use blocked::build_blocked_card;
+pub use failed::build_failed_card;
 pub(crate) use head::model_flag;
 pub use hold::{hold_bar, hold_buttons};
 pub use mcp::build_mcp_setup_card;
@@ -40,5 +43,6 @@ pub use results::build_results_card;
 pub use review::build_review_card;
 pub(crate) use plan_document::plan_sections;
 pub(crate) use ticket::ticket_context;
+pub(crate) use thumbnails::{result_picture, review_thumbnail_strip};
 pub(crate) use strip::{build_card_strip, card_names, CardNames};
 pub use unblocked::unblocked_strip;

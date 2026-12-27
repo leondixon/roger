@@ -3,6 +3,9 @@ use crate::logic::integrations::file_target::{find_artifact_for_path, is_image_p
 use crate::logic::integrations::file_viewer::{
     parse_csv_table, parse_json_for_viewer, CsvTable, JsonView, MAX_TABLE_ROWS,
 };
+use crate::logic::integrations::table_view::{
+    csv_delimiter_for_path, detect_numeric_columns, parse_numeric_cell,
+};
 use crate::{AppState, BackendEffect};
 use roger_core::{
     FileBackdrop, FileCopy, FilesAction, ImageZoom, InspectorAction, InspectorTab, NativeAction,
@@ -26,6 +29,8 @@ pub struct FilesState {
     pub unavailable: Option<String>,
     pub table: Option<CsvTable>,
     pub column_widths: Vec<f32>,
+    pub numeric_columns: Vec<bool>,
+    pub show_raw: bool,
     pub shown_rows: Vec<usize>,
     pub filter: String,
     pub sort: Option<(usize, bool)>,
@@ -74,6 +79,9 @@ impl AppState {
             FilesAction::ResetSort => {
                 self.features.files.sort = None;
                 self.order_rows();
+            }
+            FilesAction::ToggleRawView => {
+                self.features.files.show_raw = !self.features.files.show_raw;
             }
             FilesAction::SetBackdrop(backdrop) => self.features.files.backdrop = backdrop,
             FilesAction::ReloadPreview => self.features.files.reloads += 1,
@@ -193,10 +201,7 @@ impl AppState {
         match file.viewer_kind.as_str() {
             "csv" if line.is_none() => {
                 let tabs = extension.is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
-                let table = parse_csv_table(content, if tabs { '\t' } else { ',' }, MAX_TABLE_ROWS);
-                self.features.files.column_widths = column_widths(&table);
-                self.features.files.table = Some(table);
-                self.order_rows();
+                self.load_table(content, if tabs { '\t' } else { ',' });
             }
             "json" if line.is_none() => {
                 self.features.files.json = Some(parse_json_for_viewer(content, extension));
@@ -205,6 +210,35 @@ impl AppState {
         }
         self.features.files.content = Some(file);
         self.reveal_line();
+    }
+
+    pub(crate) fn thread_file_read(&mut self, path: &str) {
+        let Some(delimiter) = csv_delimiter_for_path(path) else {
+            return;
+        };
+        let Some(open) = self.features.inspector.open_file.as_ref() else {
+            return;
+        };
+        let Some(content) = open
+            .file
+            .as_ref()
+            .and_then(|file| file.content.as_deref())
+            .filter(|content| !content.contains('\0'))
+        else {
+            return;
+        };
+        let show_raw = open.line.is_some();
+        let content = content.to_string();
+        self.load_table(&content, delimiter);
+        self.features.files.show_raw = show_raw;
+    }
+
+    fn load_table(&mut self, content: &str, delimiter: char) {
+        let table = parse_csv_table(content, delimiter, MAX_TABLE_ROWS);
+        self.features.files.column_widths = column_widths(&table);
+        self.features.files.numeric_columns = detect_numeric_columns(&table);
+        self.features.files.table = Some(table);
+        self.order_rows();
     }
 
     pub(crate) fn reveal_line(&mut self) {
@@ -309,8 +343,7 @@ fn column_widths(table: &CsvTable) -> Vec<f32> {
 }
 
 fn compare_cells(a: &str, b: &str) -> Ordering {
-    let number = |text: &str| text.parse::<f64>().ok().filter(|n| n.is_finite());
-    if let (Some(a), Some(b)) = (number(a), number(b)) {
+    if let (Some(a), Some(b)) = (parse_numeric_cell(a), parse_numeric_cell(b)) {
         return a.total_cmp(&b);
     }
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
@@ -366,5 +399,72 @@ mod tests {
         state.now_ms += 1_000;
         state.navigate(crate::logic::threads::navigation_history::NavDirection::Forward);
         assert!(state.inspector_open());
+    }
+
+    #[test]
+    fn thread_csv_and_tsv_files_parse_as_sortable_tables_with_raw_toggle() {
+        let mut state = AppState::empty_live(crate::DEFAULT_BACKEND_URL, false);
+        state.apply_action(
+            InspectorAction::OpenFile {
+                task_id: Some("otask_1".into()),
+                path: "reports/metrics.csv".into(),
+                line: None,
+                line_end: None,
+            }
+            .into(),
+        );
+        let file = roger_protocol::TaskFileResponse {
+            path: "reports/metrics.csv".into(),
+            display_path: "reports/metrics.csv".into(),
+            content: Some("service,latency,errors\napi,12.5ms,2\nworker,4.1ms,15\ncache,1.0ms,0\n".into()),
+            ..Default::default()
+        };
+        let csv_cmd: ApiCommand = ReviewCommand::ReadFile {
+            task_id: "otask_1".into(),
+            path: "reports/metrics.csv".into(),
+        }
+        .into();
+        state.apply_response(
+            &csv_cmd,
+            roger_protocol::ApiResponse::Review(roger_protocol::ReviewReply::ReadFile(Box::new(file))),
+        );
+        assert!(!state.features.files.show_raw);
+        assert_eq!(state.features.files.numeric_columns, vec![false, true, true]);
+        assert_eq!(state.features.files.shown_rows, vec![0, 1, 2]);
+
+        state.apply_action(FilesAction::SortColumn(1).into());
+        assert_eq!(state.features.files.shown_rows, vec![2, 1, 0]);
+        state.apply_action(FilesAction::SortColumn(1).into());
+        assert_eq!(state.features.files.shown_rows, vec![0, 1, 2]);
+        state.apply_action(FilesAction::ToggleRawView.into());
+        assert!(state.features.files.show_raw);
+
+        state.apply_action(
+            InspectorAction::OpenFile {
+                task_id: Some("otask_1".into()),
+                path: "reports/data.tsv".into(),
+                line: Some(2),
+                line_end: None,
+            }
+            .into(),
+        );
+        let tsv = roger_protocol::TaskFileResponse {
+            path: "reports/data.tsv".into(),
+            display_path: "reports/data.tsv".into(),
+            content: Some("name\tcount\nalpha\t10\nbeta\t2\n".into()),
+            ..Default::default()
+        };
+        let tsv_cmd: ApiCommand = ReviewCommand::ReadFile {
+            task_id: "otask_1".into(),
+            path: "reports/data.tsv".into(),
+        }
+        .into();
+        state.apply_response(
+            &tsv_cmd,
+            roger_protocol::ApiResponse::Review(roger_protocol::ReviewReply::ReadFile(Box::new(tsv))),
+        );
+        assert!(state.features.files.show_raw);
+        assert_eq!(state.features.files.numeric_columns, vec![false, true]);
+        assert_eq!(state.features.files.table.as_ref().unwrap().rows.len(), 2);
     }
 }

@@ -1,31 +1,29 @@
-use super::lines;
+use super::{lines, table_viewer};
 use crate::features::widgets::{banner, empty_state, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction,
-    FontKind, FontWeight, IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis, Selectable,
-    ShellAction, Size, TextAlign, TextStyle, UiAction, WebAuth, WebContent,
+    Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction,
+    FontWeight, IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis,
+    ShellAction, Size, UiAction, WebAuth, WebContent,
 };
 use roger_kit::{
-    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, text_field, virtual_list,
-    ButtonVariant, FieldProps, Tone,
+    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, virtual_list,
+    ButtonVariant, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     chat_file_path, task_image_path, Attachment, ChatCommand, FileViewerContent, OrchTask,
     ReviewCommand,
 };
-use roger_state::features::files::{is_markdown_path, CSV_FILTER_FIELD, FILE_LINES};
+use roger_state::features::files::{is_markdown_path, FILE_LINES};
 use roger_state::features::inspector::OpenFile;
 use roger_state::logic::integrations::file_target::{is_image_path, resolve_doc_relative_path};
-use roger_state::logic::integrations::file_viewer::{format_file_size, CsvTable, JsonView};
+use roger_state::logic::integrations::file_viewer::{format_file_size, JsonView};
 use roger_state::logic::threads::age::format_full_timestamp;
 use roger_text::highlight::Language;
 use roger_text::md::{ImageKeys, MdOptions};
 
 const HIGHLIGHT_MAX_LINES: usize = 4_000;
-const ROW_NUMBER_WIDTH: f32 = 56.0;
-const TABLE_ROW: f32 = 28.0;
 
 pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, open: &OpenFile) -> Element {
     let view = Element::column(Role::Region)
@@ -213,7 +211,26 @@ fn text(
         markdown,
         image,
     } = source;
+    let files = &ctx.state.features.files;
     let mut head = path_line(ctx, path).child(roger_kit::spacer());
+    if files.table.is_some() {
+        let toggle_label = if files.show_raw { "Table" } else { "Raw" };
+        head = head.child(
+            small_button(
+                ctx,
+                "file-toggle-raw",
+                toggle_label,
+                ButtonVariant::Ghost,
+                None,
+                FilesAction::ToggleRawView.into(),
+            )
+            .with_label(if files.show_raw {
+                "Switch to table view"
+            } else {
+                "Switch to raw view"
+            }),
+        );
+    }
     head = head.child(copy_button(
         ctx,
         "file-copy",
@@ -223,6 +240,14 @@ fn text(
         FileCopy::Content,
     ));
     let mut parts = vec![head];
+    if let Some(table) = files.table.as_ref().filter(|_| !files.show_raw) {
+        if truncated {
+            let notice = "Preview truncated to the first section of the file.";
+            parts.push(note(ctx, "file-truncated", notice.to_string()));
+        }
+        parts.push(table_viewer::build_table(ctx, path, table));
+        return parts;
+    }
     if truncated {
         let notice = "Preview truncated to the first section of the file.";
         parts.push(note(ctx, "file-truncated", notice.to_string()));
@@ -299,7 +324,7 @@ fn rich(ctx: &RenderCtx<'_>, file: &FileViewerContent) -> Element {
         "pdf" => pdf(ctx, file),
         "video" | "audio" => media(ctx, file),
         "csv" => match &files.table {
-            Some(table) => csv(ctx, file, table),
+            Some(table) => table_viewer::build_table(ctx, &file.name, table),
             None => binary(ctx, file, NO_PREVIEW),
         },
         "json" => match &files.json {
@@ -726,208 +751,6 @@ fn binary(ctx: &RenderCtx<'_>, file: &FileViewerContent, reason: &str) -> Elemen
     stage.style.align_items = Align::Center;
     stage.style.justify_content = Justify::Center;
     stage
-}
-
-fn csv(ctx: &RenderCtx<'_>, file: &FileViewerContent, table: &CsvTable) -> Element {
-    let tokens = ctx.tokens;
-    let files = &ctx.state.features.files;
-    let mut filter = text_field(
-        ctx.ui,
-        CSV_FILTER_FIELD,
-        FieldProps {
-            value: Some(ctx.state.field_text(CSV_FILTER_FIELD)),
-            placeholder: "Filter rows…",
-            size: tokens.size_sm,
-            ..FieldProps::default()
-        },
-        tokens,
-    )
-    .with_label("Filter table rows");
-    filter.style.flex_grow = 1.0;
-    let filter = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w(220.0)
-                .h(28.0)
-                .shrink(0.0)
-                .px(8.0)
-                .align(Align::Center),
-        )
-        .with_background(tokens.bg_surface)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_md)
-        .child(filter);
-    let rows = if table.total_rows == 1 { "row" } else { "rows" };
-    let matched = if files.filter.is_empty() {
-        table.rows.len().to_string()
-    } else {
-        format!("{} of {}", files.shown_rows.len(), table.rows.len())
-    };
-    let count = format!("{matched} {rows} · {} cols", table.headers.len());
-    let mut controls = bar().child(filter).child(
-        badge(count.clone(), Tone::Muted, tokens)
-            .with_test_id("file-csv-count")
-            .with_label(count),
-    );
-    if files.sort.is_some() {
-        controls = controls.child(
-            small_button(
-                ctx,
-                "file-csv-reset",
-                "Reset sort",
-                ButtonVariant::Ghost,
-                Some(IconKind::RotateCcw),
-                FilesAction::ResetSort.into(),
-            )
-            .with_tooltip("Clear column sort"),
-        );
-    }
-    let mut view = fill().child(controls);
-    if table.is_truncated {
-        let notice = format!(
-            "Showing first {} of {} rows.",
-            table.rows.len(),
-            table.total_rows
-        );
-        view = view.child(note(ctx, "file-csv-truncated", notice));
-    }
-    if table.headers.is_empty() {
-        return view.child(empty_state(
-            ctx,
-            "file-csv-empty",
-            "This table is empty.",
-            "",
-            Vec::new(),
-        ));
-    }
-    let width = ROW_NUMBER_WIDTH + files.column_widths.iter().sum::<f32>();
-    let none = files.shown_rows.is_empty() && !files.filter.is_empty();
-    let count = 1 + files.shown_rows.len() + usize::from(none);
-    let list = virtual_list(
-        ctx.ui,
-        "file-csv",
-        count,
-        TABLE_ROW,
-        tokens,
-        |index| match index.checked_sub(1) {
-            None => csv_header(ctx, table, width),
-            Some(_) if none => note(
-                ctx,
-                "file-csv-no-match",
-                format!("No rows match “{}”.", files.filter),
-            ),
-            Some(at) => csv_row(ctx, table, files.shown_rows[at], width),
-        },
-    );
-    let mut list = scroll_axis(list, ScrollAxis::Both);
-    list.style.flex_grow = 1.0;
-    view.child(
-        list.with_label(format!("Table view of {}", file.name))
-            .selection_region("file-csv"),
-    )
-}
-
-fn table_row(width: f32) -> Element {
-    Element::row(Role::ListItem).with_style(
-        LayoutStyle::row()
-            .w(width)
-            .h(TABLE_ROW)
-            .shrink(0.0)
-            .align(Align::Center),
-    )
-}
-
-fn column(ctx: &RenderCtx<'_>, index: usize) -> f32 {
-    let widths = &ctx.state.features.files.column_widths;
-    widths.get(index).copied().unwrap_or(ROW_NUMBER_WIDTH)
-}
-
-fn csv_header(ctx: &RenderCtx<'_>, table: &CsvTable, width: f32) -> Element {
-    let tokens = ctx.tokens;
-    let sort = ctx.state.features.files.sort;
-    let mut number = text_line("#", tokens.size_xs, tokens.text_muted);
-    number.style.width = Dim::Px(ROW_NUMBER_WIDTH);
-    number.style.flex_shrink = 0.0;
-    number.style.padding = Edges::xy(8.0, 0.0);
-    let mut row = table_row(width)
-        .with_background(tokens.bg_surface)
-        .child(number);
-    for (index, header) in table.headers.iter().enumerate() {
-        let order = sort.filter(|(sorted, _)| *sorted == index);
-        let (mark, described) = match order {
-            Some((_, false)) => (" ▲", "ascending"),
-            Some((_, true)) => (" ▼", "descending"),
-            None => ("", "not sorted"),
-        };
-        let mut button = small_button(
-            ctx,
-            &format!("file-csv-sort-{index}"),
-            format!("{header}{mark}"),
-            ButtonVariant::Ghost,
-            None,
-            FilesAction::SortColumn(index).into(),
-        )
-        .with_label(header.clone())
-        .with_value(described);
-        button.style.width = Dim::Px(column(ctx, index));
-        button.style.flex_shrink = 0.0;
-        button.style.justify_content = Justify::Start;
-        button.style.overflow_clip = true;
-        button.style.padding = Edges::xy(8.0, 0.0);
-        row = row.child(button);
-    }
-    row
-}
-
-fn csv_row(ctx: &RenderCtx<'_>, table: &CsvTable, at: usize, width: f32) -> Element {
-    let tokens = ctx.tokens;
-    let style = TextStyle {
-        font: FontKind::Sans,
-        size: tokens.size_sm,
-        weight: FontWeight::Regular,
-        line_height: 1.45,
-        color: tokens.text_primary,
-        align: TextAlign::Left,
-        wrap: false,
-    };
-    let cell = |value: &str, width: f32, color: Color, select: Option<Selectable>| {
-        let mut text = Element::text(value, TextStyle { color, ..style });
-        if let Some(select) = select {
-            text = text.with_selectable(select);
-        }
-        Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w(width)
-                    .shrink(0.0)
-                    .px(8.0)
-                    .align(Align::Center)
-                    .clip(),
-            )
-            .child(text)
-    };
-    let number = (at + 1).to_string();
-    let mut row = table_row(width)
-        .with_test_id(format!("file-csv-row-{number}"))
-        .with_label(table.rows[at].join(", "))
-        .child(cell(&number, ROW_NUMBER_WIDTH, tokens.text_muted, None));
-    for (index, value) in table.rows[at].iter().enumerate() {
-        let select = Selectable {
-            key: format!("file-csv/{at}/{index}"),
-            brk: if index == 0 {
-                BlockBreak::Line
-            } else {
-                BlockBreak::Cell
-            },
-            ..Default::default()
-        };
-        let mut shown = cell(value, column(ctx, index), tokens.text_primary, Some(select));
-        if value.chars().count() > 40 {
-            shown = shown.with_tooltip(value.clone());
-        }
-        row = row.child(shown);
-    }
-    row
 }
 
 fn json_view(ctx: &RenderCtx<'_>, file: &FileViewerContent, json: &JsonView) -> Element {

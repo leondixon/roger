@@ -29,6 +29,7 @@ pub mod slack;
 pub mod slack_mrkdwn;
 pub mod slack_threads;
 pub mod slash_skills;
+pub mod table_view;
 pub mod ticket_manager;
 pub mod tool_steps;
 

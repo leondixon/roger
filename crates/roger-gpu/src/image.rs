@@ -64,13 +64,21 @@ impl DecodedImage {
 }
 
 pub fn decode(bytes: &[u8]) -> Option<DecodedImage> {
+    let (natural, rgba) = decode_rgba(bytes)?;
+    from_rgba(natural, rgba)
+}
+
+pub(crate) fn decode_rgba(bytes: &[u8]) -> Option<(Size, image::RgbaImage)> {
     if bytes.len() > MAX_ENCODED_BYTES {
         return None;
     }
-    let (natural, rgba) = match image::guess_format(bytes) {
-        Ok(format) => decode_raster(bytes, format)?,
-        Err(_) => decode_svg(bytes)?,
-    };
+    match image::guess_format(bytes) {
+        Ok(format) => decode_raster(bytes, format),
+        Err(_) => decode_svg(bytes),
+    }
+}
+
+pub(crate) fn from_rgba(natural: Size, rgba: image::RgbaImage) -> Option<DecodedImage> {
     let (width, height) = rgba.dimensions();
     let mut levels = vec![rgba.into_raw()];
     let (mut w, mut h) = (width, height);
@@ -480,7 +488,11 @@ fn spawn_worker(done: Sender<(String, Option<DecodedImage>)>) -> Sender<Job> {
             for (source, resolver, waker) in rx {
                 // why: decoders parse untrusted bytes; a panic in one must not end the worker.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    resolver.resolve(&source).and_then(|b| decode(&b))
+                    if source.starts_with(roger_core::IMAGE_DIFF_PREFIX) {
+                        crate::image_diff::decode_diff(&source, resolver.as_ref())
+                    } else {
+                        resolver.resolve(&source).and_then(|b| decode(&b))
+                    }
                 }))
                 .unwrap_or(None);
                 if done.send((source, image)).is_err() {

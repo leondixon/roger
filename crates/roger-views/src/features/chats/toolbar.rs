@@ -82,6 +82,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         DeckCardKind::McpSetup
         | DeckCardKind::Permission
         | DeckCardKind::Approval
+        | DeckCardKind::Failed
         | DeckCardKind::Blocked => None,
     }
 }

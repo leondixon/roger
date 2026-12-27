@@ -1,6 +1,7 @@
 pub mod atlas;
 pub mod icons;
 pub mod image;
+mod image_diff;
 pub mod offscreen;
 pub mod orbit25;
 mod path;

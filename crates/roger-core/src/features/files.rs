@@ -7,6 +7,7 @@ pub enum FilesAction {
     Copy(FileCopy),
     SortColumn(usize),
     ResetSort,
+    ToggleRawView,
     SetBackdrop(FileBackdrop),
     ReloadPreview,
     Zoom(ImageZoom),

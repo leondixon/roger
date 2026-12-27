@@ -2,6 +2,7 @@ use crate::logic::integrations::mcp_setup::setup_name;
 use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
+use crate::logic::threads::failed_cards::{dismiss_timestamp, failed_deck_candidates};
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::features::cards::OnSuccess;
@@ -25,6 +26,7 @@ pub enum DeckCardKind {
     Approval,
     Review,
     Audit,
+    Failed,
     Blocked,
 }
 
@@ -41,6 +43,7 @@ impl DeckCardKind {
             Self::Approval => "Approval",
             Self::Review => "Review",
             Self::Audit => "Audit",
+            Self::Failed => "Failed",
             Self::Blocked => "Blocked",
         }
     }
@@ -54,7 +57,8 @@ impl DeckCardKind {
             Self::Permission => 4,
             Self::Approval => 5,
             Self::Review | Self::Audit => 6,
-            Self::Blocked => 7,
+            Self::Failed => 7,
+            Self::Blocked => 8,
         }
     }
 }
@@ -287,6 +291,38 @@ impl AppState {
             ));
         }
 
+        let known_task_ids: HashSet<&str> = self.every_task().map(|t| t.id.as_str()).collect();
+        for task in failed_deck_candidates(
+            self.tasks.iter().chain(&self.failed_tasks),
+            &known_task_ids,
+            &acknowledged,
+            &self.prefs.dismissed_ended_tasks,
+            self.now_ms,
+        ) {
+            let card_id = format!("failed:{}", task.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::Failed,
+                task_id: task.id.clone(),
+                ticket_number: task.ticket_number,
+                decision_id: None,
+                title: task.title.clone(),
+                subtitle: task
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Failed".to_string()),
+                summary: task.latest_summary.clone(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::Failed.sort_rank(),
+                task.ticket_number,
+                task.updated_at.clone(),
+                card_id,
+                card,
+            ));
+        }
+
         if let Some(blocked_id) = &self.blocked_card_task_id {
             if let Some(task) = task_map.get(blocked_id.as_str()).copied() {
                 let card_id = format!("blocked:{}", task.id);
@@ -491,6 +527,14 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Failed, _) => {
+                let dismissed_at = dismiss_timestamp(self.now_ms, self.task_by_id(&card.task_id));
+                let task_id = card.task_id.clone();
+                self.edit_prefs(|prefs| {
+                    prefs.dismissed_ended_tasks.insert(task_id, dismissed_at);
+                });
+                self.set_info_toast(notice);
+            }
             (DeckCardKind::McpSetup, _) => {
                 return self
                     .apply_mcp_card(card.id.strip_prefix("mcp_setup:")?, McpCardAction::Dismiss);
@@ -656,5 +700,104 @@ mod tests {
         let cards = state.deck_cards();
         assert_eq!(cards.len(), 2);
         assert!(cards.iter().all(|card| card.ask.is_none()));
+    }
+
+    #[test]
+    fn failed_thread_sorts_after_decisions_and_reviews_and_respects_dismissal() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.now_ms = 1_798_320_000_000;
+        state.tasks = vec![
+            OrchTask {
+                id: "dec".into(),
+                title: "Pick approach".into(),
+                status: OrchTaskStatus::NeedsDecision,
+                ..Default::default()
+            },
+            OrchTask {
+                id: "rev".into(),
+                title: "Ship fix".into(),
+                status: OrchTaskStatus::ReadyToShip,
+                ..Default::default()
+            },
+        ];
+        state.decisions = vec![OrchDecision {
+            id: "d1".into(),
+            task_id: "dec".into(),
+            kind: "decision".into(),
+            status: "pending".into(),
+            ..Default::default()
+        }];
+        state.failed_tasks = vec![OrchTask {
+            id: "fail1".into(),
+            title: "Rebuild newsletter".into(),
+            status: OrchTaskStatus::Failed,
+            error: Some("exit status 2".into()),
+            updated_at: crate::clock::iso(state.now_ms - 60_000),
+            ..Default::default()
+        }];
+
+        let kinds: Vec<DeckCardKind> = state.deck_cards().iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                DeckCardKind::Decision,
+                DeckCardKind::Review,
+                DeckCardKind::Failed
+            ]
+        );
+
+        state.apply_action(roger_core::UiAction::DismissDeckCard("failed:fail1".into()));
+        let kinds_after: Vec<DeckCardKind> = state.deck_cards().iter().map(|c| c.kind).collect();
+        assert_eq!(kinds_after, vec![DeckCardKind::Decision, DeckCardKind::Review]);
+
+        state.now_ms += 120_000;
+        state.apply_orch_event(roger_protocol::OrchEvent::TaskFailed {
+            task_id: "fail1".into(),
+            title: "Rebuild newsletter".into(),
+            error: "exit status 3".into(),
+        });
+        let kinds_again: Vec<DeckCardKind> = state.deck_cards().iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds_again,
+            vec![
+                DeckCardKind::Decision,
+                DeckCardKind::Review,
+                DeckCardKind::Failed
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_event_never_opens_deck_or_steals_focus() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.now_ms = 1_798_320_000_000;
+        state.canvas_mode = roger_core::CanvasMode::Orbit25;
+        state.tasks = vec![
+            OrchTask {
+                id: "rev".into(),
+                title: "Ship fix".into(),
+                status: OrchTaskStatus::ReadyToShip,
+                ..Default::default()
+            },
+            OrchTask {
+                id: "run".into(),
+                title: "Background build".into(),
+                status: OrchTaskStatus::Running,
+                ..Default::default()
+            },
+        ];
+
+        state.apply_orch_event(roger_protocol::OrchEvent::TaskFailed {
+            task_id: "run".into(),
+            title: "Background build".into(),
+            error: "boom".into(),
+        });
+        assert_eq!(state.canvas_mode, roger_core::CanvasMode::Orbit25);
+        assert_eq!(state.selected_deck_index, 0);
+        assert_eq!(state.deck_cards().len(), 2);
+        assert_eq!(state.deck_cards()[0].kind, DeckCardKind::Review);
+        assert_eq!(state.deck_cards()[1].kind, DeckCardKind::Failed);
     }
 }
