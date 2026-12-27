@@ -310,36 +310,26 @@ fn tabs(ctx: &RenderCtx<'_>, search: &Search) -> Element {
 
 fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
     let tokens = ctx.tokens;
-    let column = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0));
-    if search.is_empty() {
-        return column.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .padding(Edges::xy(12.0, 24.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center),
-                )
-                .child(
-                    label(
-                        search.empty_text(),
-                        13.0,
-                        FontWeight::Regular,
-                        tokens.text_muted,
-                    )
-                    .with_test_id("search-empty"),
-                ),
-        );
-    }
+    let max_h = LIST_HEIGHT.min(ctx.viewport.height * 0.5);
+    let measured = ctx
+        .ui
+        .scroll
+        .get("search-results")
+        .and_then(|s| s.natural_height());
+    let mut list_style = LayoutStyle::column().min_h(0.0).max_h(max_h).clip();
+    let motion = measured.map(|natural| {
+        let target = natural.ceil().min(max_h);
+        let h = ctx.ui.motion.value("search:list-height", target);
+        list_style = list_style.h(h);
+        target
+    });
     let mut list = scroll_area(ctx.ui, "search-results", tokens)
+        .measure_scroll_height()
         .with_label("Search results")
-        .with_style(
-            LayoutStyle::column()
-                .min_h(0.0)
-                .max_h(LIST_HEIGHT.min(ctx.viewport.height * 0.5))
-                .clip(),
-        );
+        .with_style(list_style);
+    if let Some(target) = motion {
+        list = list.with_motion("search:list-height", target, target, 180, Ease::Out);
+    }
     let mut index = 0;
     for (group_idx, group) in search.groups.iter().enumerate() {
         let top_pad = if group_idx == 0 { 6.0 } else { 12.0 };
@@ -362,7 +352,30 @@ fn results(ctx: &RenderCtx<'_>, search: &Search) -> Element {
             index += 1;
         }
     }
-    column.child(list)
+    let mut column = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
+        .child(list);
+    if search.is_empty() {
+        column = column.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(12.0, 24.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .child(
+                    label(
+                        search.empty_text(),
+                        13.0,
+                        FontWeight::Regular,
+                        tokens.text_muted,
+                    )
+                    .with_test_id("search-empty"),
+                ),
+        );
+    }
+    column
 }
 
 fn row(ctx: &RenderCtx<'_>, search: &Search, hit: &SearchHit, index: usize) -> Element {

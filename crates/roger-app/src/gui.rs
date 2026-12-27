@@ -1290,6 +1290,9 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     if (at.x - origin.x).hypot(at.y - origin.y) >= 2.0 {
                         self.titlebar_drag_origin = None;
                         self.last_titlebar_click = None;
+                        if self.input.ui.pressed_test_id.is_some() {
+                            self.mark_dirty();
+                        }
                         self.input.ui.cancel_pointer();
                         if let Some(ws) = &self.window_state {
                             let _ = ws.window.drag_window();
@@ -1352,6 +1355,9 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 let threshold = macos_double_click_interval();
                 if is_titlebar_double_click(self.last_titlebar_click, now, at, threshold) {
                     self.last_titlebar_click = None;
+                    if self.input.ui.pressed_test_id.is_some() {
+                        self.mark_dirty();
+                    }
                     self.input.ui.cancel_pointer();
                     if let Some(ws) = &self.window_state {
                         perform_macos_titlebar_double_click(&ws.window);

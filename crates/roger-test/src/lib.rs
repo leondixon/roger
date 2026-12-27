@@ -84,6 +84,13 @@ pub enum TestStep {
     Hover {
         test_id: String,
     },
+    PointerDown {
+        test_id: String,
+    },
+    PointerUp {
+        test_id: String,
+    },
+    PointerLeave,
     Drag {
         from: String,
         to: String,
@@ -752,6 +759,30 @@ impl<R: ViewRenderer> TestHarness<R> {
                 TestStep::Hover { test_id } => {
                     self.hover_test_id(test_id)
                         .with_context(|| format!("step {index} (hover '{test_id}') failed"))?;
+                }
+                TestStep::PointerDown { test_id } => {
+                    let point = self
+                        .point_on(test_id)
+                        .with_context(|| format!("step {index} (pointer_down '{test_id}') failed"))?;
+                    self.send(InputEvent::PointerMove(point))?;
+                    self.send(InputEvent::PointerDown {
+                        point,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::default(),
+                    })?;
+                }
+                TestStep::PointerUp { test_id } => {
+                    let point = self
+                        .point_on(test_id)
+                        .with_context(|| format!("step {index} (pointer_up '{test_id}') failed"))?;
+                    self.send(InputEvent::PointerMove(point))?;
+                    self.send(InputEvent::PointerUp {
+                        point,
+                        button: PointerButton::Primary,
+                    })?;
+                }
+                TestStep::PointerLeave => {
+                    self.send(InputEvent::PointerLeave)?;
                 }
                 TestStep::DoubleClick { test_id } => {
                     self.double_click_test_id(test_id)

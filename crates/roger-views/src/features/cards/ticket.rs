@@ -29,14 +29,17 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                 .align(Align::Center)
                 .clip(),
         )
-        .child(Element::icon(
-            if open {
-                IconKind::ChevronDown
-            } else {
-                IconKind::ChevronRight
-            },
+        .child(ctx.rotated_icon(
+            format!("plan-ticket-chev:{decision_id}"),
+            IconKind::ChevronRight,
             tokens.text_muted,
             13.0,
+            if open {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.0
+            },
+            100,
         ))
         .child(label(key, 11.0, FontWeight::SemiBold, tokens.accent_text));
     if !shown.status.is_empty() {

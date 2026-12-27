@@ -1145,4 +1145,332 @@ mod tests {
             "title containing issue key should render key in accent"
         );
     }
+
+    #[test]
+    fn dock_section_chevron_rotates_over_100ms_and_jumps_when_reduced() {
+        let mut state = AppState::demo();
+        state.threads_dock_expanded = true;
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let chevron_rotation = |frame: &FrameOutput, section_id: &str| -> f32 {
+            let bounds = frame
+                .ui_tree
+                .find_by_test_id(section_id)
+                .expect("section header")
+                .bounds;
+            frame
+                .paint_list
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    PaintCommand::Icon {
+                        icon: roger_core::IconKind::ChevronDown,
+                        bounds: ib,
+                        rotation,
+                        ..
+                    } if ib.x >= bounds.x
+                        && ib.x <= bounds.right()
+                        && ib.y >= bounds.y
+                        && ib.y <= bounds.bottom() =>
+                    {
+                        Some(*rotation)
+                    }
+                    _ => None,
+                })
+                .expect("section chevron icon")
+        };
+
+        let mut ui = roger_kit::Interaction::default();
+        let frame0 = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        let section_id = frame0
+            .ui_tree
+            .nodes
+            .iter()
+            .find_map(|n| {
+                n.test_id
+                    .as_deref()
+                    .filter(|id| id.starts_with("dock-section-"))
+                    .map(str::to_string)
+            })
+            .expect("dock section");
+        let section_key = section_id.strip_prefix("dock-section-").unwrap().to_string();
+        assert!((chevron_rotation(&frame0, &section_id) - 0.0).abs() < 1e-4);
+
+        state.apply_action(roger_core::DockAction::ToggleSection(section_key.clone()).into());
+        let _ = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.0,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+
+        ui.advance(0.05);
+        let frame_mid = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.05,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        let mid_rot = chevron_rotation(&frame_mid, &section_id);
+        assert!(
+            mid_rot < -0.1 && mid_rot > -std::f32::consts::FRAC_PI_2 + 0.05,
+            "expected mid-flight rotation, got {mid_rot}"
+        );
+
+        ui.advance(0.15);
+        let frame_end = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.15,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        assert!(
+            (chevron_rotation(&frame_end, &section_id) + std::f32::consts::FRAC_PI_2).abs() < 1e-4
+        );
+
+        ui.motion.reduced = true;
+        state.apply_action(roger_core::DockAction::ToggleSection(section_key).into());
+        let frame_reduced = ui
+            .settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    &state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    0.15,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap();
+        assert!((chevron_rotation(&frame_reduced, &section_id) - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn search_modal_list_height_animates_over_180ms_without_clipping() {
+        let mut state = AppState::demo();
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+        let mut ui = roger_kit::Interaction::default();
+
+        let render_at = |state: &AppState, ui: &mut roger_kit::Interaction, t: f64| -> FrameOutput {
+            ui.settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    t as f32,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap()
+        };
+
+        state.apply_action(roger_core::ShellAction::OpenSearch.into());
+        let _ = render_at(&state, &mut ui, 0.0);
+        let initial_target = ui.motion.value("search:list-height", -1.0);
+        assert!(initial_target > 250.0, "expected full search list, got {initial_target}");
+        ui.advance(0.05);
+        let _ = render_at(&state, &mut ui, 0.05);
+        assert!(
+            (ui.motion.value("search:list-height", -1.0) - initial_target).abs() < 0.01,
+            "opening search must not animate list height"
+        );
+        ui.advance(0.30);
+        let open_frame = render_at(&state, &mut ui, 0.30);
+        let full_h = open_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .expect("search results")
+            .bounds
+            .height;
+
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "Settings".into(),
+        });
+        let _ = render_at(&state, &mut ui, 0.30);
+        ui.advance(0.35);
+        let mid_frame = render_at(&state, &mut ui, 0.35);
+        let mid_h = mid_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+
+        ui.advance(0.60);
+        let settled_frame = render_at(&state, &mut ui, 0.60);
+        let settled_list = settled_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap();
+        let short_h = settled_list.bounds.height;
+        assert!(short_h > 40.0 && short_h < full_h - 40.0, "expected shorter list, got {short_h} vs {full_h}");
+        assert!(
+            mid_h < full_h - 5.0 && mid_h > short_h + 5.0,
+            "expected mid-flight height between {short_h} and {full_h}, got {mid_h}"
+        );
+        let hit_count = state
+            .features
+            .shell
+            .search
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|g| g.hits.len())
+            .sum::<usize>();
+        assert!(hit_count > 0);
+        for i in 0..hit_count {
+            let hit = settled_frame
+                .ui_tree
+                .find_by_test_id(&format!("search-hit-{i}"))
+                .expect("hit row");
+            assert!(
+                hit.bounds.bottom() <= settled_list.bounds.bottom() + 0.5,
+                "hit {i} bottom {} clipped past list bottom {}",
+                hit.bounds.bottom(),
+                settled_list.bounds.bottom()
+            );
+        }
+
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "zzzz-no-match-xyz".into(),
+        });
+        let _ = render_at(&state, &mut ui, 0.60);
+        ui.advance(0.65);
+        let empty_mid = render_at(&state, &mut ui, 0.65);
+        let empty_mid_h = empty_mid
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!(empty_mid_h > 1.0 && empty_mid_h < short_h);
+        assert!(empty_mid.ui_tree.find_by_test_id("search-empty").is_some());
+
+        ui.advance(0.90);
+        let empty_end = render_at(&state, &mut ui, 0.90);
+        let empty_end_h = empty_end
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!(empty_end_h < 0.5, "expected collapsed list when empty, got {empty_end_h}");
+
+        ui.motion.reduced = true;
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "Settings".into(),
+        });
+        let reduced_frame = render_at(&state, &mut ui, 0.90);
+        let reduced_h = reduced_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!((reduced_h - short_h).abs() < 1.0, "reduced motion must jump to {short_h}, got {reduced_h}");
+    }
+
+    #[test]
+    fn bottom_left_settings_and_models_show_active_pressed_background_only() {
+        let state = AppState::demo();
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let bg_of = |ui: &roger_kit::Interaction, id: &str| -> Option<roger_core::Color> {
+            let frame = render_view_with(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                ui,
+                0,
+                &engine,
+            );
+            let bounds = frame.ui_tree.find_by_test_id(id).expect("button").bounds;
+            frame.paint_list.commands.iter().find_map(|c| match c {
+                PaintCommand::Rect {
+                    bounds: rb, fill, ..
+                } if (rb.x - bounds.x).abs() < 0.5
+                    && (rb.y - bounds.y).abs() < 0.5
+                    && (rb.width - bounds.width).abs() < 0.5
+                    && (rb.height - bounds.height).abs() < 0.5 =>
+                {
+                    Some(*fill)
+                }
+                _ => None,
+            })
+        };
+
+        for id in ["open-settings-btn", "open-models-btn"] {
+            let rest_ui = roger_kit::Interaction::with_focus(None, None);
+            assert_eq!(bg_of(&rest_ui, id), None);
+
+            let hover_ui = roger_kit::Interaction::with_focus(None, Some(id));
+            assert_eq!(bg_of(&hover_ui, id), Some(tokens.sidebar_row_hover));
+
+            let mut press_ui = roger_kit::Interaction::with_focus(None, Some(id));
+            press_ui.pressed_test_id = Some(id.to_string());
+            assert_eq!(bg_of(&press_ui, id), Some(tokens.bg_selected));
+        }
+
+        let hover_other = roger_kit::Interaction::with_focus(None, Some("dock-collapse-btn"));
+        let mut press_other = roger_kit::Interaction::with_focus(None, Some("dock-collapse-btn"));
+        press_other.pressed_test_id = Some("dock-collapse-btn".to_string());
+        assert_eq!(
+            bg_of(&hover_other, "dock-collapse-btn"),
+            bg_of(&press_other, "dock-collapse-btn")
+        );
+    }
 }

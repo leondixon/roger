@@ -339,6 +339,8 @@ pub enum ElementKind {
         icon: IconKind,
         color: Color,
         size: f32,
+        #[serde(default)]
+        rotation: f32,
     },
     PixelArt {
         sprite: PixelSpriteKind,
@@ -503,8 +505,23 @@ impl Element {
     pub fn icon(icon: IconKind, color: Color, size: f32) -> Self {
         let mut el = Self::container(Role::Region);
         el.style.flex_shrink = 0.0;
-        el.kind = ElementKind::Icon { icon, color, size };
+        el.kind = ElementKind::Icon {
+            icon,
+            color,
+            size,
+            rotation: 0.0,
+        };
         el
+    }
+
+    pub fn with_rotation(mut self, rotation: f32) -> Self {
+        if let ElementKind::Icon {
+            rotation: current, ..
+        } = &mut self.kind
+        {
+            *current = rotation;
+        }
+        self
     }
 
     pub fn pixel_art(sprite: PixelSpriteKind, size: f32) -> Self {
@@ -1136,7 +1153,12 @@ fn walk_and_emit<'a>(
             ctx.paint_list.commands.extend(commands.iter().cloned());
             ctx.paint_list.push(PaintCommand::PopTransform);
         }
-        ElementKind::Icon { icon, color, .. } => {
+        ElementKind::Icon {
+            icon,
+            color,
+            rotation,
+            ..
+        } => {
             let visible = active_clip.is_none_or(|clip| {
                 let on_screen = to_screen.apply_rect(content_bounds);
                 clip.bottom() > on_screen.y
@@ -1149,7 +1171,7 @@ fn walk_and_emit<'a>(
                     bounds: content_bounds,
                     icon: *icon,
                     color: *color,
-                    rotation: 0.0,
+                    rotation: *rotation,
                 });
             }
         }
@@ -1239,7 +1261,7 @@ fn walk_and_emit<'a>(
         first: node_id.0,
         last: ctx.next_id - 1,
     };
-    if let (Some(spec), Some((offset, content))) = (scroll, scrolled) {
+    if let (Some(spec), Some((offset, content, natural_height))) = (scroll, scrolled) {
         let mut region = ScrollRegion {
             id: element.test_id.clone().unwrap_or_default(),
             span,
@@ -1252,6 +1274,8 @@ fn walk_and_emit<'a>(
             pin_key: spec.pin_key.clone(),
             follow: spec.follow.clone(),
             follow_smooth: spec.follow_smooth,
+            natural_height,
+            measure_height: spec.measure_height,
             rows: spec.rows.as_ref().map(|window| RowWindow {
                 heights: layout_node.children[1..layout_node.children.len() - 1]
                     .iter()
@@ -1444,7 +1468,7 @@ fn scroll_metrics(
     node: &LayoutNode,
     element: &Element,
     bounds: Rect,
-) -> (Point, Size) {
+) -> (Point, Size, f32) {
     let border = element.border.map_or(0.0, |b| b.width.max(0.0));
     let mut content = Size::default();
     for child in &node.children {
@@ -1452,6 +1476,11 @@ fn scroll_metrics(
         content.width = content.width.max(l.location.x + l.size.width + l.margin.right);
         content.height = content.height.max(l.location.y + l.size.height + l.margin.bottom);
     }
+    let natural_height = if node.children.is_empty() {
+        0.0
+    } else {
+        content.height + element.style.padding.bottom + border
+    };
     content.width = if spec.axis.horizontal() {
         (content.width + element.style.padding.right + border).max(bounds.width)
     } else {
@@ -1471,7 +1500,7 @@ fn scroll_metrics(
             spec.offset.y.clamp(0.0, max.y),
         )
     };
-    (offset, content)
+    (offset, content, natural_height)
 }
 
 const THUMB_WIDTH: f32 = 6.0;
@@ -2364,5 +2393,24 @@ mod tests {
         assert!(cell(2).y > cell(0).y);
         assert!(cell(0).width > cell(1).width);
         assert!((cell(3).x + cell(3).width - 400.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn icon_rotation_is_preserved_in_paint_command() {
+        let icon = Element::icon(roger_core::IconKind::ChevronDown, Color::WHITE, 10.0)
+            .with_rotation(-std::f32::consts::FRAC_PI_2);
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(100.0).h(100.0))
+            .child(icon);
+        let frame = compute_frame(&root, Size::new(100.0, 100.0), &ApproxTextMeasurer);
+        let angle = frame.paint_list.commands.iter().find_map(|c| match c {
+            PaintCommand::Icon {
+                icon: roger_core::IconKind::ChevronDown,
+                rotation,
+                ..
+            } => Some(*rotation),
+            _ => None,
+        });
+        assert_eq!(angle, Some(-std::f32::consts::FRAC_PI_2));
     }
 }
