@@ -1,9 +1,9 @@
-use crate::logic::plan::plan_card::{anchor_questions_to_sections, plan_questions, PlanSection};
+use crate::logic::plan::plan_card::plan_questions;
 use crate::logic::plan::plan_diff::{build_plan_change_payload, diff_plan_documents};
 use crate::logic::plan::plan_diff::{find_plan_revision, PlanSectionStatus};
 use crate::logic::plan::plan_sections::{
     find_display_section_by_heading, group_plan_display_sections, pick_default_plan_section_id,
-    PlanDisplaySection,
+    resolve_question_context_section, PlanContextSection, PlanDisplaySection,
 };
 use crate::{AppState, BackendEffect};
 use roger_core::CardsAction;
@@ -42,29 +42,26 @@ impl PlanDocumentView {
     pub fn has_open_reply(&self, section_id: &str) -> bool {
         self.replying.iter().any(|id| id == section_id)
     }
+
+    pub fn context_for_question(
+        &self,
+        question: &OrchDecisionQuestion,
+    ) -> Option<PlanContextSection> {
+        resolve_question_context_section(&self.sections, question)
+    }
 }
 
 fn anchored_decisions(
     sections: &[PlanDisplaySection],
     questions: &[OrchDecisionQuestion],
 ) -> HashMap<String, Vec<(usize, String)>> {
-    let searched: Vec<PlanSection> = sections
-        .iter()
-        .map(|section| PlanSection {
-            id: section.id.clone(),
-            slug: section.slug.clone(),
-            level: 2,
-            heading: section.heading.clone(),
-            body: section.body.clone(),
-        })
-        .collect();
-    let asked: Vec<&OrchDecisionQuestion> = questions.iter().collect();
-    let found = anchor_questions_to_sections(&searched, &asked);
     let mut anchored: HashMap<String, Vec<(usize, String)>> = HashMap::new();
     for (index, question) in questions.iter().enumerate() {
-        if let Some(section) = found.get(&question.id) {
-            let asked_here = anchored.entry(section.to_string()).or_default();
-            asked_here.push((index, question.prompt.clone()));
+        if let Some(context) = resolve_question_context_section(sections, question) {
+            anchored
+                .entry(context.display_section_id)
+                .or_default()
+                .push((index, question.prompt.clone()));
         }
     }
     anchored

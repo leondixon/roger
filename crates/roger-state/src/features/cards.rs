@@ -31,7 +31,6 @@ use crate::logic::plan::plan_card::{
     DEFAULT_STAGE2_BUILD_AGENT, DEFAULT_STAGE2_BUILD_MODEL, DEFAULT_USE_BUILD_MODEL,
     PLAN_OTHER_OPTION_ID,
 };
-use crate::logic::plan::plan_sections::find_display_section_by_heading;
 use crate::logic::plan::plan_replies::{
     create_plan_draft, merge_plan_reply, unsent_decision_notes, PlanDraft,
 };
@@ -648,26 +647,19 @@ impl AppState {
 
         let is_plan = decision.kind == "plan";
         let section_headings: HashMap<String, String> = if is_plan {
-            let sections = self
-                .features
-                .cards
-                .plan_view
-                .as_ref()
-                .map(|view| view.sections.as_slice())
-                .unwrap_or(&[]);
+            let plan_view = self.features.cards.plan_view.as_ref();
             plan_questions(decision)
                 .into_iter()
                 .filter_map(|q| {
-                    let heading = q
-                        .section_heading
-                        .as_deref()
-                        .and_then(|raw| {
-                            find_display_section_by_heading(sections, raw)
-                                .map(|sec| sec.heading.clone())
-                                .or_else(|| {
-                                    let trimmed = raw.trim();
-                                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                                })
+                    let heading = plan_view
+                        .and_then(|view| view.context_for_question(q))
+                        .map(|context| context.heading)
+                        .or_else(|| {
+                            q.section_heading
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|trimmed| !trimmed.is_empty())
+                                .map(str::to_string)
                         })?;
                     Some((q.id.clone(), heading))
                 })

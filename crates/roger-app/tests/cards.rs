@@ -1323,3 +1323,193 @@ fn switching_to_an_unviewed_plan_card_resets_scroll_to_top_and_keeps_same_plan_s
         0.0
     );
 }
+
+#[test]
+fn each_plan_decision_step_shows_its_own_subsection_context() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let long_filler = "Rig hierarchy joints stay compact across LOD tiers. ".repeat(16);
+    let spec_markdown = format!(
+        "## Overview\n\nLow-poly villager rig plan.\n\n\
+         ## Design\n\n\
+         ### Proportion style\n\nHeight is 1.75 m. Three head-ratio candidates reuse the live preview.\n\n\
+         ### Skeleton: 22 bones\n\n{long_filler}\n\n\
+         ### Movement speed and gait\n\nVillagers stride cadence slows to 1.4 m/s with arm swing.\n\n\
+         ### Missing clip triggers\n\nForage and build triggers stay stubbed until gameplay wires them.\n\n\
+         ## Implementation\n\nShip the rig in two slices."
+    );
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_rig".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Villager rig spec".into(),
+        content: Some(spec_markdown),
+        ..Default::default()
+    }];
+    state.decisions[0].questions[0].prompt = "Which body style should the villager have?".into();
+    state.decisions[0].questions[0].section_heading = Some("Proportion style".into());
+    state.decisions[0].questions[1].prompt = "Villagers walk at 2.0 m/s. How should that look?".into();
+    state.decisions[0].questions[1].section_heading = Some("Movement speed and gait".into());
+    state.decisions[0].questions[2].prompt = "Forage and build have no trigger yet. How much to include?".into();
+    state.decisions[0].questions[2].section_heading = Some("Missing clip triggers".into());
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-section-1", "label_contains": "Design · 3D" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Proportion style" },
+            { "op": "assert_node", "test_id": "plan-anchored-context-body" }
+        ]),
+    );
+    let step1_tree = app.dump_tree().unwrap();
+    assert!(step1_tree.contains("Height is 1.75 m."), "{step1_tree}");
+    assert!(!step1_tree.contains("Rig hierarchy joints"), "{step1_tree}");
+    assert!(!step1_tree.contains("stride cadence"), "{step1_tree}");
+    assert!(!step1_tree.contains("Forage and build triggers"), "{step1_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" },
+            { "op": "assert_node", "test_id": "plan-anchored-context-body" }
+        ]),
+    );
+    let step2_tree = app.dump_tree().unwrap();
+    assert!(step2_tree.contains("stride cadence"), "{step2_tree}");
+    assert!(!step2_tree.contains("Height is 1.75 m."), "{step2_tree}");
+    assert!(!step2_tree.contains("Rig hierarchy joints"), "{step2_tree}");
+    assert!(!step2_tree.contains("Forage and build triggers"), "{step2_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-step-discuss" },
+            { "op": "click", "test_id": "chat:decision:odec_3:q2" },
+            { "op": "type_text", "text": "Does 1.4 m/s feel brisk?" },
+            { "op": "click", "test_id": "chat:decision:odec_3:q2-send" }
+        ]),
+    );
+    let stream_body = app
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Stream(command) => match *command {
+                StreamCommand::DecisionChat { body, .. } => Some(body),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        stream_body.anchored_section_heading.as_deref(),
+        Some("Movement speed and gait")
+    );
+    assert!(
+        stream_body
+            .anchored_section_body
+            .as_deref()
+            .is_some_and(|body| body.contains("stride cadence") && !body.contains("Height is 1.75 m.")),
+        "{:?}",
+        stream_body.anchored_section_body
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dchat-back" },
+            { "op": "click", "test_id": "plan-view-in-plan" },
+            { "op": "assert_node", "test_id": "plan-section-1", "selected": true },
+            { "op": "click", "test_id": "plan-return-to-decision" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" },
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Missing clip triggers" },
+            { "op": "assert_node", "test_id": "plan-anchored-context-body" }
+        ]),
+    );
+    let step3_tree = app.dump_tree().unwrap();
+    assert!(step3_tree.contains("Forage and build triggers"), "{step3_tree}");
+    assert!(!step3_tree.contains("Height is 1.75 m."), "{step3_tree}");
+    assert!(!step3_tree.contains("stride cadence"), "{step3_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "decision-approve" }
+        ]),
+    );
+    let answer = app.state().decisions[0].answer.clone().unwrap_or_default();
+    for expected in [
+        "[Section: Proportion style]",
+        "[Section: Movement speed and gait]",
+        "[Section: Missing clip triggers]",
+    ] {
+        assert!(answer.contains(expected), "{expected} missing from {answer}");
+    }
+}
+
+#[test]
+fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let spec_markdown = "## Design\n\n\
+        ### Rig layout\n\n\
+        #### Shoulder twist\n\nUpper arm twist bone distributes 50% roll.\n\n\
+        #### Foot roll\n\nAnkle pivot locks heel contact during walk cycles.\n\n\
+        ### Movement speed and gait\n\nStride cycle tunes walk tempo to 1.4 m/s.\n\n\
+        ### Clip triggers\n\nCombat and gather clips wait on animation events.";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_nested".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Nested rig spec".into(),
+        content: Some(spec_markdown.into()),
+        ..Default::default()
+    }];
+    state.decisions[0].questions[0].prompt = "Should shoulders use twist bones?".into();
+    state.decisions[0].questions[0].section_heading = Some("Foot roll".into());
+    state.decisions[0].questions[1].prompt = "How should walk stride tempo behave?".into();
+    state.decisions[0].questions[1].section_heading = Some("Design".into());
+    state.decisions[0].questions[2].prompt = "Wait on animation events?".into();
+    state.decisions[0].questions[2].section_heading = Some("Design › Clip triggers".into());
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Foot roll" }
+        ]),
+    );
+    let step1_tree = app.dump_tree().unwrap();
+    assert!(step1_tree.contains("Ankle pivot locks heel contact"), "{step1_tree}");
+    assert!(!step1_tree.contains("Upper arm twist bone"), "{step1_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Movement speed and gait" }
+        ]),
+    );
+    let step2_tree = app.dump_tree().unwrap();
+    assert!(step2_tree.contains("Stride cycle tunes walk tempo"), "{step2_tree}");
+    assert!(!step2_tree.contains("Combat and gather clips"), "{step2_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "assert_node", "test_id": "plan-anchored-context", "label_contains": "Design › Clip triggers" }
+        ]),
+    );
+    let step3_tree = app.dump_tree().unwrap();
+    assert!(step3_tree.contains("Combat and gather clips"), "{step3_tree}");
+    assert!(!step3_tree.contains("Stride cycle tunes walk tempo"), "{step3_tree}");
+}

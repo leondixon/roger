@@ -333,7 +333,7 @@ const STOP_WORDS: [&str; 22] = [
     "when", "where", "what", "which", "how", "your", "have", "will", "plan", "section", "option",
 ];
 
-fn significant_tokens(raw: &str) -> HashSet<String> {
+pub(super) fn significant_tokens(raw: &str) -> HashSet<String> {
     normalize_plan_heading(raw)
         .split(' ')
         .filter(|word| word.len() >= 3 && !STOP_WORDS.contains(word))
