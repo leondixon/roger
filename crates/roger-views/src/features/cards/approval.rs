@@ -381,9 +381,10 @@ impl Card<'_> {
                 .child(divider(tokens));
         }
         let to = self.destination_label();
-        let hovered = self.ctx.is_hovered("appr-destination")
-            || self.ctx.ui.popovers.is_open(DESTINATIONS);
-        let trigger = Element::row(Role::Button)
+        let hovered = !self.busy
+            && (self.ctx.is_hovered("appr-destination")
+                || self.ctx.ui.popovers.is_open(DESTINATIONS));
+        let mut trigger = Element::row(Role::Button)
             .with_test_id("appr-destination")
             .with_label(format!("Change destination, currently {to}"))
             .with_action(
@@ -394,8 +395,13 @@ impl Card<'_> {
                 }
                 .into(),
             )
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
+            .with_disabled(self.busy)
+            .with_focusable(!self.busy)
+            .with_cursor(if self.busy {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
             .with_style(
                 LayoutStyle::row()
                     .px(6.0)
@@ -413,6 +419,9 @@ impl Card<'_> {
             .with_radius(tokens.radius_sm)
             .child(label(to, 13.0, FontWeight::Regular, tokens.text_primary))
             .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+        if self.busy {
+            trigger = trigger.with_effects(0.5, 0.0, 0.0);
+        }
         let mut value = hstack(6.0)
             .with_style(
                 LayoutStyle::row()
@@ -609,8 +618,13 @@ impl Card<'_> {
                 }
                 .into(),
             )
-            .with_focusable(true)
-            .with_cursor(CursorKind::Text)
+            .with_disabled(self.busy)
+            .with_focusable(!self.busy)
+            .with_cursor(if self.busy {
+                CursorKind::Default
+            } else {
+                CursorKind::Text
+            })
             .with_tooltip("Edit the message");
         for block in &blocks {
             col = col.child(self.slack_block(block));
@@ -916,7 +930,12 @@ impl Card<'_> {
             .child(search);
         let command = SlackCommand::Channels {};
         if ctx.state.is_loading(command.clone()) {
-            panel = panel.child(self.muted("Loading your conversations", 12.0));
+            panel = panel.child(
+                Element::row(Role::Status)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 12.0))
+                    .child(self.muted("Loading your conversations", 12.0)),
+            );
         } else if let Some(error) = ctx.state.load_error(command) {
             panel = panel
                 .child(paragraph(error, 12.0, tokens.danger, 1.4))
@@ -1010,23 +1029,39 @@ impl Card<'_> {
                     .shrink(0.0),
             );
         if rejecting {
-            row = row
-                .child(self.button(
-                    "appr-confirm-reject",
-                    "Confirm reject",
-                    ButtonVariant::Danger,
-                    Some(IconKind::X),
-                    None,
-                    CardsAction::RejectRequest(self.id()).into(),
-                ))
-                .child(self.button(
-                    "appr-cancel-reject",
-                    "Cancel",
-                    ButtonVariant::Ghost,
-                    None,
-                    None,
-                    self.rejecting_toggle(false),
-                ));
+            let reason_draft = approval_reject_draft(&self.approval.id);
+            let reason_uploading = self
+                .ctx
+                .state
+                .features
+                .composer
+                .extras
+                .get(&reason_draft)
+                .is_some_and(|extras| {
+                    extras
+                        .attachments
+                        .iter()
+                        .any(|file| matches!(file.state, roger_state::features::composer::UploadState::Uploading))
+                });
+            let mut confirm = self.button(
+                "appr-confirm-reject",
+                "Confirm reject",
+                ButtonVariant::Danger,
+                Some(IconKind::X),
+                None,
+                CardsAction::RejectRequest(self.id()).into(),
+            );
+            if reason_uploading {
+                confirm = confirm.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+            }
+            row = row.child(confirm).child(self.button(
+                "appr-cancel-reject",
+                "Cancel",
+                ButtonVariant::Ghost,
+                None,
+                None,
+                self.rejecting_toggle(false),
+            ));
         } else {
             let approve = if self.form.is_dm_access {
                 "Allow for this agent"
@@ -1212,6 +1247,9 @@ pub fn build_approval_card<'a>(
             &approval.summary,
             (active_idx, total),
         ))
+        .children(
+            task.and_then(|task| crate::features::status_chips::relations_strip(ctx, task, false)),
+        )
         .child(divider(tokens))
         .child(body);
     if let Some(footer) = task.and_then(|task| artifacts_footer(ctx, task)) {

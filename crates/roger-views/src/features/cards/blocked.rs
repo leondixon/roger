@@ -107,12 +107,13 @@ pub fn build_blocked_card(
                 .clip(),
         )
         .child(heading(ctx, &task.title))
-        .child(section(ctx, "What this thread will do").child(markdown(
-            ctx,
-            &format!("blocked:{id}"),
-            goal,
-            Some(id),
-        )))
+        .child(section(ctx, "What this thread will do").child({
+            let mut area = roger_kit::scroll_area(ctx.ui, &format!("blocked-goal:{id}"), tokens)
+                .child(markdown(ctx, &format!("blocked:{id}"), goal, Some(id)));
+            area.style.max_height = roger_layout::Dim::Px(240.0);
+            area.style.width = roger_layout::Dim::Percent(100.0);
+            area
+        }))
         .child(waiting);
     if let Some(note) = task.block_note.as_deref().filter(|note| !note.is_empty()) {
         content = content.child(section(ctx, "Note about waiting").child(markdown(

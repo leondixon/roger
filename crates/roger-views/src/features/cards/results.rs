@@ -94,10 +94,11 @@ impl<'a> Results<'a> {
             } else {
                 tokens.text_secondary
             };
+            let kind = roger_state::logic::threads::design_canvas::artifact_kind_label(&artifact.kind);
             let mut item = Element::row(Role::Button)
                 .with_test_id(&id)
                 .with_label(artifact.title.as_str())
-                .with_tooltip(format!("{}: {}", artifact.kind, artifact.title))
+                .with_tooltip(format!("{kind}: {}", artifact.title))
                 .with_action(InspectorAction::ShowArtifact(artifact.id.clone()).into())
                 .with_focusable(true)
                 .with_focused(focused)
@@ -234,7 +235,22 @@ impl<'a> Results<'a> {
             .iter()
             .any(|option| option.id == sub.id && option.recommended);
         match subthread_state(sub) {
-            SubthreadState::Updating => Some(badge("Updating", Tone::Muted, tokens)),
+            SubthreadState::Updating => Some(
+                Element::row(Role::Badge)
+                    .with_label("Updating")
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(7.0, 2.0))
+                            .gap(4.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.bg_surface)
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(999.0)
+                    .child(Element::icon(IconKind::Loader2, tokens.text_muted, 10.0))
+                    .child(label("Updating", 10.0, FontWeight::Medium, tokens.text_muted)),
+            ),
             SubthreadState::Asking => Some(badge("Has a question", Tone::Warning, tokens)),
             SubthreadState::Ready if recommended => {
                 Some(badge("Recommended", Tone::Accent, tokens))
@@ -530,19 +546,24 @@ impl<'a> Results<'a> {
     }
 
     fn working(&self) -> Element {
+        let tokens = self.ctx.tokens;
         let activity = self
             .ctx
             .state
             .live_activity
             .get(&self.task.id)
             .map_or("Updating this card", String::as_str);
-        label(
-            activity,
-            11.0,
-            FontWeight::Regular,
-            self.ctx.tokens.text_secondary,
-        )
-        .with_test_id("results-working")
+        Element::row(Role::Status)
+            .with_test_id("results-working")
+            .with_label(activity)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+            .child(Element::icon(IconKind::Loader2, tokens.text_secondary, 11.0))
+            .child(label(
+                activity,
+                11.0,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            ))
     }
 
     fn note(&self) -> Element {

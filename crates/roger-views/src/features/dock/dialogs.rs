@@ -395,27 +395,29 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         .as_ref()
         .map_or_else(|| tier_model.clone(), |(_, label)| label.clone());
     let toggle_id = "dock-flag-specific";
+    let mut tier_style = LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch);
+    tier_style.grid_columns = 2;
     let mut tiers = Element::row(Role::Region)
         .with_label("Expected routing tier")
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Stretch));
+        .with_style(tier_style);
     for option in &options {
         let current = actual == Some(option.tier);
         let selected = chosen.is_none() && flag.tier == option.tier.id();
         let id = format!("dock-flag-tier-{}", option.tier.id());
-        let name = option.tier.short_title();
+        let name = option.tier.title();
         let tile = Element::column(Role::Button)
-            .with_label(format!(
-                "{}: {}",
-                option.tier.title(),
-                option.compact_model_label
-            ))
+            .with_label(format!("{name}: {}", option.compact_model_label))
             .with_checked(Some(selected))
             .with_disabled(current)
             .with_action(DockAction::FlagTier(option.tier.id().to_string()).into())
             .with_focusable(!current)
-            .with_cursor(CursorKind::Pointer)
+            .with_cursor(if current {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
             .with_tooltip(option.tier.description())
-            .with_style(LayoutStyle::column().w(82.0).p(6.0).gap(3.0).shrink(0.0))
+            .with_style(LayoutStyle::column().w_full().p(8.0).gap(3.0).shrink(0.0))
             .with_background(if selected {
                 tokens.accent_soft
             } else {
@@ -446,6 +448,12 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 },
             ))
             .child(paragraph(
+                option.tier.description(),
+                10.0,
+                tokens.text_muted,
+                1.3,
+            ))
+            .child(paragraph(
                 option.compact_model_label.clone(),
                 9.5,
                 tokens.text_secondary,
@@ -453,13 +461,41 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
             ));
         tiers = tiers.child(tile);
     }
-    let mut body = card
+    let header_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
         .child(label(
             "Flag wrong model",
             15.0,
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
+        .child(spacer())
+        .child(
+            Element::row(Role::Button)
+                .with_test_id("dock-flag-close")
+                .with_label("Close")
+                .with_tooltip("Close")
+                .with_action(DockAction::CloseFlag.into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(24.0)
+                        .h(24.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_radius(6.0)
+                .with_background(if ctx.is_hovered("dock-flag-close") {
+                    tokens.bg_surface_hover
+                } else {
+                    roger_core::Color::TRANSPARENT
+                })
+                .child(Element::icon(IconKind::X, tokens.text_muted, 13.0)),
+        );
+    let mut body = card
+        .child(header_row)
         .child(paragraph(
             "Saves context so Roger routes similar prompts better next time.",
             11.5,
@@ -648,7 +684,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 DockAction::CloseFlag.into(),
             ))
             .child(
-                footer_button(
+                button(
                     "dock-flag-submit",
                     if submitting {
                         "Saving…"
@@ -656,7 +692,11 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                         "Save routing feedback"
                     },
                     ButtonVariant::Primary,
+                    Some(IconKind::Flag),
                     DockAction::FlagSubmit.into(),
+                    ctx.is_hovered("dock-flag-submit"),
+                    ctx.is_focused("dock-flag-submit"),
+                    tokens,
                 )
                 .with_disabled(submitting || !can_submit),
             ),

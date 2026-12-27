@@ -419,6 +419,7 @@ fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
                 FontWeight::Regular,
                 tokens.text_muted,
             ))
+            .child(Element::icon(IconKind::Download, tokens.text_muted, 12.0))
     });
     let mut style = LayoutStyle::row().gap(6.0);
     style.grid_columns = if all.len() > 1 { 2 } else { 0 };
@@ -444,7 +445,7 @@ fn lookups(ctx: &RenderCtx<'_>, count: usize) -> Element {
         )
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_pill)
-        .child(Element::icon(IconKind::FileText, tokens.text_muted, 11.0))
+        .child(Element::icon(IconKind::FileSearch, tokens.text_muted, 11.0))
         .child(label(
             text,
             tokens.size_2xs,

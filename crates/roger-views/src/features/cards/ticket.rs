@@ -114,11 +114,16 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
         .with_radius(8.0)
         .child(top);
     if let Some(description) = shown.description.filter(|_| open) {
-        context = context.child(if description.is_empty() {
+        let desc = if description.is_empty() {
             paragraph("No description", 12.0, tokens.text_muted, 1.45)
         } else {
-            markdown(ctx, format!("plan-ticket:{key}"), "", description)
-        });
+            let mut area = roger_kit::scroll_area(ctx.ui, &format!("plan-ticket-scroll:{key}"), tokens)
+                .child(markdown(ctx, format!("plan-ticket:{key}"), "", description));
+            area.style.max_height = roger_layout::Dim::Px(110.0);
+            area.style.width = roger_layout::Dim::Percent(100.0);
+            area
+        };
+        context = context.child(desc);
     }
     Some(context)
 }

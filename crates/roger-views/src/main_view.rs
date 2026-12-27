@@ -2399,9 +2399,9 @@ fn build_plan_card(
     };
 
     let note_placeholder = match stage {
-        PlanStage::Question { .. } => "Add a note or nuance for this decision... (optional)",
-        PlanStage::Approve => "Add build guidance, or send changes to revise the plan...",
-        PlanStage::Document => "Add a note or nuance for this plan... (optional)",
+        PlanStage::Question { .. } => "Add a note or nuance for this decision… (optional)",
+        PlanStage::Approve => "Add build guidance, or send changes to revise the plan…",
+        PlanStage::Document => "Add a note or nuance for this plan… (optional)",
     };
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
     let note_dock = note_dock(ctx, "plan-note", note_id, note_placeholder);
@@ -2412,7 +2412,7 @@ fn build_plan_card(
     } else if plan_step == 0 {
         "Start Decisions"
     } else {
-        "Next Decision"
+        "Next decision"
     };
     let primary_cta = match stage {
         PlanStage::Document | PlanStage::Question { .. } => button_with_kbd(
@@ -3225,6 +3225,7 @@ fn build_plan_step_approve(
         reread_btn = reread_btn.with_background(tokens.bg_surface_hover);
     }
 
+    let questions_count = decision.map_or(0, |d| plan_questions(d).len());
     let top_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -3234,8 +3235,8 @@ fn build_plan_step_approve(
                 .shrink(0.0),
         )
         .child(label(
-            match decision.map_or(0, |d| plan_questions(d).len()) {
-                0 => "Ready to approve".to_string(),
+            match questions_count {
+                0 => "Plan ready for review".to_string(),
                 1 => "Ready to approve · 1 decision settled".to_string(),
                 count => format!("Ready to approve · {count} decisions settled"),
             },
@@ -3251,28 +3252,30 @@ fn build_plan_step_approve(
         .filter(|s| !s.is_empty())
         .unwrap_or_default();
 
-    let settled_header = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(label(
-            "Settled decisions",
-            11.0,
-            FontWeight::SemiBold,
-            tokens.text_muted,
-        ))
-        .child(spacer())
-        .child(label(
-            "Click any row to change",
-            11.0,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+    let settled_header = (questions_count > 0).then(|| {
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(label(
+                "Settled decisions",
+                11.0,
+                FontWeight::SemiBold,
+                tokens.text_muted,
+            ))
+            .child(spacer())
+            .child(label(
+                "Click any row to change",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ))
+    });
 
     let upper = Element::column(Role::Region)
         .with_style(
@@ -3299,7 +3302,7 @@ fn build_plan_step_approve(
             .with_role(Role::Heading),
         )
         .child(paragraph(summary_text, 13.0, tokens.text_primary, 1.45))
-        .child(settled_header);
+        .children(settled_header);
 
     let mut body = scroll_area(ctx.ui, "plan-approve-body", tokens)
         .with_style(
@@ -3313,7 +3316,7 @@ fn build_plan_step_approve(
         )
         .child(upper);
 
-    if let Some(dec) = decision {
+    if let Some(dec) = decision.filter(|_| questions_count > 0) {
         let answers = ctx.state.answers(&dec.id);
         let mut settled_list = Element::column(Role::List)
             .with_label("Settled decisions")
@@ -3604,22 +3607,49 @@ fn build_decision_card(
     let send = UiAction::ApproveDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
-    let primary = button_with_kbd(
-            "decision-approve",
-            if later_questions { "Next question" } else { "Confirm choice" },
-            ButtonVariant::Primary,
-            None,
-            None,
-            Some("⌘1"),
-            if later_questions {
-                UiAction::SetPlanStep(ctx.state.plan_step + 1)
-            } else {
-                UiAction::ApproveDecision { decision_id }
-            },
-            ctx.is_hovered("decision-approve"),
-            ctx.is_focused("decision-approve"),
-            tokens,
-        );
+    let has_selection = decision.is_some_and(|dec| {
+        let answers = ctx.state.answers(&dec.id);
+        let qid = plan_questions(dec)
+            .get(ctx.state.plan_step)
+            .map(|q| q.id.as_str())
+            .unwrap_or(&dec.id);
+        answers.get(qid).is_some_and(|a| !a.option_id.is_empty())
+    });
+    let has_note = !ctx.state.decision_note(note_id).trim().is_empty()
+        || ctx
+            .state
+            .features
+            .composer
+            .extras
+            .get(&draft)
+            .is_some_and(|e| *e != Default::default());
+    let primary_label = if later_questions {
+        "Next question"
+    } else if has_selection {
+        "Confirm choice"
+    } else {
+        "Send decision"
+    };
+    let can_submit = later_questions || has_selection || has_note;
+    let mut primary = button_with_kbd(
+        "decision-approve",
+        primary_label,
+        ButtonVariant::Primary,
+        None,
+        None,
+        Some("⌘1"),
+        if later_questions {
+            UiAction::SetPlanStep(ctx.state.plan_step + 1)
+        } else {
+            UiAction::ApproveDecision { decision_id }
+        },
+        ctx.is_hovered("decision-approve"),
+        ctx.is_focused("decision-approve"),
+        tokens,
+    );
+    if !can_submit {
+        primary = primary.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
     let footer = footer.children(hold_buttons(ctx, card, send).unwrap_or_else(|| vec![primary]));
 
     base.child(build_card_head(ctx, card, active_idx, total))
