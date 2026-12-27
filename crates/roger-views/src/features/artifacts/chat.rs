@@ -727,6 +727,8 @@ fn messages(
         }
         if live.interrupted {
             let mut notice = interrupted(ctx);
+            notice.style.width = roger_layout::Dim::Percent(100.0);
+            notice.style.min_width = roger_layout::Dim::Px(0.0);
             notice.style.flex_grow = 0.0;
             notice.style.flex_shrink = 0.0;
             list = list.child(notice);
@@ -741,7 +743,8 @@ fn messages(
                     |text| text.chars().take(100).collect(),
                 );
             list = list.child(
-                text_line(status, tokens.size_xs, tokens.text_muted)
+                wrapped(status, tokens.size_xs, tokens.text_muted)
+                    .with_style(LayoutStyle::default().w_full().min_w(0.0).shrink(0.0))
                     .with_test_id("artifact-chat-status"),
             );
         }
