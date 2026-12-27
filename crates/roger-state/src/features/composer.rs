@@ -11,7 +11,7 @@ use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, Pe
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
 use roger_protocol::{
-    AttachedContextItem, Attachment, ChatCommand, LinearCommand,
+    AutonomyMode, AttachedContextItem, Attachment, ChatCommand, LinearCommand,
     LinearIssue, LoopMode, OrchLoopConfig, SendChatMessageBody,
     StreamCommand, StreamTarget, NO_REPO_PROJECT_ID,
 };
@@ -173,6 +173,7 @@ impl AppState {
                 }));
             }
             ComposerAction::SetNode(node_id) => self.features.composer.node_id = node_id,
+            ComposerAction::SetAutonomy(mode) => self.set_launcher_autonomy(mode),
             ComposerAction::ReplyToCard(card_id) => self.features.composer.reply_card_id = card_id,
             ComposerAction::RemoveQueued(id) => {
                 let queue = &mut self.features.composer.queue;
@@ -349,8 +350,10 @@ impl AppState {
             |card| build_reply_card_followup_prompt(card, &draft),
         );
         let mut content = self.with_target_project_prompt(&prompt);
-        if self.autonomous_mode {
-            content = format!("[Autonomous mode: full]\n{content}");
+        match self.launcher_autonomy() {
+            AutonomyMode::Off => {}
+            AutonomyMode::Full => content = format!("[Autonomous mode: full]\n{content}"),
+            AutonomyMode::Turbo => content = format!("[Autonomous mode: turbo]\n{content}"),
         }
         if let Some(config) = &self.features.composer.loop_config {
             let config = serde_json::to_string(config).expect("loop settings serialize");
@@ -378,6 +381,7 @@ impl AppState {
             ..Default::default()
         };
         self.autonomous_mode = false;
+        self.turbo_mode = false;
         self.dispatch_turn(turn, content, draft, extras, node_id)
     }
 

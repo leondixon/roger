@@ -9,6 +9,7 @@ use serde_json::json;
 use std::io::Read;
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton};
+use winit::keyboard::ModifiersState;
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -168,6 +169,12 @@ impl RogerAppHandler {
                 let at = self.point_on(test_id)?;
                 self.click(event_loop, at, MouseButton::Right);
             }
+            TestStep::ShiftClick { test_id } => {
+                let at = self.point_on(test_id)?;
+                self.hold(event_loop, ModifiersState::SHIFT);
+                self.click(event_loop, at, MouseButton::Left);
+                self.hold(event_loop, ModifiersState::empty());
+            }
             TestStep::Hover { test_id } => {
                 let at = self.point_on(test_id)?;
                 self.move_pointer(event_loop, at);
@@ -311,6 +318,14 @@ impl RogerAppHandler {
             bail!("'{test_id}' has {selected:?} selected, not {selected_text:?}");
         }
         Ok(())
+    }
+
+    fn hold(&mut self, event_loop: &ActiveEventLoop, keys: ModifiersState) {
+        self.window_event(
+            event_loop,
+            WindowId::dummy(),
+            WindowEvent::ModifiersChanged(keys.into()),
+        );
     }
 
     fn move_pointer(&mut self, event_loop: &ActiveEventLoop, to: Point) {

@@ -587,3 +587,100 @@ fn pointing_at_a_row_picks_out_its_robot_in_the_orbit() {
         ]),
     );
 }
+
+#[test]
+fn shift_click_turns_turbo_on_and_any_click_turns_it_off() {
+    let mut app = harness(loaded());
+    run(
+        &mut app,
+        json!([
+            { "op": "shift_click", "test_id": "autonomous-toggle" },
+            { "op": "assert_node", "test_id": "autonomous-toggle", "label_contains": "Turbo", "checked": true }
+        ]),
+    );
+    shots(&mut app, "launcher-turbo");
+    assert_eq!(app.state_mut().launcher_autonomy(), AutonomyMode::Turbo);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "autonomous-toggle" }]),
+    );
+    assert_eq!(app.state_mut().launcher_autonomy(), AutonomyMode::Off);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "autonomous-toggle" },
+            { "op": "shift_click", "test_id": "autonomous-toggle" }
+        ]),
+    );
+    assert_eq!(app.state_mut().launcher_autonomy(), AutonomyMode::Turbo);
+    run(
+        &mut app,
+        json!([{ "op": "shift_click", "test_id": "autonomous-toggle" }]),
+    );
+    assert_eq!(app.state_mut().launcher_autonomy(), AutonomyMode::Off);
+}
+
+#[test]
+fn a_turbo_request_tells_the_orchestrator_so_once() {
+    let mut state = loaded();
+    state.chat = AppState::demo().chat;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "shift_click", "test_id": "autonomous-toggle" },
+            { "op": "click", "test_id": "launcher-input" },
+            { "op": "type_text", "text": "Finish the app" }
+        ]),
+    );
+    app.take_effects();
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "launcher-send" }]),
+    );
+    let sent = format!("{:?}", app.take_effects());
+    assert!(sent.contains("[Autonomous mode: turbo]\\n"), "{sent}");
+    assert_eq!(app.state_mut().launcher_autonomy(), AutonomyMode::Off);
+}
+
+#[test]
+fn every_autonomy_mode_can_be_picked_from_the_menu() {
+    let mut app = harness(loaded());
+    for (item, mode) in [
+        ("launcher-autonomy-turbo", AutonomyMode::Turbo),
+        ("launcher-autonomy-full", AutonomyMode::Full),
+        ("launcher-autonomy-off", AutonomyMode::Off),
+    ] {
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": "launcher-autonomy" },
+                { "op": "click", "test_id": item }
+            ]),
+        );
+        assert_eq!(app.state_mut().launcher_autonomy(), mode);
+    }
+}
+
+#[test]
+fn a_turbo_thread_says_so_and_its_slices_say_where_they_run() {
+    let mut state = loaded();
+    for task in &mut state.tasks {
+        match task.id.as_str() {
+            "t1" => task.autonomy_mode = AutonomyMode::Turbo,
+            "c1" => task.node_name = Some("mini".into()),
+            _ => {}
+        }
+    }
+    assert_eq!(state.autonomy_tag("t1"), "Turbo");
+    let slice = state.tasks.iter().find(|t| t.id == "c1").unwrap().clone();
+    assert_eq!(state.runs_on(&slice).as_deref(), Some("mini"));
+    let here = OrchTask {
+        node_name: None,
+        ..slice
+    };
+    assert_eq!(state.runs_on(&here).as_deref(), Some("This Mac"));
+    let mut app = harness(state);
+    shots(&mut app, "dock-turbo");
+}

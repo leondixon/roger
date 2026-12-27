@@ -15,7 +15,7 @@ use roger_core::{MdEvent, CardsAction, HoldAction,
 };
 use roger_kit::rich::reference_hover;
 use roger_kit::{
-    autonomy_toggle, badge, button, hstack, label, menu, paragraph, rich::MarkdownView,
+    badge, button, hstack, label, menu, mode_toggle, paragraph, rich::MarkdownView,
     scroll_area, spacer, ButtonVariant, MenuItem, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement};
@@ -337,8 +337,9 @@ impl Card<'_, '_> {
             || task.merged_at.is_some()
             || task.acknowledged_at.is_some();
         if !settled {
-            right = right.child(autonomy_toggle(
+            right = right.child(mode_toggle(
                 "card-autonomy-toggle",
+                ctx.state.autonomy_tag(&task.id),
                 ctx.state.is_autonomous(&task.id),
                 UiAction::ToggleCardAutonomy(task.id.clone()),
                 ctx.is_hovered("card-autonomy-toggle"),

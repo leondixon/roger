@@ -95,11 +95,7 @@ impl AppState {
             parent_task_id: None,
             source_task_ids: Vec::new(),
             unfinished_subthreads: if is_no_repo { 0 } else { 1 },
-            autonomy_mode: if self.autonomous_mode {
-                AutonomyMode::Full
-            } else {
-                AutonomyMode::Off
-            },
+            autonomy_mode: self.launcher_autonomy(),
             node_id: None,
             node_name: None,
             created_at: now.clone(),

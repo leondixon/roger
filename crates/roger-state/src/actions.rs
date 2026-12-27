@@ -182,8 +182,13 @@ impl AppState {
                 self.resolve_decision(&decision_id, PlanAction::Revise)
             }
             UiAction::ToggleAutonomous => {
-                self.autonomous_mode = !self.autonomous_mode;
-                self.set_info_toast(if self.autonomous_mode {
+                let next = if self.launcher_autonomy().is_autonomous() {
+                    AutonomyMode::Off
+                } else {
+                    AutonomyMode::Full
+                };
+                self.set_launcher_autonomy(next);
+                self.set_info_toast(if next.is_autonomous() {
                     "Autonomous mode enabled".to_string()
                 } else {
                     "Autonomous mode disabled".to_string()

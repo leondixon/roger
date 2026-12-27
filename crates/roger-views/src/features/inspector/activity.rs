@@ -250,6 +250,13 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
         Row::Parent(parent) => Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
             .child(text_line("Sub-thread of", tokens.size_sm, tokens.text_muted))
+            .children(ctx.state.runs_on(task).map(|machine| {
+                text_line(
+                    format!("· runs on {machine}"),
+                    tokens.size_sm,
+                    tokens.text_secondary,
+                )
+            }))
             .child(small_button(
                 ctx,
                 "inspector-parent",
@@ -266,7 +273,11 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
             "inspector-autonomy-banner",
             Tone::Accent,
             "",
-            "Autonomous mode active — plans and decisions auto-resolve with recommended defaults.",
+            if ctx.state.is_turbo(&task.id) {
+                "Turbo mode active — plans and decisions auto-resolve, and the work is split across your machines."
+            } else {
+                "Autonomous mode active — plans and decisions auto-resolve with recommended defaults."
+            },
             vec![small_button(
                 ctx,
                 "inspector-autonomy-off",

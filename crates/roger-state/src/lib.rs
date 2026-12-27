@@ -217,6 +217,8 @@ pub struct AppState {
     pub selected_options: HashMap<String, String>,
     pub sidebar_filter: TaskFilter,
     pub autonomous_mode: bool,
+    #[serde(default)]
+    pub turbo_mode: bool,
     pub composer_text: String,
     pub status_toast: Option<String>,
     #[serde(default)]
@@ -463,6 +465,7 @@ impl Default for AppState {
             selected_options: HashMap::new(),
             sidebar_filter: TaskFilter::All,
             autonomous_mode: false,
+            turbo_mode: false,
             composer_text: String::new(),
             status_toast: None,
             status_toast_variant: ToastVariant::Info,

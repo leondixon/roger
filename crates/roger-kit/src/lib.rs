@@ -17,7 +17,7 @@ pub mod terminal;
 
 pub use code::diff_view;
 pub use controls::{
-    autonomy_toggle, button, button_with_kbd, chip_toggle, deck_tab_pill, flat_radio_option,
+    autonomy_toggle, button, button_with_kbd, chip_toggle, deck_tab_pill, flat_radio_option, mode_toggle,
     focus_ringed, option_row, send_button, switch_sm, tab_pill, ButtonVariant,
 };
 pub use dnd::drag_preview;

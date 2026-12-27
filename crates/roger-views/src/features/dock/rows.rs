@@ -175,7 +175,13 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask) -> Vec<Element> {
             OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
         )
     {
-        badges.push(tag("Auto", tokens.accent_text, None));
+        let turbo = dock.ctx.state.is_turbo(&task.id);
+        let color = if turbo {
+            tokens.warning
+        } else {
+            tokens.accent_text
+        };
+        badges.push(tag(dock.ctx.state.autonomy_tag(&task.id), color, None));
     }
     if let Some(badge) = describe_task_loop_badge(task).filter(|_| open) {
         let color = match badge.tone {
@@ -732,6 +738,9 @@ fn sub_row(dock: &Dock<'_, '_>, task: &OrchTask, name: &str) -> Element {
         .with_test_id(id)
         .child(label(name, 10.5, FontWeight::Regular, tokens.text_primary).ellipsis())
         .child(spacer())
+        .children(ctx.state.runs_on(task).map(|machine| {
+            label(machine, 9.5, FontWeight::Regular, tokens.text_secondary)
+        }))
         .child(label(
             subthread_state_label(task, has_card),
             9.5,
