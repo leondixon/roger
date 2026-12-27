@@ -148,12 +148,7 @@ mod tests {
                 "rgba(0, 0, 0, 0.14)"
             })
             .unwrap(),
-            shadow_pill: Color::parse_css(if dark {
-                "rgba(0, 0, 0, 0.42)"
-            } else {
-                "rgba(0, 0, 0, 0.14)"
-            })
-            .unwrap(),
+            shadow_pill: Color::parse_css("rgba(0, 0, 0, 0.42)").unwrap(),
             size_2xs: 10.0,
             size_xs: 11.0,
             size_sm: 12.0,

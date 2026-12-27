@@ -148,7 +148,7 @@ ticket_cancelled = "#5f646c"
 shadow_pop = "rgba(0, 0, 0, 0.14)"
 shadow_modal = "rgba(0, 0, 0, 0.18)"
 shadow_toast = "rgba(0, 0, 0, 0.14)"
-shadow_pill = "rgba(0, 0, 0, 0.14)"
+shadow_pill = "rgba(0, 0, 0, 0.42)"
 
 [themes.light.accents.Indigo]
 accent_color = "#5e6ad2"
