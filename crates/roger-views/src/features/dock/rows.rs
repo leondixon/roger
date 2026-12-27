@@ -2,7 +2,8 @@ use super::{sidebar_row_hover, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
-    PixelSpriteKind, RobotFace, Role, Shadow, TextAlign, TextStyle, UiAction,
+    PaintCommand, PixelSpriteKind, Point, RobotFace, Role, Shadow, Stroke, TextAlign, TextStyle,
+    UiAction, VectorPath,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -174,6 +175,41 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
     }
 }
 
+fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
+    let color = ctx.tokens.text_primary.with_alpha(0.75);
+    let center = size * 0.5;
+    let radius = (size - 1.5) * 0.5;
+    let speed = if ctx.ui.motion.reduced {
+        std::f32::consts::TAU / 3.0
+    } else {
+        std::f32::consts::TAU
+    };
+    let start = (ctx.time_sec * speed) % std::f32::consts::TAU;
+    let sweep = std::f32::consts::TAU * 0.75;
+    let steps = 18;
+    let mut path = VectorPath::default();
+    for i in 0..=steps {
+        let angle = start + sweep * (i as f32 / steps as f32);
+        let pt = Point::new(center + radius * angle.cos(), center + radius * angle.sin());
+        if i == 0 {
+            path = path.move_to(pt);
+        } else {
+            path = path.line_to(pt);
+        }
+    }
+    let cmd = PaintCommand::Path {
+        path: path.into(),
+        fill: None,
+        stroke: Some(Stroke::new(1.5, color)),
+    };
+    Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w(size).h(size).shrink(0.0))
+        .child(
+            Element::drawing(vec![cmd])
+                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
+        )
+}
+
 fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Element {
     let tokens = dock.ctx.tokens;
     let live = task.status.is_live();
@@ -212,7 +248,7 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
         ));
     }
     if live || working {
-        return slot(Element::icon(IconKind::Loader2, tokens.text_muted, 10.0));
+        return slot(dock_spinner(dock.ctx, 10.0));
     }
     slot(super::dot(match task.status {
         OrchTaskStatus::ReadyToShip => tokens.warning,
@@ -327,6 +363,14 @@ fn meta(
     Some(format!("{status} · {}", model.label))
 }
 
+#[derive(Clone, Copy)]
+enum PillTone {
+    Amber,
+    Neutral,
+    CancelMerge,
+    ShowNow,
+}
+
 struct Pill<'a> {
     id: String,
     text: &'a str,
@@ -334,14 +378,15 @@ struct Pill<'a> {
     tooltip: &'a str,
     icon: Option<IconKind>,
     action: UiAction,
-    strong: bool,
+    tone: PillTone,
+    margin_right: f32,
 }
 
 fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
     let tokens = ctx.tokens;
     let active = ctx.is_hovered(&pill.id) || ctx.is_focused(&pill.id);
-    let (color, bg, border) = if pill.strong {
-        (
+    let (color, bg, border) = match pill.tone {
+        PillTone::Amber => (
             tokens.warning,
             if active {
                 tokens.warning.with_alpha(0.22)
@@ -353,9 +398,8 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
             } else {
                 tokens.warning.with_alpha(0.42)
             },
-        )
-    } else {
-        (
+        ),
+        PillTone::Neutral => (
             tokens.text_primary,
             if active {
                 tokens.bg_surface_hover
@@ -367,8 +411,41 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
             } else {
                 tokens.border_medium
             },
-        )
+        ),
+        PillTone::CancelMerge => {
+            if active {
+                (
+                    tokens.danger,
+                    tokens.danger.with_alpha(0.14),
+                    tokens.danger.with_alpha(0.48),
+                )
+            } else {
+                (tokens.text_primary, tokens.bg_surface, tokens.border_medium)
+            }
+        }
+        PillTone::ShowNow => (
+            tokens.text_primary,
+            if active {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            },
+            tokens.border_medium,
+        ),
     };
+    let (px, font_size) = match pill.tone {
+        PillTone::ShowNow => (7.0, 10.0),
+        _ => (6.0, 9.5),
+    };
+    let mut style = LayoutStyle::row()
+        .h(18.0)
+        .px(px)
+        .gap(3.0)
+        .align(Align::Center)
+        .shrink(0.0);
+    if pill.margin_right > 0.0 {
+        style = style.margin(Edges::new(0.0, pill.margin_right, 0.0, 0.0));
+    }
     let mut button = Element::row(Role::Button)
         .with_label(pill.name)
         .with_action(pill.action)
@@ -376,14 +453,7 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_tooltip(pill.tooltip)
-        .with_style(
-            LayoutStyle::row()
-                .h(18.0)
-                .px(6.0)
-                .gap(3.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
+        .with_style(style)
         .with_background(bg)
         .with_border(Border::new(1.0, border))
         .with_radius(999.0);
@@ -392,10 +462,10 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
     }
     button
         .with_test_id(pill.id)
-        .child(label(pill.text, 9.5, FontWeight::SemiBold, color))
+        .child(label(pill.text, font_size, FontWeight::SemiBold, color))
 }
 
-fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
+fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool, margin_right: f32) -> Element {
     let paused = is_compute_paused_task(task);
     let (text, tooltip) = if paused {
         (
@@ -418,13 +488,14 @@ fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
             tooltip,
             icon: Some(IconKind::Play),
             action: DockAction::StartNow(task.id.clone()).into(),
-            strong: true,
+            tone: PillTone::Amber,
+            margin_right,
         },
         busy,
     )
 }
 
-fn resume(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
+fn resume(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool, margin_right: f32) -> Element {
     pill(
         ctx,
         Pill {
@@ -434,7 +505,8 @@ fn resume(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
             tooltip: "Resume thread",
             icon: Some(IconKind::Play),
             action: DockAction::Resume(task.id.clone()).into(),
-            strong: true,
+            tone: PillTone::Amber,
+            margin_right,
         },
         busy,
     )
@@ -452,6 +524,7 @@ fn merge_pill(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 LayoutStyle::row()
                     .h(18.0)
                     .px(6.0)
+                    .margin(Edges::new(0.0, 4.0, 0.0, 0.0))
                     .gap(3.0)
                     .align(Align::Center)
                     .shrink(0.0),
@@ -469,11 +542,51 @@ fn merge_pill(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     )
 }
 
-fn actions(
+fn resting_pill(
     dock: &Dock<'_, '_>,
     section: ThreadDockSection,
     task: &OrchTask,
-    open_row: bool,
+    subject: &str,
+) -> Option<Element> {
+    let ctx = dock.ctx;
+    let busy = ctx.state.is_thread_busy(&task.id);
+    let has_card = dock.threads.card_index(&task.id).is_some();
+    let blocked = section == ThreadDockSection::Blocked;
+    let queued = section == ThreadDockSection::Queued;
+    let resumable = can_resume(task, has_card);
+    if blocked {
+        let id = &task.id;
+        return Some(pill(
+            ctx,
+            Pill {
+                id: format!("blocked-why-{id}"),
+                text: "Why?",
+                name: format!("Why is {subject} blocked?"),
+                tooltip: "See why this thread is blocked",
+                icon: None,
+                action: UiAction::OpenBlockedCard(id.clone()),
+                tone: PillTone::Neutral,
+                margin_right: 4.0,
+            },
+            false,
+        ));
+    }
+    if queued {
+        return Some(start_now(ctx, task, busy, 4.0));
+    }
+    if let Some(merge) = merge_pill(ctx, task) {
+        return Some(merge);
+    }
+    if resumable {
+        return Some(resume(ctx, task, busy, 4.0));
+    }
+    None
+}
+
+fn hover_actions(
+    dock: &Dock<'_, '_>,
+    section: ThreadDockSection,
+    task: &OrchTask,
     subject: &str,
 ) -> Vec<Element> {
     let ctx = dock.ctx;
@@ -484,25 +597,24 @@ fn actions(
     let resumable = can_resume(task, has_card);
     let mut shown = Vec::new();
     if blocked {
-        if open_row {
-            let id = &task.id;
-            shown.push(pill(
-                ctx,
-                Pill {
-                    id: format!("blocked-start-{id}"),
-                    text: "Start anyway",
-                    name: format!("Start {subject} anyway"),
-                    tooltip: "Start this blocked thread anyway",
-                    icon: Some(IconKind::Play),
-                    action: UiAction::StartBlockedThread(id.clone()),
-                    strong: true,
-                },
-                busy,
-            ));
-        }
+        let id = &task.id;
+        shown.push(pill(
+            ctx,
+            Pill {
+                id: format!("blocked-start-{id}"),
+                text: "Start anyway",
+                name: format!("Start {subject} anyway"),
+                tooltip: "Start this blocked thread anyway",
+                icon: Some(IconKind::Play),
+                action: UiAction::StartBlockedThread(id.clone()),
+                tone: PillTone::Amber,
+                margin_right: 2.0,
+            },
+            busy,
+        ));
     } else if queued {
-        shown.push(start_now(ctx, task, busy));
-    } else if open_row && can_cancel_merge(task) {
+        shown.push(start_now(ctx, task, busy, 2.0));
+    } else if can_cancel_merge(task) {
         shown.push(pill(
             ctx,
             Pill {
@@ -512,45 +624,44 @@ fn actions(
                 tooltip: "Cancel automatic merge",
                 icon: None,
                 action: DockAction::CancelMerge(task.id.clone()).into(),
-                strong: true,
+                tone: PillTone::CancelMerge,
+                margin_right: 2.0,
             },
             busy,
         ));
     } else if let Some(merge) = merge_pill(ctx, task) {
         shown.push(merge);
     } else if resumable {
-        shown.push(resume(ctx, task, busy));
+        shown.push(resume(ctx, task, busy, 2.0));
     }
-    if open_row {
-        let (name, tooltip, icon, action) = if is_cancellable(task.status) {
-            (
-                format!("Cancel thread {subject}"),
-                "Cancel thread",
-                IconKind::X,
-                DockAction::Cancel(task.id.clone()),
-            )
-        } else {
-            (
-                format!("Remove thread {subject}"),
-                "Remove thread",
-                IconKind::Trash2,
-                DockAction::Remove(task.id.clone()),
-            )
-        };
-        shown.push(
-            super::small_button(
-                ctx,
-                &format!("task-end-{}", task.id),
-                &name,
-                icon,
-                11.0,
-                action.into(),
-            )
-            .with_disabled(busy)
-            .with_tooltip(tooltip)
-            .guard_presses(task.id.clone()),
-        );
-    }
+    let (name, tooltip, icon, action) = if is_cancellable(task.status) {
+        (
+            format!("Cancel thread {subject}"),
+            "Cancel thread",
+            IconKind::X,
+            DockAction::Cancel(task.id.clone()),
+        )
+    } else {
+        (
+            format!("Remove thread {subject}"),
+            "Remove thread",
+            IconKind::Trash2,
+            DockAction::Remove(task.id.clone()),
+        )
+    };
+    shown.push(
+        super::small_button(
+            ctx,
+            &format!("task-end-{}", task.id),
+            &name,
+            icon,
+            11.0,
+            action.into(),
+        )
+        .with_disabled(busy)
+        .with_tooltip(tooltip)
+        .guard_presses(task.id.clone()),
+    );
     if blocked {
         let id = &task.id;
         shown.push(pill(
@@ -562,7 +673,8 @@ fn actions(
                 tooltip: "See why this thread is blocked",
                 icon: None,
                 action: UiAction::OpenBlockedCard(id.clone()),
-                strong: false,
+                tone: PillTone::Neutral,
+                margin_right: 0.0,
             },
             false,
         ));
@@ -962,10 +1074,20 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         selected: is_selected(ctx, dock, &task.id),
         crew_highlighted: crew_highlight.is_some(),
     };
-    let row_actions = actions(dock, section, task, open_row, &subject);
+    let resting = resting_pill(dock, section, task, &subject);
     let mut top = shell(dock, task, main_part(dock, line), crew_highlight);
-    if !row_actions.is_empty() {
-        if subs.is_empty() && open_row {
+    if let Some(mut rest_el) = resting {
+        if open_row && subs.is_empty() {
+            rest_el.test_id = None;
+            rest_el.action = None;
+            rest_el.focusable = false;
+            rest_el = rest_el.with_effects(0.0, 0.0, 0.0);
+        }
+        top = top.child(rest_el);
+    }
+    if open_row {
+        let row_actions = hover_actions(dock, section, task, &subject);
+        if subs.is_empty() {
             let base_bg = if dock.elevated {
                 tokens.bg_surface
             } else {
@@ -994,8 +1116,8 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                             ))
                             .align(Align::Center),
                     )
-                    .child(fade_strip(0.35, 6.0))
-                    .child(fade_strip(0.75, 6.0))
+                    .child(fade_strip(0.35, 8.0))
+                    .child(fade_strip(0.75, 8.0))
                     .child(
                         Element::row(Role::Region)
                             .with_style(
@@ -1029,7 +1151,8 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                 tooltip: "Compare what is ready now and let the rest finish",
                 icon: None,
                 action: DockAction::ShowResults(task.id.clone()).into(),
-                strong: false,
+                tone: PillTone::ShowNow,
+                margin_right: 0.0,
             },
             ctx.state.is_thread_busy(&task.id),
         ));
@@ -1219,7 +1342,7 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
                 )
                 .with_background(tokens.bg_surface)
                 .with_radius(tokens.radius_sm)
-                .child(resume(ctx, task, busy))
+                .child(resume(ctx, task, busy, 2.0))
                 .child(
                     super::small_button(
                         ctx,
