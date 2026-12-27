@@ -21,9 +21,12 @@ use crate::fields::plan_reply_field;
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
 use crate::logic::plan::plan_card::{
-    build_initial_plan_answers, format_plan_submission, is_question_step_valid, plan_questions,
-    PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, PLAN_OTHER_OPTION_ID,
+    build_initial_plan_answers, can_offer_build_model, format_plan_submission,
+    is_question_step_valid, plan_questions, resolve_approval_build_model, BuildModelChoice,
+    PlanAction, PlanAnswer, PlanAnswers, PlanSubmission, DEFAULT_STAGE2_BUILD_AGENT,
+    DEFAULT_USE_BUILD_MODEL, PLAN_OTHER_OPTION_ID,
 };
+use crate::logic::plan::plan_sections::find_display_section_by_heading;
 use crate::logic::plan::plan_replies::merge_plan_reply;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
@@ -35,8 +38,8 @@ use roger_core::{
 use roger_protocol::{
     Attachment,
     StreamTarget,
-    OrchDecision, OrchPlanReply, PermissionRequestEvent, PlanCommand, PlanReplyMessageBody,
-    ResolveDecisionBody, TierChoice,
+    OrchDecision, OrchPlanQuote, OrchPlanReply, PermissionRequestEvent, PlanCommand,
+    PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -49,6 +52,7 @@ pub struct DecisionDraft {
     /// why: a decision without questions keeps its answer under its own id.
     pub answers: PlanAnswers,
     pub build_model: Option<TierChoice>,
+    pub quotes: Vec<OrchPlanQuote>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -396,6 +400,43 @@ impl AppState {
             .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
     }
 
+    pub fn default_plan_build_model(&self, decision: &OrchDecision) -> Option<TierChoice> {
+        let is_plan = decision.kind == "plan";
+        if !is_plan {
+            return None;
+        }
+        let task = self.task_by_id(&decision.task_id);
+        let settings = self.settings.as_ref();
+        let target_model = settings
+            .map(|s| s.orchestration_build_model.trim())
+            .filter(|m| !m.is_empty());
+        let target_agent = settings
+            .map(|s| s.orchestration_build_agent.trim())
+            .filter(|a| !a.is_empty());
+        let choice = BuildModelChoice {
+            is_plan,
+            current_model: task.map_or("", |t| t.model.as_str()),
+            current_agent_id: task.map_or("", |t| t.agent_id.as_str()),
+            target_model,
+            target_agent_id: target_agent,
+        };
+        let (antigravity_ok, claude_ok) = match &self.features.settings.integrations {
+            Some(status) => (status.antigravity.available, status.claude_code.available),
+            None => (true, true),
+        };
+        if !can_offer_build_model(choice, antigravity_ok, claude_ok) {
+            return None;
+        }
+        let model =
+            resolve_approval_build_model(choice, PlanAction::Approve, DEFAULT_USE_BUILD_MODEL)?;
+        Some(TierChoice {
+            agent: target_agent
+                .unwrap_or(DEFAULT_STAGE2_BUILD_AGENT)
+                .to_string(),
+            model: model.to_string(),
+        })
+    }
+
     pub(crate) fn decision_answer(
         &self,
         decision: &OrchDecision,
@@ -434,6 +475,34 @@ impl AppState {
         }
 
         let is_plan = decision.kind == "plan";
+        let section_headings: HashMap<String, String> = if is_plan {
+            let sections = self
+                .features
+                .cards
+                .plan_view
+                .as_ref()
+                .map(|view| view.sections.as_slice())
+                .unwrap_or(&[]);
+            plan_questions(decision)
+                .into_iter()
+                .filter_map(|q| {
+                    let heading = q
+                        .section_heading
+                        .as_deref()
+                        .and_then(|raw| {
+                            find_display_section_by_heading(sections, raw)
+                                .map(|sec| sec.heading.clone())
+                                .or_else(|| {
+                                    let trimmed = raw.trim();
+                                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                                })
+                        })?;
+                    Some((q.id.clone(), heading))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let answer = if is_plan || !decision.questions.is_empty() {
             let own_words = [custom, note]
                 .into_iter()
@@ -451,7 +520,7 @@ impl AppState {
                 answers: &answers,
                 discourse: &own_words,
                 selected_option_label: option.map(|option| option.label.as_str()),
-                section_headings: &HashMap::new(),
+                section_headings: &section_headings,
                 files: &HashMap::new(),
             })
         } else {
@@ -465,9 +534,13 @@ impl AppState {
                 (false, false) => format!("{lead}\n\nAdditional guidance:\n{note}"),
             }
         };
-        let build_model = draft
-            .and_then(|draft| draft.build_model.clone())
-            .filter(|_| is_plan && action == PlanAction::Approve);
+        let build_model = if is_plan && action == PlanAction::Approve {
+            draft
+                .and_then(|draft| draft.build_model.clone())
+                .or_else(|| self.default_plan_build_model(decision))
+        } else {
+            None
+        };
         Ok(ResolveDecisionBody {
             answer: Some(answer),
             option_id: option.map(|option| option.id.clone()),
@@ -550,10 +623,15 @@ impl AppState {
             self.features.composer.extras.remove(&draft);
             return None;
         }
+        let content = if text.is_empty() && !attachments.is_empty() {
+            "See the attached files.".to_string()
+        } else {
+            text
+        };
         self.request(PlanCommand::SendReplyMessage {
             reply_id,
             body: PlanReplyMessageBody {
-                content: text,
+                content,
                 attachments,
             },
         })

@@ -26,6 +26,19 @@ impl AppState {
         match action {
             UiAction::NoOp => None,
             UiAction::Run(command) => {
+                if let ApiCommand::Plan(
+                    PlanCommand::SetSideChatModel { chat_id, .. }
+                    | PlanCommand::MergeSideChat { chat_id, .. }
+                    | PlanCommand::DiscardSideChat { chat_id, .. },
+                ) = command.as_ref()
+                {
+                    let target = StreamTarget::PlanSideChat {
+                        chat_id: chat_id.clone(),
+                    };
+                    if self.features.chats.is_local(&target) {
+                        self.pending_effects.push(BackendEffect::StopStream(target));
+                    }
+                }
                 if self.connection.is_demo() {
                     self.set_info_toast(format!(
                         "Demo: nothing was sent to {}",
@@ -188,11 +201,6 @@ impl AppState {
                     AutonomyMode::Full
                 };
                 self.set_launcher_autonomy(next);
-                self.set_info_toast(if next.is_autonomous() {
-                    "Autonomous mode enabled".to_string()
-                } else {
-                    "Autonomous mode disabled".to_string()
-                });
                 None
             }
             UiAction::SetTheme(mode) => {
@@ -490,7 +498,7 @@ impl AppState {
                 self.setup_open = false;
                 self.active_input = TextInputTarget::Launcher;
                 self.edit_prefs(|prefs| prefs.setup_seen = true);
-                None
+                self.complete_onboarding()
             }
             UiAction::SelectModelPreset(preset) => {
                 self.model_preset = preset;
@@ -640,7 +648,11 @@ impl AppState {
             }
             UiAction::SetPerfDisplayStyle(style) => {
                 self.perf_display_style = style;
-                None
+                let value = match style {
+                    PerfDisplayStyle::ThreeChip => "chips",
+                    PerfDisplayStyle::Compact => "compact",
+                };
+                self.patch_settings(json!({ "performance_strip_style": value }))
             }
             UiAction::ToggleThreadGroup(group) => {
                 if let Some(pos) = self
@@ -797,11 +809,15 @@ impl AppState {
                 } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
+                    self.save_cli_paths_before_closing();
+                    self.reset_settings_draft();
                     self.settings_open = false;
                     self.active_input = TextInputTarget::Launcher;
                 } else if self.setup_open {
                     self.setup_open = false;
                     self.active_input = TextInputTarget::Launcher;
+                    self.edit_prefs(|prefs| prefs.setup_seen = true);
+                    return self.complete_onboarding();
                 } else if self.inspector_open() {
                     self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
@@ -845,6 +861,20 @@ impl AppState {
                 if self.block_if_read_only("archiving chat") {
                     return None;
                 }
+                let command = ChatCommand::PatchStandalone {
+                    chat_id: chat_id.clone(),
+                    body: PatchStandaloneChatBody {
+                        status: Some(OrchStandaloneChatStatus::Archived),
+                        ..PatchStandaloneChatBody::default()
+                    },
+                };
+                let target = StreamTarget::StandaloneChat {
+                    chat_id: chat_id.clone(),
+                };
+                if let Some(stop) = self.stop_stream(target.clone()) {
+                    self.pending_effects.push(stop);
+                }
+                self.features.chats.drafts.remove(&target.key());
                 self.side_chat_model_picker_open = false;
                 let next_after =
                     if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str()) {
@@ -860,41 +890,49 @@ impl AppState {
                 self.close_chat_card_if_empty();
                 let undo = ToastAction {
                     label: "Undo".to_string(),
-                    action: Box::new(UiAction::RestoreStandaloneChat(chat_id.clone())),
+                    action: Box::new(UiAction::RestoreStandaloneChat(chat_id)),
                 };
                 self.push_toast("Chat archived", ToastVariant::Info, false, Some(undo));
-                self.request(ChatCommand::PatchStandalone {
-                    chat_id,
-                    body: PatchStandaloneChatBody {
-                        status: Some(OrchStandaloneChatStatus::Archived),
-                        ..PatchStandaloneChatBody::default()
-                    },
-                })
+                self.request(command)
             }
             UiAction::RestoreStandaloneChat(chat_id) => {
                 if self.block_if_read_only("restoring chat") {
                     return None;
                 }
-                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
-                    chat.status = OrchStandaloneChatStatus::Open;
-                    chat.updated_at = "just now".to_string();
-                }
-                self.active_standalone_chat_id = Some(chat_id.clone());
-                self.archived_chats_popover_open = false;
-                self.close_archived_chats();
-                self.show_chat_card();
-                self.request(ChatCommand::PatchStandalone {
-                    chat_id,
+                let command = ChatCommand::PatchStandalone {
+                    chat_id: chat_id.clone(),
                     body: PatchStandaloneChatBody {
                         status: Some(OrchStandaloneChatStatus::Open),
                         ..PatchStandaloneChatBody::default()
                     },
-                })
+                };
+                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+                    chat.status = OrchStandaloneChatStatus::Open;
+                    chat.updated_at = "just now".to_string();
+                }
+                self.active_standalone_chat_id = Some(chat_id);
+                self.archived_chats_popover_open = false;
+                self.close_archived_chats();
+                self.show_chat_card();
+                self.request(command)
             }
             UiAction::DiscardStandaloneChat(chat_id) => {
                 if self.block_if_read_only("discarding chat") {
                     return None;
                 }
+                let command = ChatCommand::DiscardStandalone {
+                    chat_id: chat_id.clone(),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                let target = StreamTarget::StandaloneChat {
+                    chat_id: chat_id.clone(),
+                };
+                if let Some(stop) = self.stop_stream(target.clone()) {
+                    self.pending_effects.push(stop);
+                }
+                self.features.chats.drafts.remove(&target.key());
                 self.side_chat_model_picker_open = false;
                 let next_after =
                     if self.active_standalone_chat_id.as_deref() == Some(chat_id.as_str()) {
@@ -909,7 +947,7 @@ impl AppState {
                     self.close_archived_chats();
                 }
                 self.close_chat_card_if_empty();
-                self.request(ChatCommand::DiscardStandalone { chat_id })
+                self.request(command)
             }
             UiAction::SelectStandaloneChat(chat_id) => {
                 if self
@@ -955,17 +993,24 @@ impl AppState {
                 let normalized = model_override
                     .map(|m| m.trim().to_string())
                     .filter(|m| !m.is_empty());
-                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
-                    chat.model_override = normalized.clone();
-                }
-                self.side_chat_model_picker_open = false;
-                self.request(ChatCommand::PatchStandalone {
-                    chat_id,
+                let command = ChatCommand::PatchStandalone {
+                    chat_id: chat_id.clone(),
                     body: PatchStandaloneChatBody {
-                        model_override: Some(normalized),
+                        model_override: Some(normalized.clone()),
                         ..PatchStandaloneChatBody::default()
                     },
-                })
+                };
+                let target = StreamTarget::StandaloneChat {
+                    chat_id: chat_id.clone(),
+                };
+                if let Some(stop) = self.stop_stream(target) {
+                    self.pending_effects.push(stop);
+                }
+                if let Some(chat) = self.standalone_chats.iter_mut().find(|c| c.id == chat_id) {
+                    chat.model_override = normalized;
+                }
+                self.side_chat_model_picker_open = false;
+                self.request(command)
             }
             UiAction::ScrollChat { delta_y } => {
                 self.chat_scroll.on_wheel(delta_y as f32);

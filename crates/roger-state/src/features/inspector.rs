@@ -74,35 +74,64 @@ impl AppState {
                 let text = self.inspector_input_text.trim().to_string();
                 self.send_to_thread(&task_id, text, "Follow-up")
             }
-            InspectorAction::Resume(task_id) => self.request(TaskCommand::Resume {
-                task_id,
-                prompt: None,
-            }),
+            InspectorAction::Resume(task_id) => {
+                let command = TaskCommand::Resume {
+                    task_id,
+                    prompt: None,
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
             InspectorAction::StopLoop { task_id, graceful } => {
-                self.request(TaskCommand::StopLoop { task_id, graceful })
+                let command = TaskCommand::StopLoop { task_id, graceful };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
             }
             InspectorAction::ToggleLoopOutput => {
                 self.features.inspector.loop_output_open ^= true;
                 None
             }
-            InspectorAction::ShipNow(task_id) => self.request(TaskCommand::Merge {
-                task_id,
-                body: Some(MergeTaskBody {
-                    ship_now: Some(true),
-                    ..Default::default()
-                }),
-            }),
-            InspectorAction::CancelMerge(task_id) => {
-                self.request(TaskCommand::CancelMerge { task_id })
+            InspectorAction::ShipNow(task_id) => {
+                let command = TaskCommand::Merge {
+                    task_id,
+                    body: Some(MergeTaskBody {
+                        ship_now: Some(true),
+                        ..Default::default()
+                    }),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
             }
-            InspectorAction::RetryPush(task_id) => self.request(TaskCommand::Merge {
-                task_id,
-                body: Some(MergeTaskBody {
-                    strategy: Some(MergeStrategy::RetryPush),
-                    ..Default::default()
-                }),
-            }),
+            InspectorAction::CancelMerge(task_id) => {
+                let command = TaskCommand::CancelMerge { task_id };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
+            InspectorAction::RetryPush(task_id) => {
+                let command = TaskCommand::Merge {
+                    task_id,
+                    body: Some(MergeTaskBody {
+                        strategy: Some(MergeStrategy::RetryPush),
+                        ..Default::default()
+                    }),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
             InspectorAction::RefreshActivity(task_id) => {
+                self.enqueue(TaskCommand::Detail {
+                    task_id: task_id.clone(),
+                });
                 self.request(TaskCommand::ActivitySummary {
                     task_id,
                     refresh: true,
@@ -126,17 +155,27 @@ impl AppState {
             InspectorAction::DeleteQueued {
                 task_id,
                 message_id,
-            } => self.request(TaskCommand::DeleteQueued {
-                task_id,
-                message_id,
-            }),
+            } => {
+                let command = TaskCommand::DeleteQueued {
+                    task_id,
+                    message_id,
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
             InspectorAction::ShowArtifact(artifact_id) => self.show_artifact(artifact_id),
             InspectorAction::OpenAllArtifacts(artifact_id) => {
                 self.features.artifacts.rail = true;
                 self.show_artifact(artifact_id)
             }
             InspectorAction::SendQueuedNow(task_id) => {
-                self.request(TaskCommand::DrainQueued { task_id })
+                let command = TaskCommand::DrainQueued { task_id };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
             }
         }
     }
@@ -148,7 +187,7 @@ impl AppState {
             .find(|message| message.id == message_id)
     }
 
-    fn end_queued_edit(&mut self) {
+    pub(crate) fn end_queued_edit(&mut self) {
         self.features.inspector.queued_edit = None;
         self.features.shell.fields.remove(QUEUED_EDIT_FIELD);
     }
@@ -165,16 +204,18 @@ impl AppState {
             return None;
         }
         let attachments = Some(message.attachments.clone());
-        let effect = self.request(TaskCommand::UpdateQueued {
+        let command = TaskCommand::UpdateQueued {
             task_id,
             message_id,
             body: UpdateQueuedMessageBody {
                 content,
                 attachments,
             },
-        })?;
-        self.end_queued_edit();
-        Some(effect)
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        self.request(command)
     }
 
     fn socket_effect(&self, message: ClientWsMessage) -> Option<BackendEffect> {
@@ -436,7 +477,24 @@ mod tests {
             panic!("expected an update");
         };
         assert_eq!(body.content, "second");
-        assert_eq!(body.attachments.map(|a| a.len()), Some(1));
+        assert_eq!(body.attachments.as_ref().map(|a| a.len()), Some(1));
+        assert_eq!(state.features.inspector.queued_edit.as_deref(), Some("q1"));
+        assert_eq!(sent(&mut state, save()), None);
+        let cmd = ApiCommand::Task(TaskCommand::UpdateQueued {
+            task_id: "t1".into(),
+            message_id: "q1".into(),
+            body,
+        });
+        state.apply_response(
+            &cmd,
+            roger_protocol::ApiResponse::Task(roger_protocol::TaskReply::UpdateQueued(Box::new(
+                state.tasks[0].clone(),
+            ))),
+        );
         assert_eq!(state.features.inspector.queued_edit, None);
+        assert_eq!(
+            state.status_toast.as_deref(),
+            Some("Updated queued message")
+        );
     }
 }

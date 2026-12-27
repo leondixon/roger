@@ -8,6 +8,28 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
+fn affects_provider_limits(patch: &serde_json::Value) -> bool {
+    let Some(map) = patch.as_object() else {
+        return false;
+    };
+    const KEYS: [&str; 13] = [
+        "auto_switch_on_provider_limit",
+        "fallback_on_claude_limit",
+        "fallback_on_antigravity_limit",
+        "orchestration_dispatcher_agent",
+        "orchestration_dispatcher_model",
+        "orchestration_main_agent",
+        "orchestration_main_model",
+        "orchestration_build_agent",
+        "orchestration_build_model",
+        "orchestration_sub_agent",
+        "orchestration_sub_model",
+        "orchestration_chat_agent",
+        "orchestration_chat_model",
+    ];
+    KEYS.iter().any(|key| map.contains_key(*key))
+}
+
 impl AppState {
     pub fn apply_response(&mut self, command: &ApiCommand, response: ApiResponse) {
         let key = command.key();
@@ -39,7 +61,9 @@ impl AppState {
             (ApiCommand::Project(command), ApiResponse::Project(reply)) => {
                 self.apply_project_reply(command, reply);
             }
-            (_, ApiResponse::Settings(reply)) => self.apply_settings_reply(reply),
+            (ApiCommand::Settings(command), ApiResponse::Settings(reply)) => {
+                self.apply_settings_reply(command, reply);
+            }
             (ApiCommand::Mcp(command), ApiResponse::Mcp(reply)) => {
                 self.apply_mcp_reply(command, reply);
             }
@@ -85,33 +109,112 @@ impl AppState {
             TaskReply::SetAutonomy(reply) => {
                 self.card_autonomy_overrides.remove(&reply.task.id);
                 self.receive_task(reply.task);
+                if !reply.auto_resolved_decision_ids.is_empty() {
+                    let now = self.now_iso();
+                    for id in &reply.auto_resolved_decision_ids {
+                        if let Some(decision) = self.decisions.iter_mut().find(|d| d.id == *id) {
+                            decision.status = "resolved".to_string();
+                            decision.resolved_at.get_or_insert_with(|| now.clone());
+                        }
+                        self.stop_plan_side_chats(id);
+                        self.features.cards.explainers_by_decision.remove(id);
+                    }
+                    self.clamp_deck_selection();
+                    self.set_success_toast("Autonomous mode enabled — auto-resolved pending card");
+                }
             }
-            TaskReply::SetLoop(reply)
-            | TaskReply::StopLoop(reply)
-            | TaskReply::CheckMerge(reply) => {
+            TaskReply::SetLoop(reply) | TaskReply::StopLoop(reply) => {
                 self.receive_task(reply.task);
+            }
+            TaskReply::CheckMerge(reply) => {
+                let stale = self.task_by_id(&reply.task.id).is_some_and(|existing| {
+                    !existing.updated_at.is_empty()
+                        && !reply.task.updated_at.is_empty()
+                        && existing.updated_at != reply.task.updated_at
+                });
+                if !stale {
+                    self.receive_task(reply.task);
+                }
             }
             TaskReply::Cancel(task)
             | TaskReply::Stop(task)
-            | TaskReply::Resume(task)
             | TaskReply::Block(task)
             | TaskReply::Unblock(task)
             | TaskReply::StartNow(task)
-            | TaskReply::UpdateQueued(task)
-            | TaskReply::DeleteQueued(task)
-            | TaskReply::DrainQueued(task)
             | TaskReply::SpawnFollowup(task)
             | TaskReply::ShowResults(task) => self.receive_task(*task),
+            TaskReply::Resume(task) => {
+                let from_dock = self.features.dock.awaiting.contains_key(&task.id);
+                let title = task.title.clone();
+                self.receive_task(*task);
+                if !from_dock {
+                    self.set_success_toast(format!("Resumed “{title}”"));
+                }
+            }
+            TaskReply::UpdateQueued(task) => {
+                self.end_queued_edit();
+                self.receive_task(*task);
+                self.set_success_toast("Updated queued message");
+            }
+            TaskReply::DeleteQueued(task) => {
+                self.receive_task(*task);
+                self.set_info_toast("Cancelled queued message");
+            }
+            TaskReply::DrainQueued(task) => {
+                let prev_count = self
+                    .task_by_id(&task.id)
+                    .map_or(1, |known| known.queued_messages.len());
+                let title = task.title.clone();
+                let task_id = task.id.clone();
+                let running = task.status == OrchTaskStatus::Running;
+                self.receive_task(*task);
+                if running {
+                    self.resolve_pending_decisions_for_new_turn(&task_id, None);
+                }
+                self.unacknowledge_task(&task_id);
+                let label = if prev_count > 1 {
+                    format!("Sent {prev_count} queued follow-ups to “{title}”")
+                } else {
+                    format!("Sent queued follow-up to “{title}”")
+                };
+                self.set_success_toast(label);
+            }
             TaskReply::Send(task) => {
+                let prev_queued = self
+                    .task_by_id(&task.id)
+                    .map_or(0, |known| known.queued_messages.len());
+                let was_queued = task.queued_messages.len() > prev_queued;
+                let title = task.title.clone();
+                let task_id = task.id.clone();
+                let running = task.status == OrchTaskStatus::Running;
                 if let TaskCommand::Send { body, .. } = command {
-                    self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    if running && !was_queued {
+                        self.resolve_pending_decisions_for_new_turn(&task.id, Some(&body.content));
+                    }
                     self.document_message_sent(&body.content);
                 }
                 self.unacknowledge_task(&task.id);
                 self.receive_task(*task);
+                if self.inspector_task_id.as_deref() == Some(task_id.as_str()) {
+                    let msg = if was_queued {
+                        format!("Queued follow-up for “{title}”")
+                    } else {
+                        format!("Sent follow-up to “{title}”")
+                    };
+                    self.set_success_toast(msg);
+                }
             }
             TaskReply::Merge(reply) => self.receive_task(reply.task),
-            TaskReply::CancelMerge(reply) => self.receive_task(reply.task),
+            TaskReply::CancelMerge(reply) => {
+                let from_dock = self.features.dock.awaiting.contains_key(&reply.task.id);
+                let title = reply.task.title.clone();
+                let task_id = reply.task.id.clone();
+                self.receive_task(reply.task);
+                if !from_dock {
+                    self.unacknowledge_task(&task_id);
+                    self.set_info_toast(format!("Cancelled automatic merge for “{title}”"));
+                }
+            }
             TaskReply::Accept(reply) => {
                 self.acknowledge_task(&reply.task.id);
                 self.receive_task(reply.task);
@@ -211,10 +314,16 @@ impl AppState {
                 self.features.composer.extras.remove(&draft);
                 self.upsert_plan_reply(reply.reply);
             }
-            PlanReply::AddNote(reply)
-            | PlanReply::RetryReply(reply)
-            | PlanReply::ApplyReply(reply)
-            | PlanReply::DismissReply(reply) => self.upsert_plan_reply(reply.reply),
+            PlanReply::AddNote(reply) | PlanReply::RetryReply(reply) => {
+                self.upsert_plan_reply(reply.reply);
+            }
+            PlanReply::ApplyReply(reply) | PlanReply::DismissReply(reply) => {
+                let update_started = reply.update_started;
+                self.upsert_plan_reply(reply.reply);
+                if update_started {
+                    self.set_success_toast("Updating the plan with your replies");
+                }
+            }
             PlanReply::ListSideChats(reply) => {
                 for chat in reply.side_chats {
                     self.upsert_plan_side_chat(chat);
@@ -228,9 +337,13 @@ impl AppState {
                 );
                 self.upsert_plan_side_chat(reply.side_chat);
             }
-            PlanReply::SetSideChatModel(reply)
-            | PlanReply::UndoSideChatEdit(reply)
-            | PlanReply::DiscardSideChat(reply) => self.upsert_plan_side_chat(reply.side_chat),
+            PlanReply::SetSideChatModel(reply) | PlanReply::UndoSideChatEdit(reply) => {
+                self.upsert_plan_side_chat(reply.side_chat);
+            }
+            PlanReply::DiscardSideChat(reply) => {
+                self.upsert_plan_side_chat(reply.side_chat);
+                self.set_info_toast("Side chat discarded");
+            }
             PlanReply::MergeSideChat(reply) => {
                 let decision_id = reply.decision.id.clone();
                 if let Some(artifact) = reply.artifact {
@@ -242,6 +355,7 @@ impl AppState {
                 for chat in reply.rebased_side_chats {
                     self.upsert_plan_side_chat(chat);
                 }
+                self.set_success_toast("Merged side-chat edits into plan");
                 if self.features.cards.approve_after_merge.as_deref() == Some(decision_id.as_str())
                     && self.unmerged_side_chat_count(&decision_id) == 0
                 {
@@ -285,9 +399,10 @@ impl AppState {
                 revisions.insert(artifact_id.clone(), reply.revisions);
             }
             (C::RestoreRevision { version, .. }, ArtifactReply::RestoreRevision(artifact)) => {
+                let next_version = artifact.version.max(1);
                 self.features.artifacts.drafts.remove(&artifact.id);
                 self.artifact_saved(*artifact, None);
-                self.set_success_toast(format!("Restored version {version}"));
+                self.set_success_toast(format!("Restored v{version} as v{next_version}"));
             }
             (C::SummarizeChanges { artifact_id, .. }, ArtifactReply::SummarizeChanges(summary)) => {
                 let summaries = &mut self.features.artifacts.change_summaries;
@@ -349,7 +464,6 @@ impl AppState {
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {
                 self.upsert_artifact_side_chat(reply.side_chat);
-                self.set_success_toast("Sent side chat summary to thread");
             }
             (command, _) => {
                 debug_assert!(false, "mismatched reply to {}", command.request().key());
@@ -387,7 +501,7 @@ impl AppState {
                 self.features.cards.reply_cards.clear();
                 self.dispatched_messages.clear();
                 self.edit_prefs(|prefs| prefs.reply_cards = None);
-                self.set_success_toast("Started a new conversation");
+                self.set_success_toast("Fresh Orchestrator session started");
             }
             ChatReply::ReadFile(file) => {
                 if let ChatCommand::ReadFile { path, .. } = command {
@@ -470,14 +584,11 @@ impl AppState {
                 if let Some(project) = reply.saved_project {
                     upsert_by_id(&mut self.projects, project, |project| &project.id);
                 }
-                self.set_success_toast(format!("Running {}", reply.run.label));
                 self.receive_run(reply.run.task_id.clone(), Some(reply.run));
             }
             RunReply::Stop(_) => {
                 if let RunCommand::Stop { task_id, .. } = command {
-                    self.enqueue(RunCommand::Current {
-                        task_id: task_id.clone(),
-                    });
+                    self.features.inspector.runs.remove(task_id);
                 }
             }
             RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
@@ -540,7 +651,7 @@ impl AppState {
         }
     }
 
-    fn apply_settings_reply(&mut self, reply: SettingsReply) {
+    fn apply_settings_reply(&mut self, command: &SettingsCommand, reply: SettingsReply) {
         let settings = &mut self.features.settings;
         match reply {
             SettingsReply::Get(settings) => self.apply_app_settings(*settings),
@@ -548,6 +659,14 @@ impl AppState {
                 self.apply_app_settings(*settings);
                 if std::mem::take(&mut self.features.setup.finishing) {
                     self.setup_open = false;
+                    self.enqueue(SettingsCommand::IntegrationsStatus {});
+                    self.enqueue(SettingsCommand::Models { refresh: true });
+                    self.enqueue(SettingsCommand::ListAgents {});
+                }
+                if let SettingsCommand::Patch { patch } = command {
+                    if affects_provider_limits(patch) {
+                        self.enqueue(SettingsCommand::ProviderLimits {});
+                    }
                 }
             }
             SettingsReply::ProviderLimits(limits) | SettingsReply::CheckProviderLimits(limits) => {
@@ -587,7 +706,11 @@ impl AppState {
                 upsert_by_id(&mut self.agents, *agent, |agent| &agent.id);
                 self.receive_agents(self.agents.clone());
             }
-            SettingsReply::DeleteAgent(_) => self.enqueue(SettingsCommand::ListAgents {}),
+            SettingsReply::DeleteAgent(_) => {
+                if let SettingsCommand::DeleteAgent { id } = command {
+                    self.agents.retain(|agent| agent.id != *id);
+                }
+            }
             SettingsReply::AgentUpdates(status) => settings.agent_updates = Some(*status),
             SettingsReply::UpdateAgents(reply) => {
                 settings.agent_updates = Some(reply.status);
@@ -661,12 +784,15 @@ impl AppState {
                 self.enqueue(McpCommand::ListServers {});
                 self.enqueue(McpCommand::ListSetups {});
             }
-            McpReply::Remove(_) | McpReply::DismissSetup(_) => {
+            McpReply::Remove(_) => {
+                self.mcp_replied(command);
+                self.enqueue(McpCommand::ListServers {});
+            }
+            McpReply::DismissSetup(_) => {
                 self.mcp_replied(command);
                 if let McpCommand::DismissSetup { id } = command {
                     self.forget_mcp_setup(id);
                 }
-                self.enqueue(McpCommand::ListServers {});
             }
         }
     }
@@ -772,20 +898,15 @@ impl AppState {
         }
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
             self.finish_early_approval(task_id);
-            // why: a card checks the changes unasked; only the inspector was opened to see them.
-            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
-                return true;
-            }
+            return true;
         }
         if let ApiCommand::Task(command) = command {
             if self.review_failed(command, error) {
                 return true;
             }
         }
-        if let ApiCommand::Review(ReviewCommand::Guide { task_id }) = command {
-            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
-                return true;
-            }
+        if let ApiCommand::Review(ReviewCommand::Guide { .. }) = command {
+            return true;
         }
         if self.explainer_failed(command, error) {
             return true;
@@ -862,6 +983,10 @@ impl AppState {
                 self.features.shell.project_form.confirming_remove = false;
                 false
             }
+            ApiCommand::Task(TaskCommand::SetAutonomy { task_id, .. }) => {
+                self.card_autonomy_overrides.remove(task_id);
+                false
+            }
             ApiCommand::Task(TaskCommand::Send { task_id, body }) => {
                 self.return_thread_message(task_id, &body.content);
                 false
@@ -877,7 +1002,7 @@ impl AppState {
             ApiCommand::Decision(DecisionCommand::Chat { decision_id, .. }) => {
                 // why: the discussion stops loading and can still be written in.
                 self.decision_chats.entry(decision_id.clone()).or_default();
-                false
+                true
             }
             ApiCommand::Linear(LinearCommand::Assigned { .. }) => {
                 self.linear_failed(error);
@@ -910,6 +1035,7 @@ impl AppState {
                 self.features.linear.statuses.apply_failure(refs, now);
                 true
             }
+            ApiCommand::Slack(SlackCommand::Channels {}) => true,
             ApiCommand::Slack(SlackCommand::Threads {}) => {
                 self.features.slack.list_error = Some(error.message.clone());
                 true

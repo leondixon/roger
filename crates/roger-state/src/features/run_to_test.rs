@@ -274,3 +274,110 @@ fn target_body(
         ..StartTaskTestRunBody::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConnectionStatus, DEFAULT_BACKEND_URL};
+    use roger_protocol::{
+        ApiResponse, OrchTaskMergeResult, ReviewCommand, RunReply, SlackCommand,
+        StartTaskTestRunResponse, StoppedResponse, TaskCommand, TaskReply, TaskResponse,
+    };
+
+    #[test]
+    fn start_and_stop_run_match_original_toasts_and_request_count() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        let start = ApiCommand::Run(RunCommand::Start {
+            task_id: "t1".into(),
+            body: StartTaskTestRunBody::default(),
+        });
+        state.apply_response(
+            &start,
+            ApiResponse::Run(RunReply::Start(Box::new(StartTaskTestRunResponse {
+                run: TaskTestRun {
+                    id: "r1".into(),
+                    task_id: "t1".into(),
+                    label: "Dev server".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))),
+        );
+        assert_eq!(state.status_toast, None);
+        assert!(state.features.inspector.runs.contains_key("t1"));
+
+        let stop = ApiCommand::Run(RunCommand::Stop {
+            task_id: "t1".into(),
+            run_id: Some("r1".into()),
+        });
+        state.apply_response(
+            &stop,
+            ApiResponse::Run(RunReply::Stop(Box::new(StoppedResponse { stopped: true }))),
+        );
+        assert!(!state.features.inspector.runs.contains_key("t1"));
+        assert!(state.take_effects().is_empty());
+    }
+
+    #[test]
+    fn merge_toasts_dedup_and_stale_merge_check_is_ignored() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.tasks = vec![OrchTask {
+            id: "t1".into(),
+            title: "Ship fix".into(),
+            updated_at: "2026-12-27T01:00:00Z".into(),
+            ..Default::default()
+        }];
+        state.review_merge_reported(
+            "t1",
+            "Ship fix",
+            OrchTaskMergeResult {
+                merged: true,
+                base_branch: "main".into(),
+                ..Default::default()
+            },
+        );
+        let first_count = state.features.shell.toasts.len();
+        state.review_merge_reported(
+            "t1",
+            "Ship fix",
+            OrchTaskMergeResult {
+                merged: true,
+                base_branch: "main".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.features.shell.toasts.len(), first_count);
+
+        let check = ApiCommand::Task(TaskCommand::CheckMerge {
+            task_id: "t1".into(),
+            recheck: false,
+        });
+        state.apply_response(
+            &check,
+            ApiResponse::Task(TaskReply::CheckMerge(Box::new(TaskResponse {
+                task: OrchTask {
+                    id: "t1".into(),
+                    title: "Stale title".into(),
+                    updated_at: "2026-12-27T00:00:00Z".into(),
+                    ..Default::default()
+                },
+            }))),
+        );
+        assert_eq!(state.tasks[0].title, "Ship fix");
+    }
+
+    #[test]
+    fn inspector_diff_guide_and_slack_channel_errors_stay_inline() {
+        let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
+        state.connection = ConnectionStatus::Connected;
+        state.inspector_task_id = Some("t1".into());
+        let err = ApiError::local("boom");
+        state.apply_failure(&ReviewCommand::Diff { task_id: "t1".into() }.into(), &err);
+        state.apply_failure(&ReviewCommand::Guide { task_id: "t1".into() }.into(), &err);
+        state.apply_failure(&SlackCommand::Channels {}.into(), &err);
+        assert!(state.features.shell.toasts.is_empty());
+    }
+}

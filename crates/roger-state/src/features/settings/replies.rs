@@ -68,6 +68,12 @@ impl AppState {
             (SettingsCommand::CreateAgent { body }, _) => {
                 self.drop_fields(&field::AGENT);
                 self.set_success_toast(format!("Added agent {}", body.name));
+                self.enqueue(SettingsCommand::AgentUpdates { refresh: true });
+            }
+            (SettingsCommand::UpdateAgent { body, .. }, _) => {
+                self.drop_fields(&field::AGENT);
+                self.set_success_toast(format!("Updated agent {}", body.name));
+                self.enqueue(SettingsCommand::AgentUpdates { refresh: true });
             }
             (SettingsCommand::DeleteAgent { id }, _) => {
                 let agent = self.agents.iter().find(|a| a.id == *id);
@@ -130,7 +136,9 @@ impl AppState {
                     self.reset_mcp_form();
                 }
                 self.set_success_toast(format!("{verb} MCP server {}", body.name));
-                self.enqueue(McpCommand::Discover {});
+                if !self.features.settings.discovered_mcp_servers.is_empty() {
+                    self.enqueue(McpCommand::Discover {});
+                }
             }
             (McpCommand::DeleteServer { id }, _) => {
                 let server = self.mcp_servers.iter().find(|s| s.id == *id);
@@ -139,11 +147,15 @@ impl AppState {
                     self.reset_mcp_form();
                 }
                 self.set_success_toast(format!("Removed MCP server {name}"));
-                self.enqueue(McpCommand::Discover {});
+                if !self.features.settings.discovered_mcp_servers.is_empty() {
+                    self.enqueue(McpCommand::Discover {});
+                }
             }
             (McpCommand::Import { .. }, _) => {
                 self.drop_fields(&[field::MCP_JSON]);
-                self.enqueue(McpCommand::Discover {});
+                if !self.features.settings.discovered_mcp_servers.is_empty() {
+                    self.enqueue(McpCommand::Discover {});
+                }
             }
             (McpCommand::CreateSetup { .. }, _) => {
                 if std::mem::take(&mut self.features.settings.draft.card_pending) {

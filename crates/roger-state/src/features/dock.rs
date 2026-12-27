@@ -418,6 +418,9 @@ impl AppState {
             self.announce_thread_action(&task_id, awaited);
             return None;
         }
+        if self.is_loading(command.clone()) {
+            return None;
+        }
         let effect = self.request(command)?;
         self.features.dock.awaiting.insert(task_id, awaited);
         Some(effect)
@@ -446,9 +449,13 @@ impl AppState {
             self.announce_thread_action(&task_id, awaited);
             return None;
         }
-        let effect = self.request(TaskCommand::Delete {
+        let command = TaskCommand::Delete {
             task_id: task_id.clone(),
-        })?;
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        let effect = self.request(command)?;
         self.features.dock.awaiting.insert(task_id, awaited);
         Some(effect)
     }

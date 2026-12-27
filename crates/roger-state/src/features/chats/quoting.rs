@@ -1,4 +1,5 @@
 use crate::logic::plan::inline_quote::insert_inline_quote;
+use crate::logic::plan::plan_replies::track_plan_quote;
 use crate::logic::plan::plan_side_chats::derive_side_chat_tab_title;
 use crate::{AppState, BackendEffect};
 use roger_core::{TextInputTarget, UiAction, UiCommand};
@@ -36,6 +37,21 @@ impl AppState {
             start <= end && current.is_char_boundary(start) && current.is_char_boundary(end)
         });
         let edit = insert_inline_quote(&current, passage, at.map(|(start, end)| start..end))?;
+        if let Some(decision_id) = field.strip_prefix("note:") {
+            if let Some(decision) = self.decision_by_id(decision_id).cloned() {
+                if decision.kind == "plan" {
+                    let heading = self
+                        .plan_artifact(decision_id, &decision.task_id)
+                        .and_then(|artifact| self.artifact_text(&artifact.id))
+                        .and_then(|markdown| section_heading(markdown, passage));
+                    track_plan_quote(
+                        &mut self.draft_mut(decision_id).quotes,
+                        passage,
+                        heading.as_deref(),
+                    );
+                }
+            }
+        }
         if field.ends_with("-note-input") {
             self.active_input = TextInputTarget::CardNote;
         }
