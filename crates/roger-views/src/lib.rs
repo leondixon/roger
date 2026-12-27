@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn inspector_overlay_declares_140ms_fade_motion() {
+    fn inspector_overlay_declares_100ms_fade_motion() {
         let mut state = AppState::demo();
         let task_id = state.tasks[0].id.clone();
         state.inspector_task_id = Some(task_id);
@@ -1056,7 +1056,7 @@ mod tests {
             .iter()
             .find(|m| m.key == "inspector-open")
             .expect("missing inspector-open fade motion");
-        assert_eq!(fade.ms, 140);
+        assert_eq!(fade.ms, 100);
         assert_eq!(fade.from, 0.0);
         assert_eq!(fade.target, 1.0);
     }
