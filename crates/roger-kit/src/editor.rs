@@ -1,3 +1,4 @@
+use crate::rich_edit::{InlineStyle, RichDoc};
 use crate::Interaction;
 use roger_core::{
     EditorLine, EditorRegion, EditorSpan, FontKind, KeyCode, Modifiers, Point, ResolvedTokens,
@@ -5,6 +6,8 @@ use roger_core::{
 };
 use roger_layout::editor::{drawn_offsets, line_align_offset, line_of, wrap_lines, x_in_line};
 use roger_layout::{EditorSpec, Element, LayoutStyle};
+use roger_text::select::{offset_at_clusters, x_at_clusters};
+use roger_text::slack_mrkdwn::SlackPerson;
 use roger_text::{scan_composer_tokens, ComposerTokenKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -48,6 +51,7 @@ pub enum EditCommand {
     PasteText,
     Undo,
     Redo,
+    ToggleStyle(InlineStyle),
     /// why: as on macOS, Ctrl+K and Ctrl+Y use their own buffer and not the clipboard.
     Kill,
     Yank,
@@ -125,6 +129,9 @@ pub fn command_for_key(key: KeyCode, m: Modifiers, region: &EditorRegion) -> Opt
             ('v', _) => Some(C::Paste),
             ('z', false) => Some(C::Undo),
             ('z', true) => Some(C::Redo),
+            ('b', false) if region.supports_formatting => Some(C::ToggleStyle(InlineStyle::Bold)),
+            ('i', false) if region.supports_formatting => Some(C::ToggleStyle(InlineStyle::Italic)),
+            ('x', true) if region.supports_formatting => Some(C::ToggleStyle(InlineStyle::Strike)),
             _ => None,
         },
         _ => None,
@@ -153,6 +160,13 @@ struct Preedit {
     cursor: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RichEdit {
+    doc: RichDoc,
+    before: (usize, usize),
+    kind: EditKind,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditorState {
     text: String,
@@ -173,6 +187,12 @@ pub struct EditorState {
     sealed: bool,
     #[serde(skip)]
     killed: String,
+    #[serde(skip)]
+    rich: Option<RichDoc>,
+    #[serde(skip)]
+    rich_undo: Vec<RichEdit>,
+    #[serde(skip)]
+    rich_redo: Vec<RichEdit>,
 }
 
 impl EditorState {
@@ -187,8 +207,31 @@ impl EditorState {
         }
     }
 
+    pub fn new_slack(mrkdwn: &str, people: &[SlackPerson]) -> Self {
+        let doc = RichDoc::from_slack(mrkdwn, people);
+        let len = doc.text.len();
+        Self {
+            anchor: len,
+            head: len,
+            text: doc.text.clone(),
+            reveal: true,
+            rich: Some(doc),
+            ..Self::default()
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn output_text(&self) -> &str {
+        self.rich
+            .as_ref()
+            .map_or(self.text.as_str(), |doc| doc.source_mrkdwn.as_str())
+    }
+
+    pub fn is_rich(&self) -> bool {
+        self.rich.is_some()
     }
 
     pub fn caret(&self) -> usize {
@@ -208,11 +251,19 @@ impl EditorState {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        if self.rich.is_some() {
+            !self.rich_undo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        if self.rich.is_some() {
+            !self.rich_redo.is_empty()
+        } else {
+            !self.redo.is_empty()
+        }
     }
 
     fn floor_grapheme(&self, offset: usize) -> usize {
@@ -227,8 +278,28 @@ impl EditorState {
     }
 
     pub fn select(&mut self, anchor: usize, head: usize) {
-        self.anchor = self.floor_grapheme(anchor);
-        self.head = self.floor_grapheme(head);
+        let mut a = self.floor_grapheme(anchor);
+        let mut h = self.floor_grapheme(head);
+        if let Some(doc) = &mut self.rich {
+            doc.pending_marks = None;
+            if a == h {
+                a = doc.snap_offset(a, false);
+                h = a;
+            } else {
+                let lo = a.min(h);
+                let hi = a.max(h);
+                let expanded = doc.expand_range_for_atoms(lo..hi);
+                if a <= h {
+                    a = expanded.start;
+                    h = expanded.end;
+                } else {
+                    a = expanded.end;
+                    h = expanded.start;
+                }
+            }
+        }
+        self.anchor = a;
+        self.head = h;
         self.upstream = false;
         self.goal_x = None;
         self.sealed = true;
@@ -239,8 +310,47 @@ impl EditorState {
         self.select(0, self.text.len());
     }
 
+    fn push_rich_undo(&mut self, before_doc: RichDoc, before: (usize, usize), kind: EditKind) {
+        let sealed = std::mem::take(&mut self.sealed);
+        self.rich_redo.clear();
+        if !sealed && matches!(kind, EditKind::Type | EditKind::Backspace) {
+            if let Some(last) = self.rich_undo.last() {
+                if last.kind == kind {
+                    return;
+                }
+            }
+        }
+        if self.rich_undo.len() == MAX_UNDO {
+            self.rich_undo.remove(0);
+        }
+        self.rich_undo.push(RichEdit {
+            doc: before_doc,
+            before,
+            kind,
+        });
+    }
+
     fn apply(&mut self, range: Range<usize>, inserted: &str, kind: EditKind) {
         if range.is_empty() && inserted.is_empty() {
+            return;
+        }
+        if self.rich.is_some() {
+            let before = (self.anchor, self.head);
+            let before_doc = self.rich.as_ref().unwrap().clone();
+            let caret = self.rich.as_mut().unwrap().replace(range, inserted);
+            self.text = self.rich.as_ref().unwrap().text.clone();
+            self.anchor = caret;
+            self.head = caret;
+            self.upstream = false;
+            self.goal_x = None;
+            self.reveal = true;
+            let split_word = kind == EditKind::Type
+                && inserted.chars().all(char::is_whitespace)
+                && !inserted.is_empty();
+            self.push_rich_undo(before_doc, before, kind);
+            if split_word {
+                self.sealed = true;
+            }
             return;
         }
         let edit = Edit {
@@ -300,7 +410,78 @@ impl EditorState {
         self.sealed = true;
     }
 
+    pub fn insert_newline(&mut self) {
+        if self.rich.is_none() {
+            self.insert("\n");
+            return;
+        }
+        let range = self.selection();
+        let before = (self.anchor, self.head);
+        let before_doc = self.rich.as_ref().unwrap().clone();
+        let caret = self.rich.as_mut().unwrap().insert_newline(range);
+        self.text = self.rich.as_ref().unwrap().text.clone();
+        self.anchor = caret;
+        self.head = caret;
+        self.upstream = false;
+        self.goal_x = None;
+        self.reveal = true;
+        self.push_rich_undo(before_doc, before, EditKind::Other);
+        self.sealed = true;
+    }
+
+    pub fn toggle_style(&mut self, style: InlineStyle) -> bool {
+        if self.rich.is_none() {
+            return false;
+        }
+        let range = self.selection();
+        if range.is_empty() {
+            self.rich.as_mut().unwrap().toggle_style(range, style);
+            return false;
+        }
+        let before = (self.anchor, self.head);
+        let before_doc = self.rich.as_ref().unwrap().clone();
+        let changed = self.rich.as_mut().unwrap().toggle_style(range, style);
+        if changed {
+            self.push_rich_undo(before_doc, before, EditKind::Other);
+            self.sealed = true;
+            self.reveal = true;
+        }
+        changed
+    }
+
+    pub fn refresh_on_blur(&mut self) -> bool {
+        let Some(doc) = &mut self.rich else {
+            return false;
+        };
+        if !doc.refresh_if_dirty() {
+            return false;
+        }
+        self.text = doc.text.clone();
+        self.anchor = self.anchor.min(self.text.len());
+        self.head = self.head.min(self.text.len());
+        self.anchor = self.floor_grapheme(self.anchor);
+        self.head = self.floor_grapheme(self.head);
+        self.sealed = true;
+        true
+    }
+
     pub fn undo(&mut self) -> bool {
+        if self.rich.is_some() {
+            let Some(prev) = self.rich_undo.pop() else {
+                return false;
+            };
+            let cur_doc = self.rich.replace(prev.doc).unwrap();
+            let cur_sel = (self.anchor, self.head);
+            self.text = self.rich.as_ref().unwrap().text.clone();
+            (self.anchor, self.head) = prev.before;
+            self.after_history();
+            self.rich_redo.push(RichEdit {
+                doc: cur_doc,
+                before: cur_sel,
+                kind: EditKind::Other,
+            });
+            return true;
+        }
         let Some(edit) = self.undo.pop() else {
             return false;
         };
@@ -313,6 +494,22 @@ impl EditorState {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.rich.is_some() {
+            let Some(next) = self.rich_redo.pop() else {
+                return false;
+            };
+            let cur_doc = self.rich.replace(next.doc).unwrap();
+            let cur_sel = (self.anchor, self.head);
+            self.text = self.rich.as_ref().unwrap().text.clone();
+            (self.anchor, self.head) = next.before;
+            self.after_history();
+            self.rich_undo.push(RichEdit {
+                doc: cur_doc,
+                before: cur_sel,
+                kind: EditKind::Other,
+            });
+            return true;
+        }
         let Some(edit) = self.redo.pop() else {
             return false;
         };
@@ -423,9 +620,23 @@ impl EditorState {
     fn destination(&mut self, motion: Motion, geo: &Geometry<'_>) -> (usize, bool) {
         let at = self.head;
         let is_word = |w: &str| w.chars().any(char::is_alphanumeric);
-        match motion {
-            Motion::Left => (self.prev_grapheme(at), false),
-            Motion::Right => (self.next_grapheme(at), false),
+        let (dest, upstream) = match motion {
+            Motion::Left => {
+                let prev = self.prev_grapheme(at);
+                let next = self
+                    .rich
+                    .as_ref()
+                    .map_or(prev, |doc| doc.step_left(at, prev));
+                (next, false)
+            }
+            Motion::Right => {
+                let next_g = self.next_grapheme(at);
+                let next = self
+                    .rich
+                    .as_ref()
+                    .map_or(next_g, |doc| doc.step_right(at, next_g));
+                (next, false)
+            }
             Motion::WordLeft => (
                 self.text[..at]
                     .split_word_bound_indices()
@@ -460,43 +671,29 @@ impl EditorState {
                     _ => Some((current + page).min(geo.lines.len() - 1)).filter(|&t| t > current),
                 };
                 let up = matches!(motion, Motion::Up | Motion::PageUp);
-                match target.and_then(|t| geo.lines.get(t)) {
+                match target.filter(|&t| t < geo.lines.len()) {
                     None if up => (0, false),
                     None => (self.text.len(), false),
-                    Some(&line) => {
-                        let goal = self.goal_x.unwrap_or_else(|| {
-                            let cur = geo.lines[current];
-                            let cur_run = &self.text[cur.start..cur.end];
-                            let cur_xs = drawn_offsets(
-                                cur_run,
-                                &geo.region.style,
-                                geo.region.masked,
-                                geo.measurer,
-                            );
-                            let align_x = line_align_offset(
-                                *cur_xs.last().unwrap_or(&0.0),
-                                geo.region.viewport.width,
-                                geo.region.style.align,
-                            );
-                            align_x
-                                + x_in_line(
-                                    &self.text,
-                                    cur,
-                                    at,
-                                    &geo.region.style,
-                                    geo.measurer,
-                                )
-                        });
-                        let hit = geo.offset_in_line(line, goal);
+                    Some(target_idx) => {
+                        let goal = self.goal_x.unwrap_or_else(|| geo.x_for_offset(current, at));
+                        let hit = geo.offset_in_line_idx(target_idx, goal);
                         self.goal_x = Some(goal);
                         hit
                     }
                 }
             }
-        }
+        };
+        let snapped = self.rich.as_ref().map_or(dest, |doc| {
+            let left = matches!(motion, Motion::Left | Motion::WordLeft | Motion::LineStart);
+            doc.snap_offset(dest, left)
+        });
+        (snapped, upstream)
     }
 
     pub fn move_caret(&mut self, motion: Motion, extend: bool, geo: &Geometry<'_>) {
+        if let Some(doc) = &mut self.rich {
+            doc.pending_marks = None;
+        }
         let selection = self.selection();
         self.sealed = true;
         self.reveal = true;
@@ -520,11 +717,55 @@ impl EditorState {
         (self.head, self.upstream) = self.destination(motion, geo);
         if !extend {
             self.anchor = self.head;
+        } else if let Some(doc) = &self.rich {
+            let lo = self.anchor.min(self.head);
+            let hi = self.anchor.max(self.head);
+            let expanded = doc.expand_range_for_atoms(lo..hi);
+            if self.anchor <= self.head {
+                self.anchor = expanded.start;
+                self.head = expanded.end;
+            } else {
+                self.anchor = expanded.end;
+                self.head = expanded.start;
+            }
         }
     }
 
     pub fn delete(&mut self, motion: Motion, geo: &Geometry<'_>) {
         let mut range = self.selection();
+        if range.is_empty() && self.rich.is_some() {
+            if motion == Motion::Left {
+                let before = (self.anchor, self.head);
+                let before_doc = self.rich.as_ref().unwrap().clone();
+                if let Some(caret) = self
+                    .rich
+                    .as_mut()
+                    .unwrap()
+                    .backspace_quote_start(self.head..self.head)
+                {
+                    self.text = self.rich.as_ref().unwrap().text.clone();
+                    self.anchor = caret;
+                    self.head = caret;
+                    self.upstream = false;
+                    self.goal_x = None;
+                    self.reveal = true;
+                    self.push_rich_undo(before_doc, before, EditKind::Other);
+                    self.sealed = true;
+                    return;
+                }
+                if let Some(atom_range) = self.rich.as_ref().unwrap().atom_ending_at(self.head) {
+                    self.apply(atom_range, "", EditKind::Other);
+                    self.sealed = true;
+                    return;
+                }
+            } else if motion == Motion::Right {
+                if let Some(atom_range) = self.rich.as_ref().unwrap().atom_starting_at(self.head) {
+                    self.apply(atom_range, "", EditKind::Other);
+                    self.sealed = true;
+                    return;
+                }
+            }
+        }
         let kind = if range.is_empty() && motion == Motion::Left {
             EditKind::Backspace
         } else {
@@ -626,10 +867,29 @@ pub struct Geometry<'a> {
     measurer: &'a dyn TextMeasurer,
     text: String,
     lines: Vec<EditorLine>,
+    use_visual: bool,
 }
 
 impl<'a> Geometry<'a> {
     pub fn new(text: &str, region: &'a EditorRegion, measurer: &'a dyn TextMeasurer) -> Self {
+        if !region.visual_lines.is_empty() && region.display_text == text {
+            let lines = region
+                .visual_lines
+                .iter()
+                .map(|vl| EditorLine {
+                    start: vl.start,
+                    end: vl.end,
+                    wrapped: vl.wrapped,
+                })
+                .collect();
+            return Self {
+                region,
+                measurer,
+                text: text.to_string(),
+                lines,
+                use_visual: true,
+            };
+        }
         let width = region
             .multiline
             .then(|| (region.viewport.width - 2.0).max(1.0));
@@ -643,6 +903,7 @@ impl<'a> Geometry<'a> {
             measurer,
             text: text.to_string(),
             lines: wrap_lines(text, &style, width, measurer),
+            use_visual: false,
         }
     }
 
@@ -650,7 +911,34 @@ impl<'a> Geometry<'a> {
         self.lines[line_of(&self.lines, offset, upstream)]
     }
 
-    fn offset_in_line(&self, line: EditorLine, x: f32) -> (usize, bool) {
+    fn x_for_offset(&self, line_idx: usize, offset: usize) -> f32 {
+        if self.use_visual {
+            let vl = &self.region.visual_lines[line_idx];
+            return vl.x + x_at_clusters(&vl.clusters, &(vl.start..vl.end), offset);
+        }
+        let cur = self.lines[line_idx];
+        let cur_run = &self.text[cur.start..cur.end];
+        let cur_xs = drawn_offsets(
+            cur_run,
+            &self.region.style,
+            self.region.masked,
+            self.measurer,
+        );
+        let align_x = line_align_offset(
+            *cur_xs.last().unwrap_or(&0.0),
+            self.region.viewport.width,
+            self.region.style.align,
+        );
+        align_x + x_in_line(&self.text, cur, offset, &self.region.style, self.measurer)
+    }
+
+    fn offset_in_line_idx(&self, line_idx: usize, x: f32) -> (usize, bool) {
+        if self.use_visual {
+            let vl = &self.region.visual_lines[line_idx];
+            let at = offset_at_clusters(&vl.clusters, &(vl.start..vl.end), &self.text, x - vl.x);
+            return (at, vl.wrapped && at == vl.end);
+        }
+        let line = self.lines[line_idx];
         let run = &self.text[line.start..line.end];
         let xs = drawn_offsets(run, &self.region.style, self.region.masked, self.measurer);
         let align_x = line_align_offset(
@@ -673,9 +961,25 @@ impl<'a> Geometry<'a> {
 
     pub(crate) fn offset_at(&self, p: Point) -> (usize, bool) {
         let r = self.region;
-        let row = ((p.y - r.viewport.y + r.scroll.y) / r.line_height).floor();
-        let line = self.lines[(row.max(0.0) as usize).min(self.lines.len() - 1)];
-        self.offset_in_line(line, p.x - r.viewport.x + r.scroll.x)
+        let x = p.x - r.viewport.x + r.scroll.x;
+        let y = p.y - r.viewport.y + r.scroll.y;
+        if self.use_visual {
+            let idx = r
+                .visual_lines
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    let dist = |vl: &roger_core::EditorVisualLine| {
+                        (vl.y - y).max(y - (vl.y + vl.height)).max(0.0)
+                    };
+                    dist(a).total_cmp(&dist(b))
+                })
+                .map_or(0, |(i, _)| i);
+            return self.offset_in_line_idx(idx, x);
+        }
+        let row = (y / r.line_height).floor();
+        let idx = (row.max(0.0) as usize).min(self.lines.len() - 1);
+        self.offset_in_line_idx(idx, x)
     }
 }
 
@@ -691,6 +995,10 @@ impl Editors {
         self.get(id).map_or("", EditorState::text)
     }
 
+    pub fn output_text(&self, id: &str) -> &str {
+        self.get(id).map_or("", EditorState::output_text)
+    }
+
     pub(crate) fn entry(&mut self, id: &str) -> &mut EditorState {
         self.0.entry(id.to_string()).or_default()
     }
@@ -699,7 +1007,27 @@ impl Editors {
         self.0.retain(|id, _| regions.iter().any(|r| r.id == *id));
         for region in regions {
             let state = self.entry(&region.id);
-            if let Some(value) = region.value.as_ref().filter(|v| **v != state.text) {
+            if region.supports_formatting {
+                let people: Vec<SlackPerson> = region
+                    .slack_people
+                    .iter()
+                    .map(|(id, name)| SlackPerson {
+                        id: id.clone(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                if let Some(value) = region.value.as_deref() {
+                    if state
+                        .rich
+                        .as_ref()
+                        .is_none_or(|doc| !doc.matches_source(value, &people))
+                    {
+                        *state = EditorState::new_slack(value, &people);
+                    }
+                }
+            } else if state.rich.is_some() {
+                *state = EditorState::new(region.value.clone().unwrap_or_default());
+            } else if let Some(value) = region.value.as_ref().filter(|v| **v != state.text) {
                 *state = EditorState::new(value.clone());
             }
             state.scroll = region.scroll;
@@ -756,8 +1084,8 @@ pub fn text_field(
 ) -> Element {
     let fresh;
     let state = match (ui.editors.get(id), props.value) {
-        (Some(state), None) => state,
-        (Some(state), Some(value)) if state.text == value => state,
+        (Some(state), None) if !state.is_rich() => state,
+        (Some(state), Some(value)) if !state.is_rich() && state.text == value => state,
         (_, value) => {
             fresh = EditorState::new(value.unwrap_or_default());
             &fresh
@@ -800,6 +1128,9 @@ pub fn text_field(
             selection_color: tokens.accent_color.with_alpha(0.35),
             caret_color: tokens.accent_color,
             spans,
+            blocks: Vec::new(),
+            supports_formatting: false,
+            slack_people: Vec::new(),
             selection,
             upstream: state.upstream,
             marked,
@@ -818,16 +1149,95 @@ pub fn text_field(
     .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn slack_text_field(
+    ui: &Interaction,
+    id: &str,
+    value: &str,
+    people: &[SlackPerson],
+    placeholder: &str,
+    lines: RangeInclusive<usize>,
+    disabled: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let fresh;
+    let state = match ui.editors.get(id) {
+        Some(state)
+            if state
+                .rich
+                .as_ref()
+                .is_some_and(|doc| doc.matches_source(value, people)) =>
+        {
+            state
+        }
+        _ => {
+            fresh = EditorState::new_slack(value, people);
+            &fresh
+        }
+    };
+    let (text, selection, marked) = state.display();
+    let preedit = marked.map(|(a, b)| (a, b.saturating_sub(a)));
+    let doc = state.rich.as_ref().unwrap();
+    let spans = doc.editor_spans(tokens, preedit);
+    let blocks = doc.editor_blocks(tokens, preedit);
+    let misspelled = match marked.is_none() && !disabled {
+        true => ui.misspelled(id, &text).to_vec(),
+        false => Vec::new(),
+    };
+    let mut el = Element::editor(
+        id,
+        EditorSpec {
+            spellcheck: !disabled,
+            misspelled,
+            misspelled_color: tokens.danger,
+            value: Some(value.to_string()),
+            text,
+            placeholder: placeholder.to_string(),
+            style: TextStyle {
+                font: FontKind::Sans,
+                size: 14.0,
+                line_height: 1.55,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                ..TextStyle::default()
+            },
+            placeholder_color: tokens.text_muted,
+            selection_color: tokens.accent_color.with_alpha(0.35),
+            caret_color: tokens.accent_color,
+            spans,
+            blocks,
+            supports_formatting: true,
+            slack_people: people
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect(),
+            selection,
+            upstream: state.upstream,
+            marked,
+            focused: !disabled && ui.is_focused(id) && ui.window_active(),
+            scroll: state.scroll,
+            reveal_caret: state.reveal,
+            multiline: true,
+            min_lines: *lines.start(),
+            max_lines: *lines.end(),
+            submit_key: SubmitKey::CmdEnter,
+            on_submit: None,
+            catch_all: false,
+            secrecy: Secrecy::Open,
+        },
+    )
+    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0));
+    if disabled {
+        el = el.with_disabled(true).with_focusable(false);
+    }
+    el
+}
+
 pub fn composer_spans(text: &str, tokens: &ResolvedTokens) -> Vec<EditorSpan> {
     scan_composer_tokens(text)
         .into_iter()
         .filter(|t| t.kind != ComposerTokenKind::Quote)
-        .map(|t| EditorSpan {
-            start: t.start,
-            end: t.end,
-            color: tokens.accent_text,
-            background: Some(tokens.accent_soft),
-        })
+        .map(|t| EditorSpan::highlight(t.start, t.end, tokens.accent_text, Some(tokens.accent_soft)))
         .collect()
 }
 
@@ -856,6 +1266,9 @@ mod tests {
             catch_all: false,
             masked: false,
             spellcheck: false,
+            supports_formatting: false,
+            visual_lines: Vec::new(),
+            slack_people: Vec::new(),
             caret: Rect::default(),
             caret_command: None,
         }

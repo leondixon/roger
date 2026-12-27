@@ -63,11 +63,13 @@ impl Composer<'_> {
 
 fn spans(value: &str, tokens: &ResolvedTokens) -> Vec<EditorSpan> {
     let mut spans = composer_spans(value, tokens);
-    spans.extend(inline_quote_ranges(value).map(|range| EditorSpan {
-        start: range.start,
-        end: range.end,
-        color: tokens.text_secondary,
-        background: Some(tokens.bg_surface_active),
+    spans.extend(inline_quote_ranges(value).map(|range| {
+        EditorSpan::highlight(
+            range.start,
+            range.end,
+            tokens.text_secondary,
+            Some(tokens.bg_surface_active),
+        )
     }));
     spans.sort_by_key(|span| span.start);
     spans

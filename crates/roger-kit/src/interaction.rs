@@ -852,14 +852,26 @@ impl Interaction {
         true
     }
 
-    fn leave_editor(&mut self) {
+    fn finish_editor_composition(&mut self) {
         let Some(id) = self.focus.focused_test_id.clone() else {
             return;
         };
         if let Some(state) = self.editors.0.get_mut(&id) {
             if state.finish_composition() {
-                let text = state.text().to_string();
+                let text = state.output_text().to_string();
                 self.queued.push(UiAction::InputChanged { id, text });
+            }
+        }
+    }
+
+    fn leave_editor(&mut self) {
+        self.finish_editor_composition();
+        let Some(id) = self.focus.focused_test_id.clone() else {
+            return;
+        };
+        if let Some(state) = self.editors.0.get_mut(&id) {
+            if state.refresh_on_blur() {
+                self.wants_frame = true;
             }
         }
     }
@@ -1146,7 +1158,7 @@ impl Interaction {
 
     fn edited(&mut self, id: &str) {
         self.touch(id);
-        let text = self.editors.text(id).to_string();
+        let text = self.editors.output_text(id).to_string();
         self.queued.push(UiAction::InputChanged {
             id: id.to_string(),
             text,
@@ -1468,7 +1480,7 @@ impl Interaction {
             self.set_focus(frame, id);
             if frame.interaction.editor(id).is_some() {
                 self.selection.clear();
-                self.leave_editor();
+                self.finish_editor_composition();
                 let from = (modifiers.shift && was_focused).then(|| {
                     let s = self.editors.entry(id);
                     let selection = s.selection();
@@ -1962,12 +1974,13 @@ impl Interaction {
         self.touch(id);
         let state = self.editors.entry(id);
         let text = state.text().to_string();
+        let before_output = state.output_text().to_string();
         let geo = Geometry::new(&text, region, host.measurer);
         match command {
             EditCommand::Move { motion, extend } => state.move_caret(motion, extend, &geo),
             EditCommand::Delete(motion) => state.delete(motion, &geo),
             EditCommand::DeleteSelection => state.insert(""),
-            EditCommand::Newline => state.insert("\n"),
+            EditCommand::Newline => state.insert_newline(),
             EditCommand::Submit => self.queued.extend(region.on_submit.clone()),
             EditCommand::SelectAll => state.select_all(),
             EditCommand::Copy | EditCommand::Cut if region.masked => {}
@@ -1986,11 +1999,14 @@ impl Interaction {
             EditCommand::Redo => {
                 state.redo();
             }
+            EditCommand::ToggleStyle(style) => {
+                state.toggle_style(style);
+            }
             EditCommand::Kill => state.kill_to_paragraph_end(),
             EditCommand::Yank => state.yank(),
             EditCommand::Transpose => state.transpose(),
         }
-        if self.editors.text(id) != text {
+        if self.editors.output_text(id) != before_output {
             self.edited(id);
         }
         true

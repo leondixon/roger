@@ -140,7 +140,7 @@ pub struct RichGlyph {
     pub y: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RichCluster {
     pub range: Range<usize>,
     pub x: f32,

@@ -4,12 +4,11 @@ use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
-    IconKind, RichText, Role, SpanChip, SubmitKey, TextAlign, TextSpan, TextStyle, UiAction,
-    UiCommand,
+    IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
     button_with_kbd, divider, hstack, label, menu, mono_line, paragraph, popover, scroll_area,
-    spacer, text_field, ButtonVariant, FieldProps, MenuItem,
+    slack_text_field, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, LayoutStyle, Placement};
 use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand};
@@ -20,9 +19,6 @@ use roger_state::features::cards::approval::{
 use roger_state::features::cards::{approval_field, ApprovalForm};
 use roger_state::logic::integrations::slack::{
     conversation_name, describe_dm_access, describe_post, group_channels, pinged_names, read_people,
-};
-use roger_state::logic::integrations::slack_mrkdwn::{
-    parse_slack_mrkdwn, SlackBlock, SlackBlockKind, SlackInline, SlackMark,
 };
 use roger_state::DeckCard;
 use std::ops::RangeInclusive;
@@ -456,134 +452,6 @@ impl Card<'_> {
             .child(divider(tokens))
     }
 
-    fn push_slack_spans(
-        &self,
-        inlines: &[SlackInline],
-        base: &TextStyle,
-        bold: bool,
-        italic: bool,
-        strike: bool,
-        out: &mut Vec<TextSpan>,
-    ) {
-        let tokens = self.ctx.tokens;
-        for inline in inlines {
-            match inline {
-                SlackInline::Text(text) => {
-                    let mut span = TextSpan::new(text.clone(), base);
-                    if bold {
-                        span.weight = FontWeight::SemiBold;
-                    }
-                    span.italic = italic;
-                    span.strike = strike;
-                    out.push(span);
-                }
-                SlackInline::Code(code) => {
-                    let mut span = TextSpan::new(code.clone(), base);
-                    span.font = FontKind::Mono;
-                    span.size = 12.0;
-                    span.chip = Some(SpanChip {
-                        fill: tokens.bg_surface_hover,
-                        border: None,
-                        radius: 4.0,
-                        pad_x: 3.0,
-                    });
-                    out.push(span);
-                }
-                SlackInline::Styled { mark, children } => {
-                    self.push_slack_spans(
-                        children,
-                        base,
-                        bold || *mark == SlackMark::Bold,
-                        italic || *mark == SlackMark::Italic,
-                        strike || *mark == SlackMark::Strike,
-                        out,
-                    );
-                }
-                SlackInline::Link { shown, .. } => {
-                    let mut span = TextSpan::new(shown.clone(), base);
-                    span.color = tokens.accent_text;
-                    if bold {
-                        span.weight = FontWeight::SemiBold;
-                    }
-                    span.italic = italic;
-                    span.strike = strike;
-                    out.push(span);
-                }
-                SlackInline::Mention { shown, .. } => {
-                    let mut span = TextSpan::new(shown.clone(), base);
-                    span.color = tokens.accent_text;
-                    span.chip = Some(SpanChip {
-                        fill: tokens.accent_soft,
-                        border: None,
-                        radius: 4.0,
-                        pad_x: 3.0,
-                    });
-                    out.push(span);
-                }
-            }
-        }
-    }
-
-    fn slack_block(&self, block: &SlackBlock) -> Element {
-        let tokens = self.ctx.tokens;
-        let base = TextStyle {
-            font: FontKind::Sans,
-            size: 14.0,
-            weight: FontWeight::Regular,
-            line_height: 1.55,
-            color: tokens.text_primary,
-            align: TextAlign::Left,
-            wrap: true,
-        };
-        if block.kind == SlackBlockKind::Code {
-            return Element::column(Role::CodeBlock)
-                .with_style(
-                    LayoutStyle::column()
-                        .w_full()
-                        .margin(Edges::xy(0.0, 4.0))
-                        .padding(Edges::xy(10.0, 8.0))
-                        .shrink(0.0),
-                )
-                .with_background(tokens.bg_surface_hover)
-                .with_radius(8.0)
-                .child(Element::text(
-                    block.shown_text(),
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 12.0,
-                        weight: FontWeight::Regular,
-                        line_height: 1.5,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                ));
-        }
-        let mut spans = Vec::new();
-        self.push_slack_spans(&block.inlines, &base, false, false, false, &mut spans);
-        let blank = spans.is_empty() || spans.iter().all(|s| s.text.is_empty());
-        if blank {
-            return Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w_full().h(14.0 * 1.55).shrink(0.0));
-        }
-        let rich = Element::rich_text(RichText::new(&base, spans));
-        match block.kind {
-            SlackBlockKind::Quote => Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(9.0).shrink(0.0))
-                .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(3.0).shrink(0.0))
-                        .with_background(tokens.border_medium)
-                        .with_radius(999.0),
-                )
-                .child(rich.with_style(LayoutStyle::default().grow(1.0).min_w(0.0))),
-            SlackBlockKind::List => Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().shrink(0.0))
-                .child(rich.with_style(LayoutStyle::default().grow(1.0).min_w(0.0))),
-            SlackBlockKind::Line | SlackBlockKind::Code => rich,
-        }
-    }
-
     fn message(&self) -> Element {
         if self.shows_source() {
             return Element::column(Role::Region)
@@ -597,39 +465,56 @@ impl Card<'_> {
                     submit: None,
                 }));
         }
+        let id = approval_field(&self.approval.id, "text");
         let people = read_people(&self.approval.payload["mentions"]);
-        let blocks = parse_slack_mrkdwn(self.form.text, &people);
-        let mut col = Element::column(Role::Button)
-            .with_test_id("appr-preview")
-            .with_label("Edit message text")
-            .with_value(self.form.text.to_string())
+        let max_h = (self.ctx.viewport.height - 500.0).clamp(180.0, self.ctx.viewport.height * 0.6);
+        let max_lines = (((max_h - 24.0) / (14.0 * 1.55)).floor() as usize).max(8);
+        let editor = slack_text_field(
+            self.ctx.ui,
+            &id,
+            self.form.text,
+            &people,
+            "Message text",
+            7..=max_lines,
+            self.busy,
+            self.ctx.tokens,
+        )
+        .with_label("Message text");
+        let focused = !self.busy && self.ctx.ui.is_focused(&id);
+        let tokens = self.ctx.tokens;
+        let mut box_el = Element::row(Role::Region)
+            .with_test_id("appr-formatted-box")
             .with_style(
-                LayoutStyle::column()
+                LayoutStyle::row()
                     .w_full()
                     .min_h(180.0)
-                    .padding(Edges::xy(14.0, 12.0))
-                    .gap(0.0)
+                    .padding(Edges::xy(12.5, 10.5))
                     .shrink(0.0),
             )
-            .with_action(
-                CardsAction::ShowSlackSource {
-                    approval_id: self.id(),
-                    source: true,
-                }
-                .into(),
-            )
-            .with_disabled(self.busy)
-            .with_focusable(!self.busy)
+            .with_border(Border::new(
+                1.5,
+                if focused {
+                    tokens.focus_ring
+                } else {
+                    Color::TRANSPARENT
+                },
+            ))
+            .with_radii(roger_core::CornerRadii {
+                tl: 0.0,
+                tr: 0.0,
+                br: tokens.radius_lg,
+                bl: tokens.radius_lg,
+            })
             .with_cursor(if self.busy {
                 CursorKind::Default
             } else {
                 CursorKind::Text
             })
-            .with_tooltip("Edit the message");
-        for block in &blocks {
-            col = col.child(self.slack_block(block));
+            .child(editor);
+        if !self.busy {
+            box_el = box_el.with_action(UiAction::Ui(UiCommand::Focus { id }));
         }
-        col
+        box_el
     }
 
     fn unconfirmed(&self, id: &str) -> Element {
@@ -669,10 +554,11 @@ impl Card<'_> {
         let revert = self.revert_chip(ApprovalField::Text, "message text");
         let text_edited = self.form.edited.contains(&ApprovalField::Text);
         let bg = if text_edited {
+            let a = tokens.accent_soft.a * 0.5;
             Color::rgba(
-                (tokens.bg_elevated.r + tokens.accent_color.r * 0.12).min(1.0),
-                (tokens.bg_elevated.g + tokens.accent_color.g * 0.12).min(1.0),
-                (tokens.bg_elevated.b + tokens.accent_color.b * 0.12).min(1.0),
+                tokens.bg_elevated.r * (1.0 - a) + tokens.accent_soft.r * a,
+                tokens.bg_elevated.g * (1.0 - a) + tokens.accent_soft.g * a,
+                tokens.bg_elevated.b * (1.0 - a) + tokens.accent_soft.b * a,
                 1.0,
             )
         } else {

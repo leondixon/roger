@@ -99,11 +99,7 @@ pub fn describe_dm_access(payload: &Value) -> String {
     format!("This agent wants to read your {what} with {label}.")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlackPerson {
-    pub id: String,
-    pub name: String,
-}
+pub use roger_kit::slack_mrkdwn::SlackPerson;
 
 pub fn read_people(mentions: &Value) -> Vec<SlackPerson> {
     mentions

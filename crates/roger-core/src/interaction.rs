@@ -1,6 +1,9 @@
 //! why: layout rebuilds frame geometry; what must outlive it lives in `roger_kit::Interaction`.
 
-use crate::{Color, CornerRadii, HitRegion, NodeId, Point, Rect, Role, Size, TextStyle, UiAction};
+use crate::{
+    Color, CornerRadii, FontKind, FontWeight, HitRegion, NodeId, Point, Rect, RichCluster, Role,
+    Size, TextStyle, UiAction,
+};
 use serde::{Deserialize, Serialize};
 
 /// why: ids are handed out in pre-order, so a subtree is always one contiguous range.
@@ -203,9 +206,43 @@ pub struct EditorRegion {
     pub masked: bool,
     #[serde(default)]
     pub spellcheck: bool,
+    #[serde(default)]
+    pub supports_formatting: bool,
+    #[serde(default)]
+    pub visual_lines: Vec<EditorVisualLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slack_people: Vec<(String, String)>,
     pub caret: Rect,
     /// why: blinking the caret must not need a layout.
     pub caret_command: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditorVisualLine {
+    pub start: usize,
+    pub end: usize,
+    pub wrapped: bool,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+    pub clusters: Vec<RichCluster>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EditorBlock {
+    pub start: usize,
+    pub end: usize,
+    pub indent_x: f32,
+    pub hanging_indent_x: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub margin_y: f32,
+    pub background: Option<Color>,
+    pub bar_color: Option<Color>,
+    pub radius: f32,
+    pub font: Option<FontKind>,
+    pub size: Option<f32>,
+    pub line_height: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,6 +331,47 @@ pub struct EditorSpan {
     pub end: usize,
     pub color: Color,
     pub background: Option<Color>,
+    #[serde(default)]
+    pub font: Option<FontKind>,
+    #[serde(default)]
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub weight: Option<FontWeight>,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub strike: bool,
+    #[serde(default)]
+    pub pad_x: f32,
+    #[serde(default)]
+    pub radius: f32,
+}
+
+impl EditorSpan {
+    pub fn highlight(start: usize, end: usize, color: Color, background: Option<Color>) -> Self {
+        Self {
+            start,
+            end,
+            color,
+            background,
+            font: None,
+            size: None,
+            weight: None,
+            italic: false,
+            strike: false,
+            pad_x: 0.0,
+            radius: 4.0,
+        }
+    }
+
+    pub fn is_rich(&self) -> bool {
+        self.font.is_some()
+            || self.size.is_some()
+            || self.weight.is_some()
+            || self.italic
+            || self.strike
+            || self.pad_x > 0.0
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
