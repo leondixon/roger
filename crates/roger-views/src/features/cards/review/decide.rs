@@ -239,7 +239,7 @@ fn push_recovery(card: &Card) -> Vec<Element> {
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .padding(Edges::new(0.0, PAD_X, 10.0, PAD_X))
+                    .padding(Edges::new(0.0, PAD_X, 6.0, PAD_X))
                     .shrink(0.0),
             )
             .child(card.composer()),
@@ -337,7 +337,24 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                 label(more, 10.0, FontWeight::Regular, tokens.text_muted)
             });
         }
-        body_items.push(indented(lines(files, 4).with_label("Affected files")));
+        let room = (crate::main_view::deck_card_inner_width(card.ctx, false, false) - 22.0).max(200.0);
+        let mut rows = Element::column(Role::Region)
+            .with_label("Affected files")
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+        let mut current = line();
+        let mut used = 0.0;
+        for (index, chip) in files.into_iter().enumerate() {
+            let width = view.files.get(index).map_or(80.0, |file| {
+                (file.status.chars().count() + file.path.chars().count()) as f32 * 6.2 + 27.0
+            });
+            if used > 0.0 && used + width > room {
+                rows = rows.child(std::mem::replace(&mut current, line()));
+                used = 0.0;
+            }
+            used += width;
+            current = current.child(chip);
+        }
+        body_items.push(indented(rows.child(current)));
     }
 
     let worktree = card.task.worktree_path.as_deref().filter(|p| !p.is_empty());

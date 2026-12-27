@@ -97,8 +97,7 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     let text = if live {
         ctx.state
             .roger_status()
-            .unwrap_or("Roger is working…")
-            .to_string()
+            .unwrap_or_else(|| "Roger is working…".to_string())
     } else if let Some(echo) = &ctx.state.features.composer.echo {
         echo.clone()
     } else {
@@ -1040,8 +1039,10 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         )
         .child(autonomous_chip(ctx))
         .child(autonomy_more(ctx))
-        .child(loop_chip(ctx))
-        .child(repo_chip(ctx));
+        .child(loop_chip(ctx));
+    if !ctx.state.projects.is_empty() {
+        options = options.child(repo_chip(ctx));
+    }
     if !ctx.state.workers.is_empty() {
         options = options.child(node_chip(ctx));
     }

@@ -306,6 +306,24 @@ pub(crate) fn inline_preview(ctx: &RenderCtx<'_>) -> Option<Element> {
     hover_preview(ctx, anchor, &ctx.state.reference_preview(reference)?)
 }
 
+pub(crate) fn md_options<'a>(ctx: &'a RenderCtx<'a>) -> roger_text::md::MdOptions<'a> {
+    let issues = ctx
+        .state
+        .features
+        .linear
+        .workspace
+        .as_ref()
+        .filter(|ws| !ws.url_key.is_empty() && !ws.team_keys.is_empty())
+        .map(|ws| roger_text::md::IssueLinks {
+            url_key: &ws.url_key,
+            team_keys: &ws.team_keys,
+        });
+    roger_text::md::MdOptions {
+        issues,
+        ..roger_text::md::MdOptions::default()
+    }
+}
+
 pub(crate) fn status_marks<'a>(
     ctx: &'a RenderCtx<'_>,
 ) -> impl Fn(&str, &str) -> Option<StatusMark> + 'a {

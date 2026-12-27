@@ -53,8 +53,19 @@ impl AppState {
     pub fn ticket_context_open(&self, decision_id: &str) -> bool {
         let chosen = self.features.cards.ticket_open.get(decision_id);
         chosen.copied().unwrap_or_else(|| {
-            let view = self.features.cards.plan_view.as_ref();
-            view.is_none_or(|view| view.version < 2)
+            let artifact_version = self
+                .decision_by_id(decision_id)
+                .and_then(|decision| self.plan_artifact(decision_id, &decision.task_id))
+                .map(|artifact| artifact.version.max(0) as usize)
+                .unwrap_or(1);
+            let view_version = self
+                .features
+                .cards
+                .plan_view
+                .as_ref()
+                .map(|view| view.version)
+                .unwrap_or(1);
+            artifact_version.max(view_version) < 2
         })
     }
 

@@ -2,16 +2,15 @@ use super::head::{artifacts_footer, request_head};
 use crate::features::composer::{composer, Composer};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ApprovalField, Border, CardsAction, CursorKind, DocumentsAction, Edges, FontKind,
-    FontWeight, IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
+    AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges,
+    FontKind, FontWeight, IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    badge, button_with_kbd, chip_toggle, divider, hstack, label, menu, mono_line, paragraph,
-    popover, rich::MarkdownView, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
-    MenuItem, Tone,
+    button_with_kbd, divider, hstack, label, menu, mono_line, paragraph, popover,
+    rich::MarkdownView, scroll_area, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, LayoutStyle, Placement};
-use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand, SlackConversationKind};
+use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand};
 use roger_state::features::cards::approval::{
     approval_reject_draft, approval_revise_draft, APPROVAL_REASON, APPROVAL_REVISION,
     APPROVAL_SEARCH,
@@ -157,7 +156,7 @@ impl Card<'_> {
                     .py(if multiline { 8.0 } else { 6.0 })
                     .shrink(0.0),
             )
-            .with_background(tokens.bg_surface)
+            .with_background(tokens.bg_elevated)
             .with_border(Border::new(1.0, border))
             .with_radius(8.0)
             .child(editor)
@@ -216,49 +215,116 @@ impl Card<'_> {
 
     fn header(&self) -> Element {
         let tokens = self.ctx.tokens;
-        let source = if self.approval.source == "slack" {
-            "Slack"
+        let (source_icon, source_text) = if self.approval.source == "slack" {
+            (IconKind::Hash, "Slack")
         } else {
-            "Linear"
+            (IconKind::Ticket, "Linear")
         };
-        let row = hstack(8.0)
+        let source_pill = Element::row(Role::Badge)
             .with_style(
                 LayoutStyle::row()
-                    .w_full()
-                    .gap(8.0)
+                    .h(20.0)
+                    .px(7.0)
+                    .gap(4.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(badge(source, Tone::Muted, tokens))
+            .with_background(tokens.bg_surface_hover)
+            .with_radius(999.0)
+            .child(Element::icon(source_icon, tokens.text_secondary, 11.0))
+            .child(label(
+                source_text,
+                11.0,
+                FontWeight::Medium,
+                tokens.text_secondary,
+            ));
+        let action_pill = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface_hover)
+            .with_radius(999.0)
             .child(mono_line(
                 self.approval.action.as_str(),
-                11.5,
-                tokens.text_muted,
+                10.5,
+                tokens.text_secondary,
             ));
+        let row = hstack(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(source_pill)
+            .child(action_pill);
         if !self.form.is_post {
             return row;
         }
         let shown = self.shows_source();
         let tab = |test_id: &str, text: &str, source: bool| {
-            chip_toggle(
-                test_id,
-                text,
-                shown == source,
-                None,
-                CardsAction::ShowSlackSource {
-                    approval_id: self.id(),
-                    source,
-                }
-                .into(),
-                self.ctx.is_hovered(test_id),
-                tokens,
-            )
-            .with_selected(shown == source)
+            let active = shown == source;
+            let hovered = self.ctx.is_hovered(test_id);
+            Element::row(Role::Tab)
+                .with_test_id(test_id)
+                .with_label(text)
+                .with_selected(active)
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_action(
+                    CardsAction::ShowSlackSource {
+                        approval_id: self.id(),
+                        source,
+                    }
+                    .into(),
+                )
+                .with_style(
+                    LayoutStyle::row()
+                        .h(22.0)
+                        .px(9.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if active {
+                    tokens.bg_elevated
+                } else if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_radius(4.0)
+                .child(label(
+                    text,
+                    11.0,
+                    if active {
+                        FontWeight::Medium
+                    } else {
+                        FontWeight::Regular
+                    },
+                    if active {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_muted
+                    },
+                ))
         };
         row.child(spacer()).child(
             Element::row(Role::TabList)
                 .with_label("Message view")
-                .with_style(LayoutStyle::row().gap(4.0).shrink(0.0))
+                .with_style(
+                    LayoutStyle::row()
+                        .p(2.0)
+                        .gap(2.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface)
+                .with_radius(6.0)
                 .arrow_navigation(true)
                 .child(tab("appr-view-formatted", "Formatted", false))
                 .child(tab("appr-view-raw", "Raw", true)),
@@ -278,10 +344,19 @@ impl Card<'_> {
     }
 
     fn envelope_row(&self, name: &str, value: Element) -> Element {
-        hstack(8.0)
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .px(12.0)
+                    .py(7.0)
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
             .child(
                 label(name, 11.5, FontWeight::Medium, self.ctx.tokens.text_muted)
-                    .with_style(LayoutStyle::default().w(40.0).shrink(0.0)),
+                    .with_style(LayoutStyle::default().w(36.0).shrink(0.0)),
             )
             .child(value)
     }
@@ -290,18 +365,22 @@ impl Card<'_> {
         let tokens = self.ctx.tokens;
         let post = describe_post(&self.approval.payload);
         let mut envelope = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+            .with_style(LayoutStyle::column().w_full().shrink(0.0));
         if let Some(from) = post.from {
             let from = label(from.clone(), 12.5, FontWeight::Regular, tokens.text_primary)
                 .with_test_id("appr-from")
                 .with_label(from);
-            envelope = envelope.child(self.envelope_row("From", from));
+            envelope = envelope
+                .child(self.envelope_row("From", from))
+                .child(divider(tokens));
         }
         let to = self.destination_label();
-        let trigger = self
-            .dropdown(
-                "appr-destination",
-                to.clone(),
+        let hovered = self.ctx.is_hovered("appr-destination")
+            || self.ctx.ui.popovers.is_open(DESTINATIONS);
+        let trigger = Element::row(Role::Button)
+            .with_test_id("appr-destination")
+            .with_label(format!("Change destination, currently {to}"))
+            .with_action(
                 CardsAction::OpenDestinations {
                     approval_id: self.id(),
                     popover: DESTINATIONS.to_string(),
@@ -309,7 +388,24 @@ impl Card<'_> {
                 }
                 .into(),
             )
-            .with_label(format!("Change destination, currently {to}"));
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .px(6.0)
+                    .py(3.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_radius(tokens.radius_sm)
+            .child(label(to, 12.5, FontWeight::Regular, tokens.text_primary))
+            .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
         let mut value = hstack(8.0).child(trigger);
         if post.is_reply {
             let how = if self.form.destination.is_some() {
@@ -331,14 +427,16 @@ impl Card<'_> {
 
     fn message(&self) -> Element {
         if self.shows_source() {
-            return self.field(Field {
-                name: "text",
-                value: self.form.text,
-                label: "Message text",
-                placeholder: "Message text",
-                lines: 3..=10,
-                submit: None,
-            });
+            return Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().p(10.0).shrink(0.0))
+                .child(self.field(Field {
+                    name: "text",
+                    value: self.form.text,
+                    label: "Message text",
+                    placeholder: "Message text",
+                    lines: 3..=10,
+                    submit: None,
+                }));
         }
         let tokens = self.ctx.tokens;
         let key = approval_field(&self.approval.id, "preview");
@@ -360,17 +458,14 @@ impl Card<'_> {
             )
         };
         let mut markdown = MarkdownView::new(&key);
-        markdown.gap = 2.0;
+        markdown.gap = 4.0;
         markdown.events = Some(&events);
         markdown.state = Some(&view);
         Element::column(Role::Button)
             .with_test_id("appr-preview")
             .with_label("Edit message text")
             .with_value(self.form.text.to_string())
-            .with_style(LayoutStyle::column().w_full().p(10.0).shrink(0.0))
-            .with_background(tokens.bg_surface)
-            .with_border(Border::new(1.0, tokens.border_medium))
-            .with_radius(8.0)
+            .with_style(LayoutStyle::column().w_full().p(12.0).shrink(0.0))
             .with_action(
                 CardsAction::ShowSlackSource {
                     approval_id: self.id(),
@@ -408,6 +503,7 @@ impl Card<'_> {
     }
 
     fn slack_post(&self, mut body: Element) -> Element {
+        let tokens = self.ctx.tokens;
         let post = describe_post(&self.approval.payload);
         if let Some(id) = post
             .unconfirmed_id
@@ -415,7 +511,15 @@ impl Card<'_> {
         {
             body = body.child(self.unconfirmed(&id));
         }
-        body = body.child(self.envelope()).child(self.message());
+        let letter = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(8.0)
+            .child(self.envelope())
+            .child(divider(tokens))
+            .child(self.message());
+        body = body.child(letter);
         let people = read_people(&self.approval.payload["mentions"]);
         let pinged = pinged_names(self.form.text, &people);
         let revert = self.revert_chip(ApprovalField::Text, "message text");
@@ -512,10 +616,19 @@ impl Card<'_> {
             .find_map(|key| payload.get(*key)?.as_str());
         if let Some(issue) = issue {
             body = body.child(
-                hstack(6.0).child(self.muted("Issue:", 12.0)).child(
-                    mono_line(issue, 12.0, self.ctx.tokens.text_primary)
+                hstack(6.0).child(self.muted("Issue:", 11.5)).child(
+                    Element::row(Role::Badge)
                         .with_test_id("appr-issue")
-                        .with_label(issue),
+                        .with_label(issue)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(6.0, 2.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(self.ctx.tokens.bg_surface_hover)
+                        .with_radius(4.0)
+                        .child(mono_line(issue, 11.5, self.ctx.tokens.text_primary)),
                 ),
             );
         }
@@ -584,10 +697,6 @@ impl Card<'_> {
         let test_id = format!("appr-channel-{}", channel.id);
         let chosen = channel.id == selected || channel.user_id.as_deref() == Some(selected);
         let name = conversation_name(&channel.name, channel.kind);
-        let icon = match channel.kind {
-            SlackConversationKind::Dm | SlackConversationKind::GroupDm => IconKind::MessageSquare,
-            _ => IconKind::Hash,
-        };
         let mut row = Element::row(Role::ListItem)
             .with_test_id(test_id.clone())
             .with_label(name.clone())
@@ -595,25 +704,20 @@ impl Card<'_> {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .px(6.0)
+                    .px(8.0)
                     .py(5.0)
-                    .gap(6.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_radius(6.0)
+            .with_radius(tokens.radius_sm)
             .with_action(self.pick(channel))
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
-            .child(Element::icon(icon, tokens.text_muted, 11.0))
             .child(label(name, 12.5, FontWeight::Regular, tokens.text_primary));
-        if chosen {
-            row =
-                row.child(spacer())
-                    .child(Element::icon(IconKind::Check, tokens.accent_text, 12.0));
-        }
         if self.ctx.is_hovered(&test_id) {
             row = row.with_background(tokens.bg_surface_hover);
+        } else if chosen {
+            row = row.with_background(tokens.bg_selected);
         }
         row
     }

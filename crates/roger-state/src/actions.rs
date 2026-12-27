@@ -276,9 +276,20 @@ impl AppState {
                 None
             }
             UiAction::ToggleThreadsDock => {
-                self.threads_dock_expanded = !self.threads_dock_expanded;
-                if !self.threads_dock_expanded {
-                    self.perf_popover_open = false;
+                let has_recent = self.dock_threads().selection.visible_count > 0;
+                if self.threads_dock_expanded
+                    && !has_recent
+                    && self.threads_dock_view == ThreadsDockView::Recent
+                {
+                    self.threads_dock_view = ThreadsDockView::History;
+                } else {
+                    self.threads_dock_expanded = !self.threads_dock_expanded;
+                    if !self.threads_dock_expanded {
+                        self.perf_popover_open = false;
+                        self.threads_dock_view = ThreadsDockView::Recent;
+                    } else if !has_recent {
+                        self.threads_dock_view = ThreadsDockView::History;
+                    }
                 }
                 None
             }

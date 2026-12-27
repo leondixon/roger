@@ -14,7 +14,7 @@ use roger_state::logic::threads::design_canvas::artifact_kind_label;
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::video::is_video_artifact;
 
-const TITLE_CHARS: usize = 28;
+const TITLE_CHARS: usize = 42;
 
 pub(crate) fn artifact_display_icon(artifact: &OrchArtifact) -> IconKind {
     if is_shell_script_artifact(artifact, None) {

@@ -127,11 +127,13 @@ fn is_quiet_light_orbit(ctx: &RenderCtx<'_>) -> bool {
 }
 
 fn is_dock_expanded(ctx: &RenderCtx<'_>) -> bool {
-    if is_quiet_light_orbit(ctx) {
+    let has_recent = ctx.state.dock_threads().selection.visible_count > 0;
+    let expanded = if is_quiet_light_orbit(ctx) {
         !ctx.state.threads_dock_expanded || ctx.state.threads_dock_view != ThreadsDockView::Recent
     } else {
         ctx.state.threads_dock_expanded
-    }
+    };
+    expanded && (has_recent || ctx.state.threads_dock_view != ThreadsDockView::Recent)
 }
 
 fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
@@ -1900,6 +1902,7 @@ fn build_card_head(
     let narrow = deck_card_inner_width(ctx, false, false) < 580.0;
     let mut extra_line: Option<Element> = None;
 
+    let mut line2_branch: Option<Element> = None;
     if card.kind == DeckCardKind::Review {
         let is_repoless = task.is_some_and(OrchTask::is_repoless);
         if !is_repoless {
@@ -1937,12 +1940,15 @@ fn build_card_head(
             ));
         }
     } else {
-        line1 = line1.child(label(
-            task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
-            11.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
+        line1 = line1.child(
+            label(
+                task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
+                11.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        );
         let proj_el = project
             .as_deref()
             .map(|proj| label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
@@ -1952,30 +1958,34 @@ fn build_card_head(
             .map(|branch| {
                 hstack(4.0)
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(Element::text(
-                        branch,
-                        TextStyle {
-                            font: FontKind::Mono,
-                            size: 11.0,
-                            weight: FontWeight::Regular,
-                            line_height: 1.3,
-                            color: tokens.text_muted,
-                            align: TextAlign::Left,
-                            wrap: false,
-                        },
-                    ))
+                    .child(
+                        Element::text(
+                            branch,
+                            TextStyle {
+                                font: FontKind::Mono,
+                                size: 11.0,
+                                weight: FontWeight::Regular,
+                                line_height: 1.3,
+                                color: tokens.text_muted,
+                                align: TextAlign::Left,
+                                wrap: false,
+                            },
+                        )
+                        .ellipsis(),
+                    )
             });
         if narrow {
-            if proj_el.is_some() || branch_el.is_some() {
+            if proj_el.is_some() {
                 extra_line = Some(
                     Element::row(Role::Region)
                         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0).clip())
-                        .children(proj_el)
-                        .children(branch_el),
+                        .children(proj_el),
                 );
             }
+            line2_branch = branch_el;
         } else {
-            line1 = line1.children(proj_el).children(branch_el);
+            line1 = line1.children(proj_el);
+            line2_branch = branch_el;
         }
     }
     for chip in source_thread_chips(ctx, task, "card") {
@@ -2005,7 +2015,8 @@ fn build_card_head(
         });
 
     let line2 = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(10.0))
+        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(10.0).clip())
+        .children(line2_branch)
         .children(task.and_then(|task| crate::features::cards::model_flag(ctx, task)))
         .children(plan_version);
 
@@ -2494,6 +2505,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     if let Some(summary) = summary_text.filter(|_| !ctx.state.connection.is_demo()) {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.0,
             line_height: 1.55,
             statuses: Some(&marks),
@@ -2679,6 +2691,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .unwrap_or(card.summary.as_str());
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.5,
             line_height: 1.45,
             statuses: Some(&marks),
@@ -2868,6 +2881,7 @@ fn build_plan_step_decision(
                 let marks = crate::features::status_chips::status_marks(ctx);
                 let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
                 let md = MarkdownView {
+                    options: crate::features::status_chips::md_options(ctx),
                     size: 12.0,
                     line_height: 1.55,
                     statuses: Some(&marks),
@@ -3159,10 +3173,9 @@ fn build_decision_card(
         ))
         .child(discuss_btn);
 
-    let decision_title = decision
+    let title_text = decision
         .map(|d| d.title.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(card.title.as_str());
+        .filter(|s| !s.trim().is_empty());
     let mut top_body = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -3171,10 +3184,40 @@ fn build_decision_card(
                 .gap(6.0)
                 .shrink(0.0),
         )
-        .child(eyebrow_row)
-        .child(
+        .child(eyebrow_row);
+    if let Some(title) = title_text.filter(|t| t.trim() != question_text.trim()) {
+        top_body = top_body
+            .child(
+                Element::text(
+                    title,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 17.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.32,
+                        color: tokens.text_strong,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                )
+                .with_role(Role::Heading),
+            )
+            .child(Element::text(
+                question_text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.5,
+                    weight: FontWeight::Regular,
+                    line_height: 1.55,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            ));
+    } else {
+        top_body = top_body.child(
             Element::text(
-                decision_title,
+                title_text.unwrap_or(question_text),
                 TextStyle {
                     font: FontKind::Sans,
                     size: 17.0,
@@ -3187,28 +3230,16 @@ fn build_decision_card(
             )
             .with_role(Role::Heading),
         );
-    if !question_text.trim().is_empty() && question_text.trim() != decision_title.trim() {
-        top_body = top_body.child(Element::text(
-            question_text,
-            TextStyle {
-                font: FontKind::Sans,
-                size: 13.5,
-                weight: FontWeight::Regular,
-                line_height: 1.5,
-                color: tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: true,
-            },
-        ));
     }
 
     let summary_src = decision
         .map(|d| d.summary.as_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s.trim() != question_text.trim())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.5,
             line_height: 1.45,
             statuses: Some(&marks),
@@ -3258,7 +3289,13 @@ fn build_decision_card(
         .child(radio_list)
         .child(dec_note);
 
-    let footer = Element::row(Role::Region)
+    let artifact_count = ctx
+        .state
+        .artifacts
+        .iter()
+        .filter(|a| a.task_id == card.task_id)
+        .count();
+    let mut footer = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -3278,8 +3315,25 @@ fn build_decision_card(
             ctx.is_hovered("deck-dismiss"),
             ctx.is_focused("deck-dismiss"),
             tokens,
-        ))
-        .child(spacer());
+        ));
+    if artifact_count > 0 {
+        footer = footer.child(button_with_kbd(
+            "decision-artifacts",
+            format!("Artifacts ({artifact_count})"),
+            ButtonVariant::Ghost,
+            Some(IconKind::Layers),
+            None,
+            None,
+            UiAction::OpenInspector {
+                task_id: card.task_id.clone(),
+                tab: InspectorTab::Artifacts,
+            },
+            ctx.is_hovered("decision-artifacts"),
+            ctx.is_focused("decision-artifacts"),
+            tokens,
+        ));
+    }
+    let footer = footer.child(spacer());
     let send = UiAction::ApproveDecision {
         decision_id: card.decision_id.clone().unwrap_or_default(),
     };
@@ -3438,7 +3492,7 @@ fn build_dev_backend_pill(
             tokens.danger,
             IconKind::AlertTriangle,
             tokens.danger,
-            Some(IconKind::ArrowUp),
+            Some(IconKind::ArrowUpCircle),
             tokens.accent_text,
         )
     } else if display.busy {
@@ -3447,7 +3501,7 @@ fn build_dev_backend_pill(
             tokens.border_medium,
             IconKind::Refresh,
             tokens.text_secondary,
-            None,
+            Some(IconKind::Loader2),
             tokens.accent_text,
         )
     } else {
@@ -3464,7 +3518,7 @@ fn build_dev_backend_pill(
             },
             IconKind::Refresh,
             tokens.text_secondary,
-            Some(IconKind::ArrowUp),
+            Some(IconKind::ArrowUpCircle),
             tokens.accent_text,
         )
     };
@@ -3476,7 +3530,7 @@ fn build_dev_backend_pill(
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(10.0)
+                .px(11.0)
                 .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),

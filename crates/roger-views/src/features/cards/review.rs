@@ -174,8 +174,8 @@ pub fn build_review_card(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::xy(PAD_X, 20.0))
-                .gap(16.0)
+                .padding(Edges::new(18.0, PAD_X, 14.0, PAD_X))
+                .gap(12.0)
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -189,8 +189,8 @@ pub fn build_review_card(
     body = body.children(card.target_repo());
     if !card.facts.push_failed {
         body = body.child(card.composer());
+        body = body.child(card.status_line());
     }
-    body = body.child(card.status_line());
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
@@ -267,7 +267,7 @@ impl Card<'_, '_> {
         } else {
             ("Review", tokens.accent_text)
         };
-        let narrow = crate::main_view::deck_card_inner_width(ctx, false, false) < 580.0;
+        let narrow = crate::main_view::deck_card_inner_width(ctx, false, false) < 420.0;
         let row_style = || {
             LayoutStyle::row()
                 .gap(7.0)
@@ -374,7 +374,12 @@ impl Card<'_, '_> {
             .node_name
             .as_deref()
             .filter(|node| !node.is_empty())
-            .map(|node| meta(node.to_string()).with_tooltip(format!("Runs on {node}")));
+            .map(|node| {
+                hstack(4.0)
+                    .with_tooltip(format!("Runs on {node}"))
+                    .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
+                    .child(meta(node.to_string()))
+            });
         let model = model_flag(ctx, task);
 
         let left = if narrow {
@@ -773,10 +778,25 @@ impl Card<'_, '_> {
                     .child(label(
                         name.clone(),
                         12.5,
-                        FontWeight::SemiBold,
+                        if selected {
+                            FontWeight::SemiBold
+                        } else {
+                            FontWeight::Medium
+                        },
                         tokens.text_strong,
                     ))
-                    .child(label(kind, 10.0, FontWeight::Medium, tokens.text_muted)),
+                    .child(label(
+                        kind,
+                        10.0,
+                        FontWeight::SemiBold,
+                        if started {
+                            tokens.success
+                        } else if selected {
+                            tokens.accent_text
+                        } else {
+                            tokens.text_muted
+                        },
+                    )),
             );
         if let Some(holder) = holder {
             let title = strip_status_refs(&holder.title).into_owned();
@@ -1040,7 +1060,7 @@ impl Card<'_, '_> {
         } else {
             let status = task.status.label();
             parts.push(if task.status == OrchTaskStatus::Testing {
-                (status.to_string(), tokens.accent_text)
+                (status.to_string(), muted)
             } else if self.has_conflicts() {
                 (format!("Conflicts with {base}"), tokens.danger)
             } else if task.status == OrchTaskStatus::ReadyToShip {
@@ -1077,9 +1097,12 @@ impl Card<'_, '_> {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut status = line().with_test_id("review-status").with_label(text);
+        let testing = !facts.push_failed && task.status == OrchTaskStatus::Testing;
         for (index, (text, color)) in parts.into_iter().enumerate() {
             if index > 0 {
                 status = status.child(label("·", 11.0, FontWeight::Regular, muted));
+            } else if testing {
+                status = status.child(Element::icon(IconKind::Loader2, muted, 10.0));
             }
             status = status.child(label(text, 11.0, FontWeight::Regular, color));
         }

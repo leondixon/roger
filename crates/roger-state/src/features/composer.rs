@@ -728,7 +728,7 @@ impl AppState {
         Some(close_loop_settings())
     }
 
-    pub fn roger_status(&self) -> Option<&str> {
+    pub fn roger_status(&self) -> Option<String> {
         let chat_id = self.chat.as_ref()?.id.clone();
         let reply = self
             .features
@@ -736,35 +736,101 @@ impl AppState {
             .live_reply(&StreamTarget::Orchestrator { chat_id })?;
         let calls = || {
             let calls = reply.tool_calls.iter().rev();
-            calls.filter(|call| !is_internal_scheduler_tool_call(call) && !call.title.is_empty())
+            calls.filter(|call| !is_internal_scheduler_tool_call(call))
         };
-        let active = calls()
-            .find(|call| matches!(call.status.as_str(), "pending" | "in_progress" | "running"));
-        let step = || {
-            let step = reply
-                .plan
-                .iter()
-                .find(|entry| entry.status == "in_progress");
-            step.map(|entry| entry.content.trim())
-                .filter(|content| !content.is_empty())
-        };
-        let thought = || {
-            let lines = reply.thoughts.iter().rev().flat_map(|t| t.lines().rev());
-            lines.map(str::trim).find(|line| !line.is_empty())
-        };
+        if let Some(label) = calls()
+            .filter(|call| matches!(call.status.as_str(), "pending" | "in_progress" | "running"))
+            .find_map(summarize_tool_call)
+        {
+            return Some(label);
+        }
+        if let Some(step) = reply
+            .plan
+            .iter()
+            .find(|entry| entry.status.eq_ignore_ascii_case("in_progress"))
+            .map(|entry| entry.content.trim())
+            .filter(|content| !content.is_empty())
+        {
+            return Some(truncate_status(step, 72));
+        }
+        if let Some(thought) = reply
+            .thoughts
+            .iter()
+            .rev()
+            .flat_map(|t| t.lines().rev())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+        {
+            return Some(truncate_status(thought, 72));
+        }
+        if let Some(label) = calls().find_map(summarize_tool_call) {
+            return Some(label);
+        }
         Some(
-            active
-                .map(|call| call.title.as_str())
-                .or_else(step)
-                .or_else(thought)
-                .or_else(|| calls().next().map(|call| call.title.as_str()))
-                .unwrap_or(if reply.text.trim().is_empty() {
-                    "Thinking"
-                } else {
-                    "Responding"
-                }),
+            if reply.text.trim().is_empty() {
+                "Thinking"
+            } else {
+                "Responding"
+            }
+            .to_string(),
         )
     }
+}
+
+fn truncate_status(text: &str, max_len: usize) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_len {
+        return clean;
+    }
+    let prefix: String = clean.chars().take(max_len.saturating_sub(1)).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn extract_file_basename(text: &str) -> Option<&str> {
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | '(' | ')' | ':' | ','));
+        let cleaned = trimmed.split([':', '#']).next().unwrap_or(trimmed);
+        if cleaned.contains('/') {
+            if let Some(name) = cleaned.split('/').rfind(|part| !part.is_empty()) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn summarize_tool_call(call: &roger_protocol::ToolCallRecord) -> Option<String> {
+    let raw_title: String = call.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kind = call.kind.trim().to_ascii_lowercase();
+    let basename = extract_file_basename(&raw_title);
+    let label = match kind.as_str() {
+        "search" => "Searching codebase".to_string(),
+        "fetch" => "Fetching data".to_string(),
+        "read" => match basename {
+            Some(name) => format!("Reading {name}"),
+            None if !raw_title.is_empty() && raw_title.len() <= 64 => raw_title,
+            None => "Reading files".to_string(),
+        },
+        "edit" | "write" => match basename {
+            Some(name) => format!("Editing {name}"),
+            None if !raw_title.is_empty() && raw_title.len() <= 64 => raw_title,
+            None => "Editing files".to_string(),
+        },
+        "delete" => match basename {
+            Some(name) => format!("Removing {name}"),
+            None => "Removing files".to_string(),
+        },
+        "execute" | "shell" | "bash" | "terminal" => {
+            if !raw_title.is_empty() && raw_title.len() <= 64 {
+                raw_title
+            } else {
+                "Running command".to_string()
+            }
+        }
+        _ if !raw_title.is_empty() => truncate_status(&raw_title, 72),
+        _ => "Working".to_string(),
+    };
+    (!label.is_empty()).then_some(label)
 }
 
 fn close_loop_settings() -> BackendEffect {

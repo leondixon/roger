@@ -211,8 +211,10 @@ fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -
             16.0,
         ));
     }
+    if live || working {
+        return slot(Element::icon(IconKind::Loader2, tokens.text_muted, 10.0));
+    }
     slot(super::dot(match task.status {
-        _ if live || working => tokens.accent_text,
         OrchTaskStatus::ReadyToShip => tokens.warning,
         OrchTaskStatus::Paused | OrchTaskStatus::Queued => tokens.warning.with_alpha(0.8),
         OrchTaskStatus::Completed => tokens.success.with_alpha(0.85),
@@ -226,14 +228,14 @@ fn tag(text: &str, color: Color, tooltip: Option<&str>) -> Element {
         .with_label(text)
         .with_style(
             LayoutStyle::row()
-                .h(14.0)
-                .px(4.0)
+                .h(16.0)
+                .px(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_background(color.with_alpha(0.14))
         .with_radius(4.0)
-        .child(label(text, 9.0, FontWeight::Medium, color));
+        .child(label(text, 10.0, FontWeight::Medium, color));
     if let Some(tooltip) = tooltip {
         tag = tag.with_tooltip(tooltip);
     }
@@ -337,12 +339,36 @@ struct Pill<'a> {
 
 fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
     let tokens = ctx.tokens;
-    let color = if pill.strong {
-        tokens.warning
-    } else {
-        tokens.text_primary
-    };
     let active = ctx.is_hovered(&pill.id) || ctx.is_focused(&pill.id);
+    let (color, bg, border) = if pill.strong {
+        (
+            tokens.warning,
+            if active {
+                tokens.warning.with_alpha(0.22)
+            } else {
+                tokens.warning.with_alpha(0.14)
+            },
+            if active {
+                tokens.warning.with_alpha(0.62)
+            } else {
+                tokens.warning.with_alpha(0.42)
+            },
+        )
+    } else {
+        (
+            tokens.text_primary,
+            if active {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            if active {
+                tokens.border_strong
+            } else {
+                tokens.border_medium
+            },
+        )
+    };
     let mut button = Element::row(Role::Button)
         .with_label(pill.name)
         .with_action(pill.action)
@@ -354,19 +380,19 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>, busy: bool) -> Element {
             LayoutStyle::row()
                 .h(18.0)
                 .px(6.0)
-                .gap(4.0)
+                .gap(3.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(color.with_alpha(if active { 0.2 } else { 0.1 }))
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(4.0);
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(999.0);
     if let Some(icon) = pill.icon {
         button = button.child(Element::icon(icon, color, 8.0));
     }
     button
         .with_test_id(pill.id)
-        .child(label(pill.text, 9.5, FontWeight::Medium, color))
+        .child(label(pill.text, 9.5, FontWeight::SemiBold, color))
 }
 
 fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
@@ -392,7 +418,7 @@ fn start_now(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
             tooltip,
             icon: Some(IconKind::Play),
             action: DockAction::StartNow(task.id.clone()).into(),
-            strong: false,
+            strong: true,
         },
         busy,
     )
@@ -408,7 +434,7 @@ fn resume(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
             tooltip: "Resume thread",
             icon: Some(IconKind::Play),
             action: DockAction::Resume(task.id.clone()).into(),
-            strong: false,
+            strong: true,
         },
         busy,
     )
@@ -642,6 +668,18 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         )
         .children(line.badges);
     if let Some(ticket) = line.ticket {
+        let mut ticket_el = text_line(
+            format!("{ticket}: "),
+            11.0,
+            FontWeight::Medium,
+            title_lh,
+            tokens.text_secondary,
+        )
+        .ellipsis();
+        ticket_el.style.flex_shrink = 1.0;
+        let mut title_el =
+            text_line(line.title, 11.0, FontWeight::Medium, title_lh, title_color).ellipsis();
+        title_el.style.flex_shrink = 1000.0;
         let pair = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
@@ -651,19 +689,8 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                     .align(Align::Center)
                     .clip(),
             )
-            .child(
-                text_line(
-                    format!("{ticket}: "),
-                    11.0,
-                    FontWeight::Medium,
-                    title_lh,
-                    tokens.text_secondary,
-                )
-                .with_style(LayoutStyle::default().shrink(0.0)),
-            )
-            .child(
-                text_line(line.title, 11.0, FontWeight::Medium, title_lh, title_color).ellipsis(),
-            );
+            .child(ticket_el)
+            .child(title_el);
         title_row = title_row.child(pair);
     } else {
         title_row = title_row

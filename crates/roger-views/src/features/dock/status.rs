@@ -9,16 +9,38 @@ use roger_kit::{button, divider, label, paragraph, popover, spacer, switch_sm, B
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{ComputeSnapshot, WorkerNodeStatus, WorkerNodeView};
 use roger_state::logic::integrations::provider_usage::{
-    PacingStatus, ProviderUsageSummary, UsagePacing, UsageState, UsageTone,
+    PacingStatus, ProviderUsageSummary, UsagePacing, UsageProvider, UsageState, UsageTone,
 };
 
 const COMPUTE_POPOVER: &str = "dock-compute";
 const COMPUTE_STRIP: &str = "dock-compute-strip";
 
-fn tone_fill_color(ctx: &RenderCtx<'_>, tone: UsageTone) -> Color {
+fn brand_icon_and_color(ctx: &RenderCtx<'_>, provider: UsageProvider) -> (IconKind, Color) {
+    let dark = ctx.tokens.theme == ThemeMode::Dark;
+    match provider {
+        UsageProvider::Claude => (
+            IconKind::BrandClaude,
+            if dark {
+                Color::rgb(217.0 / 255.0, 119.0 / 255.0, 87.0 / 255.0)
+            } else {
+                Color::rgb(200.0 / 255.0, 100.0 / 255.0, 67.0 / 255.0)
+            },
+        ),
+        UsageProvider::Antigravity => (
+            IconKind::BrandGemini,
+            if dark {
+                Color::rgb(124.0 / 255.0, 140.0 / 255.0, 248.0 / 255.0)
+            } else {
+                Color::rgb(91.0 / 255.0, 92.0 / 255.0, 230.0 / 255.0)
+            },
+        ),
+    }
+}
+
+fn tone_fill_color(ctx: &RenderCtx<'_>, provider: UsageProvider, tone: UsageTone) -> Color {
     let tokens = ctx.tokens;
     match tone {
-        UsageTone::Ok => tokens.success,
+        UsageTone::Ok => brand_icon_and_color(ctx, provider).1,
         UsageTone::Warning => tokens.warning,
         UsageTone::Danger => tokens.danger,
         UsageTone::Muted => Color::TRANSPARENT,
@@ -107,6 +129,85 @@ fn track(
     bar
 }
 
+fn usage_track(
+    ctx: &RenderCtx<'_>,
+    width: f32,
+    height: f32,
+    pct: f32,
+    provider: UsageProvider,
+    tone: UsageTone,
+    pacing: Option<&UsagePacing>,
+) -> Element {
+    let pct = pct.clamp(0.0, 100.0);
+    let radius = height * 0.5;
+    let color = tone_fill_color(ctx, provider, tone);
+    let mut bar = Element::container(Role::Region)
+        .with_style(LayoutStyle::default().w_full().h(height).shrink(0.0))
+        .with_background(ctx.tokens.text_primary.with_alpha(0.10))
+        .with_radius(radius)
+        .child(
+            Element::container(Role::Region)
+                .with_style(
+                    LayoutStyle::default()
+                        .width(Dim::Percent(pct))
+                        .h(height),
+                )
+                .with_background(color)
+                .with_radius(radius),
+        );
+    if let Some(pace) = pacing {
+        let mark_pct = (pace.expected_remaining_pct as f32).clamp(0.0, 100.0);
+        let over = pace.status == PacingStatus::Over;
+        if over && mark_pct > pct {
+            let left_px = (width * pct / 100.0).clamp(0.0, width);
+            let gap_w = (width * (mark_pct - pct) / 100.0).clamp(0.0, width - left_px);
+            let gap_color = if tone == UsageTone::Danger {
+                ctx.tokens.danger.with_alpha(0.30)
+            } else {
+                ctx.tokens.warning.with_alpha(0.28)
+            };
+            bar = bar.child(
+                Element::container(Role::Region)
+                    .with_style(
+                        LayoutStyle::default()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(0.0),
+                                None,
+                                None,
+                                Some(left_px),
+                            ))
+                            .w(gap_w)
+                            .h(height),
+                    )
+                    .with_background(gap_color)
+                    .with_radius(radius),
+            );
+        }
+        let left = (width * mark_pct / 100.0 - 0.75).clamp(0.0, (width - 1.5).max(0.0));
+        bar = bar.child(
+            Element::container(Role::Region)
+                .with_style(
+                    LayoutStyle::default()
+                        .pos_absolute(AbsoluteInset::new(
+                            Some(-2.0),
+                            None,
+                            None,
+                            Some(left),
+                        ))
+                        .w(1.5)
+                        .h(height + 4.0),
+                )
+                .with_background(
+                    ctx.tokens
+                        .text_strong
+                        .with_alpha(if over { 1.0 } else { 0.90 }),
+                )
+                .with_radius(1.0),
+        );
+    }
+    bar
+}
+
 fn chip_value(item: &ProviderUsageSummary) -> String {
     match (item.state, item.headline_pct) {
         (UsageState::Ready, Some(pct)) => format!("{pct}%"),
@@ -119,6 +220,7 @@ fn chip_value(item: &ProviderUsageSummary) -> String {
 fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> Element {
     let tokens = ctx.tokens;
     let name = item.provider.label();
+    let (brand_icon, brand_color) = brand_icon_and_color(ctx, item.provider);
     let key = name.to_lowercase();
     let id = format!("dock-usage-chip-{key}");
     let popover_id = format!("dock-usage-{key}");
@@ -136,8 +238,13 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     let inner = width - 16.0;
     let hovered = open || ctx.is_hovered(&id);
     let mut top = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().align(Align::Center))
-        .child(label(name, 10.5, FontWeight::Medium, tokens.text_secondary))
+        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(4.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().align(Align::Center).gap(5.0))
+                .child(Element::icon(brand_icon, brand_color, 11.0))
+                .child(label(name, 10.5, FontWeight::Medium, tokens.text_secondary)),
+        )
         .child(spacer());
     if !ready {
         top = top.child(label(
@@ -199,35 +306,34 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
                             tone_text_color(ctx, split.tone),
                         )),
                 )
-                .child(track(
+                .child(usage_track(
                     ctx,
                     inner,
                     3.0,
                     split.remaining_pct as f32,
-                    tone_fill_color(ctx, split.tone),
-                    split.pacing.as_ref().map(|p| (expected_remaining(p), true)),
+                    item.provider,
+                    split.tone,
+                    split.pacing.as_ref(),
                 ));
         }
     } else {
-        chip = chip.child(track(
+        chip = chip.child(usage_track(
             ctx,
             inner,
             3.0,
             item.headline_pct.unwrap_or(0) as f32,
-            tone_fill_color(ctx, item.tone),
+            item.provider,
+            item.tone,
             None,
         ));
     }
     chip
 }
 
-fn expected_remaining(pacing: &UsagePacing) -> f32 {
-    pacing.expected_remaining_pct as f32
-}
-
 fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Element> {
     let tokens = ctx.tokens;
     let name = item.provider.label();
+    let (brand_icon, brand_color) = brand_icon_and_color(ctx, item.provider);
     let key = name.to_lowercase();
     let id = format!("dock-usage-{key}");
     popover(
@@ -250,29 +356,80 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
             let refresh_id = format!("dock-usage-refresh-{key}");
             let settings_id = format!("dock-usage-settings-{key}");
             let open_settings = UiAction::OpenSettings(SettingsSection::Providers);
+            let refresh_hovered = ctx.is_hovered(&refresh_id) && !loading;
+            let mut refresh_btn = Element::row(Role::Button)
+                .with_test_id(&refresh_id)
+                .with_label(format!("Refresh {name} usage"))
+                .with_action(DockAction::RefreshUsage(key.clone()).into())
+                .with_focusable(true)
+                .with_disabled(loading)
+                .with_cursor(if loading {
+                    CursorKind::Default
+                } else {
+                    CursorKind::Pointer
+                })
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 3.0))
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if refresh_hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tokens.bg_surface
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if refresh_hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(tokens.radius_sm)
+                .child(Element::icon(
+                    IconKind::Refresh,
+                    if refresh_hovered {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    },
+                    11.0,
+                ))
+                .child(label(
+                    if loading { "Updating…" } else { "Refresh" },
+                    10.5,
+                    FontWeight::Medium,
+                    if refresh_hovered {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    },
+                ));
+            if loading {
+                refresh_btn = refresh_btn.with_effects(0.7, 0.0, 0.0);
+            }
             let mut panel = Element::column(Role::Dialog)
                 .with_label(format!("{name} usage"))
                 .with_style(LayoutStyle::column().w(268.0).p(12.0).gap(8.0))
                 .child(
                     Element::row(Role::Region)
                         .with_style(LayoutStyle::row().w_full().align(Align::Center))
-                        .child(label(
-                            format!("{name} usage"),
-                            12.0,
-                            FontWeight::SemiBold,
-                            tokens.text_primary,
-                        ))
-                        .child(spacer())
                         .child(
-                            link_button(
-                                ctx,
-                                &refresh_id,
-                                if loading { "Updating…" } else { "Refresh" }.to_string(),
-                                DockAction::RefreshUsage(key.clone()).into(),
-                            )
-                            .with_label(format!("Refresh {name} usage"))
-                            .with_disabled(loading),
-                        ),
+                            Element::row(Role::Region)
+                                .with_style(LayoutStyle::row().align(Align::Center).gap(6.0))
+                                .child(Element::icon(brand_icon, brand_color, 13.0))
+                                .child(label(
+                                    format!("{name} usage"),
+                                    12.0,
+                                    FontWeight::SemiBold,
+                                    tokens.text_strong,
+                                )),
+                        )
+                        .child(spacer())
+                        .child(refresh_btn),
                 );
             for group in &item.groups {
                 if item.groups.len() > 1 {
@@ -284,7 +441,6 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                     ));
                 }
                 for bucket in &group.buckets {
-                    let fill_color = tone_fill_color(ctx, bucket.tone);
                     let text_color = tone_text_color(ctx, bucket.tone);
                     panel = panel
                         .child(
@@ -304,13 +460,14 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                                     text_color,
                                 )),
                         )
-                        .child(track(
+                        .child(usage_track(
                             ctx,
                             244.0,
                             3.0,
                             bucket.remaining_pct as f32,
-                            fill_color,
-                            bucket.pacing.as_ref().map(|p| (expected_remaining(p), true)),
+                            item.provider,
+                            bucket.tone,
+                            bucket.pacing.as_ref(),
                         ));
                     let pace = bucket.pacing.as_ref();
                     if bucket.reset_label.is_some() || pace.is_some() {
@@ -363,7 +520,12 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                 .clone()
                 .unwrap_or_else(|| if loading { "Checking…" } else { "Not synced" }.to_string());
             let mut foot = Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::new(6.0, 0.0, 0.0, 0.0))
+                        .align(Align::Center),
+                )
                 .child(label(fetched, 9.5, FontWeight::Regular, tokens.text_muted))
                 .child(spacer());
             if !item.groups.is_empty() {
@@ -374,7 +536,7 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                     open_settings,
                 ));
             }
-            panel.child(foot)
+            panel.child(divider(tokens)).child(foot)
         },
     )
 }

@@ -1,5 +1,5 @@
 use super::plan_replies::markdown;
-use crate::features::linear::{status_color, tag};
+use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, CursorKind, FontWeight, IconKind, NativeAction, Role, UiAction,
@@ -42,18 +42,31 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
     if !shown.status.is_empty() {
         let status = linear_ticket_status(shown.status_type, shown.status);
         let color = status_color(status, tokens);
-        header = header.child(tag(
-            ticket_status_label(status, shown.status),
-            color,
-            color.with_alpha(0.14),
-        ));
+        header = header.child(
+            Element::row(Role::Badge)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(18.0)
+                        .px(6.0)
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(color.with_alpha(0.14))
+                .with_border(Border::new(1.0, color.with_alpha(0.32)))
+                .with_radius(999.0)
+                .child(Element::icon(status_icon(status), color, 10.0))
+                .child(label(
+                    ticket_status_label(status, shown.status),
+                    10.5,
+                    FontWeight::Medium,
+                    color,
+                )),
+        );
     }
-    header = header.child(label(
-        shown.title,
-        12.0,
-        FontWeight::Medium,
-        tokens.text_primary,
-    ));
+    header = header.child(
+        label(shown.title, 12.0, FontWeight::Medium, tokens.text_primary).ellipsis(),
+    );
     if !open {
         header = header.child(spacer()).child(label(
             "Details",
@@ -84,7 +97,7 @@ pub(crate) fn ticket_context(ctx: &RenderCtx<'_>, decision_id: &str, key: &str) 
                     shown.url.to_string(),
                 )))
                 .with_style(LayoutStyle::row().p(2.0).shrink(0.0))
-                .child(Element::icon(IconKind::ArrowUpRight, ink, 12.0)),
+                .child(Element::icon(IconKind::ExternalLink, ink, 12.0)),
         );
     }
     let mut context = Element::column(Role::Region)

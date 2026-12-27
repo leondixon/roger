@@ -143,8 +143,8 @@ mod tests {
                 socket.write_all(reply.as_bytes()).unwrap();
             });
             let error = read_only(url).health().await.unwrap_err();
-            server.join().unwrap();
             assert_eq!(error.message, expected);
+            server.join().unwrap();
         }
     }
 }

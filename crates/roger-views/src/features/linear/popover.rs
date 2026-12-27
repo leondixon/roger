@@ -14,9 +14,9 @@ use roger_state::logic::threads::ticket_status::{
 };
 
 const PLACEMENT: Placement = Placement {
-    side: Side::Bottom,
+    side: Side::Right,
     align: Align::Start,
-    offset: 4.0,
+    offset: 8.0,
 };
 const WIDTH: f32 = 320.0;
 const MAX_HEIGHT: f32 = 480.0;
