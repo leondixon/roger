@@ -1524,6 +1524,9 @@ fn build_card_head(
         )
         .child(ticket_el);
 
+    let narrow = deck_card_inner_width(ctx, false, false) < 580.0;
+    let mut extra_line: Option<Element> = None;
+
     if card.kind == DeckCardKind::Review {
         let is_repoless = task.is_some_and(OrchTask::is_repoless);
         if !is_repoless {
@@ -1567,11 +1570,13 @@ fn build_card_head(
             FontWeight::Medium,
             tokens.text_primary,
         ));
-        if let Some(proj) = project.as_deref() {
-            line1 = line1.child(label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
-        }
-        if let Some(branch) = task.and_then(|t| t.branch.as_deref()).filter(|s| !s.is_empty()) {
-            line1 = line1.child(
+        let proj_el = project
+            .as_deref()
+            .map(|proj| label(proj, 11.0, FontWeight::Regular, tokens.text_muted));
+        let branch_el = task
+            .and_then(|t| t.branch.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|branch| {
                 hstack(4.0)
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                     .child(Element::text(
@@ -1585,8 +1590,19 @@ fn build_card_head(
                             align: TextAlign::Left,
                             wrap: false,
                         },
-                    )),
-            );
+                    ))
+            });
+        if narrow {
+            if proj_el.is_some() || branch_el.is_some() {
+                extra_line = Some(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(7.0).clip())
+                        .children(proj_el)
+                        .children(branch_el),
+                );
+            }
+        } else {
+            line1 = line1.children(proj_el).children(branch_el);
         }
     }
     for chip in source_thread_chips(ctx, task, "card") {
@@ -1623,6 +1639,7 @@ fn build_card_head(
     let left = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
         .child(line1)
+        .children(extra_line)
         .child(line2);
 
     let plan = card

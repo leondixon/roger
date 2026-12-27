@@ -12,7 +12,6 @@ use roger_state::logic::review::review_card::{
 };
 use roger_state::logic::threads::design_canvas::artifact_kind_label;
 
-const LINE_WIDTH: f32 = 740.0;
 const TITLE_CHARS: usize = 28;
 
 #[derive(Default)]
@@ -138,10 +137,11 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
     if pills.is_empty() {
         return None;
     }
-    Some(wrap(pills))
+    let max_width = crate::main_view::deck_card_inner_width(ctx, false, false).max(240.0);
+    Some(wrap(pills, max_width))
 }
 
-fn wrap(pills: Vec<(Element, f32)>) -> Element {
+fn wrap(pills: Vec<(Element, f32)>, max_width: f32) -> Element {
     let line = || {
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
@@ -153,7 +153,7 @@ fn wrap(pills: Vec<(Element, f32)>) -> Element {
     let mut row = line();
     let mut used = 0.0;
     for (element, width) in pills {
-        if used > 0.0 && used + width > LINE_WIDTH {
+        if used > 0.0 && used + width > max_width {
             column = column.child(std::mem::replace(&mut row, line()));
             used = 0.0;
         }

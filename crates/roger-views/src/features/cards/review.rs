@@ -266,14 +266,20 @@ impl Card<'_, '_> {
         } else {
             ("Review", tokens.accent_text)
         };
-        let style = LayoutStyle::row()
-            .gap(7.0)
-            .align(Align::Center)
-            .grow(1.0)
-            .min_w(0.0)
-            .clip();
+        let narrow = crate::main_view::deck_card_inner_width(ctx, false, false) < 580.0;
+        let row_style = || {
+            LayoutStyle::row()
+                .gap(7.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .clip()
+        };
         let mut left = Element::row(Role::Region)
-            .with_style(style)
+            .with_style(if narrow {
+                row_style()
+            } else {
+                row_style().grow(1.0)
+            })
             .child(
                 hstack(6.0)
                     .child(dot(color))
@@ -341,34 +347,58 @@ impl Card<'_, '_> {
             );
         }
         let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
-        match branch.filter(|_| !facts.no_diff && !facts.read_only) {
-            Some(branch) => {
-                left = left.child(
-                    hstack(4.0)
-                        .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                        .child(Element::text(
-                            branch,
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 11.0,
-                                weight: FontWeight::Regular,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Left,
-                                wrap: false,
-                            },
-                        )),
+        let location = match branch.filter(|_| !facts.no_diff && !facts.read_only) {
+            Some(branch) => Some(
+                hstack(4.0)
+                    .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
+                    .child(Element::text(
+                        branch,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )),
+            ),
+            None => ctx
+                .state
+                .project_name_for(task.project_id.as_deref())
+                .map(&meta),
+        };
+        let node = task
+            .node_name
+            .as_deref()
+            .filter(|node| !node.is_empty())
+            .map(|node| meta(node.to_string()).with_tooltip(format!("Runs on {node}")));
+        let model = model_flag(ctx, task);
+
+        let left = if narrow {
+            let mut col = Element::column(Role::Region)
+                .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(4.0))
+                .child(left);
+            if location.is_some() || node.is_some() {
+                col = col.child(
+                    Element::row(Role::Region)
+                        .with_style(row_style())
+                        .children(location)
+                        .children(node),
                 );
             }
-            None => {
-                let project = ctx.state.project_name_for(task.project_id.as_deref());
-                left = left.children(project.map(&meta));
+            if let Some(model) = model {
+                col = col.child(
+                    Element::row(Role::Region)
+                        .with_style(row_style())
+                        .child(model),
+                );
             }
-        }
-        if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
-            left = left.child(meta(node.to_string()).with_tooltip(format!("Runs on {node}")));
-        }
-        left = left.children(model_flag(ctx, task));
+            col
+        } else {
+            left.children(location).children(node).children(model)
+        };
 
         let mut right = hstack(8.0);
         let settled = task.status == OrchTaskStatus::Cancelled
