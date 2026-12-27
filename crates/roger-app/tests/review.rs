@@ -1205,11 +1205,6 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
         task_id: "t1".into(),
         kind: "plan".into(),
         title: "Plan the refund fix".into(),
-        questions: vec![OrchDecisionQuestion {
-            id: "q1".into(),
-            prompt: "Refund to the card?".into(),
-            ..Default::default()
-        }],
         status: "pending".into(),
         questions: vec![OrchDecisionQuestion {
             id: "q1".into(),
