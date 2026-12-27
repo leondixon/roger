@@ -97,10 +97,8 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
     if state.action_in_repo_menu_open && state.can_action_in_repo(task) {
         root = root.child(crate::overlays::build_action_in_repo_popover(
-            state,
+            ctx,
             &task.id,
-            tokens,
-            ctx.hovered_test_id,
             AbsoluteInset {
                 left: None,
                 right: Some(14.0),

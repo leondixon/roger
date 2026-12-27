@@ -2,7 +2,7 @@ use crate::features::dock::diagonal_hatch;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, ComposerAction, CursorKind, DocumentsAction, Edges, FontKind, FontWeight,
+    Border, Color, ComposerAction, CursorKind, DocumentsAction, Ease, Edges, FontKind, FontWeight,
     IconKind, InspectorTab, LayerKind, NativeAction, ObjectFit, PixelSpriteKind, Role, Shadow,
     ShellAction, Size, TextAlign, TextStyle, UiAction,
 };
@@ -842,6 +842,9 @@ fn thread_context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextI
         .into(),
     );
 
+    let glow_key = format!("ctx-thread-hover:{id}");
+    let glow_target = if active { 1.0 } else { 0.0 };
+    let glow_t = ctx.ui.motion.value(&glow_key, glow_target);
     let chip = Element::row(Role::ListItem)
         .with_style(
             LayoutStyle::row()
@@ -854,16 +857,17 @@ fn thread_context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextI
         .with_background(blend(tokens.bg_chat, accent, 0.117))
         .with_border(Border::new(
             1.0,
-            accent.with_alpha(if active { 0.82 } else { 0.58 }),
+            accent.with_alpha(0.58 + 0.24 * glow_t),
         ))
         .with_radius(tokens.radius_sm)
         .with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 0.0,
-            blur: if active { 14.0 } else { 10.0 },
+            blur: 10.0 + 4.0 * glow_t,
             spread: 0.0,
-            color: accent.with_alpha(if active { 0.28 } else { 0.18 }),
+            color: accent.with_alpha(0.18 + 0.10 * glow_t),
         })
+        .with_motion(glow_key, glow_target, glow_target, 100, Ease::Out)
         .child(diagonal_hatch(280.0, 26.0, accent.with_alpha(0.125)))
         .child(main)
         .child(remove)

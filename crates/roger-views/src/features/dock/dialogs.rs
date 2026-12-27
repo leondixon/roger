@@ -1,10 +1,11 @@
 use super::Dock;
+use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CursorKind, DockAction, FontWeight, IconKind, InspectorTab, Role, SubmitKey, UiAction,
 };
 use roger_kit::{
-    button, label, menu, modal, paragraph, popover, spacer, text_field, ButtonVariant, FieldProps,
+    button, label, menu, paragraph, popover, spacer, text_field, ButtonVariant, FieldProps,
     MenuItem,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
@@ -650,11 +651,15 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
 
 fn remove_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
     let id = ctx.state.features.dock.confirm_remove.as_ref();
-    modal(
-        ctx.ui,
-        REMOVE_MODAL,
-        id.is_some(),
-        Some(DockAction::CancelRemove.into()),
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: REMOVE_MODAL,
+            open: id.is_some(),
+            dismiss: Some(DockAction::CancelRemove.into()),
+            autofocus: None,
+            top_anchored: false,
+        },
         || {
             let tokens = ctx.tokens;
             let task = id.and_then(|id| ctx.state.task_by_id(id));
@@ -726,11 +731,15 @@ pub(super) fn overlays(dock: &Dock<'_, '_>) -> Vec<Element> {
 
 pub(super) fn flag_dialog(ctx: &RenderCtx<'_>) -> Option<Element> {
     let open = ctx.state.features.dock.flag.is_some();
-    modal(
-        ctx.ui,
-        FLAG_MODAL,
-        open,
-        Some(DockAction::CloseFlag.into()),
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: FLAG_MODAL,
+            open,
+            dismiss: Some(DockAction::CloseFlag.into()),
+            autofocus: None,
+            top_anchored: false,
+        },
         || flag_card(ctx),
     )
 }
