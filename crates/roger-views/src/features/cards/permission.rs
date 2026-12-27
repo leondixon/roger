@@ -298,7 +298,11 @@ fn choices(
     main.push(Choice {
         id: "perm-deny".into(),
         label: if deny.is_some() { "Deny" } else { "Cancel" },
-        variant: ButtonVariant::Danger,
+        variant: if ctx.is_hovered("perm-deny") {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Ghost
+        },
         icon: IconKind::X,
         kbd: Some("⎋"),
         tooltip: provider_name(deny, "Deny"),
@@ -409,9 +413,9 @@ pub fn build_permission_card(
                 request.title.clone(),
                 TextStyle {
                     font: FontKind::Sans,
-                    size: 17.0,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.35,
+                    size: 15.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.4,
                     color: tokens.text_strong,
                     align: TextAlign::Left,
                     wrap: true,

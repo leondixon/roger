@@ -131,7 +131,7 @@ impl Card<'_> {
                     .py(if multiline { 8.0 } else { 6.0 })
                     .shrink(0.0),
             )
-            .with_background(tokens.bg_surface)
+            .with_background(tokens.bg_elevated)
             .with_border(Border::new(1.0, border))
             .with_radius(8.0)
             .child(editor)
@@ -190,30 +190,45 @@ impl Card<'_> {
 
     fn header(&self) -> Element {
         let tokens = self.ctx.tokens;
-        let source = if self.approval.source == "slack" {
-            "# Slack"
+        let (source_icon, source_text) = if self.approval.source == "slack" {
+            (IconKind::Hash, "Slack")
         } else {
-            "Linear"
+            (IconKind::Ticket, "Linear")
         };
-        let pill = |text: &str, mono: bool| {
-            let child = if mono {
-                mono_line(text, 11.0, tokens.text_muted)
-            } else {
-                label(text, 11.0, FontWeight::Medium, tokens.text_secondary)
-            };
-            Element::row(Role::Badge)
-                .with_style(
-                    LayoutStyle::row()
-                        .h(20.0)
-                        .px(7.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(tokens.bg_surface)
-                .with_radius(4.0)
-                .child(child)
-        };
-        let row = hstack(8.0)
+        let source_pill = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .gap(4.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface_hover)
+            .with_radius(999.0)
+            .child(Element::icon(source_icon, tokens.text_secondary, 11.0))
+            .child(label(
+                source_text,
+                11.0,
+                FontWeight::Medium,
+                tokens.text_secondary,
+            ));
+        let action_pill = Element::row(Role::Badge)
+            .with_style(
+                LayoutStyle::row()
+                    .h(20.0)
+                    .px(7.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface_hover)
+            .with_radius(999.0)
+            .child(mono_line(
+                self.approval.action.as_str(),
+                10.5,
+                tokens.text_secondary,
+            ));
+        let row = hstack(6.0)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
@@ -221,8 +236,8 @@ impl Card<'_> {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(pill(source, false))
-            .child(pill(self.approval.action.as_str(), true));
+            .child(source_pill)
+            .child(action_pill);
         if !self.form.is_post {
             return row;
         }
@@ -579,10 +594,19 @@ impl Card<'_> {
             .find_map(|key| payload.get(*key)?.as_str());
         if let Some(issue) = issue {
             body = body.child(
-                hstack(6.0).child(self.muted("Issue:", 12.0)).child(
-                    mono_line(issue, 12.0, self.ctx.tokens.text_primary)
+                hstack(6.0).child(self.muted("Issue:", 11.5)).child(
+                    Element::row(Role::Badge)
                         .with_test_id("appr-issue")
-                        .with_label(issue),
+                        .with_label(issue)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(6.0, 2.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(self.ctx.tokens.bg_surface_hover)
+                        .with_radius(4.0)
+                        .child(mono_line(issue, 11.5, self.ctx.tokens.text_primary)),
                 ),
             );
         }
