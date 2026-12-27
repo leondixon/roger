@@ -423,6 +423,17 @@ impl HubManager {
                     self.start_polling(runtime, address.clone(), false, send);
                 }
             }
+            HubEvent::ConnectFinished { address, .. }
+                if self.connected_address.as_deref() == Some(address.as_str()) =>
+            {
+                if self.local_client.is_some() {
+                    if !self.sync_unsupported {
+                        self.start_sync_polling(runtime, false, send);
+                    }
+                } else {
+                    self.start_polling(runtime, address.clone(), false, send);
+                }
+            }
             HubEvent::SyncStatusUpdated { .. } => {
                 self.pushed_successfully = true;
                 self.sync_unsupported = false;
@@ -1317,6 +1328,85 @@ mod tests {
         assert!(
             reqs.iter().any(|r| r.starts_with("DELETE /api/sync/hub ")),
             "expected DELETE when address changed, got: {reqs:?}"
+        );
+    }
+
+    #[test]
+    fn failed_connect_retry_while_connected_resumes_sync_polling() {
+        let rt = Runtime::new().unwrap();
+        let hub_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let hub_hits = Arc::new(AtomicUsize::new(0));
+        let hub_url = rt.block_on(spawn_mock_hub(Arc::clone(&hub_mode), Arc::clone(&hub_hits)));
+
+        let local_mode = Arc::new(std::sync::Mutex::new("ok".to_string()));
+        let local_reqs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let local_url = rt.block_on(spawn_mock_local_sync(
+            Arc::clone(&local_mode),
+            Arc::clone(&local_reqs),
+        ));
+
+        let store = Arc::new(MemorySecretStore::default());
+        let client = BackendClient::new(local_url, Some("local-secret".into()));
+        let mut manager = HubManager::with_sync_timing(
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            "test-acct",
+            Some(client),
+            Duration::from_millis(30),
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<HubMessage>();
+        let send: Arc<dyn Fn(HubMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url.clone(),
+                token: Some("good-token".into()),
+            },
+            Arc::clone(&send),
+        );
+        let ok = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        manager.after_event(&rt, &ok.event, Arc::clone(&send));
+        let sync = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        manager.after_event(&rt, &sync.event, Arc::clone(&send));
+
+        *hub_mode.lock().unwrap() = "503".to_string();
+        manager.handle(
+            &rt,
+            HubEffect::Connect {
+                address: hub_url,
+                token: None,
+            },
+            Arc::clone(&send),
+        );
+        let failed = loop {
+            let msg = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            if manager.accept(&msg) {
+                break msg;
+            }
+        };
+        assert!(matches!(
+            failed.event,
+            HubEvent::ConnectFinished {
+                outcome: HubProbeOutcome::Unreachable,
+                ..
+            }
+        ));
+        manager.after_event(&rt, &failed.event, Arc::clone(&send));
+
+        let resumed = rx.recv_timeout(Duration::from_millis(500));
+        assert!(
+            matches!(
+                resumed,
+                Ok(HubMessage {
+                    event: HubEvent::SyncStatusUpdated { ref status },
+                    ..
+                }) if status.state == SyncState::UpToDate
+            ),
+            "expected sync polling to resume after failed retry, got: {resumed:?}"
         );
     }
 }
