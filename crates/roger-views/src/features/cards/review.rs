@@ -453,7 +453,7 @@ impl Card<'_, '_> {
 
         let right_w =
             measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
-                + if settled { 12.0 } else { 88.0 };
+                + if settled { 12.0 } else { 110.0 };
         let left = wrap_head_items(
             items,
             crate::main_view::deck_card_inner_width(ctx, false, false) - right_w,

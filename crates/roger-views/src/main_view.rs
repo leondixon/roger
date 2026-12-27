@@ -2295,7 +2295,7 @@ fn build_card_head(
         .child(pos_el);
 
     let right_w =
-        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 96.0;
+        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 110.0;
     let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
         items,
