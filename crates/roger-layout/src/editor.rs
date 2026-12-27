@@ -3,7 +3,7 @@
 use crate::interact::EditorSpec;
 use roger_core::{
     Color, CornerRadii, EditorLine, EditorRegion, NodeId, PaintCommand, PaintList, Point, Rect,
-    Secrecy, Size, TextMeasurer, TextStyle,
+    Secrecy, Size, TextAlign, TextMeasurer, TextStyle,
 };
 use std::cell::RefCell;
 use unicode_segmentation::UnicodeSegmentation;
@@ -142,6 +142,15 @@ pub fn line_of(lines: &[EditorLine], offset: usize, upstream: bool) -> usize {
     }
 }
 
+pub fn line_align_offset(line_width: f32, viewport_width: f32, align: TextAlign) -> f32 {
+    let slack = (viewport_width - CARET_WIDTH - line_width).max(0.0);
+    match align {
+        TextAlign::Left => 0.0,
+        TextAlign::Center => slack * 0.5,
+        TextAlign::Right => slack,
+    }
+}
+
 pub fn x_in_line(
     text: &str,
     line: EditorLine,
@@ -219,7 +228,14 @@ pub fn emit(
     );
     let caret_at = spec.selection.1;
     let caret_line = line_of(&lines, caret_at, spec.upstream);
-    let caret_x = x_in_line(text, lines[caret_line], caret_at, &style, measurer);
+    let caret_run = &text[lines[caret_line].start..lines[caret_line].end];
+    let caret_xs = measurer.caret_offsets(caret_run, &style);
+    let caret_line_w = *caret_xs.last().unwrap_or(&0.0);
+    let caret_chars = text[lines[caret_line].start..caret_at.clamp(lines[caret_line].start, lines[caret_line].end)]
+        .chars()
+        .count();
+    let caret_x = caret_xs[caret_chars];
+    let caret_align = line_align_offset(caret_line_w, viewport.width, style.align);
 
     let content_w = if spec.multiline {
         viewport.width
@@ -282,8 +298,10 @@ pub fn emit(
         let y = origin.y + i as f32 * lh;
         let run = &text[line.start..line.end];
         let xs = measurer.caret_offsets(run, &style);
+        let align_x = line_align_offset(*xs.last().unwrap_or(&0.0), viewport.width, style.align);
         let x_at = |offset: usize| {
             origin.x
+                + align_x
                 + xs[text[line.start..offset.clamp(line.start, line.end)]
                     .chars()
                     .count()]
@@ -334,6 +352,7 @@ pub fn emit(
                 text: text[at..end].to_string(),
                 style: TextStyle {
                     color: inside.map_or(style.color, |s| s.color),
+                    align: TextAlign::Left,
                     ..style.clone()
                 },
             });
@@ -370,7 +389,7 @@ pub fn emit(
 
     let caret_h = (style.size * 1.25).min(lh);
     let caret = Rect::new(
-        (origin.x + caret_x).min(viewport.right() - CARET_WIDTH),
+        (origin.x + caret_align + caret_x).min(viewport.right() - CARET_WIDTH),
         origin.y + caret_line as f32 * lh + (lh - caret_h) * 0.5,
         CARET_WIDTH,
         caret_h,

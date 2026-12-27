@@ -1,9 +1,9 @@
 use crate::Interaction;
 use roger_core::{
-    EditorLine, EditorRegion, KeyCode, Modifiers, Point, ResolvedTokens, Secrecy, SubmitKey,
-    TextMeasurer, EditorSpan, TextStyle, UiAction,
+    EditorLine, EditorRegion, EditorSpan, FontKind, KeyCode, Modifiers, Point, ResolvedTokens,
+    Secrecy, SubmitKey, TextAlign, TextMeasurer, TextStyle, UiAction,
 };
-use roger_layout::editor::{drawn_offsets, line_of, wrap_lines, x_in_line};
+use roger_layout::editor::{drawn_offsets, line_align_offset, line_of, wrap_lines, x_in_line};
 use roger_layout::{EditorSpec, Element, LayoutStyle};
 use roger_text::{scan_composer_tokens, ComposerTokenKind};
 use serde::{Deserialize, Serialize};
@@ -465,13 +465,27 @@ impl EditorState {
                     None => (self.text.len(), false),
                     Some(&line) => {
                         let goal = self.goal_x.unwrap_or_else(|| {
-                            x_in_line(
-                                &self.text,
-                                geo.lines[current],
-                                at,
+                            let cur = geo.lines[current];
+                            let cur_run = &self.text[cur.start..cur.end];
+                            let cur_xs = drawn_offsets(
+                                cur_run,
                                 &geo.region.style,
+                                geo.region.masked,
                                 geo.measurer,
-                            )
+                            );
+                            let align_x = line_align_offset(
+                                *cur_xs.last().unwrap_or(&0.0),
+                                geo.region.viewport.width,
+                                geo.region.style.align,
+                            );
+                            align_x
+                                + x_in_line(
+                                    &self.text,
+                                    cur,
+                                    at,
+                                    &geo.region.style,
+                                    geo.measurer,
+                                )
                         });
                         let hit = geo.offset_in_line(line, goal);
                         self.goal_x = Some(goal);
@@ -639,10 +653,16 @@ impl<'a> Geometry<'a> {
     fn offset_in_line(&self, line: EditorLine, x: f32) -> (usize, bool) {
         let run = &self.text[line.start..line.end];
         let xs = drawn_offsets(run, &self.region.style, self.region.masked, self.measurer);
+        let align_x = line_align_offset(
+            *xs.last().unwrap_or(&0.0),
+            self.region.viewport.width,
+            self.region.style.align,
+        );
+        let local_x = x - align_x;
         let mut best = (f32::INFINITY, line.start);
         let mut chars = 0;
         for (i, g) in run.grapheme_indices(true).chain([(run.len(), "")]) {
-            let distance = (xs[chars] - x).abs();
+            let distance = (xs[chars] - local_x).abs();
             if distance < best.0 {
                 best = (distance, line.start + i);
             }
@@ -697,8 +717,9 @@ impl Editors {
 pub struct FieldProps<'a> {
     pub value: Option<&'a str>,
     pub placeholder: &'a str,
-    pub font: roger_core::FontKind,
+    pub font: FontKind,
     pub size: f32,
+    pub align: TextAlign,
     pub lines: RangeInclusive<usize>,
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
@@ -713,8 +734,9 @@ impl Default for FieldProps<'_> {
         Self {
             value: None,
             placeholder: "",
-            font: roger_core::FontKind::Sans,
+            font: FontKind::Sans,
             size: 13.0,
+            align: TextAlign::Left,
             lines: 1..=1,
             submit_key: SubmitKey::Enter,
             on_submit: None,
@@ -767,6 +789,7 @@ pub fn text_field(
                 size: props.size,
                 line_height: tokens.line_height,
                 color: tokens.text_primary,
+                align: props.align,
                 ..TextStyle::default()
             },
             placeholder_color: tokens.text_muted,
@@ -1003,5 +1026,19 @@ mod tests {
         s.select(7, 7);
         s.transpose();
         assert_eq!(s.text(), " defacb");
+    }
+
+    #[test]
+    fn right_aligned_field_hits_text_at_right_edge() {
+        let mut r = region(20.0);
+        r.style.align = TextAlign::Right;
+        r.style.font = FontKind::Mono;
+        let mut s = EditorState::new("42");
+        let text = s.text().to_string();
+        let geo = Geometry::new(&text, &r, &ApproxTextMeasurer);
+        s.point(Point::new(r.viewport.width - 2.0, 5.0), 1, None, &geo);
+        assert_eq!(s.caret(), 2);
+        s.point(Point::new(2.0, 5.0), 1, None, &geo);
+        assert_eq!(s.caret(), 0);
     }
 }
