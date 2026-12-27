@@ -916,6 +916,13 @@ impl UiRenderer {
                     border,
                     shadow,
                 } => {
+                    let pad = shadow.map_or(2.0, |sh| {
+                        (sh.offset_x.abs().max(sh.offset_y.abs()) + sh.spread.max(0.0) + sh.blur * 2.0)
+                            .max(2.0)
+                    });
+                    if !intersects_clip(*bounds, pad, scale, current_clip) {
+                        continue;
+                    }
                     if let Some(sh) = shadow {
                         if sh.color.a > 0.0 {
                             let sx = (bounds.x + sh.offset_x - sh.spread) * scale;
@@ -1028,7 +1035,10 @@ impl UiRenderer {
                     text,
                     style,
                 } => {
-                    if text.is_empty() || style.color.a <= 0.0 {
+                    if text.is_empty()
+                        || style.color.a <= 0.0
+                        || !intersects_clip(*bounds, 6.0, scale, current_clip)
+                    {
                         continue;
                     }
                     let glyphs = rasterizer.layout_text(text, style, *bounds, scale);
@@ -1049,6 +1059,9 @@ impl UiRenderer {
                     }
                 }
                 PaintCommand::RichText { bounds, text, .. } => {
+                    if !intersects_clip(*bounds, 10.0, scale, current_clip) {
+                        continue;
+                    }
                     self.emit_rich_text(queue, current_clip, *bounds, scale, text, rasterizer);
                 }
                 PaintCommand::Image {
@@ -1057,9 +1070,15 @@ impl UiRenderer {
                     fit,
                     radii,
                 } => {
+                    if !intersects_clip(*bounds, 1.0, scale, current_clip) {
+                        continue;
+                    }
                     self.emit_image(current_clip, *bounds, scale, source, *fit, *radii);
                 }
                 PaintCommand::Path { path, fill, stroke } => {
+                    if current_clip[2] <= 0.0 || current_clip[3] <= 0.0 {
+                        continue;
+                    }
                     let to_px = Transform::new(0.0, 0.0, root_scale).then(transform);
                     path::emit_path(
                         &mut self.instances,
@@ -1141,7 +1160,11 @@ impl UiRenderer {
                     color,
                     rotation,
                 } => {
-                    if bounds.width <= 0.0 || bounds.height <= 0.0 || color.a <= 0.0 {
+                    if bounds.width <= 0.0
+                        || bounds.height <= 0.0
+                        || color.a <= 0.0
+                        || !intersects_clip(*bounds, 2.0, scale, current_clip)
+                    {
                         continue;
                     }
                     let bw = bounds.width * scale;
@@ -1165,6 +1188,9 @@ impl UiRenderer {
                     }
                 }
                 PaintCommand::PixelArt { bounds, sprite } => {
+                    if !intersects_clip(*bounds, 2.0, scale, current_clip) {
+                        continue;
+                    }
                     let logical_s = bounds.width.min(bounds.height);
                     if *sprite == roger_core::PixelSpriteKind::RogerAppIcon
                         && logical_s > 0.0
@@ -1371,6 +1397,17 @@ fn emit_dashed_border(
             dash: Some((dash, dash)),
         }),
     );
+}
+
+fn intersects_clip(bounds: Rect, pad: f32, scale: f32, clip: [f32; 4]) -> bool {
+    if clip[2] <= 0.0 || clip[3] <= 0.0 {
+        return false;
+    }
+    let x0 = (bounds.x - pad) * scale;
+    let y0 = (bounds.y - pad) * scale;
+    let x1 = (bounds.x + bounds.width + pad) * scale;
+    let y1 = (bounds.y + bounds.height + pad) * scale;
+    x1 > clip[0] && x0 < clip[0] + clip[2] && y1 > clip[1] && y0 < clip[1] + clip[3]
 }
 
 fn snap_rect_px(bounds: Rect, scale: f32) -> [f32; 4] {
@@ -2569,5 +2606,41 @@ mod tests {
         };
         assert!(has_blue_in(16, 34), "leading ticket icon should render on the left");
         assert!(has_blue_in(85, 220), "trailing status suffix should render on the right");
+    }
+
+    #[test]
+    fn offscreen_clipped_commands_are_culled_before_emitting_quads() {
+        let mut offscreen = OffscreenRenderer::new().expect("headless gpu");
+        let mut list = PaintList::default();
+        list.push(PaintCommand::PushClip {
+            bounds: Rect::new(0.0, 0.0, 200.0, 100.0),
+        });
+        list.push(PaintCommand::Rect {
+            bounds: Rect::new(10.0, 10.0, 50.0, 20.0),
+            radii: CornerRadii::default(),
+            fill: Color::WHITE,
+            border: None,
+            shadow: None,
+        });
+        for i in 0..200 {
+            list.push(PaintCommand::Rect {
+                bounds: Rect::new(10.0, 200.0 + i as f32 * 30.0, 180.0, 24.0),
+                radii: CornerRadii::default(),
+                fill: Color::WHITE,
+                border: None,
+                shadow: None,
+            });
+        }
+        list.push(PaintCommand::PopClip);
+        let quads = offscreen
+            .render_gpu_only(
+                &list,
+                &TestBlockRasterizer,
+                Size::new(200.0, 100.0),
+                1.0,
+                Color::BLACK,
+            )
+            .expect("render");
+        assert_eq!(quads, 1);
     }
 }

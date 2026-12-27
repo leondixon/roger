@@ -94,18 +94,30 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
 fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let inspector_shown = ctx
+        .state
+        .inspector_open()
+        .then(|| ctx.ui.motion.value("inspector-open", 0.0));
+    let inspector_opaque = inspector_shown.is_some_and(|shown| shown >= 0.999);
 
     let mut root = Element::column(Role::Window)
         .with_test_id("roger-window")
         .with_label("Roger")
         .with_style(LayoutStyle::column().w_full().h_full().clip())
-        .with_background(tokens.bg_sidebar)
-        .child(build_titlebar(ctx))
-        .children(crate::features::shell::connection_banners(ctx))
-        .child(build_workspace_frame(ctx));
+        .with_background(if inspector_opaque {
+            tokens.bg_chat
+        } else {
+            tokens.bg_sidebar
+        });
 
-    if ctx.state.inspector_open() {
-        let shown = ctx.ui.motion.value("inspector-open", 0.0);
+    if !inspector_opaque {
+        root = root
+            .child(build_titlebar(ctx))
+            .children(crate::features::shell::connection_banners(ctx))
+            .child(build_workspace_frame(ctx));
+    }
+
+    if let Some(shown) = inspector_shown {
         let mut inspector = crate::features::inspector::build(ctx);
         let thread = ctx.state.inspector_task_id.as_deref().unwrap_or("");
         crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
