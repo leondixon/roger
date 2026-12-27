@@ -609,8 +609,7 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     } else if matches!(
         ctx.state.canvas_style,
         roger_core::CanvasStyle::Orbit25 | roger_core::CanvasStyle::Orbit25Light
-    ) && !ctx.state.prefs.plain_view
-    {
+    ) {
         let wash = tokens.bg_chat.with_alpha(0.86);
         card = card.with_background(wash).with_shadow(Shadow {
             offset_x: 0.0,

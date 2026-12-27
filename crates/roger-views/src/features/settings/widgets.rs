@@ -281,6 +281,38 @@ impl View<'_> {
         self.text_lh(text, 12.0, FontWeight::Regular, 1.45, self.tokens.text_secondary)
     }
 
+    pub fn card_detail_code(&self, segments: &[(&str, bool)]) -> Element {
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: 12.0,
+            weight: FontWeight::Regular,
+            line_height: 1.45,
+            color: self.tokens.text_secondary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let code = TextStyle {
+            font: FontKind::Mono,
+            size: 11.0,
+            ..base
+        };
+        let mut spans = Vec::new();
+        for &(text, is_code) in segments {
+            let style = if is_code { &code } else { &base };
+            for (part, hit) in self.search.parts(text) {
+                let mut span = TextSpan::new(part, style);
+                span.chip = hit.then_some(SpanChip {
+                    fill: self.tokens.accent_soft,
+                    border: None,
+                    radius: 3.0,
+                    pad_x: 0.0,
+                });
+                spans.push(span);
+            }
+        }
+        Element::rich_text(RichText::new(&base, spans))
+    }
+
     pub fn muted(&self, text: &str) -> Element {
         paragraph(text, 12.0, self.tokens.text_muted, 1.45)
     }
@@ -313,6 +345,11 @@ impl View<'_> {
 
     pub fn badge(&self, text: impl Into<String>, tone: Tone) -> Element {
         self.pill_badge(text, tone, false)
+    }
+
+    pub fn outline_pill_badge(&self, text: impl Into<String>, mono: bool) -> Element {
+        self.pill_badge(text, Tone::Neutral, mono)
+            .with_border(Border::new(1.0, self.tokens.border_subtle))
     }
 
     pub fn pill_badge(&self, text: impl Into<String>, tone: Tone, mono: bool) -> Element {
@@ -1281,6 +1318,16 @@ impl View<'_> {
         control: Element,
         in_card: bool,
     ) -> Element {
+        self.setting_custom_desc(title, self.detail(description), control, in_card)
+    }
+
+    pub fn setting_custom_desc(
+        &self,
+        title: &str,
+        description: Element,
+        control: Element,
+        in_card: bool,
+    ) -> Element {
         let pad = if in_card { 10.0 } else { 12.0 };
         row(16.0)
             .with_style(
@@ -1291,11 +1338,7 @@ impl View<'_> {
                     .align(Align::Center)
                     .shrink(0.0),
             )
-            .child(
-                fill(2.0)
-                    .child(self.title(title))
-                    .child(self.detail(description)),
-            )
+            .child(fill(2.0).child(self.title(title)).child(description))
             .child(control)
     }
 
@@ -1346,7 +1389,13 @@ impl View<'_> {
             .child(self.detail(description));
         let title_block = if description.len() > 82 {
             column(7.0)
-                .with_style(LayoutStyle::column().w_full().gap(7.0).shrink(0.0))
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(7.0)
+                        .align(Align::Start)
+                        .shrink(0.0),
+                )
                 .child(icon_el)
                 .child(text_col)
         } else {
@@ -1468,7 +1517,7 @@ impl View<'_> {
                         wrap: true,
                     },
                 )
-                .with_style(LayoutStyle::default().max_w(360.0)),
+                .with_style(LayoutStyle::default().max_w(272.0)),
             );
         }
         empty

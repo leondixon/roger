@@ -812,11 +812,25 @@ impl Builder<'_, '_> {
                             span.chip = chip(tokens.bg_surface_hover, None, 999.0, 6.0);
                         }
                         LinkTarget::File(_) => {
+                            span.text = plain_text(content);
                             span.font = FontKind::Mono;
                             span.size = style.size.min(12.0);
                             span.weight = FontWeight::Medium;
                             let border = tokens.accent_color.with_alpha(0.28);
-                            span.chip = chip(tokens.accent_soft, Some(border), 5.0, 5.0);
+                            span.chip = chip(tokens.accent_soft, Some(border), 5.0, 5.5);
+                            span.pill = Some(SpanPill {
+                                lead: Some(PillLead::Icon {
+                                    kind: IconKind::FileText,
+                                    color: tokens.accent_text.with_alpha(0.85),
+                                    size: 12.0,
+                                }),
+                                height: (span.size * 1.45).round() + 2.0,
+                                suffix: String::new(),
+                                suffix_color: Color::TRANSPARENT,
+                                suffix_size: 11.0,
+                            });
+                            push(out, span);
+                            continue;
                         }
                         LinkTarget::Action { .. } => {
                             span.size = 12.0;

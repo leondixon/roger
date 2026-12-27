@@ -19,6 +19,7 @@ use roger_state::logic::review::domain_network::layers::layer_label;
 const DRAWER_WIDTH: f32 = 320.0;
 const CHROME_HEIGHT: f32 = 160.0;
 const MIN_FIT: f32 = 0.4;
+const MAX_FIT: f32 = 1.05;
 const ZOOM_STEP: f32 = 1.22;
 const DOT_GRID_STEP: f32 = 24.0;
 
@@ -95,7 +96,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     );
     let fit = (room.0 / map.width)
         .min(room.1 / map.height)
-        .clamp(MIN_FIT, 1.0);
+        .clamp(MIN_FIT, MAX_FIT);
     let scale = state
         .features
         .impact
@@ -422,27 +423,38 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
     }
     let percent = (scale * 100.0).round();
     let zoom = |to: f32| ImpactAction::Zoom(Some(to.round() as u16)).into();
-    let button = |id: &str, text: Option<String>, icon: Option<IconKind>, name: &str, action: UiAction| {
+    let button = |id: &str,
+                  text: Option<String>,
+                  icon: Option<IconKind>,
+                  mono: bool,
+                  min_w: f32,
+                  name: &str,
+                  action: UiAction| {
         let hovered = ctx.is_hovered(id);
         let focused = ctx.is_focused(id);
         let fg = if hovered {
             tokens.text_strong
+        } else if mono {
+            tokens.text_primary
         } else {
             tokens.text_secondary
         };
+        let mut style = LayoutStyle::row()
+            .h(24.0)
+            .min_w(min_w)
+            .px(if text.is_some() { 6.0 } else { 0.0 })
+            .gap(4.0)
+            .shrink(0.0)
+            .align(Align::Center)
+            .justify(Justify::Center);
+        if text.is_some() && !mono {
+            style = style.px(8.0);
+        }
         let mut el = Element::row(Role::Button)
             .with_test_id(id)
             .with_label(name)
             .with_tooltip(name)
-            .with_style(
-                LayoutStyle::row()
-                    .h(22.0)
-                    .px(if text.is_some() { 7.0 } else { 5.0 })
-                    .gap(4.0)
-                    .shrink(0.0)
-                    .align(Align::Center)
-                    .justify(Justify::Center),
-            )
+            .with_style(style)
             .with_background(if hovered {
                 tokens.bg_surface_hover
             } else {
@@ -457,29 +469,59 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             el = el.child(Element::icon(kind, fg, 11.0));
         }
         if let Some(text) = text {
-            el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
+            if mono {
+                el = el.child(Element::text(
+                    text,
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: tokens.size_2xs,
+                        weight: FontWeight::Medium,
+                        line_height: 1.3,
+                        color: fg,
+                        align: TextAlign::Center,
+                        wrap: false,
+                    },
+                ));
+            } else {
+                el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
+            }
         }
         el
     };
     let sep = Element::container(Role::Separator)
-        .with_style(LayoutStyle::default().w(1.0).h(12.0).shrink(0.0))
+        .with_style(
+            LayoutStyle::default()
+                .w(1.0)
+                .h(12.0)
+                .margin(Edges::xy(2.0, 0.0))
+                .shrink(0.0),
+        )
         .with_background(tokens.border_subtle);
     let controls = Element::row(Role::Region)
         .with_label("Canvas zoom controls")
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(6.0, 4.0))
+                .padding(Edges::xy(4.0, 3.0))
                 .gap(2.0)
                 .shrink(0.0)
                 .align(Align::Center),
         )
         .with_background(tokens.glass_pill_bg)
-        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(999.0)
+        .with_shadow(roger_core::Shadow {
+            offset_x: 0.0,
+            offset_y: 6.0,
+            blur: 18.0,
+            spread: 0.0,
+            color: Color::rgba(0.0, 0.0, 0.0, 0.28),
+        })
         .child(button(
             "impact-zoom-out",
             None,
             Some(IconKind::Minus),
+            false,
+            24.0,
             "Zoom out",
             zoom(percent / ZOOM_STEP),
         ))
@@ -487,6 +529,8 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             "impact-zoom-reset",
             Some(format!("{percent}%")),
             None,
+            true,
+            42.0,
             &format!("Zoom {percent}%, click to reset to 100%"),
             zoom(100.0),
         ))
@@ -494,6 +538,8 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             "impact-zoom-in",
             None,
             Some(IconKind::Plus),
+            false,
+            24.0,
             "Zoom in",
             zoom(percent * ZOOM_STEP),
         ))
@@ -502,6 +548,8 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             "impact-zoom-fit",
             Some("Fit".into()),
             Some(IconKind::Scan),
+            false,
+            24.0,
             "Fit canvas to view",
             ImpactAction::Zoom(None).into(),
         ))
@@ -509,6 +557,8 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
             "impact-focus",
             Some("Impact".into()),
             Some(IconKind::Crosshair),
+            false,
+            24.0,
             "Focus changed domains",
             ImpactAction::Focus.into(),
         ));
@@ -523,7 +573,7 @@ fn footer(ctx: &RenderCtx<'_>, scale: f32) -> Element {
                     right: None,
                     bottom: Some(14.0),
                 })
-                .gap(8.0)
+                .gap(6.0)
                 .align(Align::Start),
         )
         .child(legend)

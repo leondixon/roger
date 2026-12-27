@@ -137,7 +137,7 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     let header = view.card_header_titled(
         IconKind::Bot,
         view.text_lh(&agent.name, 13.5, FontWeight::SemiBold, 1.45, tokens.text_strong),
-        vec![view.pill_badge(id.clone(), Tone::Neutral, true), availability],
+        vec![view.outline_pill_badge(id.clone(), true), availability],
         actions,
     );
     let mut card = view.card(&format!("agent-{id}")).child(header);
@@ -166,7 +166,7 @@ fn card(view: &View<'_>, agent: &AgentStatusView) -> Element {
     }
     card.child(
         row(6.0)
-            .child(view.pill_badge(agent.transport.clone(), Tone::Neutral, true))
+            .child(view.outline_pill_badge(agent.transport.clone(), true))
             .child(fill(0.0).child(view.mono_primary(&line))),
     )
 }

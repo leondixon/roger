@@ -82,7 +82,6 @@ fn pair(view: &View<'_>) -> Element {
                     "Pairing token",
                     "Paste token from worker init",
                 )
-                .mono()
                 .secrecy(secrecy)
                 .submit(SettingsAction::PairWorker),
             ),

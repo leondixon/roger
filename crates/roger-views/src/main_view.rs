@@ -1776,7 +1776,7 @@ fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
     matches!(
         ctx.state.canvas_style,
         CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
-    ) && !ctx.state.prefs.plain_view
+    )
 }
 
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
@@ -2315,7 +2315,7 @@ fn build_card_head(
         .child(pos_el);
 
     let right_w =
-        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 96.0;
+        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 110.0;
     let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
         items,

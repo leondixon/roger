@@ -217,19 +217,22 @@ fn card(view: &View<'_>, provider: &Provider) -> Element {
     }
 
     let mut rows = Vec::new();
-    rows.push(line(
-        view,
+    rows.push(view.setting_custom_desc(
         "CLI path",
-        &format!("Leave empty to use {} from your PATH.", provider.agent),
+        view.card_detail_code(&[
+            ("Leave empty to use ", false),
+            (provider.agent, true),
+            (" from your PATH.", false),
+        ]),
         row(0.0)
             .with_style(LayoutStyle::row().w(240.0).shrink(0.0))
             .child(
                 view.field(
                     Field::new(provider.path_field, "CLI path", provider.agent)
-                        .mono()
                         .submit(SettingsAction::SaveTypedFields),
                 ),
             ),
+        true,
     ));
 
     let model = state.provider_model(provider.agent);

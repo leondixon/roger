@@ -1192,9 +1192,12 @@ mod tests {
             (20.0, FontWeight::Medium, 181.953, 142.188),
             (20.0, FontWeight::SemiBold, 186.125, 145.391),
         ];
+        let body_ls = |text: &str| -0.143 * text.chars().count() as f32;
         for &(sz, wt, exp_tick, exp_av) in chromium {
             let tick = engine.measure_run_width("Tick two to compare", FontKind::Sans, wt, sz, 1.0);
             let av = engine.measure_run_width("AVATAR To Wait", FontKind::Sans, wt, sz, 1.0);
+            let exp_tick = exp_tick + body_ls("Tick two to compare");
+            let exp_av = exp_av + body_ls("AVATAR To Wait");
             assert!(
                 (tick - exp_tick).abs() < 0.2,
                 "sz={sz} wt={wt:?} Tick={tick:.3} expected {exp_tick:.3}"

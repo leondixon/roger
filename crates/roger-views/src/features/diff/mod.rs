@@ -155,8 +155,8 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let scope = state.diff_scope(&task.id, &doc);
     let items = state.diff_items(&task.id, &doc);
     let show_review_toggle = false;
-    let show_tier_bar = !doc.guide.is_empty();
     let show_toolbar = show_review_toggle || scope.len() > LARGE_DIFF_FILE_COUNT;
+    let show_tier_bar = show_toolbar && !doc.guide.is_empty();
     let mut body = Element::column(Role::Region)
         .with_test_id("inspector-diff")
         .with_label("Diff")
