@@ -55,9 +55,7 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
 
     let in_artifacts =
         file.is_none() && state.inspector_tab == InspectorTab::Artifacts;
-    let left_rail = in_artifacts
-        .then(|| crate::features::artifacts::rail(ctx, task))
-        .flatten();
+    let left_rail = crate::features::artifacts::rail(ctx, task);
     let side_chat = in_artifacts
         .then(|| crate::features::artifacts::side_chat_pane(ctx, task))
         .flatten();

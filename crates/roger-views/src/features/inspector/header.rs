@@ -669,10 +669,28 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             LoopBadgeTone::Accent => Tone::Accent,
             LoopBadgeTone::Neutral => Tone::Muted,
         };
+        let (bg, _, fg) = tone.colors(tokens);
         row = row.child(
-            compact_badge(loop_badge.label.clone(), tone, tokens)
+            Element::row(Role::Badge)
                 .with_test_id("inspector-loop-badge")
-                .with_tooltip(loop_badge.detail.clone()),
+                .with_label(loop_badge.label.clone())
+                .with_tooltip(loop_badge.detail.clone())
+                .with_style(
+                    LayoutStyle::row()
+                        .h(22.0)
+                        .px(8.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_background(bg)
+                .with_radius(999.0)
+                .child(label(
+                    loop_badge.label.clone(),
+                    11.0,
+                    FontWeight::Medium,
+                    fg,
+                )),
         );
     }
 

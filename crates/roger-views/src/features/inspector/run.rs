@@ -1,8 +1,8 @@
 use super::terminal::{folder_pill, status_pill};
-use crate::features::widgets::{empty_state, loading, small_button};
+use crate::features::widgets::{empty_state, loading};
 use crate::main_view::RenderCtx;
-use roger_core::{IconKind, NativeAction, Role, UiAction};
-use roger_kit::{badge, mono_line, ButtonVariant, Tone};
+use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, UiAction};
+use roger_kit::{label, mono_line};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, RunCommand, StartTaskTestRunBody, TaskTestRun};
 use roger_state::logic::threads::task_run_helpers::{
@@ -11,6 +11,72 @@ use roger_state::logic::threads::task_run_helpers::{
 };
 
 const MAX_COMMAND_CHARS: usize = 56;
+
+#[derive(Clone, Copy)]
+enum ActionTone {
+    Default,
+    Accent,
+    Danger,
+}
+
+fn action_btn(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    text: impl Into<String>,
+    icon: IconKind,
+    icon_size: f32,
+    tone: ActionTone,
+    disabled: bool,
+    action: UiAction,
+) -> Element {
+    let tokens = ctx.tokens;
+    let text = text.into();
+    let hovered = !disabled && ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let (bg, border, fg) = match tone {
+        ActionTone::Accent => (tokens.accent_soft, tokens.accent_border, tokens.accent_text),
+        ActionTone::Danger => (
+            tokens.danger.with_alpha(0.14),
+            tokens.danger.with_alpha(0.38),
+            tokens.danger,
+        ),
+        ActionTone::Default if hovered => (
+            tokens.bg_surface_hover,
+            tokens.border_medium,
+            tokens.text_strong,
+        ),
+        ActionTone::Default => (Color::TRANSPARENT, tokens.border_subtle, tokens.text_primary),
+    };
+    let mut btn = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(9.0)
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, if focused { tokens.focus_ring } else { border }))
+        .with_radius(tokens.radius_sm)
+        .with_action(action)
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(if disabled {
+            CursorKind::Default
+        } else {
+            CursorKind::Pointer
+        })
+        .child(Element::icon(icon, fg, icon_size))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
+    if disabled {
+        btn = btn.with_effects(0.6, 0.0, 0.0);
+    }
+    btn
+}
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
@@ -77,12 +143,25 @@ fn subbar(
     };
     match &run {
         Some(run) => {
-            left = left
-                .child(badge(
+            let source_pill = Element::row(Role::Badge)
+                .with_label(run_target_source_badge(run.source))
+                .with_style(
+                    LayoutStyle::row()
+                        .shrink(0.0)
+                        .padding(Edges::xy(6.0, 2.0))
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_elevated)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_sm)
+                .child(label(
                     run_target_source_badge(run.source),
-                    Tone::Muted,
-                    tokens,
-                ))
+                    tokens.size_2xs,
+                    FontWeight::SemiBold,
+                    tokens.text_secondary,
+                ));
+            left = left
+                .child(source_pill)
                 .child(command(&run.command).with_tooltip(run.command.clone()));
             let cwd = format_short_run_cwd(&run.cwd, run.cwd_rel.as_deref());
             if !cwd.is_empty() {
@@ -104,12 +183,14 @@ fn subbar(
         .and_then(|raw| Some((safe_run_http_url(raw)?, format_run_url_label(raw)?)))
     {
         right = right.child(
-            small_button(
+            action_btn(
                 ctx,
                 "run-open-url",
                 text,
-                ButtonVariant::Secondary,
-                Some(IconKind::ExternalLink),
+                IconKind::ExternalLink,
+                11.0,
+                ActionTone::Accent,
+                false,
                 UiAction::Native(NativeAction::OpenExternal(url.to_string())),
             )
             .with_tooltip(format!("Open {url}")),
@@ -118,12 +199,14 @@ fn subbar(
     if let Some(run) = &run {
         if !starting {
             right = right.child(
-                small_button(
+                action_btn(
                     ctx,
                     "run-restart",
                     "Restart",
-                    ButtonVariant::Secondary,
-                    Some(IconKind::Refresh),
+                    IconKind::Refresh,
+                    11.0,
+                    ActionTone::Default,
+                    false,
                     UiAction::Run(Box::new(
                         RunCommand::Start {
                             task_id: task.id.clone(),
@@ -142,16 +225,17 @@ fn subbar(
             };
             let stopping = ctx.state.is_loading(command.clone());
             right = right.child(
-                small_button(
+                action_btn(
                     ctx,
                     "run-stop",
                     if stopping { "Stopping…" } else { "Stop" },
-                    ButtonVariant::Danger,
-                    Some(IconKind::Stop),
+                    IconKind::Stop,
+                    10.0,
+                    ActionTone::Danger,
+                    stopping,
                     UiAction::Run(Box::new(command.into())),
                 )
-                .with_tooltip("Stop running process")
-                .with_disabled(stopping),
+                .with_tooltip("Stop running process"),
             );
         }
     }
@@ -188,12 +272,14 @@ fn restart_body(run: &TaskTestRun) -> StartTaskTestRunBody {
 }
 
 fn back_to_card(ctx: &RenderCtx<'_>) -> Element {
-    small_button(
+    action_btn(
         ctx,
         "run-back",
         "Back to card",
-        ButtonVariant::Secondary,
-        Some(IconKind::ArrowLeft),
+        IconKind::ArrowLeft,
+        11.0,
+        ActionTone::Default,
+        false,
         UiAction::CloseInspector,
     )
 }

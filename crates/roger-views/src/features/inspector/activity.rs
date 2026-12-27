@@ -46,7 +46,7 @@ pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 LayoutStyle::column()
                     .w_full()
                     .shrink(0.0)
-                    .padding(Edges::new(12.0, 20.0, 0.0, 20.0)),
+                    .padding(Edges::new(10.0, 20.0, 0.0, 20.0)),
             )
             .with_background(ctx.tokens.bg_chat)
             .child(banner(
@@ -81,8 +81,14 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let rows = rows(ctx, task);
     let count = rows.len();
     let mut list = virtual_list(ctx.ui, LIST, count, 72.0, tokens, |index| {
-        let top = if index == 0 { 24.0 } else { 8.0 };
-        let bottom = if index + 1 == count { 40.0 } else { 8.0 };
+        let top = if index == 0 {
+            24.0
+        } else if is_raw_detail_row(&rows[index]) {
+            10.0
+        } else {
+            16.0
+        };
+        let bottom = if index + 1 == count { 40.0 } else { 0.0 };
         let row = row(ctx, task, &rows[index]);
         Element::row(Role::ListItem)
             .with_style(
@@ -102,6 +108,26 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let summary = state.features.inspector.summaries.get(&task.id);
     list.with_label("Activity")
         .with_value(summary.map_or_else(String::new, |s| s.headline.clone()))
+}
+
+fn is_raw_detail_row(row: &Row<'_>) -> bool {
+    matches!(
+        row,
+        Row::Live | Row::DetailError(_) | Row::DetailLoading | Row::Message(_) | Row::NoSteps
+    )
+}
+
+fn xs_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: impl Into<String>,
+    variant: ButtonVariant,
+    action: UiAction,
+) -> Element {
+    let mut btn = small_button(ctx, test_id, text, variant, None, action);
+    btn.style.height = Dim::Px(22.0);
+    btn.style.padding = Edges::xy(8.0, 0.0);
+    btn
 }
 
 fn headline(tokens: &ResolvedTokens, text: &str) -> Element {
@@ -262,12 +288,11 @@ fn row(ctx: &RenderCtx<'_>, task: &OrchTask, row: &Row<'_>) -> Element {
                         .child(Element::icon(IconKind::Bolt, tokens.accent_text, 13.0))
                         .child(flexible(wrapped(text, tokens.size_xs, tokens.accent_text))),
                 )
-                .child(small_button(
+                .child(xs_button(
                     ctx,
                     "inspector-autonomy-off",
                     "Turn off",
                     ButtonVariant::Secondary,
-                    None,
                     UiAction::ToggleCardAutonomy(task.id.clone()),
                 ))
         }
@@ -452,13 +477,9 @@ fn breakdown_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .with_role(Role::Heading)
                 .with_test_id("inspector-headline"),
         );
-        let focus = summary
-            .current_focus
-            .as_ref()
-            .or_else(|| state.live_activity.get(&task.id))
-            .filter(|focus| !focus.is_empty());
+        let focus = active_focus_text(state, task, summary);
         if let Some(focus) = focus {
-            card = card.child(focus_strip(ctx, task, focus));
+            card = card.child(focus_strip(ctx, task, &focus));
         }
         if !summary.steps.is_empty() {
             let total = summary.steps.len();
@@ -498,6 +519,26 @@ fn breakdown_card(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         ));
     }
     card
+}
+
+fn active_focus_text(
+    state: &roger_state::AppState,
+    task: &OrchTask,
+    summary: &OrchActivitySummary,
+) -> Option<String> {
+    let non_empty = |s: Option<&str>| s.filter(|t| !t.trim().is_empty()).map(str::to_string);
+    if task.status.is_active() {
+        return non_empty(summary.current_focus.as_deref())
+            .or_else(|| non_empty(state.live_activity.get(&task.id).map(String::as_str)))
+            .or_else(|| non_empty(task.current_activity.as_deref()));
+    }
+    if is_waiting_task_status(task.status) {
+        return Some(
+            non_empty(summary.current_focus.as_deref())
+                .unwrap_or_else(|| "Waiting for your input".to_string()),
+        );
+    }
+    None
 }
 
 fn focus_strip(ctx: &RenderCtx<'_>, task: &OrchTask, focus: &str) -> Element {
@@ -971,22 +1012,20 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .into()
         };
         actions.push(
-            small_button(
+            xs_button(
                 ctx,
                 "inspector-loop-stop-after",
                 "Stop after pass",
                 ButtonVariant::Secondary,
-                None,
                 stop(true),
             )
             .with_disabled(after_pass),
         );
-        actions.push(small_button(
+        actions.push(xs_button(
             ctx,
             "inspector-loop-stop",
             "Stop loop",
             ButtonVariant::Danger,
-            None,
             stop(false),
         ));
     }
@@ -1059,45 +1098,90 @@ fn loop_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     };
     let open = ctx.state.features.inspector.loop_output_open;
     let mut line = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
-        .child(text_line(
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .padding(Edges::new(6.0, 0.0, 0.0, 0.0))
+                .align(Align::Center),
+        )
+        .child(mono_line(
             format!(
                 "Last check (iter {}): {outcome} · {}",
                 check.iteration,
                 check_duration(check.duration_ms)
             ),
-            tokens.size_xs,
+            tokens.size_2xs,
             tokens.text_secondary,
-        ));
+        ))
+        .child(roger_kit::spacer());
     if !check.output_tail.is_empty() {
+        let tid = "inspector-loop-output-toggle";
+        let hovered = ctx.is_hovered(tid);
+        let focused = ctx.is_focused(tid);
         line = line.child(
-            small_button(
-                ctx,
-                "inspector-loop-output-toggle",
-                if open { "Hide output" } else { "Show output" },
-                ButtonVariant::Ghost,
-                None,
-                InspectorAction::ToggleLoopOutput.into(),
-            )
-            .with_checked(Some(open)),
-        );
-    }
-    column = column.child(line);
-    if open && !check.output_tail.is_empty() {
-        column = column.child(
-            Element::column(Role::CodeBlock)
-                .with_test_id("inspector-loop-output")
-                .with_label("Check output")
-                .with_value(check.output_tail.clone())
-                .with_style(LayoutStyle::column().w_full().p(10.0))
-                .with_background(tokens.bg_surface)
-                .with_radius(tokens.radius_md)
-                .child(mono_line(
-                    check.output_tail.trim_end(),
-                    tokens.size_xs,
+            Element::row(Role::Button)
+                .with_test_id(tid)
+                .with_label(if open { "Hide output" } else { "Show output" })
+                .with_checked(Some(open))
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(7.0, 2.0))
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tokens.bg_elevated
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if focused {
+                        tokens.focus_ring
+                    } else if hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(tokens.radius_sm)
+                .with_action(InspectorAction::ToggleLoopOutput.into())
+                .with_focusable(true)
+                .with_focused(focused)
+                .with_cursor(CursorKind::Pointer)
+                .child(label(
+                    if open { "Hide output" } else { "Show output" },
+                    tokens.size_2xs,
+                    FontWeight::Medium,
                     tokens.text_primary,
                 )),
         );
+    }
+    column = column.child(roger_kit::divider(tokens)).child(line);
+    if open && !check.output_tail.is_empty() {
+        let mut out = roger_kit::scroll_area(ctx.ui, "inspector-loop-output-scroll", tokens)
+            .with_test_id("inspector-loop-output")
+            .with_label("Check output")
+            .with_value(check.output_tail.clone())
+            .with_background(tokens.bg_sidebar)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(tokens.radius_sm)
+            .child(Element::text(
+                check.output_tail.trim_end(),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            ));
+        out.style.max_height = Dim::Px(220.0);
+        out.style.padding = Edges::xy(10.0, 8.0);
+        column = column.child(out);
     }
     column
 }
