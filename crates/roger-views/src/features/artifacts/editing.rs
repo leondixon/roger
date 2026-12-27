@@ -85,7 +85,7 @@ pub(crate) fn bar_button(
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(if text.is_empty() { 7.0 } else { 9.0 })
+                .px(9.0)
                 .gap(5.0)
                 .shrink(0.0)
                 .align(Align::Center)
@@ -140,19 +140,39 @@ pub fn toolbar(
     }
     let mut right = group(6.0);
     right = right.children(save_buttons(ctx, artifact));
-    let row = Element::row(Role::Region)
+    let all_rail_w = if ctx.state.features.artifacts.rail {
+        (ctx.viewport.width * 0.42).clamp(210.0, 284.0)
+    } else {
+        0.0
+    };
+    let side_chat_w = if ctx.state.shown_side_chat(&artifact.id).is_some() {
+        (ctx.viewport.width * 0.38).clamp(350.0, 450.0)
+    } else {
+        0.0
+    };
+    let narrow = ctx.viewport.width - all_rail_w - side_chat_w < 470.0;
+    let bar_style = if narrow {
+        LayoutStyle::column()
+            .w_full()
+            .min_h(40.0)
+            .shrink(0.0)
+            .padding(Edges::xy(12.0, 5.0))
+            .gap(8.0)
+            .align(Align::Start)
+    } else {
+        LayoutStyle::row()
+            .w_full()
+            .min_h(40.0)
+            .shrink(0.0)
+            .padding(Edges::xy(12.0, 5.0))
+            .gap(8.0)
+            .align(Align::Center)
+            .justify(Justify::SpaceBetween)
+    };
+    let row = Element::container(Role::Region)
         .with_test_id("artifact-toolbar")
         .with_label("Document controls")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_h(39.0)
-                .shrink(0.0)
-                .padding(Edges::xy(12.0, 5.0))
-                .gap(8.0)
-                .align(Align::Center)
-                .justify(Justify::SpaceBetween),
-        )
+        .with_style(bar_style)
         .with_background(tokens.bg_surface)
         .child(left.children(leading))
         .child(right.children(trailing));
@@ -439,6 +459,7 @@ fn source_field(
 fn pane() -> Element {
     Element::column(Role::Region).with_style(
         LayoutStyle::column()
+            .w(0.0)
             .grow(1.0)
             .shrink(1.0)
             .h_full()
@@ -483,7 +504,7 @@ pub fn split(
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(30.0)
+                .h(29.0)
                 .shrink(0.0)
                 .px(12.0)
                 .align(Align::Center)

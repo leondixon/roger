@@ -16,13 +16,14 @@ pub mod selection;
 pub mod script;
 pub mod table_viewer;
 
-use crate::features::inspector::header::{compact_badge, pill_chip, xs_icon_button};
+use crate::features::inspector::header::{pill_chip, xs_icon_button};
 use crate::features::widgets::{empty_state, loading, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
     ArtifactsAction, Border, Color, CornerRadii, CursorKind, DocumentsAction, Edges,
-    FeatureAction, FontWeight, IconKind, InspectorAction, MdEvent, NativeAction, ResolvedTokens,
-    RichText, Role, TextMeasurer, TextSpan, TextStyle, ThemeMode, UiAction,
+    FeatureAction, FontKind, FontWeight, IconKind, InspectorAction, MdEvent, NativeAction,
+    ResolvedTokens, RichText, Role, TextAlign, TextMeasurer, TextSpan, TextStyle, ThemeMode,
+    UiAction,
 };
 use roger_kit::{label, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
@@ -158,6 +159,44 @@ pub fn rail_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     )
 }
 
+fn xs_badge(
+    text: impl Into<String>,
+    tone: Tone,
+    outline: bool,
+    mono: bool,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let text = text.into();
+    let (mut bg, _, fg) = tone.colors(tokens);
+    if outline && matches!(tone, Tone::Muted) {
+        bg = tokens.bg_selected;
+    }
+    Element::row(Role::Badge)
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .h(16.0)
+                .px(5.0)
+                .align(roger_layout::Align::Center)
+                .justify(roger_layout::Justify::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_radius(4.0)
+        .child(Element::text(
+            text,
+            TextStyle {
+                font: if mono { FontKind::Mono } else { FontKind::Sans },
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.4,
+                color: fg,
+                align: TextAlign::Center,
+                wrap: false,
+            },
+        ))
+}
+
 pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     if !ctx.state.features.artifacts.rail {
         return None;
@@ -175,19 +214,22 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(39.0)
+                .h(42.0)
                 .shrink(0.0)
                 .padding(Edges::new(10.0, 10.0, 10.0, 12.0))
-                .gap(8.0)
+                .gap(6.0)
                 .align(Align::Center),
         )
-        .child(label(
-            "All artifacts",
-            tokens.size_xs,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
-        .child(compact_badge(groups.len().to_string(), Tone::Neutral, tokens))
+        .child(
+            label(
+                "All artifacts",
+                tokens.size_xs,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .with_letter_spacing_em(0.01),
+        )
+        .child(xs_badge(groups.len().to_string(), Tone::Neutral, false, true, tokens))
         .child(roger_kit::spacer())
         .child(xs_icon_button(
             ctx,
@@ -197,7 +239,7 @@ pub fn rail(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
             13.0,
             ArtifactsAction::SetRail(false).into(),
         ));
-    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 62.0, tokens, |index| {
+    let mut list = virtual_list(ctx.ui, RAIL_LIST, groups.len(), 59.0, tokens, |index| {
         Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -265,23 +307,27 @@ fn rail_item(
                 .gap(5.0)
                 .align(Align::Center),
         )
-        .child(compact_badge(
+        .child(xs_badge(
             artifact_kind_label(&artifact.kind),
             kind_tone(&artifact.kind),
+            false,
+            false,
             tokens,
         ));
     if index == 0 {
-        meta = meta.child(compact_badge("Latest", Tone::Muted, tokens));
+        meta = meta.child(xs_badge("Latest", Tone::Muted, true, false, tokens));
     }
     if group.versions.len() > 1 {
-        meta = meta.child(compact_badge(
+        meta = meta.child(xs_badge(
             format!("{} versions", group.versions.len()),
             Tone::Muted,
+            true,
+            false,
             tokens,
         ));
     }
     if artifact.decision_id.is_some() {
-        meta = meta.child(compact_badge("Decision", Tone::Warning, tokens));
+        meta = meta.child(xs_badge("Decision", Tone::Warning, true, false, tokens));
     }
     let age = format_relative_time(
         &artifact.created_at,
@@ -393,18 +439,8 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         )
         .children(version_tabs(ctx, task, artifact))
         .child(by_kind(ctx, task, artifact));
-    let row = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .align(Align::Stretch),
-        )
-        .child(content)
-        .children(document::comments_panel(ctx, artifact));
     body.with_label(artifact.title.clone())
-        .child(row)
+        .child(content)
         .children(revisions::history(ctx, artifact))
 }
 

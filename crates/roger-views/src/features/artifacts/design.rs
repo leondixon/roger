@@ -18,31 +18,59 @@ use roger_state::logic::threads::sandbox_session::{SandboxPhase, SandboxState};
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Element {
     let view = ctx.state.design_view(&artifact.id);
-    let column = Element::column(Role::Region)
+    let mut column = Element::column(Role::Region)
         .with_test_id("design-canvas")
         .with_label("Design canvas")
         .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
+        .children(super::chat::branch_bar(ctx, artifact))
         .child(toolbar(ctx, artifact, view))
         .child(roger_kit::divider(ctx.tokens))
         .children(conflict(ctx, artifact))
-        .children(super::chat::branch_bar(ctx, artifact))
         .children(sandbox_strip(ctx, artifact));
-    if let Some(compared) = super::revisions::comparison(ctx, task, artifact) {
-        return column.child(compared);
-    }
-    let mut stage = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .grow(1.0)
-            .w_full()
-            .min_h(0.0)
-            .align(Align::Stretch),
-    );
-    if view.is_some_and(|view| view.live_edit) {
-        stage = stage.child(editor(ctx, artifact));
-    }
-    column
-        .child(stage.child(preview(ctx, artifact, view)))
-        .children(view.and_then(|view| pin_form(ctx, artifact, view)))
+    let main = if let Some((compare_bar, compare_body)) =
+        super::revisions::comparison_parts(ctx, task, artifact)
+    {
+        column = column.child(compare_bar);
+        compare_body
+    } else {
+        let mut stage = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0)
+                .align(Align::Stretch),
+        );
+        if view.is_some_and(|view| view.live_edit) {
+            stage = stage.child(editor(ctx, artifact));
+        }
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .h_full()
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .clip(),
+            )
+            .child(stage.child(preview(ctx, artifact, view)))
+            .children(view.and_then(|view| pin_form(ctx, artifact, view)))
+    };
+    let workspace = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .align(Align::Stretch)
+                .clip(),
+        )
+        .child(main)
+        .children(super::document::comments_panel(ctx, artifact));
+    column.child(workspace)
 }
 
 fn row(label: &str) -> Element {

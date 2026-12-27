@@ -131,11 +131,17 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         )
         .child(Element::icon(IconKind::History, tokens.text_secondary, 12.0))
         .child(
-            label(
+            Element::text(
                 "REVISION HISTORY",
-                tokens.size_2xs,
-                FontWeight::SemiBold,
-                tokens.text_secondary,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
             )
             .with_letter_spacing_em(0.04),
         )
@@ -174,14 +180,16 @@ fn panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     }
     let mut list = scroll_area(ctx.ui, "revisions-list", tokens);
     list.style.max_height = roger_layout::Dim::Px(360.0);
-    list.style.padding = Edges::all(6.0);
+    list.style.padding = Edges::all(7.0);
     list.style.gap = 4.0;
     let revisions = ctx.state.features.artifacts.revisions.get(&artifact.id);
     match revisions.filter(|revisions| !revisions.is_empty()) {
         Some(revisions) => {
+            let mut sorted: Vec<&OrchArtifactRevision> = revisions.iter().collect();
+            sorted.sort_by_key(|a| std::cmp::Reverse(a.version));
             list = list.children(
-                revisions
-                    .iter()
+                sorted
+                    .into_iter()
                     .map(|revision| row(ctx, artifact, revision, comparing)),
             );
         }
@@ -243,20 +251,26 @@ fn row(
                 font: FontKind::Mono,
                 size: tokens.size_xs,
                 weight: FontWeight::SemiBold,
-                line_height: 1.3,
+                line_height: 1.45,
                 color: tokens.text_strong,
                 align: TextAlign::Left,
                 wrap: false,
             },
         ))
-        .child(label(
+        .child(Element::text(
             author(by_user),
-            tokens.size_2xs,
-            FontWeight::Medium,
-            if by_user {
-                tokens.success
-            } else {
-                tokens.accent_text
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: if by_user {
+                    tokens.success
+                } else {
+                    tokens.accent_text
+                },
+                align: TextAlign::Left,
+                wrap: false,
             },
         ));
     if current {
@@ -270,21 +284,50 @@ fn row(
                 )
                 .with_background(tokens.bg_surface_active)
                 .with_radius(4.0)
-                .child(label(
+                .child(Element::text(
                     "Current",
-                    10.0,
-                    FontWeight::Medium,
-                    tokens.text_muted,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 10.0,
+                        weight: FontWeight::Medium,
+                        line_height: 1.45,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
                 )),
         );
     }
     head = head.child(roger_kit::spacer()).child(
-        text_line(age, tokens.size_2xs, tokens.text_muted).with_tooltip(format_full_timestamp(
+        Element::text(
+            age,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::Regular,
+                line_height: 1.45,
+                color: tokens.text_muted,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        )
+        .with_tooltip(format_full_timestamp(
             &revision.created_at,
             ctx.state.utc_offset_minutes,
         )),
     );
-    let mut row = Element::column(Role::ListItem)
+    let mut main = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).gap(3.0))
+        .child(head);
+    if let Some(summary) = revision.summary.as_deref().filter(|s| !s.is_empty()) {
+        main = main.child(roger_kit::paragraph(
+            roger_state::logic::threads::status_ref_text::strip_status_refs(summary),
+            tokens.size_2xs,
+            tokens.text_secondary,
+            1.4,
+        ));
+    }
+    let row = Element::column(Role::ListItem)
         .with_test_id(format!("revision-{version}"))
         .with_label(format!("Revision v{version}"))
         .with_selected(selected)
@@ -304,21 +347,12 @@ fn row(
                 Color::TRANSPARENT
             },
         ))
-        .with_background(if selected {
-            tokens.accent_soft
-        } else if current {
+        .with_background(if current {
             tokens.bg_surface
         } else {
             Color::TRANSPARENT
         })
-        .child(head);
-    if let Some(summary) = revision.summary.as_deref().filter(|s| !s.is_empty()) {
-        row = row.child(wrapped(
-            roger_state::logic::threads::status_ref_text::strip_status_refs(summary),
-            tokens.size_2xs,
-            tokens.text_secondary,
-        ));
-    }
+        .child(main);
     if current {
         return row;
     }
@@ -362,7 +396,18 @@ fn row(
                 CursorKind::Pointer
             })
             .child(Element::icon(icon, fg, 11.0))
-            .child(label(label_text, tokens.size_2xs, FontWeight::Medium, fg));
+            .child(Element::text(
+                label_text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: fg,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ));
         if disabled {
             btn = btn.with_effects(0.55, 0.0, 0.0);
         }
@@ -395,11 +440,11 @@ fn row(
     )
 }
 
-pub fn comparison(
+pub fn comparison_parts(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     artifact: &OrchArtifact,
-) -> Option<Element> {
+) -> Option<(Element, Element)> {
     let tokens = ctx.tokens;
     let compared = ctx
         .state
@@ -467,31 +512,40 @@ pub fn comparison(
             FontWeight::Medium,
             tokens.text_primary,
         ));
-    let bar = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(14.0, 6.0))
-                .gap(8.0)
-                .align(Align::Center),
+    let bar = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .shrink(0.0)
+                        .padding(Edges::xy(14.0, 6.0))
+                        .gap(8.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.bg_elevated)
+                .child(title)
+                .child(roger_kit::spacer())
+                .child(close_btn),
         )
-        .with_background(tokens.bg_elevated)
-        .child(title)
-        .child(roger_kit::spacer())
-        .child(close_btn);
+        .child(roger_kit::divider(tokens));
     let body = match &compared.diff {
         Some(diff) => sections(ctx, task, artifact, compared.version, diff),
         None => panes(ctx, artifact, compared),
     };
-    Some(
-        Element::column(Role::Region)
-            .with_test_id("artifact-compare")
-            .with_style(LayoutStyle::column().w_full().grow(1.0).min_h(0.0))
-            .child(bar)
-            .child(roger_kit::divider(tokens))
-            .child(body),
-    )
+    let body_wrap = Element::column(Role::Region)
+        .with_test_id("artifact-compare")
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .h_full()
+                .min_w(0.0)
+                .min_h(0.0),
+        )
+        .child(body);
+    Some((bar, body_wrap))
 }
 
 fn compare_tag(text: &str, ctx: &RenderCtx<'_>) -> Element {

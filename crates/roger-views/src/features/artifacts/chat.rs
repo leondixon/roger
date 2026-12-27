@@ -1,14 +1,14 @@
-use super::attachments::attachments;
-use super::comments::quoted;
+use super::attachments::attachment_strip;
 use super::editing::action;
 use super::markdown;
-use crate::features::chats::interrupted;
+use crate::features::chats::{brand_logo, interrupted};
 use crate::features::composer::{composer, Composer, Stop};
+use crate::features::inspector::header::xs_icon_button;
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontWeight, IconKind, Role,
-    ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
+    Role, TextAlign, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     badge, label, menu, scroll_area, status_dot, stick_to_end, ButtonVariant, MenuItem, Tone,
@@ -21,7 +21,7 @@ use roger_protocol::{
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display, ModelBrand,
+    resolve_side_chat_model_display,
 };
 use roger_state::logic::plan::artifact_side_chats::{
     active_artifact_edit_count, format_quote_chip_label, group_artifact_edits_by_message,
@@ -60,11 +60,11 @@ pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
 pub fn branch_bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
     let tokens = ctx.tokens;
     let chat = ctx.state.shown_side_chat(&artifact.id)?;
-    if chat.status != "open" || chat.draft_content.is_none() {
+    let count = active_artifact_edit_count(chat);
+    if chat.status != "open" || (count == 0 && chat.draft_content.is_none()) {
         return None;
     }
     let base = ctx.state.features.artifacts.documents.view_base;
-    let count = active_artifact_edit_count(chat);
     let edits = if count == 1 { "edit" } else { "edits" };
     let (warn_bg, warn_border, _) = Tone::Warning.colors(tokens);
     let toggle_id = "artifact-branch-view";
@@ -88,20 +88,26 @@ pub fn branch_bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Elemen
         .with_action(action(DocumentAction::ViewBase(!base)))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
-        .child(label(
+        .child(Element::text(
             if base { "Back to branch" } else { "View base" },
-            tokens.size_2xs,
-            FontWeight::Medium,
-            if toggle_hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_primary
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: if toggle_hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+                align: TextAlign::Left,
+                wrap: false,
             },
         ));
     let pill = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::new(3.0, 4.0, 3.0, 9.0))
+                .padding(Edges::new(3.75, 4.0, 3.75, 9.0))
                 .gap(7.0)
                 .shrink(0.0)
                 .align(Align::Center),
@@ -110,11 +116,17 @@ pub fn branch_bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Elemen
         .with_border(Border::new(1.0, warn_border))
         .with_radius(999.0)
         .child(status_dot(Tone::Warning, 6.0, tokens))
-        .child(label(
+        .child(Element::text(
             format!("Branch · {count} live {edits}"),
-            tokens.size_2xs,
-            FontWeight::Medium,
-            tokens.text_primary,
+            TextStyle {
+                font: FontKind::Sans,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.45,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
         ))
         .child(toggle);
     Some(
@@ -174,7 +186,9 @@ pub fn pane(
             .child(roger_kit::divider(tokens))
             .child(input(ctx, task, artifact, chat));
     }
-    inner = inner.children(footer(ctx, artifact, chat));
+    if let Some(foot) = footer(ctx, artifact, chat) {
+        inner = inner.child(roger_kit::divider(tokens)).child(foot);
+    }
     let left_border = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
         .with_background(tokens.border_subtle);
@@ -228,27 +242,13 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
         let target = StreamTarget::ArtifactSideChat {
             chat_id: chat.id.clone(),
         };
-        let mut row = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .grow(1.0)
-                    .gap(6.0)
-                    .px(2.0)
-                    .align(Align::Center),
-            )
-            .child(
-                label(
-                    chat.title.clone(),
-                    tokens.size_xs,
-                    if selected {
-                        FontWeight::SemiBold
-                    } else {
-                        FontWeight::Medium
-                    },
-                    fg,
-                )
-                .ellipsis(),
-            );
+        let mut row = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .gap(6.0)
+                .px(2.0)
+                .align(Align::Center),
+        );
         if ctx.state.features.chats.live_reply(&target).is_some() {
             row = row.child(text_line("…", tokens.size_xs, tokens.accent_text));
         } else if has_unapplied_artifact_edits(chat) {
@@ -256,6 +256,19 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
         } else if chat.status != "open" || chat.sent_to_thread_at.is_some() {
             row = row.child(status_dot(Tone::Success, 6.0, tokens));
         }
+        row = row.child(
+            label(
+                chat.title.clone(),
+                tokens.size_xs,
+                if selected {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                fg,
+            )
+            .ellipsis(),
+        );
         let underline = Element::container(Role::Region)
             .with_style(LayoutStyle::default().w_full().h(1.5).shrink(0.0))
             .with_background(if selected {
@@ -288,18 +301,19 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
     list = list.child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
-            .child(icon_button(
+            .child(xs_icon_button(
                 ctx,
                 "artifact-chat-new",
                 "New side chat tab",
                 IconKind::Plus,
+                13.0,
                 action(DocumentAction::NewSideChat(artifact.id.clone())),
             )),
     );
     let mut bar = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
-            .h(40.0)
+            .h(39.0)
             .shrink(0.0)
             .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
             .gap(10.0)
@@ -405,29 +419,13 @@ pub(crate) fn model_picker(
         } else {
             CursorKind::Pointer
         });
-    match display.brand {
-        ModelBrand::Claude => {
-            button = button.child(Element::icon(
-                IconKind::Sparkle,
-                Color::rgb(217.0 / 255.0, 119.0 / 255.0, 87.0 / 255.0),
-                12.0,
-            ));
-        }
-        ModelBrand::Gemini => {
-            button = button.child(Element::icon(
-                IconKind::Sparkle,
-                Color::rgb(111.0 / 255.0, 124.0 / 255.0, 246.0 / 255.0),
-                12.0,
-            ));
-        }
-        _ => {}
-    }
+    button = button.children(brand_logo(display.brand, 12.0, tokens));
     button = button.child(label(display.label, tokens.size_xs, FontWeight::Medium, fg));
     if let Some(tag) = display.tag {
         button = button.child(label(
             tag,
-            tokens.size_2xs,
-            FontWeight::Medium,
+            10.5,
+            FontWeight::Regular,
             tokens.text_muted,
         ));
     }
@@ -436,7 +434,7 @@ pub(crate) fn model_picker(
         button = button.with_effects(0.5, 0.0, 0.0);
     }
     let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).px(8.0).gap(6.0))
+        .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
         .child(button);
     if ctx.ui.popovers.anchor(prefix).is_some() {
         let families = build_unified_model_families(
@@ -467,7 +465,7 @@ pub(crate) fn model_picker(
         })
         .collect();
         let placement = Placement {
-            side: Side::Bottom,
+            side: Side::Top,
             align: Align::Start,
             offset: 4.0,
         };
@@ -482,16 +480,6 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.02),
         ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.02),
     };
-    let mut block = Element::column(Role::Region)
-        .with_test_id("artifact-chat-anchor")
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(18.0, 8.0))
-                .gap(6.0),
-        )
-        .with_background(tint);
     let Some(anchor) = chat.anchor.as_ref() else {
         let kind_badge = Element::row(Role::Badge)
             .with_label(artifact.kind.clone())
@@ -510,26 +498,36 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
                 FontWeight::Medium,
                 tokens.text_muted,
             ));
-        return block.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(8.0)
-                        .align(Align::Center)
-                        .justify(Justify::SpaceBetween),
-                )
-                .child(
-                    label(
-                        artifact.title.clone(),
-                        tokens.size_xs,
-                        FontWeight::Medium,
-                        tokens.text_secondary,
+        return Element::column(Role::Region)
+            .with_test_id("artifact-chat-anchor")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::xy(18.0, 8.0))
+                    .gap(6.0),
+            )
+            .with_background(tint)
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .justify(Justify::SpaceBetween),
                     )
-                    .ellipsis(),
-                )
-                .child(kind_badge),
-        );
+                    .child(
+                        label(
+                            artifact.title.clone(),
+                            tokens.size_xs,
+                            FontWeight::Medium,
+                            tokens.text_secondary,
+                        )
+                        .ellipsis(),
+                    )
+                    .child(kind_badge),
+            );
     };
     let element = anchor.kind == "element";
     let heading = if element {
@@ -541,12 +539,82 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
             .clone()
             .unwrap_or_else(|| "Passage".to_string())
     };
-    block = block.child(label(
-        heading,
-        tokens.size_xs,
-        FontWeight::Medium,
-        tokens.text_secondary,
-    ));
+    let mut source_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .justify(Justify::SpaceBetween),
+        )
+        .child(
+            label(
+                heading,
+                tokens.size_xs,
+                FontWeight::Medium,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
+    let jump_text = anchor
+        .text
+        .clone()
+        .filter(|text| !text.is_empty())
+        .or_else(|| element.then(|| anchor.selector.clone().unwrap_or_default()));
+    if let Some(text) = jump_text {
+        let name = if element {
+            anchor.element_label.as_deref().unwrap_or(&anchor.label)
+        } else {
+            anchor.section_heading.as_deref().unwrap_or("anchor")
+        };
+        let show = DocumentAction::ShowPassage {
+            artifact_id: artifact.id.clone(),
+            text,
+            heading: anchor.section_heading.clone(),
+        };
+        let view_id = "artifact-chat-view";
+        let hovered = ctx.is_hovered(view_id);
+        let fg = if hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_muted
+        };
+        let link = Element::row(Role::Button)
+            .with_test_id(view_id)
+            .with_label(format!("View {name} in artifact"))
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(6.0, 3.0))
+                    .margin(Edges::new(-3.0, -6.0, -3.0, 0.0))
+                    .gap(4.0)
+                    .shrink(0.0)
+                    .align(Align::Center),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_radius(tokens.radius_sm)
+            .with_action(action(show))
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(view_id))
+            .with_cursor(CursorKind::Pointer)
+            .child(label("View in artifact", tokens.size_xs, FontWeight::Medium, fg))
+            .child(Element::icon(IconKind::ArrowUpRight, fg, 11.0));
+        source_row = source_row.child(link);
+    }
+    let mut block = Element::column(Role::Region)
+        .with_test_id("artifact-chat-anchor")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(18.0, 10.0))
+                .gap(6.0),
+        )
+        .with_background(tint)
+        .child(source_row);
     if element {
         let meta: Vec<&str> = [
             anchor.selector.as_deref(),
@@ -565,36 +633,35 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
         }
     }
     if let Some(text) = anchor.text.as_deref().filter(|text| !text.is_empty()) {
-        let mut area = scroll_area(ctx.ui, "artifact-chat-quote", tokens).child(quoted(ctx, text));
-        area.style.max_height = roger_layout::Dim::Px(72.0);
-        area.style.width = roger_layout::Dim::Percent(100.0);
-        block = block.child(area);
-    }
-    let jump_text = anchor
-        .text
-        .clone()
-        .filter(|text| !text.is_empty())
-        .or_else(|| element.then(|| anchor.selector.clone().unwrap_or_default()));
-    if let Some(text) = jump_text {
-        let name = if element {
-            anchor.element_label.as_deref().unwrap_or(&anchor.label)
-        } else {
-            anchor.section_heading.as_deref().unwrap_or("anchor")
+        let quote_bg = match tokens.theme {
+            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 61),
+            ThemeMode::Light => Color::from_rgba8(217, 155, 82, 66),
         };
-        let show = DocumentAction::ShowPassage {
-            artifact_id: artifact.id.clone(),
-            text,
-            heading: anchor.section_heading.clone(),
+        let quote_underline = match tokens.theme {
+            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 199),
+            ThemeMode::Light => Color::from_rgba8(158, 101, 29, 173),
         };
-        let link = small_button(
-            ctx,
-            "artifact-chat-view",
-            "View in artifact",
-            ButtonVariant::Ghost,
-            Some(IconKind::ArrowUpRight),
-            action(show),
-        );
-        block = block.child(link.with_label(format!("View {name} in artifact")));
+        let mark = Element::column(Role::Region)
+            .with_test_id("artifact-chat-quote")
+            .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
+            .child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().shrink(0.0))
+                    .with_background(quote_bg)
+                    .with_radius(2.0)
+                    .child(roger_kit::paragraph(
+                        format!("“{text}”"),
+                        tokens.size_sm,
+                        tokens.text_primary,
+                        1.5,
+                    ))
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w_full().h(1.5).shrink(0.0))
+                            .with_background(quote_underline),
+                    ),
+            );
+        block = block.child(mark);
     }
     block
 }
@@ -631,11 +698,8 @@ fn messages(
         let key = format!("artifact-chat:{}", message.id);
         if message.role == "user" {
             list = list.child(
-                said(ctx, &message.content, &message.quotes).children(attachments(
-                    ctx,
-                    &key,
-                    &message.attachments,
-                )),
+                said(ctx, &message.content, &message.quotes)
+                    .children(attachment_strip(ctx, &key, &message.attachments)),
             );
             continue;
         }
@@ -805,20 +869,54 @@ fn intro(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideCh
 
 fn said(ctx: &RenderCtx<'_>, content: &str, quotes: &[OrchSideChatQuote]) -> Element {
     let tokens = ctx.tokens;
-    let mut bubble = Element::column(Role::ListItem)
+    let mut wrap = Element::column(Role::ListItem)
         .with_label(content)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(8.0).gap(6.0))
-        .with_background(tokens.bg_chat)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_md);
-    for quote in quotes {
-        bubble = bubble.child(badge(
-            format_quote_chip_label(quote, QUOTE_CHIP_LABEL_MAX),
-            Tone::Muted,
-            tokens,
-        ));
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(0.0)
+                .gap(6.0)
+                .align(Align::End),
+        );
+    if !quotes.is_empty() {
+        let mut chips = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .gap(4.0)
+                .justify(Justify::End)
+                .shrink(0.0),
+        );
+        for quote in quotes {
+            chips = chips.child(badge(
+                format_quote_chip_label(quote, QUOTE_CHIP_LABEL_MAX),
+                Tone::Muted,
+                tokens,
+            ));
+        }
+        wrap = wrap.child(chips);
     }
-    bubble.child(wrapped(content, tokens.size_sm, tokens.text_primary))
+    if !content.is_empty() {
+        let bubble_bg = match tokens.theme {
+            ThemeMode::Dark => Color::from_rgba8(28, 29, 34, 255),
+            ThemeMode::Light => Color::from_rgba8(238, 240, 244, 255),
+        };
+        let mut bubble_style = LayoutStyle::column()
+            .shrink(0.0)
+            .padding(Edges::xy(12.0, 7.0));
+        bubble_style.max_width = roger_layout::Dim::Percent(82.0);
+        let bubble = Element::column(Role::Region)
+            .with_style(bubble_style)
+            .with_background(bubble_bg)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(12.0)
+            .child(roger_kit::paragraph(
+                content,
+                tokens.size_ui,
+                tokens.text_primary,
+                1.48,
+            ));
+        wrap = wrap.child(bubble);
+    }
+    wrap
 }
 
 fn receipt(
@@ -833,20 +931,38 @@ fn receipt(
     } else {
         tokens.text_primary
     };
+    let dot_color = if edit.undone {
+        tokens.border_medium
+    } else {
+        tokens.success
+    };
+    let bg = match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.025),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.025),
+    };
     let mut row = Element::row(Role::Region)
         .with_test_id(format!("artifact-edit-{}", edit.id))
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
-                .p(6.0)
+                .padding(Edges::xy(10.0, 7.0))
                 .gap(8.0)
                 .align(Align::Center),
         )
-        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_background(bg)
+        .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(text_line(edit.summary.clone(), tokens.size_xs, color))
-        .child(roger_kit::spacer());
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(dot_color)
+                .with_radius(3.0),
+        )
+        .child(
+            roger_kit::paragraph(edit.summary.clone(), tokens.size_xs, color, 1.4)
+                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        );
     if chat.status == "open" {
         let text = if edit.undone { "Redo" } else { "Undo" };
         let icon = if edit.undone {
@@ -854,21 +970,54 @@ fn receipt(
         } else {
             IconKind::Undo2
         };
+        let btn_id = format!("artifact-edit-{}-toggle", edit.id);
+        let hovered = ctx.is_hovered(&btn_id);
+        let fg = if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        };
         row = row.child(
-            small_button(
-                ctx,
-                &format!("artifact-edit-{}-toggle", edit.id),
-                text,
-                ButtonVariant::Ghost,
-                Some(icon),
-                action(DocumentAction::UndoEdit {
+            Element::row(Role::Button)
+                .with_test_id(btn_id.clone())
+                .with_label(format!("{text} edit: {}", edit.summary))
+                .with_style(
+                    LayoutStyle::row()
+                        .h(22.0)
+                        .px(8.0)
+                        .gap(4.0)
+                        .shrink(0.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .with_radius(tokens.radius_sm)
+                .with_action(action(DocumentAction::UndoEdit {
                     artifact_id: artifact.id.clone(),
                     chat_id: chat.id.clone(),
                     edit_id: edit.id.clone(),
                     undone: !edit.undone,
-                }),
-            )
-            .with_label(format!("{text} edit: {}", edit.summary)),
+                }))
+                .with_focusable(true)
+                .with_focused(ctx.is_focused(&btn_id))
+                .with_cursor(CursorKind::Pointer)
+                .child(Element::icon(icon, fg, 11.0))
+                .child(Element::text(
+                    text,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: tokens.size_xs,
+                        weight: FontWeight::Medium,
+                        line_height: 14.0 / 11.0,
+                        color: fg,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                )),
         );
     }
     row
@@ -898,7 +1047,7 @@ fn input(
         LayoutStyle::column()
             .w_full()
             .shrink(0.0)
-            .padding(Edges::new(10.0, 14.0, 10.0, 14.0))
+            .padding(Edges::new(10.0, 18.0, 8.0, 18.0))
             .gap(6.0),
     );
     for quote in quotes.into_iter().flatten() {
@@ -1021,21 +1170,11 @@ fn footer(
     } else {
         text_line(status, tokens.size_xs, tokens.text_muted).with_test_id("artifact-chat-state")
     };
-    let mut row = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .px(8.0)
-                .py(6.0)
-                .gap(4.0)
-                .align(Align::Center),
-        )
-        .child(status_el)
-        .child(roger_kit::spacer());
+    let mut actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0));
     if open && (edits > 0 || messages > 0) {
         let (artifact_id, chat_id) = ids();
-        row = row.child(button(
+        actions = actions.child(button(
             "discard",
             "Discard",
             ButtonVariant::Ghost,
@@ -1053,7 +1192,7 @@ fn footer(
         } else {
             ButtonVariant::Primary
         };
-        row = row.child(button(
+        actions = actions.child(button(
             "send",
             "Send to thread",
             variant,
@@ -1065,7 +1204,7 @@ fn footer(
     }
     if can_apply {
         let (artifact_id, chat_id) = ids();
-        row = row.child(button(
+        actions = actions.child(button(
             "apply",
             "Apply to artifact",
             ButtonVariant::Primary,
@@ -1076,7 +1215,7 @@ fn footer(
         ));
     }
     if applied || sent {
-        row = row.child(small_button(
+        actions = actions.child(small_button(
             ctx,
             "artifact-chat-close-tab",
             "Close tab",
@@ -1085,5 +1224,17 @@ fn footer(
             action(DocumentAction::CloseSideChat(artifact.id.clone())),
         ));
     }
+    let row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .shrink(0.0)
+                .padding(Edges::xy(18.0, 11.0))
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(status_el)
+        .child(roger_kit::spacer())
+        .child(actions);
     Some(row)
 }

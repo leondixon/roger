@@ -54,6 +54,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         column = column.child(inset(notice));
     }
     column = column
+        .children(chat::branch_bar(ctx, artifact))
         .child(editing::toolbar(
             ctx,
             artifact,
@@ -63,26 +64,49 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
                 comments::toggle(ctx, artifact),
             ],
         ))
-        .children(editing::conflict(ctx, artifact))
-        .children(chat::branch_bar(ctx, artifact));
-    if let Some(compared) = revisions::comparison(ctx, task, artifact) {
-        return column.child(compared);
-    }
-    let edited = ctx.state.side_chat_draft(&artifact.id);
-    let edited = edited.or_else(|| ctx.state.document_text(&artifact.id));
-    let shown = edited.unwrap_or(source);
-    let body = match editing::mode(ctx, artifact) {
-        DocMode::Read => reading(ctx, task, artifact, shown),
-        DocMode::Source => editing::source(ctx, artifact, shown),
-        DocMode::Split => {
-            let preview = reading(ctx, task, artifact, shown);
-            editing::split(ctx, artifact, shown, preview)
-        }
+        .children(editing::conflict(ctx, artifact));
+    let main = if let Some((compare_bar, compare_body)) = revisions::comparison_parts(ctx, task, artifact) {
+        column = column.child(compare_bar);
+        compare_body
+    } else {
+        let edited = ctx.state.side_chat_draft(&artifact.id);
+        let edited = edited.or_else(|| ctx.state.document_text(&artifact.id));
+        let shown = edited.unwrap_or(source);
+        let body = match editing::mode(ctx, artifact) {
+            DocMode::Read => reading(ctx, task, artifact, shown),
+            DocMode::Source => editing::source(ctx, artifact, shown),
+            DocMode::Split => {
+                let preview = reading(ctx, task, artifact, shown);
+                editing::split(ctx, artifact, shown, preview)
+            }
+        };
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .h_full()
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .clip(),
+            )
+            .child(body)
+            .children(selection::quote_card(ctx, artifact))
+            .children(selection::toolbar(ctx, artifact))
     };
-    column
-        .child(body)
-        .children(selection::quote_card(ctx, artifact))
-        .children(selection::toolbar(ctx, artifact))
+    let workspace = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .align(Align::Stretch)
+                .clip(),
+        )
+        .child(main)
+        .children(comments_panel(ctx, artifact));
+    column.child(workspace)
 }
 
 fn inset(child: Element) -> Element {
