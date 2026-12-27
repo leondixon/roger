@@ -889,4 +889,127 @@ mod shortcut_tests {
             }
         }
     }
+
+    #[test]
+    fn bare_enter_answers_approval_and_permission_cards_with_exact_guards() {
+        use crate::features::shell::KeyContext;
+        use crate::logic::integrations::shortcuts::KeyPress;
+        use crate::ConnectionStatus;
+        use roger_core::{CanvasMode, CardsAction, PermissionTier};
+        use roger_protocol::{
+            ApprovalRequestRecord, PermissionOption, PermissionRequestEvent, ServerEvent,
+        };
+
+        let enter = KeyPress {
+            code: "Enter",
+            key: "Enter",
+            meta: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        };
+        let mut state = AppState::empty_live("http://127.0.0.1:1", false);
+        state.connection = ConnectionStatus::Connected;
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.apply_server_event(ServerEvent::ApprovalRequested(ApprovalRequestRecord {
+            id: "a1".into(),
+            status: "pending".into(),
+            ..Default::default()
+        }));
+
+        assert_eq!(
+            state.key_action(&enter, KeyContext::default()),
+            Some(CardsAction::ApproveRequest("a1".into()).into())
+        );
+        for blocked in [
+            KeyContext {
+                editing: true,
+                ..KeyContext::default()
+            },
+            KeyContext {
+                interactive: true,
+                ..KeyContext::default()
+            },
+            KeyContext {
+                menu_open: true,
+                ..KeyContext::default()
+            },
+            KeyContext {
+                held: true,
+                ..KeyContext::default()
+            },
+        ] {
+            assert_eq!(state.key_action(&enter, blocked), None);
+        }
+
+        state.apply_action(
+            CardsAction::SetRejecting {
+                approval_id: "a1".into(),
+                rejecting: true,
+            }
+            .into(),
+        );
+        assert_eq!(state.key_action(&enter, KeyContext::default()), None);
+        state.apply_action(
+            CardsAction::SetRejecting {
+                approval_id: "a1".into(),
+                rejecting: false,
+            }
+            .into(),
+        );
+        state.apply_action(CardsAction::ApproveRequest("a1".into()).into());
+        assert_eq!(state.key_action(&enter, KeyContext::default()), None);
+
+        let mut perm = AppState::empty_live("http://127.0.0.1:1", false);
+        perm.connection = ConnectionStatus::Connected;
+        perm.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        perm.apply_server_event(ServerEvent::PermissionRequested(PermissionRequestEvent {
+            id: "p1".into(),
+            chat_id: "chat-1".into(),
+            title: "Run tests".into(),
+            options: vec![
+                PermissionOption {
+                    option_id: "allow_once".into(),
+                    name: "Allow once".into(),
+                    kind: "allow_once".into(),
+                },
+                PermissionOption {
+                    option_id: "reject_once".into(),
+                    name: "Reject".into(),
+                    kind: "reject_once".into(),
+                },
+            ],
+            ..Default::default()
+        }));
+        assert_eq!(
+            perm.key_action(&enter, KeyContext::default()),
+            Some(
+                CardsAction::AnswerPermission {
+                    permission_id: "p1".into(),
+                    tier: PermissionTier::Once,
+                    option_id: Some("allow_once".into()),
+                }
+                .into()
+            )
+        );
+        assert_eq!(
+            perm.key_action(
+                &enter,
+                KeyContext {
+                    menu_open: true,
+                    ..KeyContext::default()
+                }
+            ),
+            None
+        );
+        perm.apply_action(
+            CardsAction::AnswerPermission {
+                permission_id: "p1".into(),
+                tier: PermissionTier::Once,
+                option_id: Some("allow_once".into()),
+            }
+            .into(),
+        );
+        assert_eq!(perm.key_action(&enter, KeyContext::default()), None);
+    }
 }

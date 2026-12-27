@@ -19,7 +19,7 @@ pub(crate) use settle::OnSuccess;
 
 use crate::features::composer::UploadState;
 use crate::fields::plan_reply_field;
-use crate::approvals::ApprovalRule;
+use crate::approvals::{option_for_tier, pick_rule_option, ApprovalRule};
 use crate::decisions::PlanStage;
 use crate::logic::integrations::models::{
     format_task_model_label, is_antigravity_detected, is_claude_detected,
@@ -358,6 +358,57 @@ impl AppState {
             | DeckCardKind::McpSetup
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
+        }
+    }
+
+    pub fn card_enter_action(&self) -> Option<UiAction> {
+        let card = self.selected_deck_card()?;
+        match card.kind {
+            DeckCardKind::Approval => {
+                let id = card.id.strip_prefix("approval:")?;
+                let approval = self.pending_approvals.iter().find(|a| a.id == id)?;
+                let rejecting = self
+                    .features
+                    .cards
+                    .approvals
+                    .get(id)
+                    .is_some_and(|draft| draft.rejecting);
+                if approval.status != "pending" || rejecting || self.is_answering_approval(id) {
+                    return None;
+                }
+                Some(CardsAction::ApproveRequest(id.to_string()).into())
+            }
+            DeckCardKind::Permission => {
+                let id = card.id.strip_prefix("permission:")?;
+                let request = self.pending_permissions.iter().find(|p| p.id == id)?;
+                if self.is_answering_permission(id) {
+                    return None;
+                }
+                if let Some(once) = option_for_tier(&request.options, PermissionTier::Once) {
+                    return Some(
+                        CardsAction::AnswerPermission {
+                            permission_id: id.to_string(),
+                            tier: PermissionTier::Once,
+                            option_id: Some(once.option_id.clone()),
+                        }
+                        .into(),
+                    );
+                }
+                if self.can_remember_permission(request)
+                    && pick_rule_option(&request.options).is_some()
+                {
+                    return Some(
+                        CardsAction::AnswerPermission {
+                            permission_id: id.to_string(),
+                            tier: PermissionTier::Session,
+                            option_id: None,
+                        }
+                        .into(),
+                    );
+                }
+                None
+            }
+            _ => None,
         }
     }
 
