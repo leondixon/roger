@@ -29,6 +29,8 @@ pub const REGULAR_CHAT_DOMAIN_GUIDANCE: &str =
 pub const ACTIVITY_SUMMARY_DOMAIN_GUIDANCE: &str =
     "Describe each step by the domain, subdomain, data contract, or user-visible capability being investigated, designed, or built rather than generic verbs or file-path lists.";
 
+pub const MCP_TEST_RESULTS_HELP: &str = "Use `test_results` after running a test suite, so the card shows what passed and failed. Its content (or the file at `path`) is the runner's own JUnit XML or `cargo test` output, or JSON `{\"command\", \"duration_ms\", \"cases\": [{\"name\", \"suite\", \"status\": \"passed|failed|skipped\", \"duration_ms\", \"file\", \"line\", \"message\", \"output\"}]}`. Report only tests you ran in this task, including the ones that failed or were skipped.";
+
 pub const MCP_SPEC_FORMAT_HELP: &str =
     "For `spec`/plan content, structure around domain boundaries, subdomains, data contracts, and capabilities (using indexed repo domain names when present), with a compact 1–2 line Why / Mental model note in Overview. Visualize proposed data contracts and additions (schemas, payloads, events, signatures, UI layouts, formats, and examples) with crisp fenced code blocks instead of dense prose packed with inline code pills.";
 

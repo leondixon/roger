@@ -504,6 +504,7 @@ export type OrchArtifactKind =
   | 'video'
   | 'diff'
   | 'review_guide'
+  | 'test_results'
   | 'url';
 
 export interface OrchArtifact {

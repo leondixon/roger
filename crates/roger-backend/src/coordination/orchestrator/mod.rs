@@ -9542,6 +9542,9 @@ mod tests {
         assert_eq!(super::types::normalize_artifact_kind("shell").unwrap(), "script");
         assert_eq!(super::types::normalize_artifact_kind("code").unwrap(), "script");
         assert_eq!(super::types::normalize_artifact_kind("mockup").unwrap(), "mockup");
+        for kind in ["test_results", "test-results", "junit", "tests"] {
+            assert_eq!(super::types::normalize_artifact_kind(kind).unwrap(), "test_results");
+        }
         let coerce = |content| {
             super::types::coerce_markdown_mermaid_kind("mermaid".into(), Some(content))
         };
