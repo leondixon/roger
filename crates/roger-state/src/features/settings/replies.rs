@@ -1,4 +1,4 @@
-use super::{field, CREDENTIALS};
+use super::{effective_worker_max_slots, field, CREDENTIALS};
 use crate::{AppState, BackendEffect};
 use roger_core::NativeAction;
 use roger_protocol::{
@@ -192,6 +192,16 @@ impl AppState {
                 if body.enabled == Some(true) =>
             {
                 self.set_success_toast(format!("Resumed {}", worker.name));
+            }
+            (WorkerCommand::Update { body, .. }, WorkerReply::Update(worker))
+                if body.max_slots_override.is_some() =>
+            {
+                let max = effective_worker_max_slots(worker);
+                self.features
+                    .shell
+                    .fields
+                    .insert(field::worker_max_slots(&worker.id), max.to_string());
+                self.set_success_toast(format!("{} max threads set to {max}", worker.name));
             }
             (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker)) => {
                 self.set_info_toast(format!("{} is restarting with the new build", worker.name));

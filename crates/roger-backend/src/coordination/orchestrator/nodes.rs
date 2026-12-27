@@ -4,7 +4,7 @@ use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::events::ServerEvent;
 use crate::app::{AppState, AuthContext};
 use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
-use crate::models::{GitDiffResponse, Project, ToolCallRecord};
+use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, RemoteTurnDispatch,
@@ -52,6 +52,30 @@ pub fn is_worker_offline_error(err: &str) -> bool {
 
 pub fn worker_token_secret_key(node_id: &str) -> String {
     format!("{WORKER_SECRET_PREFIX}{node_id}/token")
+}
+
+#[cfg(test)]
+const DEFAULT_MAX_CPU_PCT: u8 = 90;
+#[cfg(test)]
+const DEFAULT_MAX_RAM_PCT: u8 = 85;
+#[cfg(test)]
+const DEFAULT_MAX_GPU_PCT: u8 = 85;
+const LOCAL_HEADROOM_BIAS: f32 = 0.10;
+const WARM_REPO_BONUS: f32 = -0.05;
+const SCORE_TIE_EPSILON: f32 = 0.005;
+
+#[derive(Debug, Clone)]
+pub struct LocalNodeState {
+    pub active_slots: usize,
+    pub max_slots: usize,
+    pub cpu_pct: f32,
+    pub ram_pct: f32,
+    pub gpu_pct: Option<f32>,
+    pub max_cpu_pct: u8,
+    pub max_ram_pct: u8,
+    pub max_gpu_pct: u8,
+    pub metric_throttled: bool,
+    pub admission_err: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1406,40 +1430,56 @@ impl WorkerNodeManager {
         results
     }
 
+    pub fn has_eligible_capacity(&self, state: &AppState) -> bool {
+        let nodes = loaded_worker_nodes(state);
+        nodes.iter().any(|n| {
+            n.enabled
+                && n.status == WorkerNodeStatus::Online
+                && n.telemetry.throttled_metrics.is_empty()
+                && n.telemetry.active_slots < effective_max_slots(n) as usize
+        })
+    }
+
     pub fn select_node_for_task(
         state: &AppState,
         task: &OrchTask,
         project: Option<&Project>,
         local_admission_err: Option<&str>,
     ) -> NodePlacement {
-        let nodes = state.db.list_worker_nodes().unwrap_or_default();
-        let mut nodes = nodes;
-        // why: a heartbeat lags behind the turns this machine has just sent.
-        let sent = store::running_by_node(&state.db).unwrap_or_default();
-        for node in &mut nodes {
-            let sent = sent.get(&node.id).copied().unwrap_or(0);
-            node.telemetry.active_slots = node.telemetry.active_slots.max(sent);
-        }
+        let nodes = loaded_worker_nodes(state);
         if task.is_turbo_lead() {
             return NodePlacement::Local;
         }
-        let spread = super::turbo::leads(&state.db, task)
-            && task.compute_paused_at.is_none()
-            && project.is_some_and(|p| p.default_use_worktree)
-            && placement_target(task, project).eq_ignore_ascii_case("auto");
-        if !spread {
-            return select_node_from_list(&nodes, task, project, local_admission_err);
+        let target = placement_target(task, project);
+        if target.eq_ignore_ascii_case("auto")
+            && project.is_some_and(|p| !Path::new(p.path.trim()).is_dir())
+        {
+            return NodePlacement::Local;
         }
-        let cap = state
-            .db
-            .get_settings()
-            .unwrap_or_default()
-            .compute_max_concurrent_tasks as usize;
-        let local_free = match local_admission_err {
-            Some(_) => 0,
-            None => cap.saturating_sub(super::turbo::running_here(state)),
+        let settings = state.db.get_settings().unwrap_or_default();
+        let running_here = super::turbo::running_here(state);
+        let snap = state.compute.latest_snapshot(&settings, running_here, 0, 0);
+        let local = LocalNodeState {
+            active_slots: running_here,
+            max_slots: settings.compute_max_concurrent_tasks.max(1) as usize,
+            cpu_pct: snap.cpu_pct,
+            ram_pct: snap.ram_pct,
+            gpu_pct: snap.gpu_pct,
+            max_cpu_pct: settings.compute_max_cpu_pct,
+            max_ram_pct: settings.compute_max_ram_pct,
+            max_gpu_pct: settings.compute_max_gpu_pct,
+            metric_throttled: state.compute.is_metric_throttled(&settings),
+            admission_err: local_admission_err.map(str::to_string),
         };
-        spread_placement(&nodes, &task.agent_id, task.project_id.as_deref(), local_free)
+        let is_turbo_slice = super::turbo::leads(&state.db, task);
+        select_node_from_list_with_policy(
+            &nodes,
+            task,
+            project,
+            &local,
+            settings.node_routing_mode,
+            is_turbo_slice,
+        )
     }
 
     pub async fn sync_project_to_worker(
@@ -2086,12 +2126,115 @@ pub fn available_slots(node: &WorkerNodeRecord) -> usize {
     max.saturating_sub(node.telemetry.active_slots)
 }
 
-pub fn rank_overflow_candidates(
+fn loaded_worker_nodes(state: &AppState) -> Vec<WorkerNodeRecord> {
+    let mut nodes = state.db.list_worker_nodes().unwrap_or_default();
+    // why: a heartbeat lags behind the turns this machine has just sent.
+    let sent = store::running_by_node(&state.db).unwrap_or_default();
+    for node in &mut nodes {
+        let sent = sent.get(&node.id).copied().unwrap_or(0);
+        node.telemetry.active_slots = node.telemetry.active_slots.max(sent);
+    }
+    nodes
+}
+
+#[derive(Clone, Copy)]
+struct LoadCaps {
+    max_cpu_pct: u8,
+    max_ram_pct: u8,
+    max_gpu_pct: u8,
+}
+
+#[derive(Clone, Copy)]
+struct NodeMetrics {
+    active_slots: usize,
+    max_slots: usize,
+    cpu_pct: f32,
+    ram_pct: f32,
+    gpu_pct: Option<f32>,
+}
+
+fn composite_score(metrics: NodeMetrics, caps: LoadCaps, bias: f32, bonus: f32) -> f32 {
+    let slot_ratio = metrics.active_slots as f32 / metrics.max_slots.max(1) as f32;
+    let resource_pressure = (metrics.cpu_pct / caps.max_cpu_pct.max(1) as f32)
+        .max(metrics.ram_pct / caps.max_ram_pct.max(1) as f32)
+        .max(metrics.gpu_pct.unwrap_or(0.0) / caps.max_gpu_pct.max(1) as f32)
+        .clamp(0.0, 1.5);
+    0.60 * slot_ratio + 0.40 * resource_pressure + bias + bonus
+}
+
+struct ScoredCandidate<'a> {
+    score: f32,
+    free_slots: usize,
+    is_local: bool,
+    routing_priority: i32,
+    name: &'a str,
+    placement: NodePlacement,
+}
+
+fn pick_best_candidate<'a>(
+    candidates: &'a [ScoredCandidate<'a>],
+) -> Option<&'a ScoredCandidate<'a>> {
+    let min_score = candidates
+        .iter()
+        .map(|c| c.score)
+        .min_by(|a, b| a.total_cmp(b))?;
+    candidates
+        .iter()
+        .filter(|c| (c.score - min_score).abs() <= SCORE_TIE_EPSILON)
+        .min_by(|a, b| {
+            b.free_slots
+                .cmp(&a.free_slots)
+                .then_with(|| b.is_local.cmp(&a.is_local))
+                .then_with(|| a.routing_priority.cmp(&b.routing_priority))
+                .then_with(|| a.name.cmp(b.name))
+        })
+}
+
+fn worker_warm_bonus(node: &WorkerNodeRecord, project_id: Option<&str>) -> f32 {
+    if project_id.is_some_and(|pid| node.capabilities.cached_project_ids.iter().any(|c| c == pid)) {
+        WARM_REPO_BONUS
+    } else {
+        0.0
+    }
+}
+
+fn is_remote_eligible(task: &OrchTask, project: Option<&Project>) -> bool {
+    if task.is_turbo_lead() {
+        return false;
+    }
+    if task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return false;
+    }
+    if project.is_none_or(|p| !p.default_use_worktree || p.path.trim().is_empty()) {
+        return false;
+    }
+    if task.node_id.is_none() && task.compute_paused_at.is_some() {
+        return false;
+    }
+    if task.node_id.is_none()
+        && task.parent_task_id.is_none()
+        && task
+            .worktree_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+    {
+        return false;
+    }
+    true
+}
+
+fn rank_overflow_candidates_with_caps(
     nodes: &[WorkerNodeRecord],
     agent_id: &str,
     project_id: Option<&str>,
+    caps: LoadCaps,
 ) -> Vec<WorkerNodeRecord> {
-    let mut eligible: Vec<WorkerNodeRecord> = nodes
+    let mut remaining: Vec<(f32, usize, WorkerNodeRecord)> = nodes
         .iter()
         .filter(|n| {
             if !n.enabled || n.status != WorkerNodeStatus::Online {
@@ -2116,41 +2259,68 @@ pub fn rank_overflow_candidates(
             true
         })
         .cloned()
+        .map(|n| {
+            let max_slots = effective_max_slots(&n) as usize;
+            let free = max_slots.saturating_sub(n.telemetry.active_slots);
+            let score = composite_score(
+                NodeMetrics {
+                    active_slots: n.telemetry.active_slots,
+                    max_slots,
+                    cpu_pct: n.telemetry.cpu_pct,
+                    ram_pct: n.telemetry.ram_pct,
+                    gpu_pct: n.telemetry.gpu_pct,
+                },
+                caps,
+                0.0,
+                worker_warm_bonus(&n, project_id),
+            );
+            (score, free, n)
+        })
         .collect();
 
-    eligible.sort_by(|a, b| {
-        let a_cached = project_id
-            .is_some_and(|pid| a.capabilities.cached_project_ids.iter().any(|c| c == pid));
-        let b_cached = project_id
-            .is_some_and(|pid| b.capabilities.cached_project_ids.iter().any(|c| c == pid));
-        b_cached
-            .cmp(&a_cached)
-            .then_with(|| {
-                let a_ratio = a.telemetry.active_slots as f32 / effective_max_slots(a).max(1) as f32;
-                let b_ratio = b.telemetry.active_slots as f32 / effective_max_slots(b).max(1) as f32;
-                a_ratio
-                    .partial_cmp(&b_ratio)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+    let mut ranked = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let Some(min_score) = remaining
+            .iter()
+            .map(|(s, _, _)| *s)
+            .min_by(|a, b| a.total_cmp(b))
+        else {
+            break;
+        };
+        let Some(best_idx) = remaining
+            .iter()
+            .enumerate()
+            .filter(|(_, (s, _, _))| (*s - min_score).abs() <= SCORE_TIE_EPSILON)
+            .min_by(|(_, (_, fa, a)), (_, (_, fb, b))| {
+                fb.cmp(fa)
+                    .then_with(|| a.routing_priority.cmp(&b.routing_priority))
+                    .then_with(|| a.name.cmp(&b.name))
             })
-            .then_with(|| {
-                let a_load = a
-                    .telemetry
-                    .cpu_pct
-                    .max(a.telemetry.ram_pct)
-                    .max(a.telemetry.gpu_pct.unwrap_or(0.0));
-                let b_load = b
-                    .telemetry
-                    .cpu_pct
-                    .max(b.telemetry.ram_pct)
-                    .max(b.telemetry.gpu_pct.unwrap_or(0.0));
-                a_load
-                    .partial_cmp(&b_load)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .then_with(|| a.routing_priority.cmp(&b.routing_priority))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    eligible
+            .map(|(idx, _)| idx)
+        else {
+            break;
+        };
+        ranked.push(remaining.swap_remove(best_idx).2);
+    }
+    ranked
+}
+
+#[cfg(test)]
+pub fn rank_overflow_candidates(
+    nodes: &[WorkerNodeRecord],
+    agent_id: &str,
+    project_id: Option<&str>,
+) -> Vec<WorkerNodeRecord> {
+    rank_overflow_candidates_with_caps(
+        nodes,
+        agent_id,
+        project_id,
+        LoadCaps {
+            max_cpu_pct: DEFAULT_MAX_CPU_PCT,
+            max_ram_pct: DEFAULT_MAX_RAM_PCT,
+            max_gpu_pct: DEFAULT_MAX_GPU_PCT,
+        },
+    )
 }
 
 fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a str {
@@ -2173,51 +2343,115 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
         .unwrap_or("auto")
 }
 
-/// why: the machine with the most free slots spreads the work; this one wins a tie.
-fn spread_placement(
-    nodes: &[WorkerNodeRecord],
-    agent_id: &str,
-    project_id: Option<&str>,
-    local_free: usize,
-) -> NodePlacement {
-    let mut best = (local_free, NodePlacement::Local);
-    for node in rank_overflow_candidates(nodes, agent_id, project_id) {
-        let free = available_slots(&node);
-        if free > best.0 {
-            best = (free, NodePlacement::Remote(node.id));
-        }
-    }
-    if best.0 > 0 {
-        return best.1;
-    }
-    NodePlacement::WaitForNode {
-        node_id: "auto".to_string(),
-        reason: "Waiting for a free slot on any machine".to_string(),
-    }
-}
-
-pub fn select_node_from_list(
+pub fn select_node_from_list_with_policy(
     nodes: &[WorkerNodeRecord],
     task: &OrchTask,
     project: Option<&Project>,
-    local_admission_err: Option<&str>,
+    local: &LocalNodeState,
+    routing_mode: NodeRoutingMode,
+    is_turbo_slice: bool,
 ) -> NodePlacement {
-    let raw_target = placement_target(task, project);
+    if task.is_turbo_lead() {
+        return NodePlacement::Local;
+    }
 
+    let raw_target = placement_target(task, project);
     if raw_target.eq_ignore_ascii_case("local") {
         return NodePlacement::Local;
     }
 
     if raw_target.eq_ignore_ascii_case("auto") {
-        if local_admission_err.is_none() {
+        if !is_remote_eligible(task, project) {
             return NodePlacement::Local;
         }
-        return match rank_overflow_candidates(nodes, &task.agent_id, task.project_id.as_deref())
-            .into_iter()
-            .next()
-        {
-            Some(node) => NodePlacement::Remote(node.id),
-            None => NodePlacement::Local,
+        let caps = LoadCaps {
+            max_cpu_pct: local.max_cpu_pct,
+            max_ram_pct: local.max_ram_pct,
+            max_gpu_pct: local.max_gpu_pct,
+        };
+        let eligible_workers = rank_overflow_candidates_with_caps(
+            nodes,
+            &task.agent_id,
+            task.project_id.as_deref(),
+            caps,
+        );
+
+        return match routing_mode {
+            NodeRoutingMode::PreferWorkers => eligible_workers
+                .into_iter()
+                .next()
+                .map(|n| NodePlacement::Remote(n.id))
+                .unwrap_or(NodePlacement::Local),
+            NodeRoutingMode::LocalFirst => {
+                if local.admission_err.is_none() && !local.metric_throttled {
+                    NodePlacement::Local
+                } else {
+                    eligible_workers
+                        .into_iter()
+                        .next()
+                        .map(|n| NodePlacement::Remote(n.id))
+                        .unwrap_or(NodePlacement::Local)
+                }
+            }
+            NodeRoutingMode::Balanced => {
+                let local_ready_for_pool = local.admission_err.is_none()
+                    && !local.metric_throttled
+                    && local.active_slots < local.max_slots;
+                let mut candidates = Vec::with_capacity(eligible_workers.len() + 1);
+                if local_ready_for_pool {
+                    candidates.push(ScoredCandidate {
+                        score: composite_score(
+                            NodeMetrics {
+                                active_slots: local.active_slots,
+                                max_slots: local.max_slots,
+                                cpu_pct: local.cpu_pct,
+                                ram_pct: local.ram_pct,
+                                gpu_pct: local.gpu_pct,
+                            },
+                            caps,
+                            LOCAL_HEADROOM_BIAS,
+                            0.0,
+                        ),
+                        free_slots: local.max_slots.saturating_sub(local.active_slots),
+                        is_local: true,
+                        routing_priority: 0,
+                        name: "",
+                        placement: NodePlacement::Local,
+                    });
+                }
+                for node in &eligible_workers {
+                    let max_slots = effective_max_slots(node) as usize;
+                    candidates.push(ScoredCandidate {
+                        score: composite_score(
+                            NodeMetrics {
+                                active_slots: node.telemetry.active_slots,
+                                max_slots,
+                                cpu_pct: node.telemetry.cpu_pct,
+                                ram_pct: node.telemetry.ram_pct,
+                                gpu_pct: node.telemetry.gpu_pct,
+                            },
+                            caps,
+                            0.0,
+                            worker_warm_bonus(node, task.project_id.as_deref()),
+                        ),
+                        free_slots: max_slots.saturating_sub(node.telemetry.active_slots),
+                        is_local: false,
+                        routing_priority: node.routing_priority,
+                        name: node.name.as_str(),
+                        placement: NodePlacement::Remote(node.id.clone()),
+                    });
+                }
+                if let Some(best) = pick_best_candidate(&candidates) {
+                    return best.placement.clone();
+                }
+                if is_turbo_slice && local.admission_err.is_some() {
+                    return NodePlacement::WaitForNode {
+                        node_id: "auto".to_string(),
+                        reason: "Waiting for a free slot on any machine".to_string(),
+                    };
+                }
+                NodePlacement::Local
+            }
         };
     }
 
@@ -2263,6 +2497,35 @@ pub fn select_node_from_list(
         };
     }
     NodePlacement::Remote(node.id.clone())
+}
+
+#[cfg(test)]
+pub fn select_node_from_list(
+    nodes: &[WorkerNodeRecord],
+    task: &OrchTask,
+    project: Option<&Project>,
+    local_admission_err: Option<&str>,
+) -> NodePlacement {
+    let local = LocalNodeState {
+        active_slots: 0,
+        max_slots: 4,
+        cpu_pct: 0.0,
+        ram_pct: 0.0,
+        gpu_pct: None,
+        max_cpu_pct: DEFAULT_MAX_CPU_PCT,
+        max_ram_pct: DEFAULT_MAX_RAM_PCT,
+        max_gpu_pct: DEFAULT_MAX_GPU_PCT,
+        metric_throttled: false,
+        admission_err: local_admission_err.map(str::to_string),
+    };
+    select_node_from_list_with_policy(
+        nodes,
+        task,
+        project,
+        &local,
+        NodeRoutingMode::Balanced,
+        false,
+    )
 }
 
 fn http_to_ws_session_url(http_url: &str) -> Result<String, String> {
@@ -2553,75 +2816,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn turbo_slices_go_where_most_slots_are_free_and_never_where_they_cannot_run() {
-        use WorkerNodeStatus::{Draining, Offline, Online};
-        let node = |id: &str, status, busy, slots, agent: &str| {
-            make_node(id, id, status, busy, slots, 0.0, 0.0, 0, vec![], vec![agent])
-        };
-        let mut throttled = node("n_hot", Online, 0, 8, "claude");
-        throttled.telemetry.throttled_metrics = vec!["cpu".into()];
-        let mut disabled = node("n_disabled", Online, 0, 8, "claude");
-        disabled.enabled = false;
-        let nodes = vec![
-            throttled,
-            disabled,
-            node("n_offline", Offline, 0, 8, "claude"),
-            node("n_draining", Draining, 0, 8, "claude"),
-            node("n_signed_out", Online, 0, 8, "codex"),
-            node("n_mini", Online, 1, 4, "claude"),
-        ];
-        let spread = |nodes: &[WorkerNodeRecord], local_free| {
-            spread_placement(nodes, "claude", None, local_free)
-        };
-
-        let remote = NodePlacement::Remote("n_mini".into());
-        assert_eq!(spread(&nodes, 2), remote);
-        assert_eq!(spread(&nodes, 3), NodePlacement::Local);
-        assert_eq!(spread(&nodes, 4), NodePlacement::Local);
-        assert!(matches!(
-            spread(&nodes[..5], 0),
-            NodePlacement::WaitForNode { .. }
-        ));
-    }
-
-    #[test]
-    fn overflow_ranking_prefers_cache_then_slot_ratio_then_load_then_priority() {
-        let nodes = vec![
-            make_node("n_prio", "Priority", WorkerNodeStatus::Online, 0, 4, 10.0, 20.0, 1, vec![], vec!["claude"]),
-            make_node("n_cached_busy", "CachedBusy", WorkerNodeStatus::Online, 3, 4, 80.0, 80.0, 50, vec!["proj_1"], vec!["claude"]),
-            make_node("n_cached_free", "CachedFree", WorkerNodeStatus::Online, 1, 4, 60.0, 60.0, 50, vec!["proj_1"], vec!["claude"]),
-            make_node("n_offline", "Offline", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
-            make_node("n_draining", "Draining", WorkerNodeStatus::Draining, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
-            make_node("n_full", "Full", WorkerNodeStatus::Online, 4, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["claude"]),
-            make_node("n_wrong_agent", "WrongAgent", WorkerNodeStatus::Online, 0, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["codex"]),
-        ];
-        let ranked = rank_overflow_candidates(&nodes, "claude", Some("proj_1"));
-        let ids: Vec<&str> = ranked.iter().map(|n| n.id.as_str()).collect();
-        assert_eq!(ids, vec!["n_cached_free", "n_cached_busy", "n_prio"]);
-
-        let load_tie = vec![
-            make_node("n_heavy", "Heavy", WorkerNodeStatus::Online, 1, 4, 70.0, 30.0, 1, vec![], vec![]),
-            make_node("n_light", "Light", WorkerNodeStatus::Online, 1, 4, 20.0, 25.0, 99, vec![], vec![]),
-        ];
-        let ranked_load = rank_overflow_candidates(&load_tie, "claude", None);
-        assert_eq!(ranked_load[0].id, "n_light");
-
-        let prio_tie = vec![
-            make_node("n_p2", "P2", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 20, vec![], vec![]),
-            make_node("n_p1", "P1", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 5, vec![], vec![]),
-        ];
-        let ranked_prio = rank_overflow_candidates(&prio_tie, "claude", None);
-        assert_eq!(ranked_prio[0].id, "n_p1");
-    }
-
-    #[test]
-    fn select_node_honors_sticky_requested_default_and_local_first() {
-        let nodes = vec![
-            make_node("n1", "Mini", WorkerNodeStatus::Online, 0, 2, 10.0, 20.0, 10, vec![], vec!["claude"]),
-            make_node("n2", "Studio", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 10, vec![], vec!["claude"]),
-        ];
-        let mut task = OrchTask {
+    fn make_task(project_id: Option<&str>) -> OrchTask {
+        OrchTask {
             ticket_number: 1,
             blocked_by: Vec::new(),
             block_note: None,
@@ -2630,7 +2826,7 @@ mod tests {
             title: "T".into(),
             goal: "G".into(),
             status: OrchTaskStatus::Queued,
-            project_id: None,
+            project_id: project_id.map(str::to_string),
             branch: None,
             base_branch: None,
             worktree_path: None,
@@ -2673,22 +2869,484 @@ mod tests {
             node_name: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
-        };
+        }
+    }
 
-        assert_eq!(select_node_from_list(&nodes, &task, None, None), NodePlacement::Local);
+    fn make_project(id: &str, default_use_worktree: bool, path: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            path: path.into(),
+            color: "#1884fc".into(),
+            default_use_worktree,
+            default_branch: None,
+            auto_push_on_merge: false,
+            linear_team_keys: Vec::new(),
+            linear_project_ids: Vec::new(),
+            ticket_prefix: String::new(),
+            run_commands: Vec::new(),
+            default_node_id: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn make_local(active_slots: usize, max_slots: usize, cpu_pct: f32, ram_pct: f32) -> LocalNodeState {
+        LocalNodeState {
+            active_slots,
+            max_slots,
+            cpu_pct,
+            ram_pct,
+            gpu_pct: None,
+            max_cpu_pct: 90,
+            max_ram_pct: 85,
+            max_gpu_pct: 85,
+            metric_throttled: false,
+            admission_err: None,
+        }
+    }
+
+    #[test]
+    fn burst_of_four_alternates_mini_and_local_for_warm_and_cold() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+
+        for cached in [vec![], vec!["proj_1"]] {
+            let mut local = make_local(0, 4, 0.0, 0.0);
+            let mut nodes = vec![make_node(
+                "n_mini",
+                "Mini",
+                WorkerNodeStatus::Online,
+                0,
+                4,
+                0.0,
+                0.0,
+                100,
+                cached,
+                vec!["claude"],
+            )];
+            let mut picks = Vec::new();
+            for _ in 0..4 {
+                let placement = select_node_from_list_with_policy(
+                    &nodes,
+                    &task,
+                    Some(&project),
+                    &local,
+                    NodeRoutingMode::Balanced,
+                    false,
+                );
+                match &placement {
+                    NodePlacement::Local => local.active_slots += 1,
+                    NodePlacement::Remote(id) => {
+                        let n = nodes.iter_mut().find(|n| &n.id == id).unwrap();
+                        n.telemetry.active_slots += 1;
+                    }
+                    other @ NodePlacement::WaitForNode { .. } => panic!("unexpected placement {other:?}"),
+                }
+                picks.push(placement);
+            }
+            assert_eq!(
+                picks,
+                vec![
+                    NodePlacement::Remote("n_mini".into()),
+                    NodePlacement::Local,
+                    NodePlacement::Remote("n_mini".into()),
+                    NodePlacement::Local,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn burst_of_six_distributes_proportionally_across_heterogeneous_cluster() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+        let mut local = make_local(0, 4, 0.0, 0.0);
+        let mut nodes = vec![
+            make_node("n_studio", "Studio", WorkerNodeStatus::Online, 0, 8, 0.0, 0.0, 100, vec![], vec!["claude"]),
+            make_node("n_mini", "Mini", WorkerNodeStatus::Online, 0, 2, 0.0, 0.0, 100, vec![], vec!["claude"]),
+        ];
+        for _ in 0..6 {
+            match select_node_from_list_with_policy(
+                &nodes,
+                &task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::Balanced,
+                false,
+            ) {
+                NodePlacement::Local => local.active_slots += 1,
+                NodePlacement::Remote(id) => {
+                    nodes
+                        .iter_mut()
+                        .find(|n| n.id == id)
+                        .unwrap()
+                        .telemetry
+                        .active_slots += 1;
+                }
+                other @ NodePlacement::WaitForNode { .. } => panic!("unexpected placement {other:?}"),
+            }
+        }
+        assert_eq!(nodes[0].telemetry.active_slots, 4);
+        assert_eq!(nodes[1].telemetry.active_slots, 1);
+        assert_eq!(local.active_slots, 1);
+    }
+
+    #[test]
+    fn high_local_pressure_routes_first_auto_thread_to_idle_worker() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+        let local = make_local(0, 4, 78.0, 82.0);
+        let nodes = vec![make_node(
+            "n_mini",
+            "Mini",
+            WorkerNodeStatus::Online,
+            0,
+            4,
+            5.0,
+            15.0,
+            100,
+            vec![],
+            vec!["claude"],
+        )];
         assert_eq!(
-            select_node_from_list(&nodes, &task, None, Some("cap")),
+            select_node_from_list_with_policy(
+                &nodes,
+                &task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::Balanced,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+
+        let mut throttled_local = local.clone();
+        throttled_local.metric_throttled = true;
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &[],
+                &task,
+                Some(&project),
+                &throttled_local,
+                NodeRoutingMode::Balanced,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut capped_local = make_local(4, 4, 0.0, 0.0);
+        capped_local.admission_err = Some("cap".into());
+        assert!(matches!(
+            select_node_from_list_with_policy(
+                &[],
+                &task,
+                Some(&project),
+                &capped_local,
+                NodeRoutingMode::Balanced,
+                true,
+            ),
+            NodePlacement::WaitForNode { node_id, .. } if node_id == "auto"
+        ));
+    }
+
+    #[test]
+    fn warm_repo_bonus_breaks_ties_but_busy_or_loaded_cached_never_beats_idle_cold() {
+        let equal_load = vec![
+            make_node("n_cold", "Alpha", WorkerNodeStatus::Online, 1, 4, 20.0, 20.0, 1, vec![], vec!["claude"]),
+            make_node("n_warm", "Zeta", WorkerNodeStatus::Online, 1, 4, 20.0, 20.0, 99, vec!["proj_1"], vec!["claude"]),
+        ];
+        assert_eq!(rank_overflow_candidates(&equal_load, "claude", Some("proj_1"))[0].id, "n_warm");
+
+        let busy_cached_vs_idle_cold = vec![
+            make_node("n_warm_busy", "WarmBusy", WorkerNodeStatus::Online, 1, 4, 0.0, 0.0, 1, vec!["proj_1"], vec!["claude"]),
+            make_node("n_cold_idle", "ColdIdle", WorkerNodeStatus::Online, 0, 4, 0.0, 0.0, 99, vec![], vec!["claude"]),
+        ];
+        assert_eq!(
+            rank_overflow_candidates(&busy_cached_vs_idle_cold, "claude", Some("proj_1"))[0].id,
+            "n_cold_idle"
+        );
+
+        let loaded_cached_vs_idle_cold = vec![
+            make_node("n_warm_loaded", "WarmLoaded", WorkerNodeStatus::Online, 0, 4, 60.0, 0.0, 1, vec!["proj_1"], vec!["claude"]),
+            make_node("n_cold_idle", "ColdIdle", WorkerNodeStatus::Online, 0, 4, 0.0, 0.0, 99, vec![], vec!["claude"]),
+        ];
+        assert_eq!(
+            rank_overflow_candidates(&loaded_cached_vs_idle_cold, "claude", Some("proj_1"))[0].id,
+            "n_cold_idle"
+        );
+    }
+
+    #[test]
+    fn routing_modes_prefer_workers_and_local_first() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+        let idle_local = make_local(0, 4, 0.0, 0.0);
+        let busy_worker = vec![make_node(
+            "n_mini",
+            "Mini",
+            WorkerNodeStatus::Online,
+            3,
+            4,
+            50.0,
+            50.0,
+            100,
+            vec![],
+            vec!["claude"],
+        )];
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &busy_worker,
+                &task,
+                Some(&project),
+                &idle_local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &[],
+                &task,
+                Some(&project),
+                &idle_local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let idle_worker = vec![make_node(
+            "n_mini",
+            "Mini",
+            WorkerNodeStatus::Online,
+            0,
+            4,
+            0.0,
+            0.0,
+            100,
+            vec![],
+            vec!["claude"],
+        )];
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &idle_worker,
+                &task,
+                Some(&project),
+                &idle_local,
+                NodeRoutingMode::LocalFirst,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut throttled = idle_local.clone();
+        throttled.metric_throttled = true;
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &idle_worker,
+                &task,
+                Some(&project),
+                &throttled,
+                NodeRoutingMode::LocalFirst,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+
+        let mut capped = idle_local;
+        capped.admission_err = Some("cap".into());
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &idle_worker,
+                &task,
+                Some(&project),
+                &capped,
+                NodeRoutingMode::LocalFirst,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &[],
+                &task,
+                Some(&project),
+                &capped,
+                NodeRoutingMode::LocalFirst,
+                false,
+            ),
+            NodePlacement::Local
+        );
+    }
+
+    #[test]
+    fn eligibility_and_stickiness_guards_for_auto_placement() {
+        let worktree_project = make_project("proj_1", true, "/tmp/repo");
+        let no_wt_project = make_project("proj_1", false, "/tmp/repo");
+        let empty_path_project = make_project("proj_1", true, "   ");
+        let nodes = vec![make_node(
+            "n_mini",
+            "Mini",
+            WorkerNodeStatus::Online,
+            0,
+            4,
+            0.0,
+            0.0,
+            100,
+            vec![],
+            vec!["claude"],
+        )];
+        let local = make_local(0, 4, 0.0, 0.0);
+
+        let repoless = make_task(None);
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &repoless,
+                None,
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let base = make_task(Some("proj_1"));
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &base,
+                Some(&no_wt_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &base,
+                Some(&empty_path_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut turbo_lead = base.clone();
+        turbo_lead.autonomy_mode = crate::coordination::orchestrator::types::AutonomyMode::Turbo;
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &turbo_lead,
+                Some(&worktree_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut compute_paused_local = base.clone();
+        compute_paused_local.compute_paused_at = Some("2026-01-01T00:00:00Z".into());
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &compute_paused_local,
+                Some(&worktree_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut local_wt_task = base.clone();
+        local_wt_task.worktree_path = Some("/tmp/wt/task-1".into());
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &local_wt_task,
+                Some(&worktree_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut subthread_with_wt = local_wt_task;
+        subthread_with_wt.parent_task_id = Some("parent_1".into());
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &subthread_with_wt,
+                Some(&worktree_project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+    }
+
+    #[test]
+    fn overflow_ranking_uses_composite_score_and_tie_breakers() {
+        let nodes = vec![
+            make_node("n_prio", "Priority", WorkerNodeStatus::Online, 0, 4, 10.0, 20.0, 1, vec![], vec!["claude"]),
+            make_node("n_cached_busy", "CachedBusy", WorkerNodeStatus::Online, 3, 4, 80.0, 80.0, 50, vec!["proj_1"], vec!["claude"]),
+            make_node("n_cached_free", "CachedFree", WorkerNodeStatus::Online, 1, 4, 60.0, 60.0, 50, vec!["proj_1"], vec!["claude"]),
+            make_node("n_offline", "Offline", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_draining", "Draining", WorkerNodeStatus::Draining, 0, 4, 0.0, 0.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_full", "Full", WorkerNodeStatus::Online, 4, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["claude"]),
+            make_node("n_wrong_agent", "WrongAgent", WorkerNodeStatus::Online, 0, 4, 10.0, 10.0, 0, vec!["proj_1"], vec!["codex"]),
+        ];
+        let ranked = rank_overflow_candidates(&nodes, "claude", Some("proj_1"));
+        let ids: Vec<&str> = ranked.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["n_prio", "n_cached_free", "n_cached_busy"]);
+
+        let load_tie = vec![
+            make_node("n_heavy", "Heavy", WorkerNodeStatus::Online, 1, 4, 70.0, 30.0, 1, vec![], vec![]),
+            make_node("n_light", "Light", WorkerNodeStatus::Online, 1, 4, 20.0, 25.0, 99, vec![], vec![]),
+        ];
+        let ranked_load = rank_overflow_candidates(&load_tie, "claude", None);
+        assert_eq!(ranked_load[0].id, "n_light");
+
+        let prio_tie = vec![
+            make_node("n_p2", "P2", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 20, vec![], vec![]),
+            make_node("n_p1", "P1", WorkerNodeStatus::Online, 1, 4, 30.0, 30.0, 5, vec![], vec![]),
+        ];
+        let ranked_prio = rank_overflow_candidates(&prio_tie, "claude", None);
+        assert_eq!(ranked_prio[0].id, "n_p1");
+    }
+
+    #[test]
+    fn select_node_honors_sticky_requested_default_and_local_first() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let nodes = vec![
+            make_node("n1", "Mini", WorkerNodeStatus::Online, 0, 2, 10.0, 20.0, 10, vec![], vec!["claude"]),
+            make_node("n2", "Studio", WorkerNodeStatus::Offline, 0, 4, 0.0, 0.0, 10, vec![], vec!["claude"]),
+        ];
+        let mut task = make_task(Some("proj_1"));
+
+        assert_eq!(
+            select_node_from_list(&nodes, &task, Some(&project), Some("cap")),
             NodePlacement::Remote("n1".into())
         );
 
         task.requested_node_id = Some("local".into());
         assert_eq!(
-            select_node_from_list(&nodes, &task, None, Some("cap")),
+            select_node_from_list(&nodes, &task, Some(&project), Some("cap")),
             NodePlacement::Local
         );
 
         task.requested_node_id = Some("n2".into());
-        match select_node_from_list(&nodes, &task, None, None) {
+        match select_node_from_list(&nodes, &task, Some(&project), None) {
             NodePlacement::WaitForNode { node_id, reason } => {
                 assert_eq!(node_id, "n2");
                 assert!(reason.contains("Studio"));
@@ -2698,7 +3356,7 @@ mod tests {
 
         task.node_id = Some("n1".into());
         assert_eq!(
-            select_node_from_list(&nodes, &task, None, None),
+            select_node_from_list(&nodes, &task, Some(&project), None),
             NodePlacement::Remote("n1".into())
         );
     }

@@ -4,7 +4,9 @@ mod models;
 mod recorder;
 mod replies;
 
-pub use forms::{field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS};
+pub use forms::{
+    effective_worker_max_slots, field, NumberSetting, CLI_PATHS, CREDENTIALS, NUMBERS,
+};
 pub use hub::{
     format_last_seen, hub_check_delay_secs, HubBusy, HubEvent, HubState, HubStatus, HubStatusTone,
     ACTION_CONNECT as HUB_ACTION_CONNECT, ACTION_DISCONNECT as HUB_ACTION_DISCONNECT,
@@ -437,5 +439,134 @@ impl AppState {
         if has_workspace && self.poll_due("mcp-sign-ins", SIGN_IN_POLL_MS) {
             self.enqueue(McpCommand::SignIns {});
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_protocol::{ApiCommand, PatchWorkerReq, WorkerNodeView, WorkerTelemetry};
+
+    fn test_worker(id: &str, name: &str, max_slots: u32, max_slots_override: Option<u32>) -> WorkerNodeView {
+        WorkerNodeView {
+            id: id.to_string(),
+            name: name.to_string(),
+            max_slots_override,
+            telemetry: WorkerTelemetry {
+                max_slots,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn worker_updates(state: &mut AppState) -> Vec<(String, PatchWorkerReq)> {
+        state
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                BackendEffect::Api(api) => match *api {
+                    ApiCommand::Worker(WorkerCommand::Update { id, body }) => Some((id, body)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn save_numbers_dispatches_clamped_worker_max_slots_override() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.workers = vec![test_worker("w1", "Mac Mini", 4, None)];
+        let field_id = field::worker_max_slots("w1");
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id.clone(), "8".to_string());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(Some(8)),
+                    ..Default::default()
+                },
+            )]
+        );
+        assert_eq!(state.field_text(&field_id), "8");
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id.clone(), "99".to_string());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(Some(32)),
+                    ..Default::default()
+                },
+            )]
+        );
+        assert_eq!(state.field_text(&field_id), "32");
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id.clone(), "0".to_string());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(Some(1)),
+                    ..Default::default()
+                },
+            )]
+        );
+        assert_eq!(state.field_text(&field_id), "1");
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id, "4".to_string());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert!(worker_updates(&mut state).is_empty());
+    }
+
+    #[test]
+    fn save_settled_numbers_dispatches_worker_max_slots_after_settling() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.workers = vec![test_worker("w1", "Mac Mini", 4, None)];
+        let field_id = field::worker_max_slots("w1");
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id, "12".to_string());
+        state.save_settled_numbers();
+        assert!(worker_updates(&mut state).is_empty());
+
+        state.save_settled_numbers();
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(Some(12)),
+                    ..Default::default()
+                },
+            )]
+        );
     }
 }

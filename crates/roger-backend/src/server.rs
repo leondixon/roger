@@ -66,7 +66,7 @@ fn spawn_compute_monitor(compute_state: AppState) -> tokio::task::JoinHandle<()>
         let mut last_linear_blocker_sweep = tokio::time::Instant::now();
         loop {
             let settings = compute_state.db.get_settings().unwrap_or_default();
-            let active_tasks = compute_state.orchestrator.active_task_count();
+            let active_tasks = coordination::orchestrator::turbo::running_here(&compute_state);
             let queued_tasks =
                 coordination::orchestrator::store::count_compute_queued_tasks(&compute_state.db);
             let auto_paused_tasks =
@@ -80,6 +80,7 @@ fn spawn_compute_monitor(compute_state: AppState) -> tokio::task::JoinHandle<()>
             let has_auto_paused = snap.auto_paused_tasks > 0;
             let throttle_reason = snap.throttle_reason.clone();
             let metric_throttled = compute_state.compute.is_metric_throttled(&settings);
+            let has_worker_capacity = compute_state.workers.has_eligible_capacity(&compute_state);
             compute_state
                 .events
                 .publish(ServerEvent::ComputeStatsUpdated(snap));
@@ -98,24 +99,22 @@ fn spawn_compute_monitor(compute_state: AppState) -> tokio::task::JoinHandle<()>
                 }
             }
             let released = !paused_one
-                && !metric_throttled
+                && (!metric_throttled || has_worker_capacity)
                 && has_queued
                 && coordination::orchestrator::ticket_manager::release_next_cap_queued(
                     &compute_state,
                 )
                 .await;
-            if should_tick && !paused_one && !released {
-                if has_queued {
-                    coordination::orchestrator::ticket_manager::release_next_compute_queued(
-                        &compute_state,
-                    )
-                    .await;
-                } else {
-                    coordination::orchestrator::ticket_manager::maybe_run_autopilot_tick(
-                        &compute_state,
-                    )
-                    .await;
-                }
+            if (should_tick || has_worker_capacity) && !paused_one && !released && has_queued {
+                coordination::orchestrator::ticket_manager::release_next_compute_queued(
+                    &compute_state,
+                )
+                .await;
+            } else if should_tick && !paused_one && !released && !has_queued {
+                coordination::orchestrator::ticket_manager::maybe_run_autopilot_tick(
+                    &compute_state,
+                )
+                .await;
             }
             if last_linear_blocker_sweep.elapsed() >= std::time::Duration::from_secs(45) {
                 last_linear_blocker_sweep = tokio::time::Instant::now();

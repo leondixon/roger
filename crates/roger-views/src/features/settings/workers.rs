@@ -7,12 +7,12 @@ use roger_core::{
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerPairReq,
-    WorkerTelemetry,
+    NodeRoutingMode, PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus, WorkerNodeView,
+    WorkerPairReq, WorkerTelemetry,
 };
 use roger_state::features::settings::{
-    field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
-    HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+    effective_worker_max_slots, field, status_label, HubBusy, HubStatus, HubStatusTone,
+    HUB_ACTION_CONNECT, HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
 };
 
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
@@ -46,6 +46,44 @@ fn heading(view: &View<'_>, id: &str, icon: IconKind, actions: Vec<Element>) -> 
         entry.description,
         actions,
     ))
+}
+
+fn routing(view: &View<'_>) -> Element {
+    let mode = view
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.node_routing_mode)
+        .unwrap_or_default();
+    let active = mode.as_str();
+    let options = [
+        ("Balanced", "balanced"),
+        ("Prefer workers", "prefer_workers"),
+        ("Local first", "local_first"),
+    ]
+    .map(|(label, value)| {
+        let patch = serde_json::json!({ "node_routing_mode": value });
+        (label, value, SettingsAction::Patch(patch).into())
+    });
+    let description = match mode {
+        NodeRoutingMode::Balanced => {
+            "Spreads new Auto threads evenly across this Mac and online workers by slot usage and live CPU/RAM/GPU load, keeping light headroom on this Mac."
+        }
+        NodeRoutingMode::PreferWorkers => {
+            "Routes eligible Auto threads to idle paired workers first, using this Mac once workers are busy or offline."
+        }
+        NodeRoutingMode::LocalFirst => {
+            "Runs Auto threads on this Mac first and overflows to paired workers only when local caps or load are reached."
+        }
+    };
+    heading(view, "workers-routing", IconKind::Layers, Vec::new()).child(
+        view.setting_custom(
+            "Auto routing mode",
+            description,
+            view.segmented_xs("workers-routing-mode", "Node routing", options.into(), &active),
+            true,
+        ),
+    )
 }
 
 fn hub(view: &View<'_>) -> Element {
@@ -520,11 +558,12 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     }
 
     let telemetry = &worker.telemetry;
+    let effective_slots = effective_worker_max_slots(worker);
     let mut metrics = row(6.0)
         .child(metric(
             view,
             "Slots",
-            format!("{}/{}", telemetry.active_slots, telemetry.max_slots),
+            format!("{}/{}", telemetry.active_slots, effective_slots),
         ))
         .child(metric(view, "CPU", pct(telemetry.cpu_pct)));
     if let Some(gpu) = telemetry.gpu_pct {
@@ -563,6 +602,34 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         );
     }
 
+    let default_slots = if worker.telemetry.max_slots > 0 {
+        worker.telemetry.max_slots
+    } else {
+        worker.capabilities.max_concurrent_tasks.max(1)
+    };
+    let default_slots_text = default_slots.to_string();
+    let slots_field = field::worker_max_slots(&id);
+    let current_slots = effective_worker_max_slots(worker);
+    let slots_value = match view.state.typed_text(&slots_field) {
+        Some(text) => text.to_string(),
+        None => current_slots.to_string(),
+    };
+    let max_threads_input = view.field(
+        Field::new(&slots_field, "Max threads", &default_slots_text)
+            .value(slots_value)
+            .secrecy(Secrecy::Open)
+            .align_right()
+            .submit(SettingsAction::SaveTypedFields),
+    );
+    let max_threads_row = view.setting_custom(
+        "Max threads",
+        "Maximum concurrent threads Roger will schedule on this worker (1–32).",
+        row(0.0)
+            .with_style(LayoutStyle::row().w(84.0).shrink(0.0))
+            .child(max_threads_input),
+        true,
+    );
+
     let auto_sync = "Keep up to date";
     let update = WorkerCommand::Update {
         id: id.clone(),
@@ -572,12 +639,15 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         },
     };
     let switch = format!("worker-autosync-{id}");
-    card.child(divider(tokens)).child(view.setting_custom(
-        auto_sync,
-        "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
-        view.switch_small(&switch, auto_sync, worker.auto_sync_configs, run(update)),
-        true,
-    ))
+    card.child(divider(tokens))
+        .child(max_threads_row)
+        .child(divider(tokens))
+        .child(view.setting_custom(
+            auto_sync,
+            "Send this Mac's Roger build, MCP servers and agent config automatically. A new build waits until no thread is running there.",
+            view.switch_small(&switch, auto_sync, worker.auto_sync_configs, run(update)),
+            true,
+        ))
 }
 
 pub(super) fn build(view: &View<'_>) -> Section {
@@ -611,6 +681,9 @@ pub(super) fn build(view: &View<'_>) -> Section {
     let mut blocks = Vec::new();
     if view.show("workers-hub") {
         blocks.push(hub(view));
+    }
+    if view.show("workers-routing") {
+        blocks.push(routing(view));
     }
     if view.show("workers-pair") {
         blocks.push(pair(view));
@@ -657,7 +730,10 @@ pub(super) fn build(view: &View<'_>) -> Section {
 mod tests {
     use crate::render_view;
     use roger_core::{AccentName, SettingsSection, Size, ThemeMode, ViewMode};
-    use roger_protocol::{HubInfo, SyncState, SyncStatus};
+    use roger_protocol::{
+        AppSettings, HubInfo, NodeRoutingMode, SyncState, SyncStatus, WorkerNodeStatus,
+        WorkerNodeView, WorkerTelemetry,
+    };
     use roger_state::{AppState, ConnectionStatus, HubEvent, HubProbeOutcome};
     use roger_text::FontEngine;
     use roger_tokens::TokenBundle;
@@ -745,5 +821,131 @@ mod tests {
             .find_by_test_id("hub-status")
             .expect("hub-status node");
         assert_eq!(status.label, "Update Roger to sync.");
+    }
+
+    #[test]
+    fn routing_mode_control_renders_and_updates_in_dark_and_light() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+
+        let bundle = TokenBundle::embedded();
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
+            state.settings = None;
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                0,
+                &engine,
+            );
+            assert!(
+                frame.ui_tree.find_by_test_id("workers-routing-mode").is_some(),
+                "missing workers-routing-mode in {theme:?}"
+            );
+            let balanced = frame
+                .ui_tree
+                .find_by_test_id("workers-routing-mode-balanced")
+                .expect("balanced option");
+            assert!(balanced.selected, "Balanced should be active by default in {theme:?}");
+
+            state.settings = Some(AppSettings {
+                node_routing_mode: NodeRoutingMode::PreferWorkers,
+                ..Default::default()
+            });
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                0,
+                &engine,
+            );
+            let prefer = frame
+                .ui_tree
+                .find_by_test_id("workers-routing-mode-prefer-workers")
+                .expect("prefer workers option");
+            assert!(prefer.selected, "Prefer workers should be selected in {theme:?}");
+            let balanced = frame
+                .ui_tree
+                .find_by_test_id("workers-routing-mode-balanced")
+                .expect("balanced option");
+            assert!(!balanced.selected, "Balanced should not be selected in {theme:?}");
+        }
+    }
+
+    #[test]
+    fn worker_card_renders_max_threads_input() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.workers = vec![
+            WorkerNodeView {
+                id: "mini".to_string(),
+                name: "Mac Mini".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                max_slots_override: Some(6),
+                telemetry: WorkerTelemetry {
+                    active_slots: 1,
+                    max_slots: 4,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "studio".to_string(),
+                name: "Mac Studio".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                max_slots_override: None,
+                telemetry: WorkerTelemetry {
+                    active_slots: 0,
+                    max_slots: 8,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 960.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+
+        let mini = frame
+            .ui_tree
+            .find_by_test_id("settings-field-worker-max-slots-mini")
+            .expect("mini max slots field");
+        assert_eq!(mini.value.as_deref(), Some("6"));
+
+        let studio = frame
+            .ui_tree
+            .find_by_test_id("settings-field-worker-max-slots-studio")
+            .expect("studio max slots field");
+        assert_eq!(studio.value.as_deref(), Some("8"));
     }
 }

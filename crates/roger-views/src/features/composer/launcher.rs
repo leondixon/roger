@@ -10,11 +10,14 @@ use roger_kit::{
 use roger_layout::{
     AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
-use roger_protocol::{AutonomyMode, LoopMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID};
+use roger_protocol::{
+    AutonomyMode, LoopMode, NodeRoutingMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID,
+};
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER, LOOP_TIMEOUT_FIELD,
     LOOP_TOGGLE,
 };
+use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::threads::thread_context::first_echo_line;
 
 const NODE_MENU: &str = "launcher-node-menu";
@@ -684,8 +687,19 @@ fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
         let action = ComposerAction::SetNode(node.map(str::to_string));
         MenuItem::new(id, name, action.into()).checked(chosen == node)
     };
+    let auto_mode = ctx
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.node_routing_mode)
+        .unwrap_or_default();
+    let auto_label = match auto_mode {
+        NodeRoutingMode::Balanced => "Auto (balanced)",
+        NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
+        NodeRoutingMode::LocalFirst => "Auto (overflow)",
+    };
     let mut items = vec![
-        item("launcher-node-auto", "Auto (overflow)".to_string(), None),
+        item("launcher-node-auto", auto_label.to_string(), None),
         item(
             "launcher-node-local",
             "This Mac".to_string(),
@@ -696,7 +710,8 @@ fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
         let id = format!("launcher-node-{}", worker.id);
         let slots = format!(
             "{}/{}",
-            worker.telemetry.active_slots, worker.telemetry.max_slots
+            worker.telemetry.active_slots,
+            effective_worker_max_slots(worker)
         );
         let mut entry = item(&id, worker.name.clone(), Some(&worker.id)).hint(slots);
         entry.icon = Some(IconKind::Server);
@@ -1184,4 +1199,77 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         .children(node_menu(ctx))
         .children(autonomy_menu(ctx));
     stack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render_view_with;
+    use roger_core::{AccentName, Size, ThemeMode, ViewMode};
+    use roger_kit::Interaction;
+    use roger_protocol::{AppSettings, WorkerNodeView};
+    use roger_state::{AppState, ConnectionStatus};
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn launcher_node_auto_label_matches_node_routing_mode() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.workers = vec![WorkerNodeView {
+            id: "w1".to_string(),
+            name: "Mac Mini".to_string(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            ..Default::default()
+        }];
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let mut ui = Interaction::default();
+        let initial = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        ui.command(
+            UiCommand::TogglePopover {
+                id: NODE_MENU.to_string(),
+                anchor: AnchorTo::Node(NODE_CHIP.to_string()),
+            },
+            &initial,
+        );
+
+        for (mode, expected) in [
+            (NodeRoutingMode::Balanced, "Auto (balanced)"),
+            (NodeRoutingMode::PreferWorkers, "Auto (prefer workers)"),
+            (NodeRoutingMode::LocalFirst, "Auto (overflow)"),
+        ] {
+            state.settings = Some(AppSettings {
+                node_routing_mode: mode,
+                ..Default::default()
+            });
+            let frame = render_view_with(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                &ui,
+                0,
+                &engine,
+            );
+            let auto_item = frame
+                .ui_tree
+                .find_by_test_id("launcher-node-auto")
+                .expect("launcher-node-auto item");
+            assert_eq!(auto_item.label, expected);
+        }
+    }
 }

@@ -2,6 +2,25 @@ use crate::common::default_true;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeRoutingMode {
+    #[default]
+    Balanced,
+    PreferWorkers,
+    LocalFirst,
+}
+
+impl NodeRoutingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::PreferWorkers => "prefer_workers",
+            Self::LocalFirst => "local_first",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TierChoice {
     #[serde(default)]
@@ -153,6 +172,8 @@ pub struct AppSettings {
     pub ticket_manager_autopilot: bool,
     #[serde(default)]
     pub ticket_manager_move_to_started: bool,
+    #[serde(default)]
+    pub node_routing_mode: NodeRoutingMode,
 }
 
 impl AppSettings {

@@ -41,7 +41,7 @@ pub fn refuses_outside_actions(db: &Database, chat_id: &str) -> Result<bool, Str
 }
 
 /// why: The thread cap is about this machine's load, so turns running on workers do not count.
-pub(super) fn running_here(state: &AppState) -> usize {
+pub(crate) fn running_here(state: &AppState) -> usize {
     let elsewhere: usize = store::running_by_node(&state.db)
         .unwrap_or_default()
         .values()
