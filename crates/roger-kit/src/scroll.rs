@@ -92,6 +92,8 @@ pub struct ScrollState {
     followed: Option<String>,
     #[serde(skip)]
     reveal: f32,
+    #[serde(skip)]
+    natural_height: Option<f32>,
     rows: RowHeights,
 }
 
@@ -107,6 +109,7 @@ impl Default for ScrollState {
             glide: None,
             followed: None,
             reveal: 0.0,
+            natural_height: None,
             rows: RowHeights::default(),
         }
     }
@@ -115,6 +118,10 @@ impl Default for ScrollState {
 impl ScrollState {
     pub fn offset(&self) -> Point {
         self.offset
+    }
+
+    pub fn natural_height(&self) -> Option<f32> {
+        self.natural_height
     }
 
     fn max(&self) -> Point {
@@ -277,9 +284,12 @@ impl ScrollState {
         self.viewport = Size::new(region.bounds.width, region.bounds.height);
         self.content = region.content;
         self.sticks = region.pin_key.is_some();
-        let mut again = false;
+        let prev_natural = self.natural_height;
+        self.natural_height = Some(region.natural_height);
+        let mut again = region.measure_height
+            && prev_natural.is_none_or(|p| (p - region.natural_height).abs() > 0.5);
         if self.sticks && self.pin_key != region.pin_key {
-            again = self.pin_key.is_some() && !self.pinned;
+            again |= self.pin_key.is_some() && !self.pinned;
             self.pin_key = region.pin_key.clone();
             self.pinned = true;
         }
@@ -334,6 +344,14 @@ impl Scrolls {
     pub(crate) fn entry(&mut self, id: &str) -> &mut ScrollState {
         self.0.entry(id.to_string()).or_default()
     }
+
+    pub(crate) fn clear_absent(&mut self, regions: &[ScrollRegion]) {
+        for (id, state) in &mut self.0 {
+            if !regions.iter().any(|r| r.id == *id) {
+                state.natural_height = None;
+            }
+        }
+    }
 }
 
 /// why: it only scrolls when its style bounds the height.
@@ -365,6 +383,7 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             pin_key: None,
             follow: None,
             follow_smooth: false,
+            measure_height: false,
             thumb: ink,
             rows: None,
         })

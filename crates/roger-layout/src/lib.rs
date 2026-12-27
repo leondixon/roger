@@ -1261,7 +1261,7 @@ fn walk_and_emit<'a>(
         first: node_id.0,
         last: ctx.next_id - 1,
     };
-    if let (Some(spec), Some((offset, content))) = (scroll, scrolled) {
+    if let (Some(spec), Some((offset, content, natural_height))) = (scroll, scrolled) {
         let mut region = ScrollRegion {
             id: element.test_id.clone().unwrap_or_default(),
             span,
@@ -1274,6 +1274,8 @@ fn walk_and_emit<'a>(
             pin_key: spec.pin_key.clone(),
             follow: spec.follow.clone(),
             follow_smooth: spec.follow_smooth,
+            natural_height,
+            measure_height: spec.measure_height,
             rows: spec.rows.as_ref().map(|window| RowWindow {
                 heights: layout_node.children[1..layout_node.children.len() - 1]
                     .iter()
@@ -1466,7 +1468,7 @@ fn scroll_metrics(
     node: &LayoutNode,
     element: &Element,
     bounds: Rect,
-) -> (Point, Size) {
+) -> (Point, Size, f32) {
     let border = element.border.map_or(0.0, |b| b.width.max(0.0));
     let mut content = Size::default();
     for child in &node.children {
@@ -1474,6 +1476,11 @@ fn scroll_metrics(
         content.width = content.width.max(l.location.x + l.size.width + l.margin.right);
         content.height = content.height.max(l.location.y + l.size.height + l.margin.bottom);
     }
+    let natural_height = if node.children.is_empty() {
+        0.0
+    } else {
+        content.height + element.style.padding.bottom + border
+    };
     content.width = if spec.axis.horizontal() {
         (content.width + element.style.padding.right + border).max(bounds.width)
     } else {
@@ -1493,7 +1500,7 @@ fn scroll_metrics(
             spec.offset.y.clamp(0.0, max.y),
         )
     };
-    (offset, content)
+    (offset, content, natural_height)
 }
 
 const THUMB_WIDTH: f32 = 6.0;

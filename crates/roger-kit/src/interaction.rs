@@ -583,6 +583,7 @@ impl Interaction {
                 _ => {}
             }
         }
+        self.scroll.clear_absent(&f.scrolls);
 
         let open_before = self.popovers.open.len();
         self.popovers

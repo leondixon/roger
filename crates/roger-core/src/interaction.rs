@@ -137,6 +137,10 @@ pub struct ScrollRegion {
     pub follow: Option<String>,
     #[serde(default)]
     pub follow_smooth: bool,
+    #[serde(default)]
+    pub natural_height: f32,
+    #[serde(default)]
+    pub measure_height: bool,
     pub rows: Option<RowWindow>,
 }
 

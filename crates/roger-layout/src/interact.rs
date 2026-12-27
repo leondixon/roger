@@ -18,6 +18,8 @@ pub struct ScrollSpec {
     pub follow: Option<String>,
     #[serde(default)]
     pub follow_smooth: bool,
+    #[serde(default)]
+    pub measure_height: bool,
     pub thumb: Color,
     /// why: layout expects the children to be `[spacer, rows.., spacer]`.
     pub rows: Option<RowWindow>,
@@ -223,6 +225,13 @@ impl Element {
 
     pub fn with_effects(mut self, opacity: f32, dx: f32, dy: f32) -> Self {
         self.interact_mut().effects = Some(Effects { opacity, dx, dy });
+        self
+    }
+
+    pub fn measure_scroll_height(mut self) -> Self {
+        if let Some(scroll) = self.interact_mut().scroll.as_mut() {
+            scroll.measure_height = true;
+        }
         self
     }
 }

@@ -1285,4 +1285,138 @@ mod tests {
             .unwrap();
         assert!((chevron_rotation(&frame_reduced, &section_id) - 0.0).abs() < 1e-4);
     }
+
+    #[test]
+    fn search_modal_list_height_animates_over_180ms_without_clipping() {
+        let mut state = AppState::demo();
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1440.0, 900.0);
+        let mut ui = roger_kit::Interaction::default();
+
+        let render_at = |state: &AppState, ui: &mut roger_kit::Interaction, t: f64| -> FrameOutput {
+            ui.settle(&tokens, |u| {
+                Ok::<_, ()>(render_view_with(
+                    state,
+                    &tokens,
+                    viewport,
+                    ViewMode::Main,
+                    t as f32,
+                    u,
+                    0,
+                    &engine,
+                ))
+            })
+            .unwrap()
+        };
+
+        state.apply_action(roger_core::ShellAction::OpenSearch.into());
+        let _ = render_at(&state, &mut ui, 0.0);
+        let initial_target = ui.motion.value("search:list-height", -1.0);
+        assert!(initial_target > 250.0, "expected full search list, got {initial_target}");
+        ui.advance(0.05);
+        let _ = render_at(&state, &mut ui, 0.05);
+        assert!(
+            (ui.motion.value("search:list-height", -1.0) - initial_target).abs() < 0.01,
+            "opening search must not animate list height"
+        );
+        ui.advance(0.30);
+        let open_frame = render_at(&state, &mut ui, 0.30);
+        let full_h = open_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .expect("search results")
+            .bounds
+            .height;
+
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "Settings".into(),
+        });
+        let _ = render_at(&state, &mut ui, 0.30);
+        ui.advance(0.35);
+        let mid_frame = render_at(&state, &mut ui, 0.35);
+        let mid_h = mid_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+
+        ui.advance(0.60);
+        let settled_frame = render_at(&state, &mut ui, 0.60);
+        let settled_list = settled_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap();
+        let short_h = settled_list.bounds.height;
+        assert!(short_h > 40.0 && short_h < full_h - 40.0, "expected shorter list, got {short_h} vs {full_h}");
+        assert!(
+            mid_h < full_h - 5.0 && mid_h > short_h + 5.0,
+            "expected mid-flight height between {short_h} and {full_h}, got {mid_h}"
+        );
+        let hit_count = state
+            .features
+            .shell
+            .search
+            .as_ref()
+            .unwrap()
+            .groups
+            .iter()
+            .map(|g| g.hits.len())
+            .sum::<usize>();
+        assert!(hit_count > 0);
+        for i in 0..hit_count {
+            let hit = settled_frame
+                .ui_tree
+                .find_by_test_id(&format!("search-hit-{i}"))
+                .expect("hit row");
+            assert!(
+                hit.bounds.bottom() <= settled_list.bounds.bottom() + 0.5,
+                "hit {i} bottom {} clipped past list bottom {}",
+                hit.bounds.bottom(),
+                settled_list.bounds.bottom()
+            );
+        }
+
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "zzzz-no-match-xyz".into(),
+        });
+        let _ = render_at(&state, &mut ui, 0.60);
+        ui.advance(0.65);
+        let empty_mid = render_at(&state, &mut ui, 0.65);
+        let empty_mid_h = empty_mid
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!(empty_mid_h > 1.0 && empty_mid_h < short_h);
+        assert!(empty_mid.ui_tree.find_by_test_id("search-empty").is_some());
+
+        ui.advance(0.90);
+        let empty_end = render_at(&state, &mut ui, 0.90);
+        let empty_end_h = empty_end
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!(empty_end_h < 0.5, "expected collapsed list when empty, got {empty_end_h}");
+
+        ui.motion.reduced = true;
+        state.apply_action(roger_core::UiAction::InputChanged {
+            id: "search-input".into(),
+            text: "Settings".into(),
+        });
+        let reduced_frame = render_at(&state, &mut ui, 0.90);
+        let reduced_h = reduced_frame
+            .ui_tree
+            .find_by_test_id("search-results")
+            .unwrap()
+            .bounds
+            .height;
+        assert!((reduced_h - short_h).abs() < 1.0, "reduced motion must jump to {short_h}, got {reduced_h}");
+    }
 }
