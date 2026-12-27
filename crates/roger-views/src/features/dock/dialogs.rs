@@ -35,7 +35,8 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
             "Flag wrong model…",
             DockAction::FlagModel(task.id.clone()).into(),
         )
-        .icon(IconKind::Flag),
+        .icon(IconKind::Flag)
+        .icon_color(ctx.tokens.spark),
         item(
             "menu-activity",
             "Open activity",
@@ -44,7 +45,8 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
                 tab: InspectorTab::Activity,
             },
         )
-        .icon(IconKind::Activity),
+        .icon(IconKind::Activity)
+        .separator_before(),
     ];
     if !set(&task.merged_at)
         && !set(&task.acknowledged_at)
@@ -93,7 +95,7 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
             DockAction::Attach(task.id.clone()).into(),
         )
         .icon(IconKind::Paperclip)
-        .hint("⇧Click"),
+        .plain_hint("⇧Click"),
     );
     if can_block(task) {
         items.push(
@@ -102,23 +104,30 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
                 "Blocked by…",
                 DockAction::PickBlockers(task.id.clone()).into(),
             )
-            .icon(IconKind::Clock),
+            .icon(IconKind::Hourglass),
         );
     }
-    let (end_id, name, action) = if is_cancellable(task.status) {
+    let (end_id, name, icon, action) = if is_cancellable(task.status) {
         (
             "menu-cancel",
             "Cancel thread",
+            IconKind::X,
             DockAction::Cancel(task.id.clone()),
         )
     } else {
         (
             "menu-remove",
             "Remove thread",
+            IconKind::Trash2,
             DockAction::Remove(task.id.clone()),
         )
     };
-    items.push(item(end_id, name, action.into()).icon(IconKind::X).danger());
+    items.push(
+        item(end_id, name, action.into())
+            .icon(icon)
+            .danger()
+            .separator_before(),
+    );
     menu(
         ctx.ui,
         DOCK_MENU,

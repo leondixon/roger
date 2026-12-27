@@ -618,7 +618,7 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
     preview_shell(
         ctx,
         anchor,
-        format!("Linear issue {} preview", issue.code),
+        format!("Preview Linear issue {}: {}", issue.code, issue.title),
         None,
         Some((ctx.viewport.height - 16.0).min(480.0)),
         lines,

@@ -317,7 +317,8 @@ impl Interaction {
                     .is_none_or(|at| self.now < at + PREVIEW_CLOSE_DELAY);
             }
         }
-        self.focus.hovered_test_id.as_deref() == Some(test_id)
+        !self.tooltip_done
+            && self.focus.hovered_test_id.as_deref() == Some(test_id)
             && self.now >= self.hovered_at + PREVIEW_DELAY
     }
 
@@ -1587,6 +1588,7 @@ impl Interaction {
         }
         if key == KeyCode::Escape {
             if self.active_preview.take().is_some() {
+                self.tooltip_done = true;
                 return true;
             }
             return self.escape(frame);

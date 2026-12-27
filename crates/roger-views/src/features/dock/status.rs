@@ -1,10 +1,10 @@
 use super::{link_button, small_button, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DockAction, FontWeight, IconKind, PerfDisplayStyle,
-    PerfProcessUsage, Role, SettingsSection, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontWeight, IconKind, PerfDisplayStyle,
+    PerfProcessUsage, Role, SettingsSection, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, label, paragraph, popover, spacer, switch_sm, ButtonVariant};
+use roger_kit::{button, divider, label, paragraph, popover, spacer, switch_sm, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{ComputeSnapshot, WorkerNodeStatus, WorkerNodeView};
 use roger_state::logic::integrations::provider_usage::{
@@ -14,29 +14,47 @@ use roger_state::logic::integrations::provider_usage::{
 const COMPUTE_POPOVER: &str = "dock-compute";
 const COMPUTE_STRIP: &str = "dock-compute-strip";
 
-fn tone_color(ctx: &RenderCtx<'_>, tone: UsageTone) -> Color {
+fn tone_fill_color(ctx: &RenderCtx<'_>, tone: UsageTone) -> Color {
     let tokens = ctx.tokens;
     match tone {
         UsageTone::Ok => tokens.success,
+        UsageTone::Warning => tokens.warning,
+        UsageTone::Danger => tokens.danger,
+        UsageTone::Muted => Color::TRANSPARENT,
+    }
+}
+
+fn tone_text_color(ctx: &RenderCtx<'_>, tone: UsageTone) -> Color {
+    let tokens = ctx.tokens;
+    match tone {
+        UsageTone::Ok => tokens.text_primary,
         UsageTone::Warning => tokens.warning,
         UsageTone::Danger => tokens.danger,
         UsageTone::Muted => tokens.text_muted,
     }
 }
 
-fn track(ctx: &RenderCtx<'_>, width: f32, pct: f32, color: Color, mark: Option<f32>) -> Element {
+fn track(
+    ctx: &RenderCtx<'_>,
+    width: f32,
+    height: f32,
+    pct: f32,
+    color: Color,
+    mark: Option<(f32, bool)>,
+) -> Element {
     let at = |value: f32| (width * value.clamp(0.0, 100.0) / 100.0).round();
+    let radius = height * 0.5;
     let mut bar = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(width).h(3.0).shrink(0.0))
-        .with_background(ctx.tokens.bg_surface_active)
-        .with_radius(1.5)
+        .with_style(LayoutStyle::default().w(width).h(height).shrink(0.0))
+        .with_background(ctx.tokens.text_primary.with_alpha(0.10))
+        .with_radius(radius)
         .child(
             Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(at(pct)).h(3.0))
+                .with_style(LayoutStyle::default().w(at(pct)).h(height))
                 .with_background(color)
-                .with_radius(1.5),
+                .with_radius(radius),
         );
-    if let Some(mark) = mark {
+    if let Some((mark_pct, active)) = mark {
         bar = bar.child(
             Element::container(Role::Region)
                 .with_style(
@@ -45,12 +63,17 @@ fn track(ctx: &RenderCtx<'_>, width: f32, pct: f32, color: Color, mark: Option<f
                             Some(-1.0),
                             None,
                             None,
-                            Some(at(mark).min(width - 1.0)),
+                            Some(at(mark_pct).min(width - 1.5).max(0.0)),
                         ))
-                        .w(1.0)
-                        .h(5.0),
+                        .w(1.5)
+                        .h(height + 2.0),
                 )
-                .with_background(ctx.tokens.text_secondary),
+                .with_background(
+                    ctx.tokens
+                        .text_secondary
+                        .with_alpha(if active { 1.0 } else { 0.4 }),
+                )
+                .with_radius(1.0),
         );
     }
     bar
@@ -82,7 +105,8 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
     } else {
         item.message.clone().unwrap_or_default()
     };
-    let inner = width - 14.0;
+    let inner = width - 16.0;
+    let hovered = open || ctx.is_hovered(&id);
     let mut top = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::Center))
         .child(label(name, 10.5, FontWeight::Medium, tokens.text_secondary))
@@ -92,7 +116,7 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
             chip_value(item),
             10.5,
             FontWeight::SemiBold,
-            tone_color(ctx, item.tone),
+            tone_text_color(ctx, item.tone),
         ));
     }
     let mut chip = Element::column(Role::Button)
@@ -104,12 +128,22 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_tooltip(summary)
-        .with_style(LayoutStyle::column().w(width).p(7.0).gap(4.0).shrink(0.0))
-        .with_background(tokens.bg_surface)
+        .with_style(
+            LayoutStyle::column()
+                .w(width)
+                .padding(Edges::new(6.0, 8.0, 7.0, 8.0))
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface.with_alpha(0.78)
+        })
         .with_border(Border::new(
             1.0,
-            if open || ctx.is_hovered(&id) {
-                tokens.accent_border
+            if hovered {
+                tokens.border_medium
             } else {
                 tokens.border_subtle
             },
@@ -125,32 +159,34 @@ fn usage_chip(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary, width: f32) -> E
                         .with_style(LayoutStyle::row().w_full())
                         .child(label(
                             split.label.clone(),
-                            9.0,
-                            FontWeight::Regular,
+                            9.5,
+                            FontWeight::Medium,
                             tokens.text_muted,
                         ))
                         .child(spacer())
                         .child(label(
                             format!("{}%", split.pct),
-                            9.5,
+                            10.5,
                             FontWeight::SemiBold,
-                            tone_color(ctx, split.tone),
+                            tone_text_color(ctx, split.tone),
                         )),
                 )
                 .child(track(
                     ctx,
                     inner,
+                    3.0,
                     split.remaining_pct as f32,
-                    tone_color(ctx, split.tone),
-                    split.pacing.as_ref().map(expected_remaining),
+                    tone_fill_color(ctx, split.tone),
+                    split.pacing.as_ref().map(|p| (expected_remaining(p), true)),
                 ));
         }
     } else {
         chip = chip.child(track(
             ctx,
             inner,
+            3.0,
             item.headline_pct.unwrap_or(0) as f32,
-            tone_color(ctx, item.tone),
+            tone_fill_color(ctx, item.tone),
             None,
         ));
     }
@@ -220,7 +256,8 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                     ));
                 }
                 for bucket in &group.buckets {
-                    let color = tone_color(ctx, bucket.tone);
+                    let fill_color = tone_fill_color(ctx, bucket.tone);
+                    let text_color = tone_text_color(ctx, bucket.tone);
                     panel = panel
                         .child(
                             Element::row(Role::Region)
@@ -234,17 +271,18 @@ fn usage_popover(ctx: &RenderCtx<'_>, item: &ProviderUsageSummary) -> Option<Ele
                                 .child(spacer())
                                 .child(label(
                                     format!("{}% left", bucket.remaining_pct.round()),
-                                    11.0,
+                                    10.5,
                                     FontWeight::SemiBold,
-                                    color,
+                                    text_color,
                                 )),
                         )
                         .child(track(
                             ctx,
                             244.0,
+                            3.0,
                             bucket.remaining_pct as f32,
-                            color,
-                            bucket.pacing.as_ref().map(expected_remaining),
+                            fill_color,
+                            bucket.pacing.as_ref().map(|p| (expected_remaining(p), true)),
                         ));
                     let pace = bucket.pacing.as_ref();
                     if bucket.reset_label.is_some() || pace.is_some() {
@@ -319,8 +357,12 @@ pub(super) fn usage(dock: &Dock<'_, '_>) -> Vec<Element> {
     if items.is_empty() {
         return Vec::new();
     }
-    let elevated = ctx.state.threads_dock_view != roger_core::ThreadsDockView::Recent;
-    let inner = dock.width - if elevated { 22.0 } else { 0.0 };
+    let pad = if dock.elevated {
+        Edges::new(8.0, 8.0, 8.0, 8.0)
+    } else {
+        Edges::new(4.0, 3.0, 6.0, 3.0)
+    };
+    let inner = dock.width - if dock.elevated { 18.0 } else { 6.0 };
     let width = ((inner - 6.0 * (items.len() as f32 - 1.0)) / items.len() as f32).floor();
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
@@ -330,15 +372,19 @@ pub(super) fn usage(dock: &Dock<'_, '_>) -> Vec<Element> {
             .shrink(0.0),
     );
     row = row.children(items.iter().map(|item| usage_chip(ctx, item, width)));
+    let heading_ink = if dock.active {
+        ctx.tokens.text_secondary
+    } else {
+        ctx.tokens.text_muted
+    };
     let mut section = Element::column(Role::Region)
         .with_label("Usage")
-        .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
-        .child(label(
-            "Usage",
-            11.0,
-            FontWeight::Medium,
-            ctx.tokens.text_secondary,
-        ))
+        .with_style(LayoutStyle::column().w_full().padding(pad).gap(4.0).shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().px(4.0))
+                .child(label("Usage", 11.0, FontWeight::Medium, heading_ink)),
+        )
         .child(row);
     section = section.children(items.iter().filter_map(|item| usage_popover(ctx, item)));
     vec![section]
@@ -392,10 +438,17 @@ fn metrics(compute: Option<&ComputeSnapshot>) -> [Metric; 3] {
     ]
 }
 
-fn metric_color(ctx: &RenderCtx<'_>, metric: &Metric, caps: bool) -> Color {
-    let tokens = ctx.tokens;
+#[derive(Clone, Copy)]
+enum MetricTone {
+    Ok,
+    Warning,
+    Danger,
+    Muted,
+}
+
+fn metric_tone(metric: &Metric, caps: bool) -> MetricTone {
     let Some(pct) = metric.pct else {
-        return tokens.text_muted;
+        return MetricTone::Muted;
     };
     let (danger, warning) = if caps {
         (metric.cap, metric.cap.saturating_sub(10))
@@ -403,11 +456,31 @@ fn metric_color(ctx: &RenderCtx<'_>, metric: &Metric, caps: bool) -> Color {
         (90, 75)
     };
     if pct >= danger {
-        tokens.danger
+        MetricTone::Danger
     } else if pct >= warning {
-        tokens.warning
+        MetricTone::Warning
     } else {
-        tokens.success
+        MetricTone::Ok
+    }
+}
+
+fn metric_fill_color(ctx: &RenderCtx<'_>, tone: MetricTone) -> Color {
+    let tokens = ctx.tokens;
+    match tone {
+        MetricTone::Ok => tokens.success,
+        MetricTone::Warning => tokens.warning,
+        MetricTone::Danger => tokens.danger,
+        MetricTone::Muted => Color::TRANSPARENT,
+    }
+}
+
+fn metric_val_color(ctx: &RenderCtx<'_>, tone: MetricTone) -> Color {
+    let tokens = ctx.tokens;
+    match tone {
+        MetricTone::Ok => tokens.text_primary,
+        MetricTone::Warning => tokens.warning,
+        MetricTone::Danger => tokens.danger,
+        MetricTone::Muted => tokens.text_muted,
     }
 }
 
@@ -491,13 +564,25 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
             .join(", ")
     );
     let compact = ctx.state.perf_display_style == PerfDisplayStyle::Compact;
-    let elevated = ctx.state.threads_dock_view != roger_core::ThreadsDockView::Recent;
-    let inner = dock.width - if elevated { 22.0 } else { 0.0 };
+    let pad = if dock.elevated {
+        Edges::new(6.0, 8.0, 8.0, 8.0)
+    } else if compact {
+        Edges::new(2.0, 3.0, 6.0, 3.0)
+    } else {
+        Edges::new(4.0, 3.0, 6.0, 3.0)
+    };
+    let inner = dock.width - if dock.elevated { 18.0 } else { 6.0 };
     let open = ctx.ui.popovers.anchor(COMPUTE_POPOVER).is_some();
-    let border = if open || ctx.is_hovered(COMPUTE_STRIP) {
-        tokens.accent_border
+    let active = open || ctx.is_hovered(COMPUTE_STRIP);
+    let border = if active {
+        tokens.border_medium
     } else {
         tokens.border_subtle
+    };
+    let chip_bg = if active {
+        tokens.bg_surface_hover
+    } else {
+        tokens.bg_surface.with_alpha(0.78)
     };
     let mut trigger = Element::row(Role::Button)
         .with_test_id(COMPUTE_STRIP)
@@ -506,37 +591,50 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_tooltip(summary)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
+        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center));
     if compact {
         trigger = trigger
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .h(26.0)
-                    .px(8.0)
-                    .gap(8.0)
+                    .padding(Edges::xy(8.0, 5.0))
+                    .gap(6.0)
                     .align(Align::Center),
             )
-            .with_background(tokens.bg_surface)
+            .with_background(chip_bg)
             .with_border(Border::new(1.0, border))
             .with_radius(tokens.radius_sm);
-        for metric in &metrics {
-            let color = metric_color(ctx, metric, caps);
+        for (idx, metric) in metrics.iter().enumerate() {
+            if idx > 0 {
+                trigger = trigger.child(label("·", 9.0, FontWeight::Regular, tokens.text_muted));
+            }
+            let tone = metric_tone(metric, caps);
+            let dot_color = match tone {
+                MetricTone::Ok => tokens.success,
+                MetricTone::Warning => tokens.warning,
+                MetricTone::Danger => tokens.danger,
+                MetricTone::Muted => tokens.text_muted,
+            };
             trigger = trigger.child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
-                    .child(super::dot(color))
+                    .with_style(LayoutStyle::row().gap(3.0).align(Align::Center))
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                            .with_background(dot_color)
+                            .with_radius(2.5),
+                    )
                     .child(label(
                         metric.label,
-                        10.0,
-                        FontWeight::Regular,
+                        9.5,
+                        FontWeight::Medium,
                         tokens.text_muted,
                     ))
                     .child(label(
                         pct_text(metric.pct),
-                        10.5,
+                        10.0,
                         FontWeight::SemiBold,
-                        tokens.text_primary,
+                        metric_val_color(ctx, tone),
                     )),
             );
         }
@@ -546,24 +644,42 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
             Some(c) if c.auto_paused_tasks > 0 => format!("Paused ({})", c.auto_paused_tasks),
             Some(c) => format!("{}/{}", c.active_tasks, c.max_concurrent_tasks),
         };
-        trigger = trigger.child(spacer()).child(label(
-            pill,
-            10.0,
-            FontWeight::Medium,
-            if paused {
-                tokens.warning
-            } else {
-                tokens.text_muted
-            },
-        ));
+        trigger = trigger.child(spacer()).child(
+            Element::row(Role::Badge)
+                .with_style(LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0))
+                .with_background(if paused {
+                    tokens.warning.with_alpha(0.14)
+                } else {
+                    tokens.bg_surface_active
+                })
+                .with_radius(999.0)
+                .child(label(
+                    pill,
+                    9.5,
+                    FontWeight::SemiBold,
+                    if paused {
+                        tokens.warning
+                    } else {
+                        tokens.text_secondary
+                    },
+                )),
+        );
     } else {
-        let width = ((inner - 12.0) / 3.0).floor();
+        let width = ((inner - 10.0) / 3.0).floor();
         for metric in &metrics {
-            let color = metric_color(ctx, metric, caps);
+            let tone = metric_tone(metric, caps);
+            let fill = metric_fill_color(ctx, tone);
+            let val = metric_val_color(ctx, tone);
             trigger = trigger.child(
                 Element::column(Role::Region)
-                    .with_style(LayoutStyle::column().w(width).p(6.0).gap(4.0).shrink(0.0))
-                    .with_background(tokens.bg_surface)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w(width)
+                            .padding(Edges::new(5.0, 6.0, 6.0, 6.0))
+                            .gap(5.0)
+                            .shrink(0.0),
+                    )
+                    .with_background(chip_bg)
                     .with_border(Border::new(1.0, border))
                     .with_radius(tokens.radius_sm)
                     .child(
@@ -572,51 +688,68 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
                             .child(label(
                                 metric.label,
                                 9.5,
-                                FontWeight::Regular,
+                                FontWeight::Medium,
                                 tokens.text_muted,
                             ))
                             .child(spacer())
                             .child(label(
                                 pct_text(metric.pct),
-                                11.0,
-                                FontWeight::SemiBold,
-                                color,
+                                10.5,
+                                if matches!(tone, MetricTone::Muted) {
+                                    FontWeight::Medium
+                                } else {
+                                    FontWeight::SemiBold
+                                },
+                                val,
                             )),
                     )
                     .child(track(
                         ctx,
-                        width - 12.0,
+                        width - 14.0,
+                        3.0,
                         f32::from(metric.pct.unwrap_or(0)),
-                        color,
-                        Some(f32::from(metric.cap)),
+                        fill,
+                        Some((f32::from(metric.cap), caps)),
                     )),
             );
         }
     }
+    let heading_ink = if dock.active {
+        tokens.text_secondary
+    } else {
+        tokens.text_muted
+    };
     let mut section = Element::column(Role::Region)
         .with_label("Performance")
-        .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0));
+        .with_style(LayoutStyle::column().w_full().padding(pad).gap(4.0).shrink(0.0));
     if !compact {
+        let mut badge_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).shrink(0.0));
+        if paused {
+            badge_row = badge_row.child(Element::icon(IconKind::Pause, tokens.warning, 9.0));
+        }
+        badge_row = badge_row.child(label(
+            badge,
+            10.0,
+            FontWeight::Medium,
+            if paused {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            },
+        ));
         section = section.child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().align(Align::Center))
-                .child(label(
-                    "Performance",
-                    11.0,
-                    FontWeight::Medium,
-                    tokens.text_secondary,
-                ))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .px(4.0)
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
+                .child(label("Performance", 11.0, FontWeight::Medium, heading_ink))
                 .child(spacer())
-                .child(label(
-                    badge,
-                    10.0,
-                    FontWeight::Regular,
-                    if paused {
-                        tokens.warning
-                    } else {
-                        tokens.text_muted
-                    },
-                )),
+                .child(badge_row),
         );
     }
     section = section.child(trigger);
@@ -631,15 +764,29 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         COMPUTE_POPOVER,
         Placement {
             side: Side::Top,
-            ..Default::default()
+            align: Align::End,
+            offset: 6.0,
         },
         tokens,
         || compute_panel(ctx, compute, &metrics),
     ))
 }
 
-fn switch_row(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -> Element {
+fn switch_row(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    name: &str,
+    icon: Option<IconKind>,
+    on: bool,
+    action: UiAction,
+) -> Element {
     let tokens = ctx.tokens;
+    let mut left = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center));
+    if let Some(icon) = icon {
+        left = left.child(Element::icon(icon, tokens.text_secondary, 11.0));
+    }
+    left = left.child(label(name, 11.0, FontWeight::Medium, tokens.text_secondary));
     Element::row(Role::Switch)
         .with_test_id(id)
         .with_label(name)
@@ -650,11 +797,11 @@ fn switch_row(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAct
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(22.0)
+                .h(20.0)
                 .align(Align::Center)
                 .justify(Justify::SpaceBetween),
         )
-        .child(label(name, 11.0, FontWeight::Regular, tokens.text_primary))
+        .child(left)
         .child(switch_sm(on, tokens))
 }
 
@@ -665,6 +812,7 @@ fn compute_panel(
 ) -> Element {
     let tokens = ctx.tokens;
     let caps = compute.is_none_or(|c| c.caps_enabled);
+    let paused = is_paused(compute);
     let auto_paused = compute.map_or(0, |c| c.auto_paused_tasks);
     let slots = compute.map_or_else(
         || "Sampling…".to_string(),
@@ -682,20 +830,34 @@ fn compute_panel(
     );
     let mut panel = Element::column(Role::Dialog)
         .with_label("Performance and compute caps")
-        .with_style(LayoutStyle::column().w(276.0).p(12.0).gap(8.0))
+        .with_style(LayoutStyle::column().w(276.0).p(12.0).gap(10.0))
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full())
-                .child(label(
-                    "Performance",
-                    12.0,
-                    FontWeight::SemiBold,
-                    tokens.text_primary,
-                ))
+                .with_style(LayoutStyle::row().w_full().align(Align::Center))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+                        .child(Element::icon(IconKind::Cpu, tokens.text_strong, 13.0))
+                        .child(label(
+                            "Performance",
+                            12.0,
+                            FontWeight::SemiBold,
+                            tokens.text_strong,
+                        )),
+                )
                 .child(spacer())
-                .child(label(slots, 10.5, FontWeight::Regular, tokens.text_muted)),
+                .child(label(
+                    slots,
+                    10.0,
+                    FontWeight::Medium,
+                    if paused {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    },
+                )),
         );
-    if let Some(c) = compute.filter(|_| is_paused(compute)) {
+    if let Some(c) = compute.filter(|_| paused) {
         let mut parts = Vec::new();
         if c.queue_paused {
             parts.push("Compute queue paused manually.".to_string());
@@ -717,12 +879,33 @@ fn compute_panel(
                 "{auto_paused} {noun} paused for compute — resumes automatically when load cools."
             ));
         }
-        panel = panel.child(paragraph(parts.join(" "), 11.0, tokens.warning, 1.4));
+        panel = panel.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 6.0))
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
+                .with_background(tokens.warning.with_alpha(0.14))
+                .with_border(Border::new(1.0, tokens.warning.with_alpha(0.36)))
+                .with_radius(tokens.radius_sm)
+                .child(Element::icon(IconKind::Pause, tokens.warning, 11.0))
+                .child(
+                    paragraph(parts.join(" "), 11.0, tokens.warning, 1.3)
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                ),
+        );
     }
+    let mut metrics_col =
+        Element::column(Role::Region).with_style(LayoutStyle::column().w_full().gap(8.0));
     for metric in metrics {
-        let color = metric_color(ctx, metric, caps);
+        let tone = metric_tone(metric, caps);
+        let fill = metric_fill_color(ctx, tone);
+        let val = metric_val_color(ctx, tone);
         let mut head = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().w_full().gap(6.0))
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
             .child(label(
                 metric.label,
                 11.0,
@@ -746,31 +929,36 @@ fn compute_panel(
         } else {
             format!("Caps disabled (marker at {}%)", metric.cap)
         };
-        panel = panel
-            .child(
-                head.child(spacer())
-                    .child(label(
-                        pct_text(metric.pct),
-                        11.0,
-                        FontWeight::SemiBold,
-                        color,
-                    ))
-                    .child(label(
-                        format!("/ {}%", metric.cap),
-                        10.0,
-                        FontWeight::Regular,
-                        tokens.text_muted,
-                    )),
-            )
-            .child(track(
-                ctx,
-                252.0,
-                f32::from(metric.pct.unwrap_or(0)),
-                color,
-                Some(f32::from(metric.cap)),
-            ))
-            .child(label(sub, 9.5, FontWeight::Regular, tokens.text_muted));
+        metrics_col = metrics_col.child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().w_full().gap(3.0))
+                .child(
+                    head.child(spacer())
+                        .child(label(
+                            pct_text(metric.pct),
+                            10.5,
+                            FontWeight::SemiBold,
+                            val,
+                        ))
+                        .child(label(
+                            format!("/ {}%", metric.cap),
+                            10.5,
+                            FontWeight::Regular,
+                            tokens.text_muted,
+                        )),
+                )
+                .child(track(
+                    ctx,
+                    252.0,
+                    4.0,
+                    f32::from(metric.pct.unwrap_or(0)),
+                    fill,
+                    Some((f32::from(metric.cap), caps)),
+                ))
+                .child(label(sub, 10.0, FontWeight::Regular, tokens.text_muted)),
+        );
     }
+    panel = panel.child(metrics_col);
     if !ctx.state.workers.is_empty() {
         panel = panel.child(
             Element::row(Role::Region)
@@ -825,24 +1013,37 @@ fn compute_panel(
         }
     }
     let compact = ctx.state.perf_display_style == PerfDisplayStyle::Compact;
+    let track_active = if tokens.theme == ThemeMode::Light {
+        tokens.bg_elevated
+    } else {
+        tokens.bg_surface_active
+    };
     let style_button = |id: &str, name: &str, on: bool, value: &str| {
-        link_button(
-            ctx,
-            id,
-            name.to_string(),
-            DockAction::SetStripStyle(value.to_string()).into(),
-        )
-        .with_selected(on)
-        .with_background(if on {
-            tokens.bg_selected
+        let hovered = ctx.is_hovered(id) || ctx.is_focused(id);
+        let ink = if on {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
         } else {
-            Color::TRANSPARENT
-        })
+            tokens.text_muted
+        };
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name)
+            .with_selected(on)
+            .with_action(DockAction::SetStripStyle(value.to_string()).into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(LayoutStyle::row().padding(Edges::xy(7.0, 2.0)).align(Align::Center))
+            .with_radius(4.0)
+            .with_background(if on { track_active } else { Color::TRANSPARENT })
+            .child(label(name, 10.0, FontWeight::Medium, ink))
     };
     let paused_by_user = ctx.state.perf_pause_queue;
     let state = ctx.state;
     let toggle = |key: &str| UiAction::ToggleSettingBool(key.to_string());
-    panel = panel
+    let controls = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(8.0))
         .child(
             Element::row(Role::Region)
                 .with_label("Display style")
@@ -850,27 +1051,39 @@ fn compute_panel(
                 .child(label(
                     "Display style",
                     11.0,
-                    FontWeight::Regular,
-                    tokens.text_primary,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
                 ))
                 .child(spacer())
-                .child(style_button(
-                    "dock-style-chips",
-                    "3-Chip",
-                    !compact,
-                    "chips",
-                ))
-                .child(style_button(
-                    "dock-style-compact",
-                    "Compact",
-                    compact,
-                    "compact",
-                )),
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(LayoutStyle::row().p(2.0).align(Align::Center))
+                        .with_background(tokens.bg_surface)
+                        .with_border(Border::new(1.0, tokens.border_subtle))
+                        .with_radius(tokens.radius_sm)
+                        .child(style_button(
+                            "dock-style-chips",
+                            "3-Chip",
+                            !compact,
+                            "chips",
+                        ))
+                        .child(style_button(
+                            "dock-style-compact",
+                            "Compact",
+                            compact,
+                            "compact",
+                        )),
+                ),
         )
         .child(switch_row(
             ctx,
             "dock-pause-queue",
             "Pause compute queue",
+            Some(if paused_by_user {
+                IconKind::Play
+            } else {
+                IconKind::Pause
+            }),
             paused_by_user,
             toggle("perf_pause_queue"),
         ))
@@ -879,6 +1092,7 @@ fn compute_panel(
                 ctx,
                 "dock-auto-pause",
                 "Auto-pause running threads",
+                None,
                 state.perf_auto_pause,
                 toggle("perf_auto_pause"),
             )
@@ -889,17 +1103,25 @@ fn compute_panel(
                 ctx,
                 "dock-autopilot",
                 "Auto-pilot",
+                None,
                 state.perf_auto_pilot,
                 toggle("perf_auto_pilot"),
             )
             .with_tooltip(crate::features::linear::AUTOPILOT_HINT),
         );
+    panel = panel.child(divider(tokens)).child(controls);
     let footnote = match compute {
         None => "Waiting for telemetry",
         Some(c) if c.caps_enabled => "Caps active",
         Some(_) => "Caps off",
     };
-    panel.child(
+    let settings_hovered = ctx.is_hovered("dock-compute-settings");
+    let settings_ink = if settings_hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    panel.child(divider(tokens)).child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().w_full().align(Align::Center))
             .child(label(
@@ -909,12 +1131,17 @@ fn compute_panel(
                 tokens.text_muted,
             ))
             .child(spacer())
-            .child(link_button(
-                ctx,
-                "dock-compute-settings",
-                "Settings".to_string(),
-                UiAction::OpenSettings(SettingsSection::Providers),
-            )),
+            .child(
+                Element::row(Role::Button)
+                    .with_test_id("dock-compute-settings")
+                    .with_label("Settings")
+                    .with_action(UiAction::OpenSettings(SettingsSection::Providers))
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(LayoutStyle::row().gap(4.0).align(Align::Center))
+                    .child(Element::icon(IconKind::SlidersHorizontal, settings_ink, 11.0))
+                    .child(label("Settings", 10.0, FontWeight::Medium, settings_ink)),
+            ),
     )
 }
 

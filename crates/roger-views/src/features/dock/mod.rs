@@ -6,30 +6,47 @@ pub use status::readout;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, ComposerAction, CursorKind, DockAction, Edges, FontWeight, IconKind,
-    ResolvedTokens, Role, Shadow, ThreadsDockView, UiAction,
+    Border, CanvasMode, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
+    IconKind, ResolvedTokens, Role, Shadow, ThemeMode, ThreadsDockView, UiAction,
 };
-use roger_kit::{divider, label, scroll_area, spacer};
+use roger_kit::{divider, label, quiet_scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ChatCommand, OrchTaskStatus};
 use roger_state::features::dock::DockThreads;
 use roger_state::logic::threads::assignments::TicketPrefixes;
+use roger_state::logic::threads::crew::CrewIdentities;
 use roger_state::logic::threads::threads_hud::{
     compute_slack_panel_layout, compute_threads_dock_layout, compute_threads_dock_max_height,
     SlackDockState, ThreadDockSection, SLACK_PANEL_GAP, SLACK_PANEL_TOP, SLACK_PANEL_WIDTH,
     SLACK_PILL_HEIGHT,
 };
 
-// why: the viewport includes the titlebar above the canvas the dock is placed in.
 const TITLEBAR: f32 = 44.0;
 const EDGE: f32 = 16.0;
-const ABOVE_LAUNCHER: f32 = 112.0;
+const ABOVE_LAUNCHER: f32 = 88.0;
 
 struct Dock<'a, 's> {
     ctx: &'a RenderCtx<'s>,
     threads: DockThreads<'a>,
+    crew: CrewIdentities,
     prefixes: TicketPrefixes,
     width: f32,
+    elevated: bool,
+    active: bool,
+}
+
+pub(super) fn sidebar_row_hover(tokens: &ResolvedTokens) -> Color {
+    match tokens.theme {
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.045),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.045),
+    }
+}
+
+fn is_dock_id(id: &str) -> bool {
+    id.starts_with("dock-")
+        || id.starts_with("task-")
+        || id.starts_with("blocked-")
+        || id.starts_with("threads-")
 }
 
 fn small_button(
@@ -44,12 +61,13 @@ fn small_button(
 
 fn link_button(ctx: &RenderCtx<'_>, id: &str, text: String, action: UiAction) -> Element {
     let tokens = ctx.tokens;
-    let ink = if ctx.is_hovered(id) || ctx.is_focused(id) {
+    let hovered = ctx.is_hovered(id) || ctx.is_focused(id);
+    let ink = if hovered {
         tokens.text_primary
     } else {
-        tokens.text_muted
+        tokens.text_muted.with_alpha(0.8)
     };
-    Element::row(Role::Button)
+    let mut btn = Element::row(Role::Button)
         .with_test_id(id)
         .with_label(text.clone())
         .with_action(action)
@@ -57,59 +75,104 @@ fn link_button(ctx: &RenderCtx<'_>, id: &str, text: String, action: UiAction) ->
         .with_cursor(CursorKind::Pointer)
         .with_style(
             LayoutStyle::row()
-                .h(22.0)
-                .px(6.0)
+                .padding(Edges::xy(6.0, 2.0))
                 .gap(5.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_radius(tokens.radius_sm)
-        .child(label(text, 10.5, FontWeight::Medium, ink))
+        .child(label(text, 10.0, FontWeight::Medium, ink));
+    if hovered {
+        btn = btn.with_background(sidebar_row_hover(tokens));
+    }
+    btn
 }
 
-fn shadow() -> Shadow {
+fn shadow(tokens: &ResolvedTokens) -> Shadow {
     Shadow {
         offset_x: 0.0,
-        offset_y: 8.0,
-        blur: 24.0,
+        offset_y: 10.0,
+        blur: 28.0,
         spread: 0.0,
-        color: Color::rgba(0.0, 0.0, 0.0, 0.36),
+        color: tokens.shadow_pop,
     }
 }
 
-fn heading(ctx: &RenderCtx<'_>, title: &str, count: usize, note: Option<&str>) -> Element {
+fn heading(
+    ctx: &RenderCtx<'_>,
+    title: &str,
+    count: usize,
+    note: Option<&str>,
+    active: bool,
+) -> Element {
     let tokens = ctx.tokens;
+    let title_ink = if active {
+        tokens.text_secondary
+    } else {
+        tokens.text_muted
+    };
     let mut row = Element::row(Role::Heading)
         .with_label(title)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(1.0))
-        .child(label(title, 12.0, FontWeight::Medium, tokens.text_primary))
+        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(1.0))
+        .child(label(title, 11.0, FontWeight::Medium, title_ink))
         .child(label(
             count.to_string(),
-            10.5,
-            FontWeight::Regular,
-            tokens.text_muted,
+            10.0,
+            FontWeight::Medium,
+            tokens.text_muted.with_alpha(0.68),
         ));
     if let Some(note) = note {
-        row = row.child(label(note, 10.0, FontWeight::Regular, tokens.text_muted));
+        row = row.child(label(
+            note,
+            10.0,
+            FontWeight::Regular,
+            tokens.text_muted.with_alpha(0.68),
+        ));
     }
     row
 }
 
 fn queued_filter(dock: &Dock<'_, '_>) -> Element {
+    let tokens = dock.ctx.tokens;
     let queued = dock.threads.selection.visible.queued.len();
     let only = dock.ctx.state.features.dock.queued_only;
     let tab = |id: &str, text: String, on: bool, value: bool| {
-        link_button(dock.ctx, id, text, DockAction::ShowQueuedOnly(value).into())
+        let hovered = dock.ctx.is_hovered(id) || dock.ctx.is_focused(id);
+        let ink = if on {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(text.clone())
             .with_selected(on)
+            .with_action(DockAction::ShowQueuedOnly(value).into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .h(18.0)
+                    .px(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(999.0)
             .with_background(if on {
-                dock.ctx.tokens.bg_selected
+                tokens.bg_surface_active
             } else {
                 Color::TRANSPARENT
             })
+            .child(label(text, 9.5, FontWeight::Medium, ink))
     };
     Element::row(Role::TabList)
         .with_label("Filter threads")
-        .with_style(LayoutStyle::row().gap(2.0))
+        .with_style(LayoutStyle::row().p(1.0).gap(2.0).align(Align::Center))
+        .with_background(tokens.bg_surface.with_alpha(0.72))
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
         .child(tab("dock-filter-all", "All".to_string(), !only, false))
         .child(tab(
             "dock-filter-queued",
@@ -133,6 +196,7 @@ fn header(dock: &Dock<'_, '_>) -> Element {
             "Failed / Cancelled",
             dock.threads.recent_ended.len(),
             Some("Last 7 days"),
+            dock.active,
         ),
         ThreadsDockView::History => heading(
             ctx,
@@ -145,15 +209,21 @@ fn header(dock: &Dock<'_, '_>) -> Element {
                 + selection.all.completed.len()
                 + selection.all.ended.len(),
             None,
+            dock.active,
         ),
-        ThreadsDockView::Recent => heading(ctx, "Threads", selection.visible_count, None),
+        ThreadsDockView::Recent => heading(ctx, "Threads", selection.visible_count, None, dock.active),
+    };
+    let pad = if dock.elevated {
+        Edges::new(8.0, 8.0, 6.0, 11.0)
+    } else {
+        Edges::new(4.0, 4.0, 4.0, 7.0)
     };
     let mut row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .px(4.0)
-                .gap(4.0)
+                .padding(pad)
+                .gap(8.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
@@ -163,49 +233,63 @@ fn header(dock: &Dock<'_, '_>) -> Element {
         row = row.child(queued_filter(dock));
     }
     let resetting = ctx.state.is_loading(ChatCommand::ResetOrchestrator {});
-    row.child(
-        small_button(
-            ctx,
-            "dock-reset-btn",
-            "Reset intake session",
-            IconKind::RotateCcw,
-            ComposerAction::NewSession.into(),
+    let target_opacity = if dock.active { 1.0 } else { 0.0 };
+    let actions_opacity = ctx.ui.motion.value("dock:head-actions", target_opacity);
+    let actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
+        .with_motion("dock:head-actions", target_opacity, target_opacity, 100, Ease::Out)
+        .with_effects(actions_opacity, 0.0, 0.0)
+        .child(
+            small_button(
+                ctx,
+                "dock-reset-btn",
+                "Reset intake session",
+                IconKind::RotateCcw,
+                ComposerAction::NewSession.into(),
+            )
+            .with_disabled(resetting)
+            .with_tooltip("Start fresh intake session"),
         )
-        .with_disabled(resetting)
-        .with_tooltip("Start fresh intake session"),
-    )
-    .child(
-        small_button(
-            ctx,
-            "dock-collapse-btn",
-            "Collapse threads dock",
-            IconKind::ChevronDown,
-            UiAction::ToggleThreadsDock,
-        )
-        .with_tooltip("Collapse threads (⌘\\)"),
-    )
+        .child(
+            small_button(
+                ctx,
+                "dock-collapse-btn",
+                "Collapse threads dock",
+                IconKind::ChevronDown,
+                UiAction::ToggleThreadsDock,
+            )
+            .with_tooltip("Collapse threads (⌘\\)"),
+        );
+    row.child(actions)
 }
 
 fn empty_line(ctx: &RenderCtx<'_>, text: &str) -> Element {
     Element::row(Role::Region)
         .with_label(text)
-        .with_style(LayoutStyle::row().w_full().px(8.0).py(12.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(6.0, 10.0))
+                .justify(Justify::Center),
+        )
         .child(roger_kit::paragraph(text, 11.0, ctx.tokens.text_muted, 1.4))
 }
 
 fn body(dock: &Dock<'_, '_>) -> Element {
     let ctx = dock.ctx;
-    let list = scroll_area(ctx.ui, "threads-list", ctx.tokens)
+    let pad = if dock.elevated {
+        Edges::new(4.0, 6.0, 6.0, 6.0)
+    } else {
+        Edges::new(2.0, 3.0, 4.0, 3.0)
+    };
+    let list = quiet_scroll_area(ctx.ui, "threads-list", ctx.tokens)
         .with_role(Role::List)
         .with_label("Threads")
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .gap(6.0)
-                .padding(Edges {
-                    right: 8.0,
-                    ..Edges::default()
-                })
+                .gap(8.0)
+                .padding(pad)
                 .shrink(1.0)
                 .min_h(0.0)
                 .clip(),
@@ -221,11 +305,16 @@ fn body(dock: &Dock<'_, '_>) -> Element {
             };
             return list.child(empty_line(ctx, text));
         }
-        return list.children(
-            dock.threads
-                .recent_ended
-                .iter()
-                .map(|task| rows::ended_row(dock, task)),
+        return list.child(
+            Element::column(Role::Region)
+                .with_label("Failed and cancelled threads")
+                .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
+                .children(
+                    dock.threads
+                        .recent_ended
+                        .iter()
+                        .map(|task| rows::ended_row(dock, task)),
+                ),
         );
     }
     if ctx.state.every_task().next().is_none() {
@@ -259,7 +348,9 @@ fn body(dock: &Dock<'_, '_>) -> Element {
 
 fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
     let ctx = dock.ctx;
+    let tokens = ctx.tokens;
     let view = ctx.state.threads_dock_view;
+    let visible_count = dock.threads.selection.visible_count;
     let hidden = dock.threads.selection.hidden_history.len();
     let ended = &dock.threads.recent_ended;
     let closed_subthreads = dock.threads.subthreads.values().any(|subs| {
@@ -269,30 +360,61 @@ fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
     if view == ThreadsDockView::Recent && hidden == 0 && ended.is_empty() && !closed_subthreads {
         return None;
     }
-    let back = |count: usize| {
-        let text = if count > 0 {
-            format!("Back to recent ({count})")
+    let back = || {
+        let hovered = ctx.is_hovered("dock-view-recent") || ctx.is_focused("dock-view-recent");
+        let ink = if hovered {
+            tokens.text_primary
         } else {
-            "Back to recent".to_string()
+            tokens.text_muted.with_alpha(0.8)
         };
-        link_button(
-            ctx,
-            "dock-view-recent",
-            text,
-            UiAction::SetThreadsDockView(ThreadsDockView::Recent),
-        )
+        let mut btn = Element::row(Role::Button)
+            .with_test_id("dock-view-recent")
+            .with_label(if visible_count > 0 {
+                format!("Back to recent ({visible_count})")
+            } else {
+                "Back to recent".to_string()
+            })
+            .with_action(UiAction::SetThreadsDockView(ThreadsDockView::Recent))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(6.0, 2.0))
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(tokens.radius_sm)
+            .child(label("Back to recent", 10.0, FontWeight::Medium, ink));
+        if visible_count > 0 {
+            btn = btn.child(label(
+                format!("({visible_count})"),
+                10.0,
+                FontWeight::Medium,
+                tokens.text_muted,
+            ));
+        }
+        if hovered {
+            btn = btn.with_background(sidebar_row_hover(tokens));
+        }
+        btn
+    };
+    let pad = if dock.elevated {
+        Edges::xy(8.0, 6.0)
+    } else {
+        Edges::new(4.0, 2.0, 0.0, 2.0)
     };
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
+            .padding(pad)
             .align(Align::Center)
             .justify(Justify::SpaceBetween)
             .shrink(0.0),
     );
     if view == ThreadsDockView::Failed {
-        return Some(row.child(back(0)));
-    }
-    if !ended.is_empty() {
+        row = row.child(back());
+    } else if !ended.is_empty() {
         let mut failed = link_button(
             ctx,
             "dock-view-failed",
@@ -309,19 +431,29 @@ fn footer(dock: &Dock<'_, '_>) -> Option<Element> {
     }
     row = row.child(spacer());
     if view == ThreadsDockView::History {
-        row = row.child(back(hidden));
+        row = row.child(back());
     } else if hidden > 0 || closed_subthreads {
+        let hovered = ctx.is_hovered("dock-view-history") || ctx.is_focused("dock-view-history");
+        let ink = if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted.with_alpha(0.8)
+        };
         let text = if hidden > 0 {
             format!("History ({hidden})")
         } else {
             "History".to_string()
         };
-        row = row.child(link_button(
+        let mut history_btn = link_button(
             ctx,
             "dock-view-history",
             text,
             UiAction::SetThreadsDockView(ThreadsDockView::History),
-        ));
+        );
+        history_btn
+            .children
+            .insert(0, Element::icon(IconKind::History, ink, 11.0));
+        row = row.child(history_btn);
     }
     Some(row)
 }
@@ -337,7 +469,7 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     let tokens: &ResolvedTokens = ctx.tokens;
     let layout = compute_threads_dock_layout(ctx.viewport.width);
     let elevated = ctx.state.threads_dock_view != ThreadsDockView::Recent;
-    let (width, lifted) = if elevated {
+    let (target_width, lifted) = if elevated {
         (
             layout.expanded_dock_width,
             layout.lift_expanded_dock_above_launcher,
@@ -345,12 +477,22 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     } else {
         (layout.dock_width, layout.lift_dock_above_launcher)
     };
+    let width = ctx.ui.motion.value("dock:width", target_width);
     let bottom = if lifted { ABOVE_LAUNCHER } else { EDGE };
+    let threads = ctx.state.dock_threads();
+    let crew = ctx.state.crew_identities(&threads);
+    let active = elevated
+        || ctx.hovered_test_id.is_some_and(is_dock_id)
+        || ctx.focused_test_id.is_some_and(is_dock_id)
+        || ctx.ui.hovered_dock_task().is_some();
     let dock = Dock {
         ctx,
-        threads: ctx.state.dock_threads(),
+        threads,
+        crew,
         prefixes: ctx.state.ticket_prefixes(),
-        width,
+        width: target_width,
+        elevated,
+        active,
     };
     let slack_open = crate::features::slack::is_open(ctx);
     let slack_state = match (slack_open, ctx.state.slack_configured()) {
@@ -360,34 +502,43 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     };
     let canvas_height = ctx.viewport.height - TITLEBAR;
     let height = compute_threads_dock_max_height(canvas_height, lifted, slack_state);
-    let mut card = Element::column(Role::Region).with_style(
-        LayoutStyle::column()
-            .w(width)
-            .max_h(height)
-            .gap(6.0)
-            .shrink(1.0)
-            .min_h(0.0)
-            .p(if elevated { 10.0 } else { 0.0 }),
-    );
+    let mut card = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w(width)
+                .max_h(height)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .with_motion("dock:width", target_width, target_width, 180, Ease::Out)
+        .with_radius(tokens.radius_lg);
     if elevated {
         card = card
             .with_test_id("threads-history-card")
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(12.0)
-            .with_shadow(shadow());
+            .with_shadow(shadow(tokens));
+    } else if ctx.state.canvas_mode == CanvasMode::Orbit25 {
+        card = card.with_background(tokens.bg_chat.with_alpha(0.86));
+    }
+    let usage = status::usage(&dock);
+    let has_usage = !usage.is_empty();
+    card = card.children(usage);
+    if elevated && has_usage {
+        card = card.child(divider(tokens));
+    }
+    card = card.child(status::compute(&dock));
+    if elevated {
+        card = card.child(divider(tokens));
     }
     card = card
-        .children(status::usage(&dock))
-        .child(status::compute(&dock))
-        .child(divider(tokens))
         .child(header(&dock))
         .child(body(&dock))
         .children(footer(&dock));
     let sidebar = Element::column(Role::Region)
         .with_test_id("threads-sidebar")
         .with_label("Background threads");
-    // why: an open Slack panel takes whatever height the dock leaves under the top bar.
     let inset = AbsoluteInset::new(
         slack_open.then_some(SLACK_PANEL_TOP),
         Some(EDGE),
@@ -425,9 +576,20 @@ fn launcher_clearance(ctx: &RenderCtx<'_>, bottom: f32) -> Element {
     Element::container(Role::Region).with_style(LayoutStyle::default().w(1.0).h(height).shrink(0.0))
 }
 
+enum PillMark {
+    Dot(Color),
+    Icon(IconKind, Color),
+}
+
 pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let threads = ctx.state.dock_threads();
+    let crew = ctx.state.crew_identities(&threads);
+    let hovered_crew = ctx
+        .hovered_test_id
+        .and_then(|id| id.strip_prefix("orbit-bot-"))
+        .and_then(|id| crew.get(id))
+        .copied();
     let groups = &threads.selection.all;
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
@@ -438,47 +600,54 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .chain(&groups.attention)
         .filter(|task| task.merge_queued || task.merge_in_progress)
         .count();
-    let mut segments: Vec<(Color, String)> = [
-        (tokens.warning, cards, count(cards, "card", "cards")),
+    let mut segments: Vec<(PillMark, String)> = [
         (
-            tokens.success,
+            PillMark::Dot(tokens.warning),
+            cards,
+            count(cards, "card", "cards"),
+        ),
+        (
+            PillMark::Dot(tokens.success),
             groups.working.len(),
             format!("{} working", groups.working.len()),
         ),
         (
-            tokens.text_muted,
+            PillMark::Dot(tokens.warning),
             groups.queued.len(),
             format!("{} queued", groups.queued.len()),
         ),
         (
-            tokens.text_muted,
+            PillMark::Dot(tokens.text_muted),
             groups.blocked.len(),
             format!("{} blocked", groups.blocked.len()),
         ),
         (
-            tokens.warning,
+            PillMark::Dot(tokens.warning.with_alpha(0.8)),
             groups.paused.len(),
             format!("{} paused", groups.paused.len()),
         ),
         (
-            tokens.accent_text,
+            PillMark::Icon(IconKind::GitMerge, tokens.accent_text),
             merging,
             format!("{merging} merge queued"),
         ),
     ]
     .into_iter()
     .filter(|(_, n, _)| *n > 0)
-    .map(|(color, _, text)| (color, text))
+    .map(|(mark, _, text)| (mark, text))
     .collect();
     if segments.is_empty() {
         let done = threads.selection.visible.completed.len();
         let hidden = threads.selection.hidden_history.len();
         segments.push(if done > 0 {
-            (tokens.success, format!("{done} done"))
+            (PillMark::Dot(tokens.success), format!("{done} done"))
         } else if hidden > 0 {
-            (tokens.text_muted, format!("History ({hidden})"))
+            (
+                PillMark::Icon(IconKind::History, tokens.text_muted),
+                format!("History ({hidden})"),
+            )
         } else {
-            (tokens.text_muted, "Threads".to_string())
+            (PillMark::Dot(tokens.text_muted), "Threads".to_string())
         });
     }
     let summary = segments
@@ -487,6 +656,13 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .collect::<Vec<_>>()
         .join(", ");
     let hovered = ctx.is_hovered("dock-expand-btn");
+    let text_ink = if hovered_crew.is_some() {
+        tokens.text_strong
+    } else if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
     let mut pill = Element::row(Role::Button)
         .with_test_id("dock-expand-btn")
         .with_label(format!("Show background threads: {summary}"))
@@ -497,33 +673,50 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(10.0)
+                .px(9.0)
                 .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_radius(999.0)
-        .with_background(if hovered {
-            tokens.bg_surface_hover
-        } else {
-            tokens.bg_surface
-        })
-        .with_border(Border::new(1.0, tokens.border_subtle));
-    for (index, (color, text)) in segments.into_iter().enumerate() {
+        .with_radius(999.0);
+    if let Some(identity) = hovered_crew {
+        let accent = Color::parse_css(identity.accent()).unwrap_or(tokens.accent_text);
+        pill = pill
+            .with_background(accent.with_alpha(0.12))
+            .with_border(Border::new(1.0, accent.with_alpha(0.62)))
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 12.0,
+                spread: 0.0,
+                color: accent.with_alpha(0.26),
+            });
+    } else if hovered {
+        pill = pill.with_background(sidebar_row_hover(tokens));
+    }
+    for (index, (mark, text)) in segments.into_iter().enumerate() {
         if index > 0 {
-            pill = pill.child(label("·", 11.0, FontWeight::Regular, tokens.text_muted));
+            pill = pill.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(1.0).h(11.0).shrink(0.0))
+                    .with_background(tokens.border_medium),
+            );
         }
+        let icon_el = match mark {
+            PillMark::Dot(color) => dot(color),
+            PillMark::Icon(icon, color) => Element::icon(icon, color, 11.0),
+        };
         pill = pill.child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
-                .child(dot(color))
-                .child(label(text, 11.0, FontWeight::Medium, tokens.text_secondary)),
+                .child(icon_el)
+                .child(label(text, 11.0, FontWeight::Medium, text_ink)),
         );
     }
-    pill = pill.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 11.0));
+    pill = pill.child(Element::icon(IconKind::ChevronUp, tokens.text_muted, 12.0));
     let layout = compute_threads_dock_layout(ctx.viewport.width);
     let bottom = if layout.lift_pill_above_launcher {
-        ABOVE_LAUNCHER
+        86.0
     } else {
         EDGE
     };
