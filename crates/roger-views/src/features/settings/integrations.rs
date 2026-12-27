@@ -22,7 +22,6 @@ fn credential(view: &View<'_>, entry: &str, id: &str, placeholder: &str) -> Elem
         .child(
             view.field(
                 Field::new(id, info.label, placeholder)
-                    .mono()
                     .secrecy(secrecy)
                     .submit(SettingsAction::SaveCredentials),
             ),
@@ -41,9 +40,16 @@ fn credentials(view: &View<'_>) -> Element {
     let mut card = view
         .card("credentials-card")
         .child(view.card_header(IconKind::KeyRound, "API credentials", Vec::new()))
-        .child(view.card_detail(
-            "Stored locally in Roger settings and never exposed to agent subprocesses. Environment variables LINEAR_API_KEY and SLACK_USER_TOKEN also work as fallbacks.",
-        ));
+        .child(view.card_detail_code(&[
+            (
+                "Stored locally in Roger settings and never exposed to agent subprocesses. Environment variables ",
+                false,
+            ),
+            ("LINEAR_API_KEY", true),
+            (" and ", false),
+            ("SLACK_USER_TOKEN", true),
+            (" also work as fallbacks.", false),
+        ]));
     let mut rows = Vec::new();
     if view.show("linear-key") {
         rows.push(credential(

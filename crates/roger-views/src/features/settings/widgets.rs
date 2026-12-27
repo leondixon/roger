@@ -281,6 +281,38 @@ impl View<'_> {
         self.text_lh(text, 12.0, FontWeight::Regular, 1.45, self.tokens.text_secondary)
     }
 
+    pub fn card_detail_code(&self, segments: &[(&str, bool)]) -> Element {
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: 12.0,
+            weight: FontWeight::Regular,
+            line_height: 1.45,
+            color: self.tokens.text_secondary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let code = TextStyle {
+            font: FontKind::Mono,
+            size: 11.0,
+            ..base
+        };
+        let mut spans = Vec::new();
+        for &(text, is_code) in segments {
+            let style = if is_code { &code } else { &base };
+            for (part, hit) in self.search.parts(text) {
+                let mut span = TextSpan::new(part, style);
+                span.chip = hit.then_some(SpanChip {
+                    fill: self.tokens.accent_soft,
+                    border: None,
+                    radius: 3.0,
+                    pad_x: 0.0,
+                });
+                spans.push(span);
+            }
+        }
+        Element::rich_text(RichText::new(&base, spans))
+    }
+
     pub fn muted(&self, text: &str) -> Element {
         paragraph(text, 12.0, self.tokens.text_muted, 1.45)
     }
