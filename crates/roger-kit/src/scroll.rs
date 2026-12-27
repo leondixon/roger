@@ -472,9 +472,24 @@ pub fn virtual_list(
     tokens: &ResolvedTokens,
     row: impl Fn(usize) -> Element,
 ) -> Element {
+    virtual_list_around(ui, id, count, estimate, None, tokens, row)
+}
+
+pub fn virtual_list_around(
+    ui: &Interaction,
+    id: &str,
+    count: usize,
+    estimate: f32,
+    focus_row: Option<usize>,
+    tokens: &ResolvedTokens,
+    row: impl Fn(usize) -> Element,
+) -> Element {
     let fresh = ScrollState::default();
     let state = ui.scroll.get(id).unwrap_or(&fresh);
-    let window = state.window(count, estimate);
+    let mut window = state.window(count, estimate);
+    if let Some(target) = focus_row.filter(|&r| r < count && !window.contains(&r)) {
+        window = target.saturating_sub(4)..(target + 8).min(count);
+    }
     let spacer =
         |h: f32| Element::container(Role::Region).with_style(LayoutStyle::default().h(h.max(0.0)));
     let known = &state.rows;

@@ -892,6 +892,11 @@ impl Interaction {
         moved
     }
 
+    pub fn pending_reveal_texts(&self, region: &str) -> Option<&[String]> {
+        let (id, texts) = self.reveal_text.as_ref()?;
+        (id == region).then_some(texts.as_slice())
+    }
+
     fn reveal_passage(&mut self, frame: &FrameOutput, measurer: &dyn TextMeasurer) -> bool {
         let Some((id, texts)) = self.reveal_text.take() else {
             return false;
