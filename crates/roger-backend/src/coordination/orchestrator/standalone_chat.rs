@@ -22,7 +22,7 @@ use axum::{
     routing::{get, patch, post},
     Json, Router,
 };
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -30,7 +30,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Mutex};
-use tokio_stream::wrappers::ReceiverStream;
+use crate::http::ReceiverStream;
 use uuid::Uuid;
 
 const DEFAULT_TITLE: &str = "New chat";
@@ -41,35 +41,9 @@ const MAX_ACTIVE_TASKS_SUMMARY: usize = 20;
 static ACTIVE_STREAMS: LazyLock<Mutex<HashMap<String, (String, oneshot::Sender<()>)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-type ApiError = (StatusCode, String);
-
-fn internal(e: String) -> ApiError {
-    (StatusCode::INTERNAL_SERVER_ERROR, e)
-}
-
-fn not_found(msg: impl Into<String>) -> ApiError {
-    (StatusCode::NOT_FOUND, msg.into())
-}
-
-fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": msg.into() }))).into_response()
-}
-
-fn respond<T: IntoResponse>(result: Result<T, ApiError>) -> Response {
-    match result {
-        Ok(body) => body.into_response(),
-        Err((status, msg)) => err_resp(status, msg),
-    }
-}
-
-fn deserialize_optional_nullable<'de, D>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
-}
+use super::side_chat_common::{
+    deserialize_optional_nullable, emit_sse, err_resp, internal, not_found, respond, ApiError,
+};
 
 pub(super) fn standalone_chat_session_id(chat_id: &str) -> String {
     format!("schat_{chat_id}")
@@ -367,12 +341,6 @@ pub(super) fn cut_off(reply: &str) -> String {
         "" => String::new(),
         partial => format!("_This reply was interrupted before it finished._\n\n{partial}"),
     }
-}
-
-async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, event_name: &str, data: String) {
-    let _ = tx
-        .send(Ok(Event::default().event(event_name).data(data)))
-        .await;
 }
 
 #[inline(never)]

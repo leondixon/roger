@@ -486,7 +486,7 @@ pub fn resolve_acp_working_dir(working_dir: Option<&str>, settings: &AppSettings
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_acp_session_key(
     scope: impl Into<String>,
     model_override: Option<&str>,

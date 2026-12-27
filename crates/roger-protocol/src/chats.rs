@@ -165,15 +165,6 @@ pub struct SendChatMessageBody {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-pub struct OrchestratorPromptBody {
-    pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Attachment>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub context_items: Vec<AttachedContextItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ResetOrchestratorResponse {
     pub chat: Chat,
     #[serde(default)]

@@ -14,10 +14,32 @@ pub struct ArtifactPreviewOptions {
 
 /// why: opens one artifact only, so previewed pages never see the backend's own token.
 pub fn artifact_preview_token(token: &str, artifact_id: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, token.as_bytes());
+    use sha2::{Digest, Sha256};
+    const BLOCK_SIZE: usize = 64;
+    let key_bytes = token.as_bytes();
+    let mut key_block = [0u8; BLOCK_SIZE];
+    if key_bytes.len() > BLOCK_SIZE {
+        key_block[..32].copy_from_slice(&Sha256::digest(key_bytes));
+    } else {
+        key_block[..key_bytes.len()].copy_from_slice(key_bytes);
+    }
+    let mut ipad = [0x36u8; BLOCK_SIZE];
+    let mut opad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
     let message = format!("orchestrator-artifact-preview:{artifact_id}");
-    ring::hmac::sign(&key, message.as_bytes())
-        .as_ref()
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    outer
+        .finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()

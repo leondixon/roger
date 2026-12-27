@@ -261,10 +261,6 @@ impl Color {
         [self.r, self.g, self.b, self.a]
     }
 
-    pub fn to_premultiplied(self) -> [f32; 4] {
-        [self.r * self.a, self.g * self.a, self.b * self.a, self.a]
-    }
-
     pub fn parse_css(input: &str) -> Result<Self, String> {
         let s = input.trim();
         if let Some(hex) = s.strip_prefix('#') {
@@ -1558,17 +1554,6 @@ pub enum InputEvent {
 pub struct FocusState {
     pub focused_test_id: Option<String>,
     pub hovered_test_id: Option<String>,
-    pub escape_stack: Vec<String>,
-}
-
-impl FocusState {
-    pub fn push_escape(&mut self, id: impl Into<String>) {
-        self.escape_stack.push(id.into());
-    }
-
-    pub fn pop_escape(&mut self) -> Option<String> {
-        self.escape_stack.pop()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -18,8 +18,6 @@ const OUTPUT_TAIL_BYTES: usize = 512;
 
 struct ActiveTaskRun {
     run: TaskTestRun,
-    #[allow(dead_code)]
-    pid: Option<u32>,
     url_from_output: bool,
 }
 
@@ -425,7 +423,6 @@ impl TaskTestRunner {
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-        let pid = state.terminals.session_pid(&session.id).await;
         let mut run = TaskTestRun {
             id: run_id,
             task_id: task_id.clone(),
@@ -459,7 +456,6 @@ impl TaskTestRunner {
                     task_id.clone(),
                     ActiveTaskRun {
                         run: run.clone(),
-                        pid,
                         url_from_output,
                     },
                 );

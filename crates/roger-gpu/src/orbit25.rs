@@ -1066,6 +1066,7 @@ const fn rgb8(r: u8, g: u8, b: u8) -> Color {
     Color::rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn emit_orbit25(
     out: &mut Vec<QuadInstance>,

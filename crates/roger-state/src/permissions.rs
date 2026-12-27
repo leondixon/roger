@@ -36,21 +36,6 @@ impl AppState {
             .filter(|approval| approval.status == "pending")
     }
 
-    pub fn waiting_approvals_for_task<'a>(
-        &'a self,
-        task_id: &'a str,
-    ) -> impl Iterator<Item = &'a ApprovalRequestRecord> + 'a {
-        self.waiting_approvals().filter(move |approval| {
-            approval.chat_id.as_deref() == Some(task_id)
-                || self
-                    .features
-                    .cards
-                    .request_threads
-                    .get(&approval.id)
-                    .is_some_and(|thread| thread == task_id)
-        })
-    }
-
     /// why: "Always allow" rules outlive the session.
     pub fn saved_approval_rules(&self) -> &[ApprovalRule] {
         &self.prefs.approvals

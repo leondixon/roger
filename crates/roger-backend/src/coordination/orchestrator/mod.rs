@@ -22,6 +22,7 @@ pub mod review_jobs;
 pub mod routes;
 pub mod runner;
 pub mod settle;
+mod side_chat_common;
 pub mod sleep;
 pub mod slack_threads;
 pub mod standalone_chat;

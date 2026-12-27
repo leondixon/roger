@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
 [dependencies]
 roger-protocol.workspace = true
 roger-core.workspace = true
@@ -15,5 +12,4 @@ roger-text.workspace = true
 roger-layout.workspace = true
 roger-state.workspace = true
 roger-kit.workspace = true
-serde.workspace = true
 serde_json.workspace = true

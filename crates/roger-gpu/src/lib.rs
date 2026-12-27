@@ -350,10 +350,6 @@ impl UiRenderer {
         }
     }
 
-    pub fn atlas_mut(&mut self) -> &mut GlyphAtlas {
-        &mut self.atlas
-    }
-
     pub fn images_mut(&mut self) -> &mut ImageStore {
         &mut self.images
     }

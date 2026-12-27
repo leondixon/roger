@@ -463,8 +463,7 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
 
     let db = Database::open(&data_dir).expect("Failed to initialize SQLite database");
     let agents = AgentRegistry::open(&data_dir).expect("Failed to initialize AgentRegistry");
-    providers::spawn_acp_prewarm(db.get_settings().unwrap_or_default());
-    tokio::spawn(workspace::terminal::script_search_path());
+    let initial_settings = db.get_settings().unwrap_or_default();
 
     let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
@@ -479,7 +478,7 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
     let _keep_awake =
         runtime::keep_awake::spawn_keep_awake(move || orchestrator.active_task_count() > 0);
     if !sandbox_mode::enabled() {
-        runtime::build_slots::install(&state.data_dir, &state.db.get_settings().unwrap_or_default());
+        runtime::build_slots::install(&state.data_dir, &initial_settings);
         let _sweeper = coordination::orchestrator::worktree_gc::spawn_sweeper(state.clone());
     }
     let _compute_monitor = tokio::spawn(async move {
@@ -565,9 +564,12 @@ async fn serve(auth_token: Arc<String>, exit_with_launcher: bool) {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("Failed to bind TCP listener");
+    if !sandbox_mode::enabled() {
+        providers::spawn_acp_prewarm(initial_settings);
+    }
     let media_db = startup_state.db.clone();
     tokio::task::spawn_blocking(move || {
-        crate::coordination::orchestrator::media_snapshot::backfill(&media_db);
+        crate::coordination::orchestrator::media_snapshot::backfill_once(&media_db);
     });
     tokio::spawn(async move {
         let _recovery = startup_recovery;

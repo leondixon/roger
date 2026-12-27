@@ -142,6 +142,13 @@ fn sh_quote(path: &Path) -> Result<String, String> {
 }
 
 fn write_atomic(path: &Path, contents: &str, mode: u32) -> Result<(), String> {
+    if let Ok(meta) = fs::metadata(path) {
+        if meta.permissions().mode() & 0o7777 == mode
+            && fs::read_to_string(path).ok().as_deref() == Some(contents)
+        {
+            return Ok(());
+        }
+    }
     let temp = path.with_extension(format!("tmp-{}", std::process::id()));
     fs::write(&temp, contents)
         .and_then(|()| fs::set_permissions(&temp, fs::Permissions::from_mode(mode)))

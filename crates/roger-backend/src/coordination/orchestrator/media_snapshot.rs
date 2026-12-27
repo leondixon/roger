@@ -101,6 +101,35 @@ pub fn backfill(db: &Database) {
     }
 }
 
+pub fn backfill_once(db: &Database) {
+    const KEY: &str = "migration_media_snapshot_backfill_v1";
+    let already_ran = db
+        .with_conn(|conn| {
+            use rusqlite::OptionalExtension;
+            conn.query_row(
+                "SELECT 1 FROM settings WHERE key = ?1",
+                rusqlite::params![KEY],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+        })
+        .ok()
+        .flatten()
+        .is_some();
+    if already_ran {
+        return;
+    }
+    backfill(db);
+    let _ = db.with_conn(|conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json) VALUES (?1, 'true')",
+            rusqlite::params![KEY],
+        )
+        .map_err(|e| e.to_string())
+    });
+}
+
 /// Agents keep editing files after publishing them, so the copies are renewed just before the
 /// thread's worktree is removed.
 pub fn refresh(db: &Database, task_id: &str) {

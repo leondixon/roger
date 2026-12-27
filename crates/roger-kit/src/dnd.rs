@@ -26,10 +26,6 @@ impl DragState {
         self.over.as_deref() == Some(target)
     }
 
-    pub fn is_dragging(&self, source: &str) -> bool {
-        self.current.as_ref().is_some_and(|d| d.id == source)
-    }
-
     pub fn payload(&self) -> Option<&str> {
         self.current
             .as_ref()

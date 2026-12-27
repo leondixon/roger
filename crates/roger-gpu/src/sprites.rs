@@ -495,10 +495,6 @@ const fn rgb8(r: u8, g: u8, b: u8) -> Color {
     Color::rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-pub fn crew_palette(idx: u8) -> CrewPalette {
-    CREW_PALETTES[(idx as usize) % CREW_PALETTES.len()]
-}
-
 pub fn emit_pixel_art(
     out: &mut Vec<QuadInstance>,
     clip_rect: [f32; 4],

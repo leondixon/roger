@@ -5,9 +5,6 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use url::Url;
 
-pub const PREVIEW_TEXT_MAX: usize = 260;
-pub const PREVIEW_MARKDOWN_MAX: usize = 2400;
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LinearIssuePreview {
     pub code: String,

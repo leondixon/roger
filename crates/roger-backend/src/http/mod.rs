@@ -165,6 +165,25 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+pub(crate) struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
+
+impl<T> ReceiverStream<T> {
+    pub(crate) fn new(rx: tokio::sync::mpsc::Receiver<T>) -> Self {
+        Self(rx)
+    }
+}
+
+impl<T> futures_util::Stream for ReceiverStream<T> {
+    type Item = T;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
 pub(super) fn err_resp(status: StatusCode, msg: String) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }

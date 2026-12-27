@@ -84,8 +84,10 @@ struct FilmSceneTimingJson {
     speech_start: Option<f64>,
     #[serde(default)]
     speech_end: Option<f64>,
+    #[cfg(test)]
     #[serde(default)]
     words: Vec<TimedWord>,
+    #[cfg(test)]
     #[serde(default)]
     cues: BTreeMap<String, f64>,
 }
@@ -199,10 +201,12 @@ fn build_beat_film_script(storyboard: &Storyboard) -> (String, Vec<PlannedSceneB
     (out, planned_scenes)
 }
 
+#[cfg(test)]
 pub fn build_film_script(storyboard: &Storyboard) -> String {
     build_beat_film_script(storyboard).0
 }
 
+#[cfg(test)]
 pub fn parse_film_timing_json(json_str: &str, audio_path: PathBuf) -> Result<VoiceTrack, String> {
     let parsed: FilmTimingJson = serde_json::from_str(json_str)
         .map_err(|e| format!("Failed to parse film timing.json: {e}"))?;

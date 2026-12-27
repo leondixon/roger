@@ -2,8 +2,6 @@ use super::text::non_empty;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const SHORTCUTS_STORAGE_KEY: &str = "roger.shortcuts.v1";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ShortcutCommand {

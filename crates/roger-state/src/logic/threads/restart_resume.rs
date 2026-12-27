@@ -3,7 +3,6 @@ use super::time::parse_ms;
 use roger_protocol::{OrchTask, OrchTaskStatus};
 
 pub const RESUME_TOAST_SETTLE_MS: i64 = 1500;
-pub const RESUME_ANNOUNCED_STORAGE_KEY: &str = "roger.orchestrator.lastAnnouncedResume";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RestartResume<'a> {

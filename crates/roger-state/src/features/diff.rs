@@ -44,10 +44,6 @@ impl DiffState {
             .is_some_and(|paths| paths.contains(path))
     }
 
-    pub fn reviewed_count(&self, task_id: &str) -> usize {
-        self.reviewed.get(task_id).map_or(0, BTreeSet::len)
-    }
-
     pub fn tier(&self) -> DiffTierFilter {
         DiffTierFilter::ALL
             .get(self.tier)

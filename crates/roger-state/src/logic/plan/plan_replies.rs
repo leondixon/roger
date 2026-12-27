@@ -566,10 +566,6 @@ pub fn format_reply_status_line(replies: &[OrchPlanReply], reply: &OrchPlanReply
     format!("{prefix}The plan updates once {scope} {open} replies are finished.")
 }
 
-pub fn decision_card_key(decision_id: &str) -> String {
-    format!("decision:{decision_id}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::inline_quote::insert_inline_quote;

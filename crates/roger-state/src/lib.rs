@@ -81,14 +81,6 @@ impl SharedAppState {
         self.inner.read().clone()
     }
 
-    pub fn read_with<R>(&self, f: impl FnOnce(&AppState) -> R) -> R {
-        f(&self.inner.read())
-    }
-
-    pub fn write_with<R>(&self, f: impl FnOnce(&mut AppState) -> R) -> R {
-        f(&mut self.inner.write())
-    }
-
     pub fn apply_action(&self, action: UiAction) -> Option<BackendEffect> {
         self.inner.write().apply_action(action)
     }
@@ -833,38 +825,6 @@ impl AppState {
         }
     }
 
-    /// Effective selected target project for the read-only/audit card override row.
-    /// Returns `None` for repo-less, or `Some(project_id)` for a repository.
-    pub fn effective_audit_target_project_id(
-        &self,
-        source_task: &OrchTask,
-        selected_actions: &[&roger_protocol::OrchSuggestedAction],
-    ) -> Option<String> {
-        if let Some(ov) = self.audit_target_project_override.as_deref() {
-            return if ov.is_empty() || ov == NO_REPO_PROJECT_ID {
-                None
-            } else {
-                Some(ov.to_string())
-            };
-        }
-        if selected_actions.len() == 1 {
-            if let Some(pid) = selected_actions[0]
-                .project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(pid.to_string());
-            }
-        }
-        source_task
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    }
-
     pub(crate) fn resolve_target_project_label(&self, project_id: &str) -> String {
         self.projects
             .iter()
@@ -956,11 +916,6 @@ impl AppState {
                 ),
             })
             .collect()
-    }
-
-    pub fn selected_task(&self) -> Option<&OrchTask> {
-        let id = self.selected_task_id.as_deref()?;
-        self.task_by_id(id)
     }
 
     pub fn task_by_id(&self, task_id: &str) -> Option<&OrchTask> {

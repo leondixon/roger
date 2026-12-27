@@ -432,6 +432,7 @@ pub fn normalize_spoken_text(raw: &str) -> String {
 }
 
 impl InfographicScene {
+    #[cfg(test)]
     pub fn target_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
         match self.layout {

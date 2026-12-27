@@ -8,8 +8,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub const NODE_WIDTH: f32 = 220.0;
 pub const NODE_HEIGHT: f32 = 112.0;
-pub const HUB_WIDTH: f32 = 180.0;
-pub const HUB_HEIGHT: f32 = 56.0;
 const GAP: f32 = 24.0;
 const MIN_RADIUS: f32 = 270.0;
 const STRETCH: f32 = 1.35;
