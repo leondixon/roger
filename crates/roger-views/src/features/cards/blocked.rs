@@ -97,6 +97,15 @@ pub fn build_blocked_card(
     }
 
     let mut content = body(ctx, &format!("blocked-body-{id}"))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(1.0)
+                .min_h(0.0)
+                .padding(Edges::new(16.0, 22.0, 18.0, 22.0))
+                .gap(18.0)
+                .clip(),
+        )
         .child(heading(ctx, &task.title))
         .child(section(ctx, "What this thread will do").child(markdown(
             ctx,
@@ -147,7 +156,8 @@ pub fn build_blocked_card(
             .align(Align::Center)
             .gap(8.0)
             .shrink(0.0),
-    );
+    )
+    .with_background(tokens.bg_chat);
 
     base.child(head_with_controls(
         ctx,
@@ -226,6 +236,8 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     let card = item.and_then(|item| hover_preview(ctx, &test_id, &item));
     let hovered = action.is_some() && ctx.is_hovered(&test_id);
     let spoken = status.map_or_else(|| name.to_string(), |status| format!("{name}, {status}"));
+    let mut name_el = label(name, 12.5, FontWeight::Medium, tokens.text_primary).ellipsis();
+    name_el.style.max_width = roger_layout::Dim::Px(190.0);
     let mut chip = Element::row(if action.is_some() {
         Role::Button
     } else {
@@ -257,7 +269,7 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
             .with_background(ink)
             .with_radius(3.0),
     )
-    .child(label(name, 12.5, FontWeight::Medium, tokens.text_primary));
+    .child(name_el);
     if let Some(status) = status {
         chip = chip.child(label(status, 11.5, FontWeight::Regular, ink));
     }

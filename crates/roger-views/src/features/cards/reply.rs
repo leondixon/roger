@@ -1,6 +1,6 @@
 use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
-use super::shell::{body, footer, head_with_controls, markdown, prose, row, CardButton};
+use super::shell::{body, head_with_controls, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -253,10 +253,25 @@ pub fn build_reply_card(
                 .child(label(model, 11.0, FontWeight::Regular, tokens.text_secondary)),
         );
     }
-    details.extend(chips(ctx, reply));
+    let thread_chips = chips(ctx, reply);
+    if !thread_chips.is_empty() {
+        details.push(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                .children(thread_chips),
+        );
+    }
 
     let mut turns = stick_to_end(
-        body(ctx, &format!("reply-body-{}", reply.id)),
+        body(ctx, &format!("reply-body-{}", reply.id)).with_style(
+            LayoutStyle::column()
+                .w_full()
+                .shrink(1.0)
+                .min_h(0.0)
+                .padding(Edges::new(16.0, 22.0, 18.0, 22.0))
+                .gap(16.0)
+                .clip(),
+        ),
         ctx.ui,
         format!("{}-{busy}", reply.turns.len()),
     );
@@ -302,14 +317,22 @@ pub fn build_reply_card(
             catch_all: true,
         },
     );
-    let actions = footer(
-        vec![label(
+    let actions = row()
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .align(Align::Center)
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .child(label(
             "Select text to Quote · Reply in-card or spin up a thread",
             11.0,
             FontWeight::Regular,
             tokens.text_muted,
-        )],
-        vec![
+        ))
+        .child(roger_kit::spacer())
+        .child(
             CardButton::new(
                 "reply-to-chat",
                 "Continue in Chat",
@@ -319,6 +342,8 @@ pub fn build_reply_card(
             .icon(IconKind::MessageSquare)
             .enabled(!busy && !opening)
             .build(ctx),
+        )
+        .child(
             CardButton::new(
                 "reply-dismiss",
                 "Dismiss",
@@ -329,12 +354,13 @@ pub fn build_reply_card(
             .kbd("⌘2")
             .enabled(!opening)
             .build(ctx),
+        )
+        .child(
             CardButton::new("reply-send", "Reply", send)
                 .variant(ButtonVariant::Primary)
                 .enabled(written && !busy && !opening && !uploading)
                 .build(ctx),
-        ],
-    );
+        );
 
     let mut reply_head = head_with_controls(
         ctx,
@@ -362,12 +388,13 @@ pub fn build_reply_card(
                 .with_style(
                     LayoutStyle::column()
                         .w_full()
-                        .px(22.0)
-                        .py(10.0)
+                        .padding(Edges::new(12.0, 22.0, 14.0, 22.0))
+                        .gap(10.0)
                         .align(Align::Stretch)
                         .shrink(0.0),
                 )
-                .child(input),
+                .with_background(tokens.bg_chat)
+                .child(input)
+                .child(actions),
         )
-        .child(actions)
 }

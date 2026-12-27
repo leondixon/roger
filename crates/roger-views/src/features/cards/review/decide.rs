@@ -133,13 +133,22 @@ fn tone(card: &Card, danger: bool) -> Color {
 
 fn bar(card: &Card, danger: bool, test_id: &str) -> Element {
     let tone = tone(card, danger);
+    let dark = card.ctx.tokens.theme == roger_core::ThemeMode::Dark;
+    let border_alpha = if danger {
+        if dark { 0.38 } else { 0.30 }
+    } else if dark {
+        0.36
+    } else {
+        0.30
+    };
+    let fill_alpha = if danger && !dark { 0.09 } else { 0.14 };
     Element::column(Role::Alert)
         .with_test_id(test_id)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(
             Element::container(Role::Region)
                 .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
-                .with_background(tone.with_alpha(0.35)),
+                .with_background(tone.with_alpha(border_alpha)),
         )
         .child(
             Element::column(Role::Region)
@@ -150,7 +159,7 @@ fn bar(card: &Card, danger: bool, test_id: &str) -> Element {
                         .gap(9.0)
                         .shrink(0.0),
                 )
-                .with_background(tone.with_alpha(0.09)),
+                .with_background(tone.with_alpha(fill_alpha)),
         )
 }
 
@@ -199,7 +208,7 @@ fn heading(card: &Card, danger: bool, title: &str, detail: &str) -> Element {
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().grow(1.0).min_w(0.0).gap(2.0))
                 .child(label(title, 12.0, FontWeight::SemiBold, tokens.text_strong))
-                .child(paragraph(detail, 11.5, tokens.text_secondary, 1.4)),
+                .child(paragraph(detail, 11.0, tokens.text_primary, 1.45)),
         )
 }
 
@@ -230,7 +239,7 @@ fn push_recovery(card: &Card) -> Vec<Element> {
         vec![
             heading(card, false, &title, error),
             actions,
-            indented(paragraph(hint, 10.5, tokens.text_muted, 1.4)),
+            indented(paragraph(hint, 10.0, tokens.text_muted, 1.4)),
         ],
     );
     vec![
@@ -239,7 +248,7 @@ fn push_recovery(card: &Card) -> Vec<Element> {
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .padding(Edges::new(0.0, PAD_X, 6.0, PAD_X))
+                    .padding(Edges::new(0.0, PAD_X, 10.0, PAD_X))
                     .shrink(0.0),
             )
             .child(card.composer()),
@@ -514,7 +523,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
     }
     body_items.push(indented(lines(actions, 5)));
     if let Some(hint) = view.hint.filter(|_| !fixing) {
-        body_items.push(indented(paragraph(hint, 10.5, tokens.text_muted, 1.4)));
+        body_items.push(indented(paragraph(hint, 10.0, tokens.text_muted, 1.4)));
     }
     Some(bar_inner(
         bar(card, danger, "review-blocker")

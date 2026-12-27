@@ -98,6 +98,104 @@ pub(crate) fn shown_side_chat<'a>(
         .find(|chat| chat.id == *shown)
 }
 
+pub(crate) fn plan_side_branch_pill(ctx: &RenderCtx<'_>, decision_id: &str) -> Option<Element> {
+    let chat = shown_side_chat(ctx, decision_id)?;
+    let count = active_edit_count(chat);
+    if count == 0 {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let shown = ctx
+        .state
+        .features
+        .cards
+        .side_plan
+        .get(&chat.id)
+        .copied()
+        .unwrap_or_default();
+    let viewing_base = shown == SidePlanView::Base;
+    let next = if viewing_base {
+        SidePlanView::Draft
+    } else {
+        SidePlanView::Base
+    };
+    let toggle_id = "plan-stepper-branch-toggle";
+    let hovered = ctx.is_hovered(toggle_id);
+    let noun = if count == 1 { "edit" } else { "edits" };
+    let dark = tokens.theme == ThemeMode::Dark;
+    let border_alpha = if dark { 0.36 } else { 0.30 };
+    Some(
+        Element::row(Role::Status)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::new(3.0, 4.0, 3.0, 9.0))
+                    .gap(7.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.warning.with_alpha(0.14))
+            .with_border(Border::new(1.0, tokens.warning.with_alpha(border_alpha)))
+            .with_radius(999.0)
+            .child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                    .with_background(tokens.spark)
+                    .with_radius(3.0),
+            )
+            .child(label(
+                format!("Branch · {count} live {noun}"),
+                11.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            ))
+            .child(
+                Element::row(Role::Button)
+                    .with_test_id(toggle_id)
+                    .with_label(if viewing_base {
+                        "Back to branch"
+                    } else {
+                        "View base"
+                    })
+                    .with_action(
+                        CardsAction::ShowSidePlan {
+                            chat_id: chat.id.clone(),
+                            view: next,
+                        }
+                        .into(),
+                    )
+                    .with_focusable(true)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(7.0, 1.0))
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if hovered {
+                        tokens.bg_surface_hover
+                    } else {
+                        tokens.bg_surface
+                    })
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(999.0)
+                    .child(label(
+                        if viewing_base {
+                            "Back to branch"
+                        } else {
+                            "View base"
+                        },
+                        11.0,
+                        FontWeight::Medium,
+                        if hovered {
+                            tokens.text_strong
+                        } else {
+                            tokens.text_primary
+                        },
+                    )),
+            ),
+    )
+}
+
 fn action_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -524,13 +622,32 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         chat_id: chat.id.clone(),
     };
     let merged = chat.status == "merged";
+    let count = active_edit_count(chat);
     let mut footer = row(11.0);
     if merged {
+        footer = footer.child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                        .with_background(tokens.success)
+                        .with_radius(3.0),
+                )
+                .child(label(
+                    "Merged into plan",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.success,
+                )),
+        );
+    } else if count > 0 {
+        let noun = if count == 1 { "edit" } else { "edits" };
         footer = footer.child(label(
-            "Merged into plan",
+            format!("{count} live {noun} on this tab"),
             11.0,
-            FontWeight::Medium,
-            tokens.success,
+            FontWeight::Regular,
+            tokens.text_muted,
         ));
     }
     let busy = ctx.state.is_loading(discard.clone());
@@ -609,6 +726,43 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             } else {
                 Color::TRANSPARENT
             });
+        let dot = if active_edit_count(tab) > 0 {
+            Some(tokens.spark)
+        } else if tab.status == "merged" {
+            Some(tokens.success)
+        } else {
+            None
+        };
+        let mut label_row = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(6.0)
+                    .min_w(0.0)
+                    .shrink(1.0)
+                    .clip(),
+            );
+        if let Some(dot_color) = dot {
+            label_row = label_row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                    .with_background(dot_color)
+                    .with_radius(3.0),
+            );
+        }
+        label_row = label_row.child(
+            label(
+                tab.title.as_str(),
+                11.0,
+                if selected {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                fg,
+            )
+            .ellipsis(),
+        );
         let mut tab_el = Element::column(Role::Tab)
             .with_test_id(&test_id)
             .with_label(tab.title.clone())
@@ -630,19 +784,7 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     .shrink(0.0)
                     .clip(),
             )
-            .child(
-                label(
-                    tab.title.as_str(),
-                    11.0,
-                    if selected {
-                        FontWeight::SemiBold
-                    } else {
-                        FontWeight::Medium
-                    },
-                    fg,
-                )
-                .ellipsis(),
-            )
+            .child(label_row)
             .child(underline);
         tab_el.style.max_width = Dim::Px(156.0);
         tabs = tabs.child(tab_el);
@@ -825,7 +967,7 @@ pub fn beside_side_chat(
     let (mut split, rule) = if stacked {
         main.style.height = Dim::Px(0.0);
         side.style.height = Dim::Px(0.0);
-        side.style.flex_grow = 1.0;
+        side.style.flex_grow = 2.0;
         let mut split = Element::column(Role::Region).with_style(LayoutStyle::column());
         split.style.height = Dim::Px(ctx.viewport.height);
         (split, divider(ctx.tokens))

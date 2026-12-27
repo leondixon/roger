@@ -117,7 +117,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
                     .clip(),
             );
         if ctx.state.features.chats.live_reply(&streaming).is_some() {
-            label_row = label_row.child(Element::icon(IconKind::Refresh, tokens.accent_text, 10.0));
+            label_row = label_row.child(Element::icon(IconKind::Loader2, tokens.accent_text, 9.0));
         }
         label_row = label_row.child(label(title.clone(), 11.0, weight, fg).ellipsis());
         let underline = Element::container(Role::Region)
@@ -227,13 +227,6 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
     bar.child(controls)
 }
 
-fn shortened(mut button: Element) -> Element {
-    button.style.min_width = Dim::Px(0.0);
-    button.style.flex_shrink = 1.0;
-    button.children = button.children.into_iter().map(Element::ellipsis).collect();
-    button
-}
-
 fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Element {
     let tokens = ctx.tokens;
     let mut list = scroll_area(ctx.ui, "standalone-archived-rows", tokens)
@@ -316,18 +309,44 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
     let state = ctx.state;
     let mut pills = Vec::new();
     let chip = |test_id: String, text: String, name: String, icon, action: UiAction| {
-        let mut chip = small_button(
-            ctx,
-            &test_id,
-            text,
-            ButtonVariant::Secondary,
-            Some(icon),
-            action,
-        )
-        .with_label(name.clone())
-        .with_tooltip(name);
-        chip.style.max_width = Dim::Px(220.0);
-        shortened(chip)
+        let hovered = ctx.is_hovered(&test_id);
+        let fg = if hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_secondary
+        };
+        let mut style = LayoutStyle::row()
+            .h(22.0)
+            .px(8.0)
+            .gap(5.0)
+            .align(Align::Center)
+            .shrink(0.0)
+            .clip();
+        style.max_width = Dim::Px(220.0);
+        Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(name.clone())
+            .with_tooltip(name)
+            .with_action(action)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(style)
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_elevated
+            })
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(999.0)
+            .child(Element::icon(icon, fg, 10.0))
+            .child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis())
     };
     let project = chat
         .project_id

@@ -1,16 +1,125 @@
-use crate::main_view::RenderCtx;
+use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
     Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
     Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{button, hstack, label, spacer, status_dot, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_core::ResolvedTokens;
 use roger_protocol::OrchTask;
 use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use roger_state::logic::integrations::request_origin::request_origin_label;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
+
+pub(crate) fn meta_sep(tokens: &ResolvedTokens) -> Element {
+    Element::text(
+        "·",
+        TextStyle {
+            font: FontKind::Sans,
+            size: 11.0,
+            weight: FontWeight::Regular,
+            line_height: 1.3,
+            color: tokens.border_medium,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+    .with_style(LayoutStyle::default().shrink(0.0))
+}
+
+pub(crate) struct HeadItem {
+    pub element: Element,
+    pub width: f32,
+    pub sep: bool,
+}
+
+impl HeadItem {
+    pub(crate) fn new(element: Element, width: f32) -> Self {
+        Self {
+            element,
+            width,
+            sep: true,
+        }
+    }
+
+    pub(crate) fn without_sep(element: Element, width: f32) -> Self {
+        Self {
+            element,
+            width,
+            sep: false,
+        }
+    }
+}
+
+pub(crate) fn wrap_head_items(
+    items: Vec<HeadItem>,
+    max_width: f32,
+    tokens: &ResolvedTokens,
+) -> Element {
+    let limit = max_width.max(160.0);
+    let mut rows: Vec<Vec<Element>> = Vec::new();
+    let mut current: Vec<Element> = Vec::new();
+    let mut used = 0.0_f32;
+
+    for item in items {
+        let sep_w = if item.sep && !current.is_empty() {
+            16.0
+        } else if !current.is_empty() {
+            7.0
+        } else {
+            0.0
+        };
+        if !current.is_empty() && used + sep_w + item.width > limit {
+            rows.push(std::mem::take(&mut current));
+            used = 0.0;
+        }
+        if !current.is_empty() {
+            if item.sep {
+                current.push(meta_sep(tokens));
+                used += 16.0;
+            } else {
+                used += 7.0;
+            }
+        }
+        used += item.width;
+        current.push(item.element);
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+
+    let make_row = |children: Vec<Element>| {
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(7.0)
+                    .align(Align::Center)
+                    .min_w(0.0)
+                    .clip(),
+            )
+            .children(children)
+    };
+
+    if rows.len() <= 1 {
+        let mut row = make_row(rows.into_iter().next().unwrap_or_default());
+        row.style = row.style.grow(1.0).shrink(1.0);
+        return row;
+    }
+
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .clip(),
+        )
+        .children(rows.into_iter().map(make_row))
+}
 
 fn meta(ctx: &RenderCtx<'_>, text: impl Into<String>) -> Element {
     label(text, 11.0, FontWeight::Regular, ctx.tokens.text_muted)
@@ -81,7 +190,8 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             .with_cursor(CursorKind::Pointer)
             .with_style(
                 LayoutStyle::row()
-                    .px(4.0)
+                    .padding(Edges::xy(6.0, 1.0))
+                    .margin(Edges::xy(-4.0, -1.0))
                     .gap(4.0)
                     .align(Align::Center)
                     .shrink(0.0),
@@ -92,7 +202,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
                 Color::TRANSPARENT
             })
             .with_border(Border::new(1.0, border))
-            .with_radius(4.0)
+            .with_radius(5.0)
             .child(label(name, 11.0, FontWeight::Regular, fg))
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
@@ -112,106 +222,104 @@ pub(super) fn request_head(
     } else {
         (Tone::Danger, tokens.danger)
     };
-    let mut line1 = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .align(Align::Center)
-                .clip(),
-        )
-        .child(
-            hstack(6.0)
-                .child(status_dot(tone, 6.0, tokens))
-                .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
-        );
-    let mut line2_parts: Vec<Element> = Vec::new();
+    let mut items = vec![HeadItem::without_sep(
+        hstack(6.0)
+            .child(status_dot(tone, 6.0, tokens))
+            .child(label(kind, 11.0, FontWeight::SemiBold, kind_color)),
+        12.0 + kind.chars().count() as f32 * 5.6,
+    )];
+
     match task {
         None => {
             let launcher = ctx.state.chat.as_ref().map(|chat| chat.id.as_str());
-            line1 = line1.child(meta(ctx, request_origin_label(chat_id, launcher)));
+            let origin = request_origin_label(chat_id, launcher);
+            let width = origin.chars().count() as f32 * 5.3;
+            items.push(HeadItem::new(meta(ctx, origin), width));
         }
         Some(task) => {
             if should_show_card_header_title(Some(&task.title), Some(heading)) {
-                let title = label(
+                let mut title = label(
                     task.title.as_str(),
                     11.0,
                     FontWeight::Medium,
-                    tokens.text_strong,
-                );
-                line1 = line1.child(title.ellipsis());
+                    tokens.text_primary,
+                )
+                .ellipsis();
+                title.style.max_width = Dim::Px(260.0);
+                let width = (task.title.chars().count() as f32 * 5.4).min(260.0);
+                items.push(HeadItem::new(
+                    title.with_tooltip(task.title.clone()),
+                    width,
+                ));
             }
             if let Some(key) = assigned_issue_key(task) {
-                line1 = line1.child(label(key, 11.0, FontWeight::SemiBold, tokens.text_primary));
+                let width = key.chars().count() as f32 * 5.8;
+                items.push(HeadItem::new(
+                    label(key, 11.0, FontWeight::SemiBold, tokens.text_primary),
+                    width,
+                ));
             } else if let Some(id) = internal_id(ctx, task) {
-                line1 = line1.child(Element::text(
-                    id,
-                    TextStyle {
-                        font: FontKind::Mono,
-                        size: 11.0,
-                        weight: FontWeight::Medium,
-                        line_height: 1.3,
-                        color: tokens.text_muted,
-                        align: TextAlign::Left,
-                        wrap: false,
-                    },
+                let width = id.chars().count() as f32 * 6.2;
+                items.push(HeadItem::new(
+                    Element::text(
+                        id,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Medium,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    )
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+                    width,
                 ));
             }
             if let Some(project) = ctx.state.project_name_for(task.project_id.as_deref()) {
-                line1 = line1.child(meta(ctx, project));
+                let width = project.chars().count() as f32 * 5.3;
+                items.push(HeadItem::new(meta(ctx, project), width));
             }
             if let Some(branch) = task.branch.as_deref().filter(|branch| !branch.is_empty()) {
-                let mut name = hstack(4.0)
+                let width = 15.0 + branch.chars().count() as f32 * 6.2;
+                let name = hstack(4.0)
                     .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
-                    .child(
-                        Element::text(
-                            branch,
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 11.0,
-                                weight: FontWeight::Regular,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Left,
-                                wrap: false,
-                            },
-                        )
-                        .ellipsis(),
-                    );
-                name.style = name.style.min_w(0.0).shrink(1.0);
-                line2_parts.push(name);
+                    .child(Element::text(
+                        branch,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.3,
+                            color: tokens.text_muted,
+                            align: TextAlign::Left,
+                            wrap: false,
+                        },
+                    ));
+                items.push(HeadItem::new(name, width));
             }
             let model =
                 format_task_model_label(&task.model, ctx.state.features.settings.models.as_ref());
-            if !model.is_empty() {
-                line2_parts.push(meta(ctx, model).ellipsis());
+            let model_text = if model.is_empty() {
+                task.model.clone()
+            } else {
+                model
+            };
+            if !model_text.is_empty() {
+                let width = model_text.chars().count() as f32 * 5.3;
+                items.push(HeadItem::new(meta(ctx, model_text), width));
             }
         }
     }
 
-    let mut left = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
-                .gap(4.0)
-                .clip(),
-        )
-        .child(line1);
-    if !line2_parts.is_empty() {
-        left = left.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .gap(10.0)
-                        .align(Align::Center)
-                        .clip(),
-                )
-                .children(line2_parts),
-        );
-    }
+    let pos_text = format!("{} / {total}", index + 1);
+    let right_w = pos_text.chars().count() as f32 * 6.4 + 12.0;
+    let left = wrap_head_items(
+        items,
+        deck_card_inner_width(ctx, false, false) - right_w,
+        tokens,
+    );
 
     Element::row(roger_core::Role::Region)
         .with_style(
@@ -226,7 +334,7 @@ pub(super) fn request_head(
         .child(spacer())
         .child(
             Element::text(
-                format!("{} / {total}", index + 1),
+                pos_text,
                 TextStyle {
                     font: FontKind::Mono,
                     size: 11.0,

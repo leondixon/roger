@@ -2,12 +2,13 @@ use super::head::{artifacts_footer, request_head};
 use crate::features::composer::{composer, Composer};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges,
-    FontKind, FontWeight, IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
+    AnchorTo, ApprovalField, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight,
+    IconKind, RichText, Role, SpanChip, SubmitKey, TextAlign, TextSpan, TextStyle, UiAction,
+    UiCommand,
 };
 use roger_kit::{
-    button_with_kbd, divider, hstack, label, menu, mono_line, paragraph, popover,
-    rich::MarkdownView, scroll_area, spacer, text_field, ButtonVariant, FieldProps, MenuItem,
+    button_with_kbd, divider, hstack, label, menu, mono_line, paragraph, popover, scroll_area,
+    spacer, text_field, ButtonVariant, FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, LayoutStyle, Placement};
 use roger_protocol::{ApprovalRequestRecord, SlackChannel, SlackCommand};
@@ -18,6 +19,9 @@ use roger_state::features::cards::approval::{
 use roger_state::features::cards::{approval_field, ApprovalForm};
 use roger_state::logic::integrations::slack::{
     conversation_name, describe_dm_access, describe_post, group_channels, pinged_names, read_people,
+};
+use roger_state::logic::integrations::slack_mrkdwn::{
+    parse_slack_mrkdwn, SlackBlock, SlackBlockKind, SlackInline, SlackMark,
 };
 use roger_state::DeckCard;
 use std::ops::RangeInclusive;
@@ -146,19 +150,21 @@ impl Card<'_> {
         let border = if self.ctx.ui.is_focused(&id) {
             tokens.accent_border
         } else {
-            tokens.border_medium
+            Color::TRANSPARENT
         };
+        let mut style = LayoutStyle::row()
+            .w_full()
+            .px(if multiline { 14.0 } else { 9.0 })
+            .py(if multiline { 12.0 } else { 6.0 })
+            .shrink(0.0);
+        if multiline {
+            style = style.min_h(180.0);
+        }
         Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .px(10.0)
-                    .py(if multiline { 8.0 } else { 6.0 })
-                    .shrink(0.0),
-            )
+            .with_style(style)
             .with_background(tokens.bg_elevated)
             .with_border(Border::new(1.0, border))
-            .with_radius(8.0)
+            .with_radius(7.0)
             .child(editor)
     }
 
@@ -348,14 +354,13 @@ impl Card<'_> {
             .with_style(
                 LayoutStyle::row()
                     .w_full()
-                    .px(12.0)
-                    .py(7.0)
-                    .gap(8.0)
+                    .min_h(34.0)
+                    .gap(10.0)
                     .align(Align::Center)
                     .shrink(0.0),
             )
             .child(
-                label(name, 11.5, FontWeight::Medium, self.ctx.tokens.text_muted)
+                label(name, 13.0, FontWeight::Regular, self.ctx.tokens.text_muted)
                     .with_style(LayoutStyle::default().w(36.0).shrink(0.0)),
             )
             .child(value)
@@ -365,9 +370,9 @@ impl Card<'_> {
         let tokens = self.ctx.tokens;
         let post = describe_post(&self.approval.payload);
         let mut envelope = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().shrink(0.0));
+            .with_style(LayoutStyle::column().w_full().px(14.0).shrink(0.0));
         if let Some(from) = post.from {
-            let from = label(from.clone(), 12.5, FontWeight::Regular, tokens.text_primary)
+            let from = label(from.clone(), 13.0, FontWeight::Regular, tokens.text_primary)
                 .with_test_id("appr-from")
                 .with_label(from);
             envelope = envelope
@@ -394,6 +399,7 @@ impl Card<'_> {
                 LayoutStyle::row()
                     .px(6.0)
                     .py(3.0)
+                    .margin(Edges::new(0.0, 0.0, 0.0, -6.0))
                     .gap(5.0)
                     .align(Align::Center)
                     .shrink(0.0),
@@ -404,9 +410,17 @@ impl Card<'_> {
                 Color::TRANSPARENT
             })
             .with_radius(tokens.radius_sm)
-            .child(label(to, 12.5, FontWeight::Regular, tokens.text_primary))
+            .child(label(to, 13.0, FontWeight::Regular, tokens.text_primary))
             .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
-        let mut value = hstack(8.0).child(trigger);
+        let mut value = hstack(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .align(Align::Center),
+            )
+            .child(trigger);
         if post.is_reply {
             let how = if self.form.destination.is_some() {
                 "Sends as a new message"
@@ -414,15 +428,150 @@ impl Card<'_> {
                 "Reply in thread"
             };
             value = value.child(
-                label(how, 11.5, FontWeight::Regular, tokens.text_muted)
-                    .with_test_id("appr-reply")
-                    .with_label(how),
+                label(
+                    format!("· {how}"),
+                    13.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                )
+                .with_test_id("appr-reply")
+                .with_label(how),
             );
         }
         if let Some(chip) = self.revert_chip(ApprovalField::Destination, "destination") {
-            value = value.child(chip);
+            value = value.child(spacer()).child(chip);
         }
-        envelope.child(self.envelope_row("To", value))
+        envelope
+            .child(self.envelope_row("To", value))
+            .child(divider(tokens))
+    }
+
+    fn push_slack_spans(
+        &self,
+        inlines: &[SlackInline],
+        base: &TextStyle,
+        bold: bool,
+        italic: bool,
+        strike: bool,
+        out: &mut Vec<TextSpan>,
+    ) {
+        let tokens = self.ctx.tokens;
+        for inline in inlines {
+            match inline {
+                SlackInline::Text(text) => {
+                    let mut span = TextSpan::new(text.clone(), base);
+                    if bold {
+                        span.weight = FontWeight::SemiBold;
+                    }
+                    span.italic = italic;
+                    span.strike = strike;
+                    out.push(span);
+                }
+                SlackInline::Code(code) => {
+                    let mut span = TextSpan::new(code.clone(), base);
+                    span.font = FontKind::Mono;
+                    span.size = 12.0;
+                    span.chip = Some(SpanChip {
+                        fill: tokens.bg_surface_hover,
+                        border: None,
+                        radius: 4.0,
+                        pad_x: 3.0,
+                    });
+                    out.push(span);
+                }
+                SlackInline::Styled { mark, children } => {
+                    self.push_slack_spans(
+                        children,
+                        base,
+                        bold || *mark == SlackMark::Bold,
+                        italic || *mark == SlackMark::Italic,
+                        strike || *mark == SlackMark::Strike,
+                        out,
+                    );
+                }
+                SlackInline::Link { shown, .. } => {
+                    let mut span = TextSpan::new(shown.clone(), base);
+                    span.color = tokens.accent_text;
+                    if bold {
+                        span.weight = FontWeight::SemiBold;
+                    }
+                    span.italic = italic;
+                    span.strike = strike;
+                    out.push(span);
+                }
+                SlackInline::Mention { shown, .. } => {
+                    let mut span = TextSpan::new(shown.clone(), base);
+                    span.color = tokens.accent_text;
+                    span.chip = Some(SpanChip {
+                        fill: tokens.accent_soft,
+                        border: None,
+                        radius: 4.0,
+                        pad_x: 3.0,
+                    });
+                    out.push(span);
+                }
+            }
+        }
+    }
+
+    fn slack_block(&self, block: &SlackBlock) -> Element {
+        let tokens = self.ctx.tokens;
+        let base = TextStyle {
+            font: FontKind::Sans,
+            size: 14.0,
+            weight: FontWeight::Regular,
+            line_height: 1.55,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        if block.kind == SlackBlockKind::Code {
+            return Element::column(Role::CodeBlock)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .margin(Edges::xy(0.0, 4.0))
+                        .padding(Edges::xy(10.0, 8.0))
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface_hover)
+                .with_radius(8.0)
+                .child(Element::text(
+                    block.shown_text(),
+                    TextStyle {
+                        font: FontKind::Mono,
+                        size: 12.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.5,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                ));
+        }
+        let mut spans = Vec::new();
+        self.push_slack_spans(&block.inlines, &base, false, false, false, &mut spans);
+        let blank = spans.is_empty() || spans.iter().all(|s| s.text.is_empty());
+        if blank {
+            return Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w_full().h(14.0 * 1.55).shrink(0.0));
+        }
+        let rich = Element::rich_text(RichText::new(&base, spans));
+        match block.kind {
+            SlackBlockKind::Quote => Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(9.0).shrink(0.0))
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(3.0).shrink(0.0))
+                        .with_background(tokens.border_medium)
+                        .with_radius(999.0),
+                )
+                .child(rich.with_style(LayoutStyle::default().grow(1.0).min_w(0.0))),
+            SlackBlockKind::List => Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().shrink(0.0))
+                .child(rich.with_style(LayoutStyle::default().grow(1.0).min_w(0.0))),
+            SlackBlockKind::Line | SlackBlockKind::Code => rich,
+        }
     }
 
     fn message(&self) -> Element {
@@ -438,34 +587,20 @@ impl Card<'_> {
                     submit: None,
                 }));
         }
-        let tokens = self.ctx.tokens;
-        let key = approval_field(&self.approval.id, "preview");
-        let preview = self
-            .ctx
-            .state
-            .approval_draft(&self.approval.id)
-            .map_or("", |draft| draft.preview.as_str());
-        let view = self.ctx.state.features.documents.view(&key);
-        let document = key.clone();
-        let events = move |event| {
-            Some(
-                DocumentsAction::Event {
-                    document: document.clone(),
-                    task_id: None,
-                    event,
-                }
-                .into(),
-            )
-        };
-        let mut markdown = MarkdownView::new(&key);
-        markdown.gap = 4.0;
-        markdown.events = Some(&events);
-        markdown.state = Some(&view);
-        Element::column(Role::Button)
+        let people = read_people(&self.approval.payload["mentions"]);
+        let blocks = parse_slack_mrkdwn(self.form.text, &people);
+        let mut col = Element::column(Role::Button)
             .with_test_id("appr-preview")
             .with_label("Edit message text")
             .with_value(self.form.text.to_string())
-            .with_style(LayoutStyle::column().w_full().p(12.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .min_h(180.0)
+                    .padding(Edges::xy(14.0, 12.0))
+                    .gap(0.0)
+                    .shrink(0.0),
+            )
             .with_action(
                 CardsAction::ShowSlackSource {
                     approval_id: self.id(),
@@ -475,8 +610,11 @@ impl Card<'_> {
             )
             .with_focusable(true)
             .with_cursor(CursorKind::Text)
-            .with_tooltip("Edit the message")
-            .child(markdown.view(preview, tokens))
+            .with_tooltip("Edit the message");
+        for block in &blocks {
+            col = col.child(self.slack_block(block));
+        }
+        col
     }
 
     fn unconfirmed(&self, id: &str) -> Element {
@@ -511,39 +649,55 @@ impl Card<'_> {
         {
             body = body.child(self.unconfirmed(&id));
         }
-        let letter = Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
-            .with_background(tokens.bg_surface)
-            .with_border(Border::new(1.0, tokens.border_subtle))
-            .with_radius(8.0)
-            .child(self.envelope())
-            .child(divider(tokens))
-            .child(self.message());
-        body = body.child(letter);
         let people = read_people(&self.approval.payload["mentions"]);
         let pinged = pinged_names(self.form.text, &people);
         let revert = self.revert_chip(ApprovalField::Text, "message text");
-        if pinged.is_empty() && revert.is_none() {
-            return body;
+        let text_edited = self.form.edited.contains(&ApprovalField::Text);
+        let bg = if text_edited {
+            Color::rgba(
+                (tokens.bg_elevated.r + tokens.accent_color.r * 0.12).min(1.0),
+                (tokens.bg_elevated.g + tokens.accent_color.g * 0.12).min(1.0),
+                (tokens.bg_elevated.b + tokens.accent_color.b * 0.12).min(1.0),
+                1.0,
+            )
+        } else {
+            tokens.bg_elevated
+        };
+        let mut letter = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+            .with_background(bg)
+            .with_radius(tokens.radius_lg)
+            .child(self.envelope())
+            .child(self.message());
+        if !pinged.is_empty() || revert.is_some() {
+            let mut foot = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(14.0, 6.0))
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                );
+            if !pinged.is_empty() {
+                let notifies = format!("Notifies {}", pinged.join(", "));
+                foot = foot.child(
+                    label(
+                        notifies.clone(),
+                        11.0,
+                        FontWeight::Regular,
+                        self.ctx.tokens.text_muted,
+                    )
+                    .with_test_id("appr-notifies")
+                    .with_label(notifies),
+                );
+            }
+            if let Some(chip) = revert {
+                foot = foot.child(spacer()).child(chip);
+            }
+            letter = letter.child(divider(tokens)).child(foot);
         }
-        let mut foot = hstack(8.0);
-        if !pinged.is_empty() {
-            let notifies = format!("Notifies {}", pinged.join(", "));
-            foot = foot.child(
-                label(
-                    notifies.clone(),
-                    11.5,
-                    FontWeight::Regular,
-                    self.ctx.tokens.text_muted,
-                )
-                .with_test_id("appr-notifies")
-                .with_label(notifies),
-            );
-        }
-        if let Some(chip) = revert {
-            foot = foot.child(chip);
-        }
-        body.child(foot)
+        body.child(letter)
     }
 
     fn choice(

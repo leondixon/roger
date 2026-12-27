@@ -1,3 +1,4 @@
+use super::head::meta_sep;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle,
@@ -25,43 +26,34 @@ pub(super) fn head_with_controls(
     (index, total): (usize, usize),
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut left = hstack(8.0)
+    let label_ink = if kind == "Blocked" {
+        tokens.text_secondary
+    } else {
+        ink
+    };
+    let mut left = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .gap(8.0)
+                .gap(7.0)
                 .align(Align::Center)
                 .min_w(0.0)
                 .shrink(1.0)
                 .clip(),
         )
         .child(
-            hstack(5.0)
+            hstack(6.0)
                 .child(
                     Element::container(Role::Region)
                         .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
                         .with_background(ink)
                         .with_radius(3.0),
                 )
-                .child(label(kind, 11.0, FontWeight::SemiBold, ink)),
+                .child(label(kind, 11.0, FontWeight::SemiBold, label_ink)),
         );
     for detail in details {
-        left = left.child(detail);
+        left = left.child(meta_sep(tokens)).child(detail);
     }
-    let mut head = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::xy(22.0, 9.0))
-                .align(Align::Center)
-                .gap(12.0)
-                .shrink(0.0),
-        )
-        .child(left)
-        .child(spacer());
-    if let Some(controls) = controls {
-        head = head.child(controls);
-    }
-    head.child(Element::text(
+    let pos = Element::text(
         format!("{} / {total}", index + 1),
         TextStyle {
             font: FontKind::Mono,
@@ -72,7 +64,27 @@ pub(super) fn head_with_controls(
             align: TextAlign::Right,
             wrap: false,
         },
-    ))
+    )
+    .with_style(LayoutStyle::default().shrink(0.0));
+    let right_gap = if kind == "MCP setup" { 14.0 } else { 8.0 };
+    let mut right = hstack(right_gap);
+    if let Some(controls) = controls {
+        right = right.child(controls);
+    }
+    right = right.child(pos);
+
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(22.0, 11.0))
+                .align(Align::Center)
+                .gap(12.0)
+                .shrink(0.0),
+        )
+        .child(left)
+        .child(spacer())
+        .child(right)
 }
 
 pub(super) fn body(ctx: &RenderCtx<'_>, id: &str) -> Element {
