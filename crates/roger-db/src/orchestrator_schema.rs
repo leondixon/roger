@@ -147,7 +147,14 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             title TEXT NOT NULL,
             highlight_text TEXT NOT NULL,
             section_heading TEXT,
+            question_id TEXT,
+            quotes_json TEXT NOT NULL DEFAULT '[]',
             status TEXT NOT NULL DEFAULT 'open',
+            working INTEGER NOT NULL DEFAULT 0,
+            error TEXT,
+            settled INTEGER NOT NULL DEFAULT 0,
+            applied_live INTEGER NOT NULL DEFAULT 0,
+            base_spec_snapshot TEXT,
             model_override TEXT,
             draft_spec_markdown TEXT,
             draft_questions_json TEXT,
@@ -764,6 +771,50 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("backfill orch_artifacts.updated_at: {e}"))?;
+
+    let mut side_stmt = conn
+        .prepare("PRAGMA table_info(orch_plan_side_chats)")
+        .map_err(|e| format!("inspect orch_plan_side_chats: {e}"))?;
+    let side_cols: Vec<String> = side_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_plan_side_chats columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_plan_side_chats columns: {e}"))?;
+    for (col, sql) in [
+        (
+            "question_id",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN question_id TEXT",
+        ),
+        (
+            "quotes_json",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN quotes_json TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "working",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN working INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "error",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN error TEXT",
+        ),
+        (
+            "settled",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN settled INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "applied_live",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN applied_live INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "base_spec_snapshot",
+            "ALTER TABLE orch_plan_side_chats ADD COLUMN base_spec_snapshot TEXT",
+        ),
+    ] {
+        if !side_cols.iter().any(|c| c == col) {
+            conn.execute(sql, [])
+                .map_err(|e| format!("migrate orch_plan_side_chats.{col}: {e}"))?;
+        }
+    }
     Ok(())
 }
 

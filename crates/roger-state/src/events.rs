@@ -455,6 +455,25 @@ impl AppState {
                 self.upsert_plan_side_chat(side_chat);
                 self.mark_catch_up_updated(&task_id);
             }
+            OrchEvent::PlanSideChatProgress {
+                chat_id,
+                activity,
+                preview,
+                ..
+            } => {
+                let known = self
+                    .features
+                    .chats
+                    .plan_side_chats
+                    .iter()
+                    .find(|chat| chat.id == chat_id);
+                if known.is_none_or(|chat| chat.working) {
+                    self.features
+                        .cards
+                        .plan_side_chat_progress
+                        .insert(chat_id, ReplyProgress { activity, preview });
+                }
+            }
             OrchEvent::ArtifactSideChatUpdated { side_chat } => {
                 self.upsert_artifact_side_chat(side_chat);
             }

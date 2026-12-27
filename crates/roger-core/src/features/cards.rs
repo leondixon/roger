@@ -16,6 +16,14 @@ pub enum SidePlanView {
     Base,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InlinePlanViewMode {
+    #[default]
+    Diff,
+    Clean,
+    Base,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CardsAction {
     EditPlan(String),
@@ -25,6 +33,22 @@ pub enum CardsAction {
         chat_id: String,
         view: SidePlanView,
     },
+    SetInlinePlanView {
+        decision_id: String,
+        mode: InlinePlanViewMode,
+    },
+    ToggleInlineDiffBlock {
+        key: String,
+    },
+    SendQuestionRefinement {
+        decision_id: String,
+        question_id: String,
+    },
+    OpenQuestionSideChat {
+        decision_id: String,
+        question_id: String,
+    },
+    RestoreSettledRefinements(String),
     SetNote {
         decision_id: String,
         text: String,

@@ -40,13 +40,13 @@ use crate::permissions::is_thread_chat;
 use crate::logic::integrations::hold_request::HoldRequest;
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{
-    CanvasMode, CardsAction, HoldAction, PermissionTier, ResultsAction, SidePlanView, UiAction,
+    CanvasMode, CardsAction, HoldAction, InlinePlanViewMode, PermissionTier, ResultsAction,
+    SidePlanView, UiAction,
 };
 use roger_protocol::{
-    Attachment,
-    StreamTarget,
-    OrchDecision, OrchPlanQuote, OrchPlanReply, PermissionRequestEvent, PlanCommand,
-    PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
+    Attachment, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
+    PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, StreamTarget,
+    TierChoice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -111,6 +111,9 @@ pub struct CardsState {
     pub(crate) session_rules: Vec<ApprovalRule>,
     pub plan_replies: Vec<OrchPlanReply>,
     pub plan_reply_progress: HashMap<String, ReplyProgress>,
+    pub plan_side_chat_progress: HashMap<String, ReplyProgress>,
+    pub inline_plan_view: HashMap<String, InlinePlanViewMode>,
+    pub expanded_diff_blocks: HashSet<String>,
     pub plan_reply_drafts: HashMap<String, String>,
     pub(crate) plan_reply_queue: HashMap<String, (String, Vec<Attachment>)>,
     pub open_plan_reply: HashMap<String, String>,
@@ -278,6 +281,29 @@ impl AppState {
             CardsAction::CancelPlanEdit => return self.cancel_plan_edit(),
             CardsAction::ShowSidePlan { chat_id, view } => {
                 self.features.cards.side_plan.insert(chat_id, view);
+            }
+            CardsAction::SetInlinePlanView { decision_id, mode } => {
+                self.features
+                    .cards
+                    .inline_plan_view
+                    .insert(decision_id, mode);
+            }
+            CardsAction::ToggleInlineDiffBlock { key } => {
+                let expanded = &mut self.features.cards.expanded_diff_blocks;
+                if !expanded.remove(&key) {
+                    expanded.insert(key);
+                }
+            }
+            CardsAction::SendQuestionRefinement {
+                decision_id,
+                question_id,
+            } => return self.send_question_refinement(decision_id, question_id),
+            CardsAction::OpenQuestionSideChat {
+                decision_id,
+                question_id,
+            } => return self.open_question_side_chat(decision_id, question_id),
+            CardsAction::RestoreSettledRefinements(decision_id) => {
+                return self.restore_settled_refinements(decision_id)
             }
             CardsAction::ViewInPlan {
                 decision_id,
@@ -777,6 +803,55 @@ impl AppState {
             .plan_replies
             .iter()
             .filter(move |reply| reply.decision_id == decision_id)
+    }
+
+    pub fn inline_plan_view(&self, decision_id: &str) -> InlinePlanViewMode {
+        self.features
+            .cards
+            .inline_plan_view
+            .get(decision_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn is_diff_block_expanded(&self, key: &str) -> bool {
+        self.features.cards.expanded_diff_blocks.contains(key)
+    }
+
+    pub fn plan_side_chat_progress(&self, chat_id: &str) -> Option<&ReplyProgress> {
+        self.features.cards.plan_side_chat_progress.get(chat_id)
+    }
+
+    pub fn floating_plan_pills(&self, decision_id: &str) -> Vec<&OrchPlanSideChat> {
+        let mut pills: Vec<&OrchPlanSideChat> = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .filter(|chat| {
+                chat.decision_id == decision_id && chat.status == "open" && !chat.settled
+            })
+            .collect();
+        pills.sort_by(|a, b| {
+            (a.position, a.created_at.as_str()).cmp(&(b.position, b.created_at.as_str()))
+        });
+        pills
+    }
+
+    pub fn settled_plan_pills(&self, decision_id: &str) -> Vec<&OrchPlanSideChat> {
+        let mut pills: Vec<&OrchPlanSideChat> = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .filter(|chat| {
+                chat.decision_id == decision_id && chat.status == "open" && chat.settled
+            })
+            .collect();
+        pills.sort_by(|a, b| {
+            (a.position, a.created_at.as_str()).cmp(&(b.position, b.created_at.as_str()))
+        });
+        pills
     }
 
     fn send_plan_reply(&mut self, reply_id: String) -> Option<BackendEffect> {

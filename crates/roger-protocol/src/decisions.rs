@@ -201,7 +201,21 @@ pub struct OrchPlanSideChat {
     #[serde(default)]
     pub section_heading: Option<String>,
     #[serde(default)]
+    pub question_id: Option<String>,
+    #[serde(default)]
+    pub quotes: Vec<OrchPlanQuote>,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub settled: bool,
+    #[serde(default)]
+    pub applied_live: bool,
+    #[serde(default)]
+    pub base_spec_snapshot: Option<String>,
     #[serde(default)]
     pub model_override: Option<String>,
     #[serde(default)]
@@ -245,6 +259,10 @@ pub struct DecisionChatResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct PlanSideChatResponse {
     pub side_chat: OrchPlanSideChat,
+    #[serde(default)]
+    pub artifact: Option<OrchArtifact>,
+    #[serde(default)]
+    pub decision: Option<OrchDecision>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -341,4 +359,30 @@ pub struct CreatePlanSideChatBody {
     pub section_heading: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct CreatePlanRefinementsBody {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<OrchPlanQuote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_heading: Option<String>,
+    #[serde(default)]
+    pub auto_split: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SendPlanSideChatMessageBody {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
 }

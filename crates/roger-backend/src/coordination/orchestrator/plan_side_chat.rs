@@ -4,6 +4,7 @@ use super::decision_chat::{
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback;
+use super::plan_replies;
 use super::routes::read_artifact_text;
 use super::store::{self, CreateOrchPlanSideChatParams, UpdateOrchArtifactParams};
 use super::thread_proposals::{
@@ -12,7 +13,8 @@ use super::thread_proposals::{
 };
 use super::types::{
     cap_text, compact_single_line, OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchEvent,
-    OrchPlanEdit, OrchPlanQuestionUpdate, OrchPlanSideChat, OrchPlanSideChatEdit, OrchTask,
+    OrchPlanEdit, OrchPlanQuestionUpdate, OrchPlanReplyQuote, OrchPlanSideChat,
+    OrchPlanSideChatEdit, OrchTask,
 };
 use crate::db::Database;
 use crate::app::AppState;
@@ -46,11 +48,16 @@ const MAX_GOAL_CONTEXT_CHARS: usize = 1_600;
 const MAX_PLAN_CONTEXT_CHARS: usize = 30_000;
 const MAX_HIGHLIGHT_CONTEXT_CHARS: usize = 4_000;
 const MAX_EDIT_SUMMARY_CHARS: usize = 240;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
 
 use super::side_chat_common::{
     bad_request, conflict, deserialize_optional_nullable, emit_sse, err_resp, internal, not_found,
     respond, strip_tagged_edits, ApiError, EditTagScanner, ScannerEvent,
 };
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Deserialize)]
 pub struct CreateSideChatBody {
@@ -60,6 +67,40 @@ pub struct CreateSideChatBody {
     pub section_heading: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub question_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRefinementsBody {
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub quotes: Vec<OrchPlanReplyQuote>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub question_id: Option<String>,
+    #[serde(default)]
+    pub section_heading: Option<String>,
+    #[serde(default)]
+    pub auto_split: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendSideChatMessageBody {
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub model_override: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SettleSideChatBody {
+    #[serde(default = "default_true")]
+    pub settled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -779,11 +820,47 @@ fn build_side_chat_context_block(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("(not specified)");
-    sections.push(format!("### Highlighted Focus (section: {heading_label})"));
-    sections.push(format!(
-        "<highlight>\n{}\n</highlight>",
-        cap_text(&side_chat.highlight_text, MAX_HIGHLIGHT_CONTEXT_CHARS)
-    ));
+    if !side_chat.highlight_text.trim().is_empty() {
+        sections.push(format!("### Highlighted Focus (section: {heading_label})"));
+        sections.push(format!(
+            "<highlight>\n{}\n</highlight>",
+            cap_text(&side_chat.highlight_text, MAX_HIGHLIGHT_CONTEXT_CHARS)
+        ));
+    }
+
+    if !side_chat.quotes.is_empty() {
+        sections.push(String::new());
+        sections.push("### Passages the user quoted".to_string());
+        for quote in &side_chat.quotes {
+            sections.push(format!(
+                "From section \"{}\":\n<quote>\n{}\n</quote>",
+                quote
+                    .section_heading
+                    .as_deref()
+                    .unwrap_or("(not specified)"),
+                cap_text(&quote.text, MAX_HIGHLIGHT_CONTEXT_CHARS)
+            ));
+        }
+    }
+
+    if let Some(qid) = side_chat
+        .question_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(String::new());
+        sections.push("### Focused Decision Question".to_string());
+        if let Some(q) = effective_questions
+            .iter()
+            .find(|q| q.id == qid)
+            .or_else(|| decision.questions.iter().find(|q| q.id == qid))
+        {
+            sections.push(format!("Question `{}`: {}", q.id, q.prompt));
+        } else {
+            sections.push(format!("Question ID: `{qid}`"));
+        }
+    }
 
     sections.push(String::new());
     sections.push(format!("### Effective Branch Plan: {}", decision.title));
@@ -828,6 +905,7 @@ pub(super) fn list_for_snapshot(db: &Database) -> Vec<OrchPlanSideChat> {
 
 pub(super) async fn stop_task_side_chats(state: &AppState, task_id: &str) {
     for chat in store::list_task_plan_side_chats(&state.db, task_id).unwrap_or_default() {
+        state.orchestrator.cancel_plan_reply_turn(&chat.id).await;
         let session_id = decision_chat_session_id(&chat.decision_id, &chat.id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
     }
@@ -839,6 +917,7 @@ pub(super) async fn close_open_side_chats(state: &AppState, decision_id: &str) -
             continue;
         }
         if store::set_plan_side_chat_status(&state.db, &chat.id, "discarded")? {
+            state.orchestrator.cancel_plan_reply_turn(&chat.id).await;
             let manager = state.acp_manager.clone();
             let session_id = decision_chat_session_id(&chat.decision_id, &chat.id);
             tokio::spawn(async move {
@@ -852,6 +931,23 @@ pub(super) async fn close_open_side_chats(state: &AppState, decision_id: &str) -
         }
     }
     Ok(())
+}
+
+fn resolve_base_spec_snapshot(
+    state: &AppState,
+    task: &OrchTask,
+    decision_id: &str,
+) -> Option<String> {
+    let existing = store::list_plan_side_chats(&state.db, decision_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.status != "discarded")
+        .find_map(|c| c.base_spec_snapshot);
+    if existing.is_some() {
+        return existing;
+    }
+    let (_, md) = resolve_primary_plan_artifact_and_markdown(state, task, decision_id);
+    md
 }
 
 pub(super) async fn api_list_side_chats(
@@ -885,10 +981,38 @@ pub(super) async fn api_create_side_chat(
     let result = (|| -> Result<OrchPlanSideChat, ApiError> {
         let decision = pending_plan(&state.db, &decision_id)?;
         let highlight_text = body.highlight_text.trim();
-        if highlight_text.is_empty() {
-            return Err(bad_request("highlight_text is required"));
+        let question_id = body
+            .question_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let explicit_title = body
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if highlight_text.is_empty() && question_id.is_none() && explicit_title.is_none() {
+            return Err(bad_request(
+                "highlight_text, question_id, or title is required",
+            ));
         }
-        let title = derive_title(body.title.as_deref(), highlight_text);
+        let task = store::get_task(&state.db, &decision.task_id)
+            .map_err(internal)?
+            .ok_or_else(|| not_found("Task not found"))?;
+        let base_spec_snapshot = resolve_base_spec_snapshot(&state, &task, &decision.id);
+        let fallback_title_source = if !highlight_text.is_empty() {
+            highlight_text
+        } else if let Some(qid) = question_id {
+            decision
+                .questions
+                .iter()
+                .find(|q| q.id == qid)
+                .map(|q| q.prompt.as_str())
+                .unwrap_or(qid)
+        } else {
+            ""
+        };
+        let title = derive_title(explicit_title, fallback_title_source);
         let created = store::create_plan_side_chat(
             &state.db,
             CreateOrchPlanSideChatParams {
@@ -897,6 +1021,10 @@ pub(super) async fn api_create_side_chat(
                 title: &title,
                 highlight_text,
                 section_heading: body.section_heading.as_deref(),
+                question_id,
+                quotes: &[],
+                working: false,
+                base_spec_snapshot: base_spec_snapshot.as_deref(),
             },
         )
         .map_err(internal)?;
@@ -909,6 +1037,122 @@ pub(super) async fn api_create_side_chat(
         Ok(created)
     })();
     respond(result.map(|side_chat| Json(json!({ "side_chat": side_chat }))))
+}
+
+pub(super) async fn api_create_refinements(
+    State(state): State<AppState>,
+    Path(decision_id): Path<String>,
+    Json(body): Json<CreateRefinementsBody>,
+) -> Response {
+    let result = async {
+        let decision = pending_plan(&state.db, &decision_id)?;
+        let content = body.content.trim().to_string();
+        if content.is_empty() && body.attachments.is_empty() {
+            return Err(bad_request("content or attachments is required"));
+        }
+        let task = store::get_task(&state.db, &decision.task_id)
+            .map_err(internal)?
+            .ok_or_else(|| not_found("Task not found"))?;
+
+        let drafts = if body.auto_split && (body.quotes.len() > 1 || content.len() > 120) {
+            plan_replies::split_note(&state, &task, &content, &body.quotes).await
+        } else {
+            let fallback_source = if !content.is_empty() {
+                content.as_str()
+            } else {
+                body.quotes
+                    .first()
+                    .map(|q| q.text.as_str())
+                    .unwrap_or("Refinement")
+            };
+            vec![plan_replies::ReplyDraft {
+                title: derive_title(None, fallback_source),
+                content: content.clone(),
+                quotes: body.quotes.clone(),
+            }]
+        };
+
+        let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
+        let _guard = lock.lock().await;
+        pending_plan(&state.db, &decision_id)?;
+
+        let base_spec_snapshot = resolve_base_spec_snapshot(&state, &task, &decision.id);
+        let explicit_section = body
+            .section_heading
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let question_id = body
+            .question_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut created = Vec::with_capacity(drafts.len());
+        for draft in drafts {
+            let highlight_text = draft
+                .quotes
+                .first()
+                .map(|q| q.text.as_str())
+                .unwrap_or("");
+            let section_heading = explicit_section.or_else(|| {
+                draft
+                    .quotes
+                    .first()
+                    .and_then(|q| q.section_heading.as_deref())
+            });
+            let title = if draft.title.trim().is_empty() {
+                derive_title(
+                    None,
+                    if !draft.content.trim().is_empty() {
+                        draft.content.as_str()
+                    } else {
+                        highlight_text
+                    },
+                )
+            } else {
+                derive_title(Some(&draft.title), highlight_text)
+            };
+            let chat = store::create_plan_side_chat(
+                &state.db,
+                CreateOrchPlanSideChatParams {
+                    decision_id: &decision.id,
+                    task_id: &task.id,
+                    title: &title,
+                    highlight_text,
+                    section_heading,
+                    question_id,
+                    quotes: &draft.quotes,
+                    working: true,
+                    base_spec_snapshot: base_spec_snapshot.as_deref(),
+                },
+            )
+            .map_err(internal)?;
+            store::add_decision_chat_message(
+                &state.db,
+                &decision.id,
+                &chat.id,
+                "user",
+                &draft.content,
+                body.attachments.clone(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .map_err(internal)?;
+            let loaded = load_side_chat(&state.db, &decision.id, &chat.id)?;
+            state.orchestrator.publish_event(
+                &state,
+                OrchEvent::PlanSideChatUpdated {
+                    side_chat: loaded.clone(),
+                },
+            );
+            launch_detached_side_chat_turn(&state, loaded.clone()).await;
+            created.push(loaded);
+        }
+        Ok(created)
+    }
+    .await;
+    respond(result.map(|side_chats| Json(json!({ "side_chats": side_chats }))))
 }
 
 pub(super) async fn api_patch_side_chat(
@@ -944,6 +1188,136 @@ pub(super) async fn api_patch_side_chat(
     Json(json!({ "side_chat": updated })).into_response()
 }
 
+fn apply_live_edit_to_plan_locked(
+    state: &AppState,
+    decision: &OrchDecision,
+    side_chat: &mut OrchPlanSideChat,
+    task: &OrchTask,
+    parsed: ParsedPlanEdit,
+) -> Option<(OrchPlanSideChatEdit, OrchPlanSideChat)> {
+    let edit = OrchPlanSideChatEdit {
+        id: format!("psedit_{}", Uuid::new_v4()),
+        summary: parsed.summary,
+        spec_edits: parsed.spec_edits,
+        question_updates: parsed.question_updates,
+        undone: false,
+        message_id: None,
+        created_at: Utc::now().to_rfc3339(),
+    };
+    side_chat.edits.push(edit.clone());
+
+    let (primary_artifact, current_spec) =
+        resolve_primary_plan_artifact_and_markdown(state, task, &decision.id);
+    let base_snapshot = side_chat
+        .base_spec_snapshot
+        .clone()
+        .or_else(|| current_spec.clone());
+
+    let mut warnings = Vec::new();
+    if !edit.spec_edits.is_empty() {
+        let base_text = current_spec.as_deref().unwrap_or("");
+        let (next_spec, spec_warnings) = apply_spec_edits(base_text, &edit.spec_edits);
+        warnings.extend(spec_warnings);
+        if next_spec != base_text {
+            if let Some(art) = primary_artifact {
+                let summary = if !edit.summary.trim().is_empty() {
+                    edit.summary.clone()
+                } else {
+                    format!("Live edit from side chat: {}", side_chat.title)
+                };
+                if let Ok(Some(updated_art)) = store::update_artifact(
+                    &state.db,
+                    &art.id,
+                    UpdateOrchArtifactParams {
+                        content: Some(next_spec),
+                        author: "agent".to_string(),
+                        summary: Some(summary),
+                        ..Default::default()
+                    },
+                ) {
+                    state.orchestrator.publish_event(
+                        state,
+                        OrchEvent::ArtifactUpdated {
+                            artifact: updated_art,
+                            task_title: task.title.clone(),
+                            by_roger: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    if !edit.question_updates.is_empty() {
+        let (next_questions, q_warnings) =
+            apply_question_updates(&decision.questions, &edit.question_updates);
+        warnings.extend(q_warnings);
+        if next_questions != decision.questions {
+            if let Ok(Some(updated_dec)) =
+                store::update_decision_questions(&state.db, &decision.id, next_questions)
+            {
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::DecisionUpdated {
+                        decision: updated_dec,
+                        task_title: task.title.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    let _ = store::set_plan_side_chat_applied_live(
+        &state.db,
+        &side_chat.id,
+        true,
+        base_snapshot.as_deref(),
+    );
+    let conflict_note = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    };
+    let saved = store::save_plan_side_chat_branch(
+        &state.db,
+        &side_chat.id,
+        None,
+        None,
+        &side_chat.edits,
+        conflict_note.as_deref(),
+    )
+    .ok()
+    .flatten()?;
+    let cleaned = with_clean_messages(&state.db, saved).ok()?;
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::PlanSideChatUpdated {
+            side_chat: cleaned.clone(),
+        },
+    );
+    Some((edit, cleaned))
+}
+
+async fn apply_live_edit_to_plan(
+    state: &AppState,
+    decision_id: &str,
+    chat_id: &str,
+    task: &OrchTask,
+    parsed: ParsedPlanEdit,
+) -> Option<(OrchPlanSideChatEdit, OrchPlanSideChat)> {
+    let lock = state.orchestrator.plan_reply_lock_for(decision_id).await;
+    let _guard = lock.lock().await;
+    let decision = store::get_decision(&state.db, decision_id).ok().flatten()?;
+    if decision.status != "pending" || decision.kind != "plan" {
+        return None;
+    }
+    let mut side_chat = store::get_plan_side_chat(&state.db, chat_id).ok().flatten()?;
+    if side_chat.decision_id != decision_id || side_chat.status != "open" {
+        return None;
+    }
+    apply_live_edit_to_plan_locked(state, &decision, &mut side_chat, task, parsed)
+}
+
 async fn apply_live_edit_block(
     state: &AppState,
     decision_id: &str,
@@ -960,6 +1334,9 @@ async fn apply_live_edit_block(
     let mut side_chat = store::get_plan_side_chat(&state.db, chat_id).ok().flatten()?;
     if side_chat.decision_id != decision_id || side_chat.status != "open" {
         return None;
+    }
+    if side_chat.applied_live || side_chat.base_spec_snapshot.is_some() {
+        return apply_live_edit_to_plan_locked(state, &decision, &mut side_chat, task, parsed);
     }
     let edit = OrchPlanSideChatEdit {
         id: format!("psedit_{}", Uuid::new_v4()),
@@ -991,6 +1368,407 @@ async fn apply_live_edit_block(
         },
     );
     Some((edit, cleaned))
+}
+
+struct DetachedTurnOutput {
+    cleaned_content: String,
+    thoughts: Vec<String>,
+    tool_calls: Vec<ToolCallRecord>,
+    turn_edit_ids: HashSet<String>,
+    error: Option<String>,
+}
+
+async fn stream_detached_side_chat_turn(
+    state: &AppState,
+    side_chat: &OrchPlanSideChat,
+    run_id: &str,
+    cancel_rx: oneshot::Receiver<()>,
+) -> Result<DetachedTurnOutput, String> {
+    let decision = store::get_decision(&state.db, &side_chat.decision_id)?
+        .ok_or_else(|| format!("Decision '{}' not found", side_chat.decision_id))?;
+    let task = store::get_task(&state.db, &side_chat.task_id)?
+        .ok_or_else(|| format!("Task '{}' not found", side_chat.task_id))?;
+    let session_id = decision_chat_session_id(&side_chat.decision_id, &side_chat.id);
+    let stored_history = store::list_decision_chat_messages(
+        &state.db,
+        &side_chat.decision_id,
+        Some(&side_chat.id),
+    )?
+    .into_iter()
+    .map(|mut m| {
+        if m.role == "assistant" {
+            m.content = strip_plan_edits(&m.content);
+        }
+        m
+    })
+    .collect();
+    let (agent_id, model) =
+        resolve_side_chat_target(&state.db, &task, side_chat.model_override.as_deref());
+    let history = decision_chat_messages_to_history(&session_id, &model, stored_history);
+    let settings = read_only_settings(state);
+
+    let (_, base_spec) = resolve_primary_plan_artifact_and_markdown(state, &task, &decision.id);
+    let effective_spec = side_chat
+        .draft_spec_markdown
+        .as_deref()
+        .or(base_spec.as_deref());
+    let effective_questions = side_chat
+        .draft_questions
+        .as_deref()
+        .unwrap_or(&decision.questions);
+    let domain_map = domain_context::format_project_domain_context(
+        &state.db,
+        task.project_id.as_deref(),
+        DomainContextDetail::Compact,
+    );
+    let context_block = build_side_chat_context_block(
+        &task,
+        &decision,
+        side_chat,
+        effective_spec,
+        effective_questions,
+        domain_map.as_deref(),
+    );
+
+    let turn_req = AcpTurnRequest {
+        chat_id: session_id,
+        agent_id,
+        model: Some(model),
+        project: task
+            .project_id
+            .as_deref()
+            .and_then(|pid| state.db.get_project(pid).ok().flatten()),
+        workspace_override: task
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        branch: task.branch.clone(),
+        history,
+        context_block,
+        settings,
+        attachments_dir: state.db.attachments_dir.clone(),
+    };
+    let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
+    let acp_mgr = state.acp_manager.clone();
+    let turn_handle =
+        tokio::spawn(async move { acp_mgr.stream_turn(turn_req, acp_tx, cancel_rx).await });
+
+    let mut scanner = PlanEditScanner::default();
+    let mut raw_accumulated = String::new();
+    let mut thoughts: Vec<String> = Vec::new();
+    let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
+    let mut turn_edit_ids: HashSet<String> = HashSet::new();
+    let mut stream_err: Option<String> = None;
+    let mut activity: Option<String> = None;
+    let mut unsent = false;
+    let mut tick = tokio::time::interval(PROGRESS_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            maybe_ev = acp_rx.recv() => {
+                let Some(ev) = maybe_ev else { break; };
+                match ev {
+                    AcpStreamEvent::Delta(chunk) => {
+                        raw_accumulated.push_str(&chunk);
+                        unsent = true;
+                        for scan_ev in scanner.push(&chunk) {
+                            if let ScannerEvent::EditBlock(raw_block) = scan_ev {
+                                if let Some(parsed) = parse_plan_edit_block(&raw_block) {
+                                    if let Some((edit, _updated_chat)) = apply_live_edit_to_plan(
+                                        state,
+                                        &side_chat.decision_id,
+                                        &side_chat.id,
+                                        &task,
+                                        parsed,
+                                    ).await {
+                                        turn_edit_ids.insert(edit.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    AcpStreamEvent::Thought(text) => {
+                        thoughts.push(text);
+                    }
+                    AcpStreamEvent::ToolCall(call) => {
+                        activity = Some(roger_protocol::format_tool_activity_parts(
+                            &call.kind,
+                            &call.title,
+                            call.input.as_ref(),
+                        ));
+                        upsert_tool_call(&mut tool_calls, call);
+                        unsent = true;
+                    }
+                    AcpStreamEvent::Error(err) => {
+                        stream_err = Some(err);
+                    }
+                    AcpStreamEvent::Plan(_) | AcpStreamEvent::Usage(_) => {}
+                }
+            }
+            _ = tick.tick(), if unsent => {
+                unsent = false;
+                if state
+                    .orchestrator
+                    .is_current_plan_reply_turn(&side_chat.id, run_id)
+                    .await
+                {
+                    state.orchestrator.publish_event(
+                        state,
+                        OrchEvent::PlanSideChatProgress {
+                            task_id: side_chat.task_id.clone(),
+                            decision_id: side_chat.decision_id.clone(),
+                            chat_id: side_chat.id.clone(),
+                            activity: activity.clone(),
+                            preview: strip_plan_edits(&raw_accumulated),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let join_res = turn_handle.await;
+    let _ = scanner.finish();
+    if stream_err.is_none() {
+        match join_res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => stream_err = Some(e),
+            Err(e) => stream_err = Some(format!("Side chat turn aborted: {e}")),
+        }
+    }
+
+    let cleaned_content = strip_plan_edits(&raw_accumulated);
+    if stream_err.is_none() && cleaned_content.trim().is_empty() && turn_edit_ids.is_empty() {
+        stream_err = Some("The agent returned no answer. Try again.".to_string());
+    }
+
+    Ok(DetachedTurnOutput {
+        cleaned_content,
+        thoughts,
+        tool_calls,
+        turn_edit_ids,
+        error: stream_err,
+    })
+}
+
+async fn run_detached_side_chat_turn(
+    state: AppState,
+    side_chat: OrchPlanSideChat,
+    run_id: String,
+    cancel_rx: oneshot::Receiver<()>,
+) {
+    let result = stream_detached_side_chat_turn(&state, &side_chat, &run_id, cancel_rx).await;
+    let session_id = decision_chat_session_id(&side_chat.decision_id, &side_chat.id);
+
+    let lock = state
+        .orchestrator
+        .plan_reply_lock_for(&side_chat.decision_id)
+        .await;
+    let _guard = lock.lock().await;
+
+    if !state
+        .orchestrator
+        .finish_plan_reply_turn(&side_chat.id, &run_id)
+        .await
+    {
+        let still_open = matches!(
+            store::get_plan_side_chat(&state.db, &side_chat.id),
+            Ok(Some(current)) if current.status == "open"
+        );
+        if !still_open {
+            let manager = state.acp_manager.clone();
+            tokio::spawn(async move {
+                manager.evict_chat_sessions(&session_id).await;
+            });
+        }
+        return;
+    }
+
+    let final_error = match result {
+        Ok(output) => {
+            let has_content = !output.cleaned_content.trim().is_empty()
+                || !output.turn_edit_ids.is_empty()
+                || !output.tool_calls.is_empty();
+            let mut err = output.error;
+            if has_content {
+                match store::add_decision_chat_message(
+                    &state.db,
+                    &side_chat.decision_id,
+                    &side_chat.id,
+                    "assistant",
+                    &output.cleaned_content,
+                    Vec::new(),
+                    output.thoughts,
+                    output.tool_calls,
+                ) {
+                    Ok(saved_msg) => {
+                        if !output.turn_edit_ids.is_empty() {
+                            if let Ok(Some(mut current)) =
+                                store::get_plan_side_chat(&state.db, &side_chat.id)
+                            {
+                                let mut changed = false;
+                                for edit in &mut current.edits {
+                                    if output.turn_edit_ids.contains(&edit.id) {
+                                        edit.message_id = Some(saved_msg.id.clone());
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    let _ = store::save_plan_side_chat_branch(
+                                        &state.db,
+                                        &current.id,
+                                        current.draft_spec_markdown.as_deref(),
+                                        current.draft_questions.as_deref(),
+                                        &current.edits,
+                                        current.conflict_note.as_deref(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        err.get_or_insert(e);
+                    }
+                }
+            } else if err.is_some() {
+                let manager = state.acp_manager.clone();
+                tokio::spawn(async move {
+                    manager.evict_chat_sessions(&session_id).await;
+                });
+            }
+            err
+        }
+        Err(e) => Some(e),
+    };
+
+    let _ = store::set_plan_side_chat_working(
+        &state.db,
+        &side_chat.id,
+        false,
+        final_error.as_deref(),
+    );
+    if let Ok(updated) = load_side_chat(&state.db, &side_chat.decision_id, &side_chat.id) {
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated { side_chat: updated },
+        );
+    }
+}
+
+async fn launch_detached_side_chat_turn(state: &AppState, side_chat: OrchPlanSideChat) {
+    let (run_id, cancel_rx) = state
+        .orchestrator
+        .register_plan_reply_turn(&side_chat.id)
+        .await;
+    tokio::spawn(run_detached_side_chat_turn(
+        state.clone(),
+        side_chat,
+        run_id,
+        cancel_rx,
+    ));
+}
+
+pub(super) async fn api_send_side_chat_message(
+    State(state): State<AppState>,
+    Path((decision_id, chat_id)): Path<(String, String)>,
+    Json(body): Json<SendSideChatMessageBody>,
+) -> Response {
+    let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
+    let _guard = lock.lock().await;
+    let result = async {
+        pending_plan(&state.db, &decision_id)?;
+        let side_chat = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        if side_chat.status != "open" {
+            return Err(conflict(format!(
+                "Side chat '{chat_id}' is already {}",
+                side_chat.status
+            )));
+        }
+        if side_chat.working {
+            return Err(conflict("This side chat is still working"));
+        }
+        let content = body.content.trim().to_string();
+        if content.is_empty() && body.attachments.is_empty() {
+            return Err(bad_request("content or attachments is required"));
+        }
+        if let Some(requested_override) = body.model_override {
+            let prev = side_chat.model_override.clone();
+            if let Ok(Some(updated)) = store::update_plan_side_chat_model(
+                &state.db,
+                &side_chat.id,
+                requested_override.as_deref(),
+            ) {
+                if updated.model_override != prev {
+                    let session_id = decision_chat_session_id(&decision_id, &chat_id);
+                    let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+                }
+            }
+        }
+        store::add_decision_chat_message(
+            &state.db,
+            &decision_id,
+            &chat_id,
+            "user",
+            &content,
+            body.attachments,
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(internal)?;
+        store::set_plan_side_chat_working(&state.db, &chat_id, true, None).map_err(internal)?;
+        let updated = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated {
+                side_chat: updated.clone(),
+            },
+        );
+        launch_detached_side_chat_turn(&state, updated.clone()).await;
+        Ok(updated)
+    }
+    .await;
+    respond(result.map(|side_chat| Json(json!({ "side_chat": side_chat }))))
+}
+
+pub(super) async fn api_retry_side_chat(
+    State(state): State<AppState>,
+    Path((decision_id, chat_id)): Path<(String, String)>,
+) -> Response {
+    let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
+    let _guard = lock.lock().await;
+    let result = async {
+        pending_plan(&state.db, &decision_id)?;
+        let side_chat = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        if side_chat.status != "open" {
+            return Err(conflict(format!(
+                "Side chat '{chat_id}' is already {}",
+                side_chat.status
+            )));
+        }
+        if side_chat.working {
+            return Err(conflict("This side chat is still working"));
+        }
+        if !side_chat.messages.iter().any(|m| m.role == "user") {
+            return Err(bad_request("No user message to retry"));
+        }
+        let session_id = decision_chat_session_id(&decision_id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        store::set_plan_side_chat_working(&state.db, &chat_id, true, None).map_err(internal)?;
+        let updated = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated {
+                side_chat: updated.clone(),
+            },
+        );
+        launch_detached_side_chat_turn(&state, updated.clone()).await;
+        Ok(updated)
+    }
+    .await;
+    respond(result.map(|side_chat| Json(json!({ "side_chat": side_chat }))))
 }
 
 pub(super) async fn api_stream_side_chat(
@@ -1378,6 +2156,85 @@ pub(super) async fn api_stream_side_chat(
         .into_response()
 }
 
+fn recompute_live_spec_for_decision(
+    state: &AppState,
+    task: &OrchTask,
+    decision_id: &str,
+    summary: &str,
+) -> Result<(Option<OrchArtifact>, Option<String>), ApiError> {
+    let all_chats = store::list_plan_side_chats(&state.db, decision_id).map_err(internal)?;
+    let earliest_base = all_chats
+        .iter()
+        .filter(|c| c.applied_live)
+        .find_map(|c| c.base_spec_snapshot.as_deref())
+        .or_else(|| {
+            all_chats
+                .iter()
+                .find_map(|c| c.base_spec_snapshot.as_deref())
+        });
+    let Some(base_snapshot) = earliest_base else {
+        return Ok((None, None));
+    };
+
+    let mut ordered_edits: Vec<(&str, i64, usize, &[OrchPlanEdit])> = Vec::new();
+    for chat in &all_chats {
+        if chat.status == "discarded" || !chat.applied_live {
+            continue;
+        }
+        for (idx, edit) in chat.edits.iter().enumerate() {
+            if !edit.undone && !edit.spec_edits.is_empty() {
+                ordered_edits.push((
+                    edit.created_at.as_str(),
+                    chat.position,
+                    idx,
+                    edit.spec_edits.as_slice(),
+                ));
+            }
+        }
+    }
+    ordered_edits.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let spec_edits: Vec<OrchPlanEdit> = ordered_edits
+        .into_iter()
+        .flat_map(|(_, _, _, edits)| edits.iter().cloned())
+        .collect();
+
+    let (next_spec, warnings) = apply_spec_edits(base_snapshot, &spec_edits);
+    let conflict_note = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    };
+    let (primary_artifact, current_spec) =
+        resolve_primary_plan_artifact_and_markdown(state, task, decision_id);
+    let mut updated_artifact = None;
+    if let Some(art) = primary_artifact {
+        if current_spec.as_deref() != Some(next_spec.as_str()) {
+            updated_artifact = store::update_artifact(
+                &state.db,
+                &art.id,
+                UpdateOrchArtifactParams {
+                    content: Some(next_spec),
+                    author: "agent".to_string(),
+                    summary: Some(summary.to_string()),
+                    ..Default::default()
+                },
+            )
+            .map_err(internal)?;
+            if let Some(ref updated_art) = updated_artifact {
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::ArtifactUpdated {
+                        artifact: updated_art.clone(),
+                        task_title: task.title.clone(),
+                        by_roger: false,
+                    },
+                );
+            }
+        }
+    }
+    Ok((updated_artifact, conflict_note))
+}
+
 pub(super) async fn api_undo_side_chat_edit(
     State(state): State<AppState>,
     Path((decision_id, chat_id, edit_id)): Path<(String, String, String)>,
@@ -1394,7 +2251,7 @@ pub(super) async fn api_undo_side_chat_edit(
 
     let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
     let _guard = lock.lock().await;
-    let result = (|| -> Result<OrchPlanSideChat, ApiError> {
+    let result = (|| -> Result<serde_json::Value, ApiError> {
         let decision = pending_plan(&state.db, &decision_id)?;
         let task = store::get_task(&state.db, &decision.task_id)
             .map_err(internal)?
@@ -1406,6 +2263,44 @@ pub(super) async fn api_undo_side_chat_edit(
             .find(|e| e.id == edit_id)
             .ok_or_else(|| not_found(format!("Edit '{edit_id}' not found")))?;
         edit.undone = explicit_undone.unwrap_or(!edit.undone);
+
+        if side_chat.applied_live {
+            store::save_plan_side_chat_branch(
+                &state.db,
+                &side_chat.id,
+                None,
+                None,
+                &side_chat.edits,
+                None,
+            )
+            .map_err(internal)?;
+            let summary = format!("Recomputed live plan after undo in {}", side_chat.title);
+            let (updated_artifact, conflict_note) =
+                recompute_live_spec_for_decision(&state, &task, &decision.id, &summary)?;
+            if conflict_note.is_some() {
+                store::save_plan_side_chat_branch(
+                    &state.db,
+                    &side_chat.id,
+                    None,
+                    None,
+                    &side_chat.edits,
+                    conflict_note.as_deref(),
+                )
+                .map_err(internal)?;
+            }
+            let updated_chat = load_side_chat(&state.db, &decision_id, &chat_id)?;
+            state.orchestrator.publish_event(
+                &state,
+                OrchEvent::PlanSideChatUpdated {
+                    side_chat: updated_chat.clone(),
+                },
+            );
+            return Ok(json!({
+                "side_chat": updated_chat,
+                "artifact": updated_artifact,
+                "decision": decision,
+            }));
+        }
 
         let (_, base_spec) =
             resolve_primary_plan_artifact_and_markdown(&state, &task, &decision.id);
@@ -1421,6 +2316,121 @@ pub(super) async fn api_undo_side_chat_edit(
         )
         .map_err(internal)?
         .ok_or_else(|| not_found(format!("Side chat '{chat_id}' not found")))?;
+        let cleaned = with_clean_messages(&state.db, saved).map_err(internal)?;
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated {
+                side_chat: cleaned.clone(),
+            },
+        );
+        Ok(json!({ "side_chat": cleaned }))
+    })();
+    respond(result.map(Json))
+}
+
+pub(super) async fn api_revert_side_chat(
+    State(state): State<AppState>,
+    Path((decision_id, chat_id)): Path<(String, String)>,
+) -> Response {
+    let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
+    let _guard = lock.lock().await;
+    let result = (|| -> Result<serde_json::Value, ApiError> {
+        let decision = pending_plan(&state.db, &decision_id)?;
+        let task = store::get_task(&state.db, &decision.task_id)
+            .map_err(internal)?
+            .ok_or_else(|| not_found("Task not found"))?;
+        let mut side_chat = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        for edit in &mut side_chat.edits {
+            edit.undone = true;
+        }
+
+        if side_chat.applied_live {
+            store::save_plan_side_chat_branch(
+                &state.db,
+                &side_chat.id,
+                None,
+                None,
+                &side_chat.edits,
+                None,
+            )
+            .map_err(internal)?;
+            let summary = format!("Reverted live edits from {}", side_chat.title);
+            let (updated_artifact, conflict_note) =
+                recompute_live_spec_for_decision(&state, &task, &decision.id, &summary)?;
+            if conflict_note.is_some() {
+                store::save_plan_side_chat_branch(
+                    &state.db,
+                    &side_chat.id,
+                    None,
+                    None,
+                    &side_chat.edits,
+                    conflict_note.as_deref(),
+                )
+                .map_err(internal)?;
+            }
+            let updated_chat = load_side_chat(&state.db, &decision_id, &chat_id)?;
+            state.orchestrator.publish_event(
+                &state,
+                OrchEvent::PlanSideChatUpdated {
+                    side_chat: updated_chat.clone(),
+                },
+            );
+            return Ok(json!({
+                "side_chat": updated_chat,
+                "artifact": updated_artifact,
+                "decision": decision,
+            }));
+        }
+
+        let (_, base_spec) =
+            resolve_primary_plan_artifact_and_markdown(&state, &task, &decision.id);
+        let recomputed =
+            recompute_branch(base_spec.as_deref(), &decision.questions, &side_chat.edits);
+        let saved = store::save_plan_side_chat_branch(
+            &state.db,
+            &side_chat.id,
+            recomputed.draft_spec_markdown.as_deref(),
+            recomputed.draft_questions.as_deref(),
+            &side_chat.edits,
+            recomputed.conflict_note.as_deref(),
+        )
+        .map_err(internal)?
+        .ok_or_else(|| not_found(format!("Side chat '{chat_id}' not found")))?;
+        let cleaned = with_clean_messages(&state.db, saved).map_err(internal)?;
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated {
+                side_chat: cleaned.clone(),
+            },
+        );
+        Ok(json!({
+            "side_chat": cleaned,
+            "artifact": None::<OrchArtifact>,
+            "decision": decision,
+        }))
+    })();
+    respond(result.map(Json))
+}
+
+pub(super) async fn api_settle_side_chat(
+    State(state): State<AppState>,
+    Path((decision_id, chat_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let settled = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        true
+    } else {
+        match serde_json::from_slice::<SettleSideChatBody>(&body) {
+            Ok(parsed) => parsed.settled,
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")),
+        }
+    };
+
+    let result = (|| -> Result<OrchPlanSideChat, ApiError> {
+        let existing = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        let saved = store::set_plan_side_chat_settled(&state.db, &existing.id, settled)
+            .map_err(internal)?
+            .ok_or_else(|| not_found(format!("Side chat '{chat_id}' not found")))?;
         let cleaned = with_clean_messages(&state.db, saved).map_err(internal)?;
         state.orchestrator.publish_event(
             &state,
@@ -1615,6 +2625,7 @@ pub(super) async fn api_discard_side_chat(
     if let Err(e) = store::set_plan_side_chat_status(&state.db, &chat_id, "discarded") {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    state.orchestrator.cancel_plan_reply_turn(&chat_id).await;
     let session_id = decision_chat_session_id(&decision_id, &chat_id);
     let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
     let updated = match load_side_chat(&state.db, &decision_id, &chat_id) {
@@ -2332,7 +3343,14 @@ mod tests {
             title: "Data flow".into(),
             highlight_text: "Contract shape".into(),
             section_heading: Some("Design".into()),
+            question_id: None,
+            quotes: vec![],
             status: "open".into(),
+            working: false,
+            error: None,
+            settled: false,
+            applied_live: false,
+            base_spec_snapshot: None,
             position: 0,
             model_override: None,
             draft_spec_markdown: None,
@@ -2354,5 +3372,326 @@ mod tests {
         );
         assert!(ctx.contains(domain_context::SIDE_CHAT_DOMAIN_GUIDANCE));
         assert!(ctx.contains("### Repository Domain Map: roger"));
+    }
+
+    #[tokio::test]
+    async fn create_side_chat_allows_question_id_and_snapshots_base_spec() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let initial_spec = "# Plan\n\n## Alpha\nKeep alpha v1.\n";
+        let initial_questions = vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "Use SQLite or Postgres?".into(),
+            section_heading: Some("Alpha".into()),
+            options: vec![],
+            allow_custom: true,
+        }];
+        let (_task, decision, _artifact) = seed_plan(&state, initial_spec, initial_questions);
+
+        let created: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats",
+                decision.id
+            ))
+            .json(&json!({
+                "question_id": "q1",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created["side_chat"]["question_id"], "q1");
+        assert_eq!(created["side_chat"]["highlight_text"], "");
+        assert_eq!(
+            created["side_chat"]["base_spec_snapshot"].as_str().unwrap().trim(),
+            initial_spec.trim()
+        );
+        assert!(created["side_chat"]["title"]
+            .as_str()
+            .unwrap()
+            .contains("Use SQLite"));
+
+        let settled: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{}/settle",
+                decision.id,
+                created["side_chat"]["id"].as_str().unwrap()
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(settled["side_chat"]["settled"], true);
+
+        let unsettled: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{}/settle",
+                decision.id,
+                created["side_chat"]["id"].as_str().unwrap()
+            ))
+            .json(&json!({ "settled": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unsettled["side_chat"]["settled"], false);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn live_apply_undo_and_revert_recompute_across_concurrent_chats() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let initial_spec = "# Plan\n\n## Alpha\nKeep alpha v1.\n\n## Beta\nKeep beta v1.\n";
+        let initial_questions = vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "Keep v1?".into(),
+            section_heading: Some("Alpha".into()),
+            options: vec![],
+            allow_custom: true,
+        }];
+        let (task, decision, artifact) = seed_plan(&state, initial_spec, initial_questions);
+
+        let c1: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats",
+                decision.id
+            ))
+            .json(&json!({
+                "highlight_text": "Keep alpha v1.",
+                "section_heading": "Alpha",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat1_id = c1["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let (edit1, updated1) = apply_live_edit_to_plan(
+            &state,
+            &decision.id,
+            &chat1_id,
+            &task,
+            ParsedPlanEdit {
+                summary: "Upgrade alpha".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Alpha".into()),
+                    before: "Keep alpha v1.".into(),
+                    after: "Keep alpha v2.".into(),
+                }],
+                question_updates: vec![OrchPlanQuestionUpdate {
+                    op: "add".into(),
+                    id: Some("q2".into()),
+                    prompt: Some("Cache alpha v2?".into()),
+                    section_heading: Some("Alpha".into()),
+                    options: None,
+                    allow_custom: Some(true),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(updated1.applied_live);
+
+        let art_after_1 = store::get_artifact(&state.db, &artifact.id).unwrap().unwrap();
+        assert!(art_after_1.content.as_deref().unwrap().contains("Keep alpha v2."));
+        let dec_after_1 = store::get_decision(&state.db, &decision.id).unwrap().unwrap();
+        assert_eq!(dec_after_1.questions.len(), 2);
+
+        let c2: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats",
+                decision.id
+            ))
+            .json(&json!({
+                "highlight_text": "Keep beta v1.",
+                "section_heading": "Beta",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat2_id = c2["side_chat"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            c2["side_chat"]["base_spec_snapshot"].as_str().unwrap().trim(),
+            initial_spec.trim()
+        );
+
+        let (_edit2, updated2) = apply_live_edit_to_plan(
+            &state,
+            &decision.id,
+            &chat2_id,
+            &task,
+            ParsedPlanEdit {
+                summary: "Upgrade beta".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Beta".into()),
+                    before: "Keep beta v1.".into(),
+                    after: "Keep beta v2.".into(),
+                }],
+                question_updates: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(updated2.applied_live);
+
+        let art_after_2 = store::get_artifact(&state.db, &artifact.id).unwrap().unwrap();
+        let md2 = art_after_2.content.as_deref().unwrap();
+        assert!(md2.contains("Keep alpha v2."));
+        assert!(md2.contains("Keep beta v2."));
+
+        let undone: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat1_id}/edits/{}/undo",
+                decision.id, edit1.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let md_after_undo = undone["artifact"]["content"].as_str().unwrap();
+        assert!(md_after_undo.contains("Keep alpha v1."));
+        assert!(md_after_undo.contains("Keep beta v2."));
+
+        let reverted: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat2_id}/revert",
+                decision.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let md_after_revert = reverted["artifact"]["content"].as_str().unwrap();
+        assert!(md_after_revert.contains("Keep alpha v1."));
+        assert!(md_after_revert.contains("Keep beta v1."));
+        assert_eq!(reverted["side_chat"]["edits"][0]["undone"], true);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn refinements_messages_and_retry_run_detached_turns() {
+        let (base, state, tmp) = spawn_test_server().await;
+        register_mock_agent(&state, &tmp);
+        let client = reqwest::Client::new();
+        let (_task, decision, _artifact) =
+            seed_plan(&state, "# Plan\n\n## PTY\nUse a worktree PTY.\n", vec![]);
+
+        let created: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/refinements",
+                decision.id
+            ))
+            .json(&json!({
+                "content": "Explain the PTY choice briefly.",
+                "quotes": [{
+                    "label": "worktree PTY",
+                    "text": "Use a worktree PTY.",
+                    "section_heading": "PTY"
+                }],
+                "auto_split": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chats = created["side_chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 1);
+        let chat_id = chats[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(chats[0]["working"], true);
+        assert_eq!(chats[0]["quotes"].as_array().unwrap().len(), 1);
+
+        let mut finished = false;
+        for _ in 0..80 {
+            let current = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+            if !current.working {
+                assert!(current.error.is_none(), "unexpected error: {:?}", current.error);
+                assert_eq!(current.messages.len(), 2);
+                assert_eq!(current.messages[1].role, "assistant");
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(finished, "detached refinement turn did not finish in time");
+
+        let sent: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/messages",
+                decision.id
+            ))
+            .json(&json!({
+                "content": "Give one more sentence.",
+                "attachments": []
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sent["side_chat"]["working"], true);
+
+        let mut msg_finished = false;
+        for _ in 0..80 {
+            let current = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+            if !current.working {
+                assert!(current.error.is_none(), "unexpected error: {:?}", current.error);
+                assert_eq!(current.messages.len(), 4);
+                msg_finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(msg_finished, "detached message turn did not finish in time");
+
+        let retried: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/retry",
+                decision.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(retried["side_chat"]["working"], true);
+
+        let mut retry_finished = false;
+        for _ in 0..80 {
+            let current = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+            if !current.working {
+                assert!(current.error.is_none(), "unexpected error: {:?}", current.error);
+                assert_eq!(current.messages.len(), 5);
+                retry_finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(retry_finished, "detached retry turn did not finish in time");
+
+        let session_id = decision_chat_session_id(&decision.id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

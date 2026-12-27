@@ -558,7 +558,21 @@ pub struct OrchPlanSideChat {
     pub title: String,
     pub highlight_text: String,
     pub section_heading: Option<String>,
+    #[serde(default)]
+    pub question_id: Option<String>,
+    #[serde(default)]
+    pub quotes: Vec<OrchPlanReplyQuote>,
     pub status: String,
+    #[serde(default)]
+    pub working: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub settled: bool,
+    #[serde(default)]
+    pub applied_live: bool,
+    #[serde(default)]
+    pub base_spec_snapshot: Option<String>,
     pub model_override: Option<String>,
     pub draft_spec_markdown: Option<String>,
     pub draft_questions: Option<Vec<OrchDecisionQuestion>>,
@@ -856,6 +870,13 @@ pub enum OrchEvent {
     PlanSideChatUpdated {
         side_chat: OrchPlanSideChat,
     },
+    PlanSideChatProgress {
+        task_id: String,
+        decision_id: String,
+        chat_id: String,
+        activity: Option<String>,
+        preview: String,
+    },
     ArtifactSideChatUpdated {
         side_chat: OrchArtifactSideChat,
     },
@@ -915,6 +936,7 @@ impl OrchEvent {
             Self::PlanReplyUpdated { .. } => "plan_reply_updated",
             Self::PlanReplyProgress { .. } => "plan_reply_progress",
             Self::PlanSideChatUpdated { .. } => "plan_side_chat_updated",
+            Self::PlanSideChatProgress { .. } => "plan_side_chat_progress",
             Self::ArtifactSideChatUpdated { .. } => "artifact_side_chat_updated",
             Self::StandaloneChatUpdated { .. } => "standalone_chat_updated",
             Self::ThreadProposalUpdated { .. } => "thread_proposal_updated",
@@ -941,6 +963,7 @@ impl OrchEvent {
             | Self::TaskMergeCompleted { task_id, .. }
             | Self::TaskMergeBlocked { task_id, .. }
             | Self::PlanReplyProgress { task_id, .. }
+            | Self::PlanSideChatProgress { task_id, .. }
             | Self::PlanExplainerStatus { task_id, .. }
             | Self::TaskTestRunUpdated { task_id, .. } => Some(task_id.as_str()),
             Self::PlanReplyUpdated { reply } => Some(reply.task_id.as_str()),
@@ -967,6 +990,7 @@ impl OrchEvent {
                 | Self::PlanReplyUpdated { .. }
                 | Self::PlanReplyProgress { .. }
                 | Self::PlanSideChatUpdated { .. }
+                | Self::PlanSideChatProgress { .. }
                 | Self::ArtifactSideChatUpdated { .. }
                 | Self::StandaloneChatUpdated { .. }
                 | Self::ThreadProposalUpdated { .. }

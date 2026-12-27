@@ -160,6 +160,7 @@ impl AppState {
                 highlight_text: highlight,
                 section_heading: heading,
                 title: Some(title),
+                question_id: None,
             },
         })
     }

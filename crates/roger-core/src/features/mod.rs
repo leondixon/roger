@@ -28,8 +28,8 @@ pub use artifacts::{
 };
 pub use canvas::CanvasAction;
 pub use cards::{
-    ApprovalField, CardsAction, HoldAction, McpCardAction, McpEditing, PermissionTier, ResultsAction,
-    SidePlanView,
+    ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, McpCardAction, McpEditing,
+    PermissionTier, ResultsAction, SidePlanView,
 };
 pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;

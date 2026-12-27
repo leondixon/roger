@@ -734,12 +734,20 @@ impl AppState {
     }
 
     pub(crate) fn upsert_plan_side_chat(&mut self, chat: OrchPlanSideChat) {
+        let decision_id = chat.decision_id.clone();
+        if !chat.working {
+            self.features.cards.plan_side_chat_progress.remove(&chat.id);
+        }
         let chats = &mut self.features.chats;
-        if chat.status != "open" {
+        if chat.status != "open" || chat.settled {
             let active = &mut chats.active_plan_side_chat;
             active.retain(|_, active_id| *active_id != chat.id);
         }
-        upsert_by_id(&mut chats.plan_side_chats, chat, |chat| &chat.id);
+        crate::logic::plan::plan_side_chats::upsert_plan_side_chat(
+            &mut chats.plan_side_chats,
+            chat,
+        );
+        self.refresh_plan_view_if_active(&decision_id);
     }
 
     pub(crate) fn upsert_artifact_side_chat(&mut self, chat: OrchArtifactSideChat) {

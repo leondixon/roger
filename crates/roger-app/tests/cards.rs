@@ -508,52 +508,99 @@ fn plan_reply(state: &mut AppState) {
 }
 
 #[test]
-fn a_plan_reply_can_be_answered_applied_and_dismissed() {
+fn floating_pills_inline_diffs_and_side_chat_work_end_to_end() {
     let mut state = live();
-    plan_reply(&mut state);
+    three_question_plan(&mut state);
+    let base_spec = "## Phased Rollout\n\n\
+Every existing workspace will enter a 30-day mandatory migration window.\n\n\
+During cutover we freeze workspace writes for 15 minutes and export all rows manually.\n\n\
+- Legacy CSV import for admins.\n\n\
+| Tier | Seats |\n| --- | --- |\n| Pro | 25 seats |";
+    let updated_spec = "## Phased Rollout\n\n\
+Every existing workspace can join a 7-day opt-in preview.\n\n\
+Cutover runs with zero downtime via dual-write shadow tables once parity checks pass.\n\n\
+- Audit trail for compliance.\n\n\
+| Tier | Seats |\n| --- | --- |\n| Pro | 50 seats |\n| Enterprise | Unlimited |";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_live".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Rollout spec".into(),
+        content: Some(updated_spec.into()),
+        version: 2,
+        ..Default::default()
+    }];
+    state.features.chats.plan_side_chats = vec![
+        OrchPlanSideChat {
+            id: "pill_1".into(),
+            decision_id: "odec_3".into(),
+            task_id: "otask_3".into(),
+            title: "Tighten rollout copy".into(),
+            section_heading: Some("Phased Rollout".into()),
+            status: "open".into(),
+            applied_live: true,
+            base_spec_snapshot: Some(base_spec.into()),
+            edits: vec![OrchPlanSideChatEdit {
+                id: "ed_1".into(),
+                summary: "Shorten preview window & rewrite cutover".into(),
+                spec_edits: vec![OrchPlanEdit {
+                    section_heading: Some("Phased Rollout".into()),
+                    before: "30-day mandatory migration window".into(),
+                    after: "7-day opt-in preview".into(),
+                }],
+                ..Default::default()
+            }],
+            messages: vec![OrchDecisionChatMessage {
+                id: "m1".into(),
+                role: "assistant".into(),
+                content: "Updated the rollout copy inline.".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        OrchPlanSideChat {
+            id: "pill_2".into(),
+            decision_id: "odec_3".into(),
+            task_id: "otask_3".into(),
+            title: "Check trial question".into(),
+            question_id: Some("q1".into()),
+            status: "open".into(),
+            working: true,
+            ..Default::default()
+        },
+    ];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     let mut app = harness(state);
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-reply-tab-reply_1" },
-            { "op": "assert_node", "test_id": "plan-reply-status", "label_contains": "Applying this updates the plan." },
-            { "op": "assert_absent", "test_id": "decision-next-step" }
+            { "op": "assert_node", "test_id": "plan-refinement-pills" },
+            { "op": "assert_node", "test_id": "plan-pill-pill_1" },
+            { "op": "assert_node", "test_id": "plan-pill-pill_2" },
+            { "op": "assert_node", "test_id": "plan-inline-view-diff" },
+            { "op": "assert_node", "test_id": "plan-inline-view-clean" },
+            { "op": "assert_node", "test_id": "plan-inline-view-base" },
+            { "op": "click", "test_id": "plan-inline-view-base" },
+            { "op": "click", "test_id": "plan-inline-view-diff" },
+            { "op": "click", "test_id": "plan-pill-pill_1" },
+            { "op": "assert_node", "test_id": "plan-split-side" },
+            { "op": "assert_node", "test_id": "plan-side-undo-ed_1" },
+            { "op": "assert_node", "test_id": "plan-side-revert" },
+            { "op": "assert_node", "test_id": "plan-side-done" }
         ]),
     );
-    shots(&mut app, "plan-reply");
+    shots(&mut app, "plan-floating-pills-live");
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-reply:reply_1" },
-            { "op": "type_text", "text": "Also for exchanges" },
-            { "op": "click", "test_id": "plan-reply:reply_1-send" }
+            { "op": "click", "test_id": "plan-side-done" }
         ]),
     );
-    let send = PlanCommand::SendReplyMessage {
-        reply_id: "reply_1".into(),
-        body: PlanReplyMessageBody {
-            content: "Also for exchanges".into(),
-            ..Default::default()
-        },
-    };
-    assert!(app.state().is_loading(send));
-    run(
-        &mut app,
-        json!([{ "op": "click", "test_id": "plan-reply-apply" }]),
-    );
-    assert!(app.state().is_loading(PlanCommand::ApplyReply {
-        reply_id: "reply_1".into()
-    }));
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "plan-reply-dismiss" },
-            { "op": "click", "test_id": "plan-reply-home" },
-            { "op": "assert_node", "test_id": "decision-next-step" }
-        ]),
-    );
-    assert!(app.state().is_loading(PlanCommand::DismissReply {
-        reply_id: "reply_1".into()
+    assert!(app.state().is_loading(PlanCommand::SettleSideChat {
+        decision_id: "odec_3".into(),
+        chat_id: "pill_1".into(),
+        settled: true,
     }));
 }
 
@@ -667,8 +714,21 @@ fn a_plan_side_chat_is_read_answered_and_merged() {
             { "op": "assert_node", "test_id": "plan-side-merge" },
             { "op": "click", "test_id": "chat:plan:side_1" },
             { "op": "type_text", "text": "And exchanges?" },
-            { "op": "click", "test_id": "chat:plan:side_1-send" },
-            { "op": "assert_node", "test_id": "chat:plan:side_1-stop" },
+            { "op": "click", "test_id": "chat:plan:side_1-send" }
+        ]),
+    );
+    assert!(app.state().is_loading(PlanCommand::SendSideChatMessage {
+        decision_id: "odec_3".into(),
+        chat_id: "side_1".into(),
+        body: SendPlanSideChatMessageBody {
+            content: "And exchanges?".into(),
+            attachments: vec![],
+            model_override: None,
+        },
+    }));
+    run(
+        &mut app,
+        json!([
             { "op": "click", "test_id": "plan-reply-home" },
             { "op": "assert_node", "test_id": "decision-next-step" },
             { "op": "click", "test_id": "plan-step-4" },
@@ -907,31 +967,15 @@ fn a_cut_off_plan_side_chat_reply_stays_on_screen() {
         task_id: "otask_3".into(),
         title: "Refunds".into(),
         status: "open".into(),
+        error: Some("lost".into()),
         ..Default::default()
     }];
-    let target = StreamTarget::PlanSideChat {
-        chat_id: "side_1".into(),
-    };
-    state
-        .features
-        .chats
-        .drafts
-        .insert(target.key(), "And refunds?".into());
-    state.apply_action(
-        CardsAction::SendSideChat {
-            decision_id: "odec_3".into(),
-            chat_id: "side_1".into(),
-        }
-        .into(),
-    );
-    state.apply_stream_event(&target, StreamEvent::Delta("Refunds would".into()));
-    state.apply_stream_end(&target, Err(ApiError::local("lost")));
     let mut app = harness(state);
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-side-tab-side_1" },
-            { "op": "assert_node", "test_id": "chat-interrupted" }
+            { "op": "click", "test_id": "plan-pill-side_1" },
+            { "op": "assert_node", "test_id": "plan-side-retry" }
         ]),
     );
 }
@@ -1388,40 +1432,29 @@ fn each_plan_decision_step_shows_its_own_subsection_context() {
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "plan-step-discuss" },
-            { "op": "click", "test_id": "chat:decision:odec_3:q2" },
-            { "op": "type_text", "text": "Does 1.4 m/s feel brisk?" },
-            { "op": "click", "test_id": "chat:decision:odec_3:q2-send" }
+            { "op": "click", "test_id": "plan-step-discuss" }
         ]),
     );
-    let stream_body = app
+    let side_chat_body = app
         .take_effects()
         .into_iter()
         .find_map(|effect| match effect {
-            BackendEffect::Stream(command) => match *command {
-                StreamCommand::DecisionChat { body, .. } => Some(body),
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Plan(PlanCommand::CreateSideChat { body, .. }) => Some(body),
                 _ => None,
             },
             _ => None,
         })
         .unwrap();
+    assert_eq!(side_chat_body.question_id.as_deref(), Some("q2"));
     assert_eq!(
-        stream_body.anchored_section_heading.as_deref(),
+        side_chat_body.section_heading.as_deref(),
         Some("Movement speed and gait")
-    );
-    assert!(
-        stream_body
-            .anchored_section_body
-            .as_deref()
-            .is_some_and(|body| body.contains("stride cadence") && !body.contains("Height is 1.75 m.")),
-        "{:?}",
-        stream_body.anchored_section_body
     );
 
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "dchat-back" },
             { "op": "click", "test_id": "plan-view-in-plan" },
             { "op": "assert_node", "test_id": "plan-section-1", "selected": true },
             { "op": "click", "test_id": "plan-return-to-decision" },

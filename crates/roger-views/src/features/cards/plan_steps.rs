@@ -1,7 +1,7 @@
 use super::artifacts::build_plan_artifact_stage;
 use super::catch_up::catch_up_block_padded;
 use super::decision::decision_option_list_with;
-use super::note::{make_selectable, FLOATING_NOTE_CLEARANCE};
+use super::note::make_selectable;
 use super::plan::plan_build_model_row;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -43,6 +43,7 @@ pub(super) fn build_plan_step_decision(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
+    bottom_clearance: f32,
 ) -> Element {
     let tokens = ctx.tokens;
     let mut container = scroll_scope(
@@ -53,7 +54,7 @@ pub(super) fn build_plan_step_decision(
     .with_style(
         LayoutStyle::column()
             .w_full()
-            .padding(Edges::new(0.0, 0.0, FLOATING_NOTE_CLEARANCE, 0.0))
+            .padding(Edges::new(0.0, 0.0, bottom_clearance, 0.0))
             .grow(1.0)
             .shrink(1.0)
             .min_h(0.0)
@@ -95,6 +96,14 @@ pub(super) fn build_plan_step_decision(
                 .question_attachments(&dec.id, question_id)
                 .is_empty();
 
+        let updated_chat_id = ctx
+            .state
+            .features
+            .cards
+            .plan_view
+            .as_ref()
+            .and_then(|view| view.chat_ids_for_question(question_id).first().cloned());
+
         let mut eyebrow = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
@@ -110,13 +119,66 @@ pub(super) fn build_plan_step_decision(
                 FontWeight::SemiBold,
                 tokens.accent_text,
             ));
+        let mut eyebrow_right = Vec::new();
+        if let Some(chat_id) = updated_chat_id {
+            let badge_id = format!("plan-question-updated-{question_id}");
+            let hovered = ctx.is_hovered(&badge_id);
+            eyebrow_right.push(
+                Element::row(Role::Button)
+                    .with_test_id(&badge_id)
+                    .with_label("Updated inline")
+                    .with_tooltip("Open refinement chat for this decision")
+                    .with_action(
+                        CardsAction::ShowSideChat {
+                            decision_id: dec.id.clone(),
+                            chat_id: Some(chat_id),
+                        }
+                        .into(),
+                    )
+                    .with_focusable(true)
+                    .with_focused(ctx.is_focused(&badge_id))
+                    .with_cursor(CursorKind::Pointer)
+                    .with_style(
+                        LayoutStyle::row()
+                            .padding(Edges::xy(7.0, 2.0))
+                            .gap(5.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(if hovered {
+                        tokens.success.with_alpha(0.22)
+                    } else {
+                        tokens.success.with_alpha(0.14)
+                    })
+                    .with_radius(999.0)
+                    .child(
+                        Element::container(Role::Region)
+                            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                            .with_background(tokens.success)
+                            .with_radius(2.5),
+                    )
+                    .child(label(
+                        "Updated inline",
+                        10.5,
+                        FontWeight::Medium,
+                        tokens.success,
+                    )),
+            );
+        }
         if has_step_note {
-            eyebrow = eyebrow.child(label(
+            eyebrow_right.push(label(
                 "Note queued",
                 11.0,
                 FontWeight::Medium,
                 tokens.warning,
             ));
+        }
+        if !eyebrow_right.is_empty() {
+            eyebrow = eyebrow.child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
+                    .children(eyebrow_right),
+            );
         }
 
         let header = Element::column(Role::Region)
@@ -317,6 +379,7 @@ pub(super) fn build_plan_step_approve(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
+    bottom_clearance: f32,
 ) -> Element {
     let tokens = ctx.tokens;
     let reread_hovered = ctx.is_hovered("plan-reread");
@@ -456,7 +519,7 @@ pub(super) fn build_plan_step_approve(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(0.0, 0.0, FLOATING_NOTE_CLEARANCE, 0.0))
+                .padding(Edges::new(0.0, 0.0, bottom_clearance, 0.0))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)

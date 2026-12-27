@@ -394,12 +394,32 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(plan_replies::api_dismiss_plan_reply),
         )
         .route(
+            "/api/orchestrator/decisions/{id}/refinements",
+            post(plan_side_chat::api_create_refinements),
+        )
+        .route(
             "/api/orchestrator/decisions/{id}/side-chats",
             get(plan_side_chat::api_list_side_chats).post(plan_side_chat::api_create_side_chat),
         )
         .route(
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}",
             patch(plan_side_chat::api_patch_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/messages",
+            post(plan_side_chat::api_send_side_chat_message),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/retry",
+            post(plan_side_chat::api_retry_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/settle",
+            post(plan_side_chat::api_settle_side_chat),
+        )
+        .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/revert",
+            post(plan_side_chat::api_revert_side_chat),
         )
         .route(
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/stream",
