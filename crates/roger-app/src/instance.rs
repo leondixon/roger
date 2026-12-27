@@ -138,7 +138,14 @@ mod tests {
             .spawn()
             .unwrap();
         drop(held);
-        let again = claim(first.path()).unwrap();
+        // why: a program another test is starting holds a copy of the lock until it has started.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut again = claim(first.path()).unwrap();
+        while matches!(again, Claim::HeldByRoger) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            again = claim(first.path()).unwrap();
+        }
+        assert!(child.try_wait().unwrap().is_none());
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(matches!(again, Claim::Claimed(_)));
