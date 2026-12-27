@@ -2,6 +2,7 @@ mod approval;
 mod artifacts;
 mod ask;
 mod blocked;
+mod catch_up;
 mod failed;
 mod head;
 mod hold;
@@ -28,6 +29,7 @@ pub use artifacts::{
     DiffPills,
 };
 pub use blocked::build_blocked_card;
+pub(crate) use catch_up::{catch_up_block, catch_up_head_button};
 pub use failed::build_failed_card;
 pub(crate) use head::{measure_head_text, model_flag, wrap_head_items, HeadItem};
 pub use hold::{hold_bar, hold_buttons};

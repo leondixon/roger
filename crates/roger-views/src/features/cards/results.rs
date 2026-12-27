@@ -1060,6 +1060,9 @@ pub fn build_results_card(
         .with_test_id("results-counts"),
     };
 
+    let (catch_up_btn, _) = super::catch_up_head_button(ctx, &task.id);
+    let head_right = hstack(10.0).child(catch_up_btn).child(counts);
+
     let mut content = body(ctx, "results-body");
     match pair {
         Some(pair) => content = content.child(results.compared(pair)),
@@ -1144,7 +1147,8 @@ pub fn build_results_card(
         .confirming
         .contains(&decision.id);
     base.with_label("Results card")
-        .child(results_head(ctx, counts))
+        .child(results_head(ctx, head_right))
+        .children(super::catch_up_block(ctx, card))
         .child(divider(tokens))
         .child(content)
         .child(divider(tokens))
