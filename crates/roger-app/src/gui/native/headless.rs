@@ -400,8 +400,39 @@ impl RogerAppHandler {
         if !self.offscreen.as_ref().is_some_and(|o| o.bench_frames) {
             return Ok(None);
         }
-        if matches!(step, TestStep::Wait { .. } | TestStep::DumpTree | TestStep::Shot { .. }) {
+        if matches!(step, TestStep::DumpTree | TestStep::Shot { .. }) {
             return Ok(Some((self.last_layout_ms, 0.0, self.first_picture_ms)));
+        }
+        if matches!(step, TestStep::Wait { .. }) {
+            let needs_warmup = self.offscreen.as_ref().is_some_and(|o| !o.warmed_up)
+                && self.state.first_load().is_none()
+                && !self.last_frame.paint_list.commands.is_empty();
+            if !needs_warmup {
+                return Ok(Some((self.last_layout_ms, 0.0, self.first_picture_ms)));
+            }
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            let clear = match self.state.view_mode {
+                ViewMode::QuickEntry => Color::TRANSPARENT,
+                ViewMode::Main => tokens.bg_sidebar,
+            };
+            let offscreen = self
+                .offscreen
+                .as_mut()
+                .context("only a headless app benches frames")?;
+            let t0 = Instant::now();
+            let _ = offscreen.renderer.render_gpu_synced(
+                &self.last_frame.paint_list,
+                &self.fonts,
+                self.last_viewport,
+                offscreen.scale,
+                clear,
+            )?;
+            let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            offscreen.warmed_up = true;
+            if let Some(first) = self.first_picture_ms.as_mut() {
+                *first += gpu_ms;
+            }
+            return Ok(Some((self.last_layout_ms, gpu_ms, self.first_picture_ms)));
         }
         self.render_now();
         let layout_ms = self.last_layout_ms;
@@ -420,6 +451,7 @@ impl RogerAppHandler {
             clear,
         )?;
         let gpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        offscreen.warmed_up = true;
         Ok(Some((layout_ms, gpu_ms, self.first_picture_ms)))
     }
 
@@ -452,6 +484,7 @@ impl Offscreen {
             viewport: options.viewport,
             scale: options.scale,
             bench_frames: options.bench_frames,
+            warmed_up: false,
             renderer: OffscreenRenderer::new()?,
         })
     }

@@ -517,6 +517,23 @@ impl Interaction {
             .collect()
     }
 
+    pub fn unchecked_live_spelling<'a>(&'a self, frame: &FrameOutput) -> Vec<(String, &'a str)> {
+        frame
+            .interaction
+            .editors
+            .iter()
+            .filter(|e| e.spellcheck)
+            .filter_map(|e| {
+                let editor = self.editors.get(&e.id)?;
+                let text = editor.text();
+                let checked = self.spelling.get(&e.id);
+                checked
+                    .is_none_or(|c| c.text != text)
+                    .then(|| (e.id.clone(), text))
+            })
+            .collect()
+    }
+
     pub fn set_misspelled(&mut self, id: &str, text: &str, misspelled: Vec<(usize, usize)>) {
         let text = text.to_string();
         self.spelling

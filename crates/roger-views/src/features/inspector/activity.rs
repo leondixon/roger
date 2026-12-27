@@ -81,7 +81,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let (header_rows, tail_messages) = rows(ctx, task);
     let header_len = header_rows.len();
     let count = header_len + tail_messages.len();
-    let mut list = virtual_list(ctx.ui, LIST, count, 72.0, tokens, |index| {
+    let mut list = virtual_list(ctx.ui, LIST, count, 36.0, tokens, |index| {
         let item = if index < header_len {
             &header_rows[index]
         } else {

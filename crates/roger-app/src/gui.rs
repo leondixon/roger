@@ -114,6 +114,7 @@ struct Offscreen {
     viewport: Size,
     scale: f32,
     bench_frames: bool,
+    warmed_up: bool,
     renderer: OffscreenRenderer,
 }
 
@@ -836,6 +837,7 @@ impl RogerAppHandler {
 
     fn layout_now(&mut self, time_sec: f32) -> bool {
         let layout_start = Instant::now();
+        self.check_live_spelling();
         // why: focus moving during layout can change the state, which then needs one more pass.
         for _ in 0..3 {
             let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
@@ -898,6 +900,20 @@ impl RogerAppHandler {
             self.first_picture_ms = Some(self.started_at.elapsed().as_secs_f64() * 1000.0);
         }
         true
+    }
+
+    fn check_live_spelling(&mut self) {
+        let pending: Vec<(String, String)> = self
+            .input
+            .ui
+            .unchecked_live_spelling(&self.last_frame)
+            .into_iter()
+            .map(|(id, text)| (id, text.to_string()))
+            .collect();
+        for (id, text) in pending {
+            let found = spelling::misspelled(&text);
+            self.input.ui.set_misspelled(&id, &text, found);
+        }
     }
 
     fn check_spelling(&mut self) {

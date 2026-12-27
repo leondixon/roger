@@ -597,7 +597,7 @@ pub fn markdown_virtual(
         return None;
     }
     let tokens = ctx.tokens;
-    let mut area = virtual_list(ctx.ui, scroll_id, blocks.len(), 56.0, tokens, |index| {
+    let mut area = virtual_list(ctx.ui, scroll_id, blocks.len(), 36.0, tokens, |index| {
         let (mut el, mut top) = md.render_block(&blocks, index, tokens);
         if index > 0
             && matches!(blocks[index - 1], roger_text::md::Block::Heading { level: 1, .. })

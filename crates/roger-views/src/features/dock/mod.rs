@@ -476,7 +476,7 @@ fn body(dock: &Dock<'_, '_>) -> Element {
         }
     }
 
-    let mut vlist = quiet_virtual_list(ctx.ui, "threads-list", items.len(), 44.0, ctx.tokens, |i| {
+    let mut vlist = quiet_virtual_list(ctx.ui, "threads-list", items.len(), 38.0, ctx.tokens, |i| {
         match items[i] {
             DockItem::Header {
                 section,
