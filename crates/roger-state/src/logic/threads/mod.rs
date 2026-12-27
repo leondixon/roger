@@ -38,7 +38,7 @@ pub mod toast;
 pub mod video;
 
 mod text;
-mod time;
+pub(crate) mod time;
 
 #[cfg(test)]
 mod testing;

@@ -2345,9 +2345,12 @@ fn build_card_head(
     .with_style(LayoutStyle::default().shrink(0.0));
 
     let card_auto = ctx.state.is_autonomous(&card.task_id);
+    let (catch_up_btn, catch_up_w) =
+        crate::features::cards::catch_up_head_button(ctx, &card.task_id);
 
     let right = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
+        .child(catch_up_btn)
         .child(autonomy_toggle(
             "card-autonomy-toggle",
             card_auto,
@@ -2357,8 +2360,9 @@ fn build_card_head(
         ))
         .child(pos_el);
 
-    let right_w =
-        measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular) + 110.0;
+    let right_w = measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
+        + 118.0
+        + catch_up_w;
     let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
         items,
@@ -2639,7 +2643,8 @@ fn build_plan_card(
     let side = plan_side_chat(ctx, card);
     let mut base = base
         .child(build_card_head(ctx, card, active_idx, total))
-        .children(card_relations(ctx, card));
+        .children(card_relations(ctx, card))
+        .children(crate::features::cards::catch_up_block(ctx, card));
     if let Some(decision) = decision {
         if let Some(strip) = plan_reply_strip(ctx, decision) {
             base = base.child(divider(tokens)).child(strip);
@@ -4106,6 +4111,7 @@ fn build_decision_card(
 
     base.child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card))
+        .children(crate::features::cards::catch_up_block(ctx, card))
         .child(divider(tokens))
         .child(dec_body)
         .child(divider(tokens))

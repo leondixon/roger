@@ -198,6 +198,7 @@ pub fn build_review_card(
 
     base.child(card.head((active_idx, total)))
         .children(relations_strip(ctx, card.task, false))
+        .children(crate::features::cards::catch_up_block(ctx, deck))
         .child(divider(ctx.tokens))
         .child(body)
         .children(recovery(&card))
@@ -455,7 +456,9 @@ impl<'a, 'c> Card<'a, 'c> {
             items.push(HeadItem::new(model, width));
         }
 
-        let mut right = hstack(8.0);
+        let (catch_up_btn, catch_up_w) =
+            crate::features::cards::catch_up_head_button(ctx, &task.id);
+        let mut right = hstack(8.0).child(catch_up_btn);
         let settled = task.status == OrchTaskStatus::Cancelled
             || task.merged_at.is_some()
             || task.acknowledged_at.is_some();
@@ -488,6 +491,8 @@ impl<'a, 'c> Card<'a, 'c> {
 
         let right_w =
             measure_head_text(&pos_text, FontKind::Mono, 11.0, FontWeight::Regular)
+                + catch_up_w
+                + 8.0
                 + if settled { 12.0 } else { 110.0 };
         let left = wrap_head_items(
             items,

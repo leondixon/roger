@@ -17,6 +17,7 @@ use super::runner::{
     OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::plan_change_summary::{self, ChangeSummaryError, ChangeSummaryRequest};
+use super::thread_catch_up::{self, CatchUpError, ThreadCatchUpRequest};
 use super::plan_explainer;
 use super::plan_replies;
 use super::plan_side_chat;
@@ -218,6 +219,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/activity-summary",
             get(api_task_activity_summary),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/catch-up",
+            post(api_task_catch_up),
         )
         .route(
             "/api/orchestrator/tasks/{id}/routing-feedback",
@@ -5562,6 +5567,19 @@ async fn api_list_artifact_revisions(
     match store::list_artifact_revisions(&state.db, &id) {
         Ok(revisions) => Json(json!({ "revisions": revisions })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_task_catch_up(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<ThreadCatchUpRequest>>,
+) -> Response {
+    let request = body.map(|Json(req)| req).unwrap_or_default();
+    match thread_catch_up::load_or_generate(&state, &id, request).await {
+        Ok(catch_up) => Json(catch_up).into_response(),
+        Err(CatchUpError::TaskNotFound) => err_resp(StatusCode::NOT_FOUND, "Thread not found"),
+        Err(CatchUpError::Storage(error)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error),
     }
 }
 

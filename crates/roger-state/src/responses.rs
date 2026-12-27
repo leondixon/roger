@@ -106,6 +106,11 @@ impl AppState {
                 let summaries = &mut self.features.inspector.summaries;
                 summaries.insert(summary.task_id.clone(), *summary);
             }
+            TaskReply::CatchUp(catch_up) => {
+                if let TaskCommand::CatchUp { task_id, .. } = command {
+                    self.apply_catch_up_reply(task_id, *catch_up);
+                }
+            }
             TaskReply::SetAutonomy(reply) => {
                 self.card_autonomy_overrides.remove(&reply.task.id);
                 self.receive_task(reply.task);
@@ -907,6 +912,10 @@ impl AppState {
             return true;
         }
         if let ApiCommand::Task(command) = command {
+            if let TaskCommand::CatchUp { task_id, .. } = command {
+                self.apply_catch_up_failure(task_id);
+                return true;
+            }
             if self.review_failed(command, error) {
                 return true;
             }

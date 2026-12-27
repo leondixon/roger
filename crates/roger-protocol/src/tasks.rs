@@ -613,3 +613,39 @@ pub struct RepoActivityResponse {
     #[serde(default)]
     pub task_activity: HashMap<String, OrchLiveTaskTelemetry>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ThreadCatchUpRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CatchUpSource {
+    Model,
+    #[default]
+    Facts,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatchUpPoint {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ThreadCatchUp {
+    pub purpose: String,
+    #[serde(default)]
+    pub points: Vec<CatchUpPoint>,
+    #[serde(default)]
+    pub generated_at: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub source: CatchUpSource,
+}

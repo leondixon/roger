@@ -20,6 +20,7 @@ use std::time::Duration;
 pub const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:47821";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+const CATCH_UP_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone)]
 pub struct BackendClient {
@@ -125,7 +126,14 @@ impl BackendClient {
     /// why: changes are refused in read-only mode before they are sent.
     pub async fn execute(&self, command: &ApiCommand) -> Result<ApiResponse, ApiError> {
         let request = command.request();
-        let raw = read_json(&request.key(), self.prepare(&request)?).await?;
+        let mut builder = self.prepare(&request)?;
+        if matches!(
+            command,
+            ApiCommand::Task(roger_protocol::TaskCommand::CatchUp { .. })
+        ) {
+            builder = builder.timeout(CATCH_UP_HTTP_TIMEOUT);
+        }
+        let raw = read_json(&request.key(), builder).await?;
         command
             .decode(raw)
             .map_err(|error| ApiError::unreadable(&request.key(), error))

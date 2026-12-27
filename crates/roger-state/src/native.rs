@@ -55,7 +55,14 @@ impl AppState {
             NativeEvent::PerfSample(sample) => {
                 self.features.dock.previous_sample = self.native.perf_sample.replace(sample);
             }
-            NativeEvent::WindowFocused(focused) => self.native.window_focused = focused,
+            NativeEvent::WindowFocused(focused) => {
+                self.native.window_focused = focused;
+                if !focused {
+                    self.on_window_blur();
+                } else {
+                    self.sync_front_card_catch_up(0);
+                }
+            }
             NativeEvent::Web(event) => self.apply_web_event(event),
         }
         self.bump_rev();

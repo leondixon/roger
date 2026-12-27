@@ -151,6 +151,12 @@ impl AppState {
                 self.receive_task_placed(task, true);
             }
             OrchEvent::TaskUpdated { task } => {
+                let changed_content = self.task_by_id(&task.id).is_some_and(|prev| {
+                    prev.status != task.status
+                        || prev.latest_summary != task.latest_summary
+                        || (!task.updated_at.is_empty() && prev.updated_at != task.updated_at)
+                });
+                let task_id = task.id.clone();
                 self.show_activity_of(&task);
                 if is_task_closed_or_merging(&task) {
                     self.acknowledge_task(&task.id);
@@ -165,6 +171,9 @@ impl AppState {
                     self.forget_live_turn(&task.id);
                 }
                 self.receive_task(task);
+                if changed_content {
+                    self.mark_catch_up_updated(&task_id);
+                }
                 self.notice_restart_resume();
             }
             OrchEvent::TaskProgress {
@@ -221,6 +230,7 @@ impl AppState {
                     replace_if_set(&mut task.latest_summary, summary);
                     finish_turn(task);
                 });
+                self.mark_catch_up_updated(&task_id);
                 self.reload_open_activity(&task_id);
             }
             OrchEvent::TaskCompleted {
@@ -246,6 +256,7 @@ impl AppState {
                     replace_if_set(&mut task.latest_summary, summary);
                     finish_turn(task);
                 });
+                self.mark_catch_up_updated(&task_id);
                 self.reload_open_activity(&task_id);
             }
             OrchEvent::TaskFailed {
@@ -300,9 +311,15 @@ impl AppState {
                     task.status = OrchTaskStatus::NeedsDecision;
                     task.current_activity = None;
                 });
+                self.mark_catch_up_updated(&task_id);
             }
-            OrchEvent::DecisionUpdated { decision, .. } => self.receive_decision(decision),
+            OrchEvent::DecisionUpdated { decision, .. } => {
+                let task_id = decision.task_id.clone();
+                self.receive_decision(decision);
+                self.mark_catch_up_updated(&task_id);
+            }
             OrchEvent::DecisionResolved { decision, .. } => {
+                let task_id = decision.task_id.clone();
                 self.stop_plan_side_chats(&decision.id);
                 let explainers = &mut self.features.cards.explainers_by_decision;
                 if explainers
@@ -312,10 +329,12 @@ impl AppState {
                     explainers.remove(&decision.id);
                 }
                 self.receive_decision(decision);
+                self.fold_catch_up(&task_id);
             }
             OrchEvent::ArtifactPublished {
                 artifact, by_roger, ..
             } => {
+                let task_id = artifact.task_id.clone();
                 self.explainer_arrived(&artifact);
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
@@ -323,16 +342,19 @@ impl AppState {
                 let id = artifact.id.clone();
                 self.receive_artifact(artifact);
                 self.document_changed(&id);
+                self.mark_catch_up_updated(&task_id);
             }
             OrchEvent::ArtifactUpdated {
                 artifact, by_roger, ..
             } => {
+                let task_id = artifact.task_id.clone();
                 self.features.artifacts.contents.remove(&artifact.id);
                 self.explainer_arrived(&artifact);
                 if by_roger {
                     self.attach_artifact_to_reply(&artifact.id);
                 }
                 self.receive_artifact(artifact);
+                self.mark_catch_up_updated(&task_id);
             }
             OrchEvent::PermissionRequested {
                 task_id,
@@ -414,7 +436,11 @@ impl AppState {
             OrchEvent::StandaloneChatUpdated { side_chat } => {
                 self.upsert_standalone_chat(*side_chat);
             }
-            OrchEvent::PlanReplyUpdated { reply } => self.upsert_plan_reply(reply),
+            OrchEvent::PlanReplyUpdated { reply } => {
+                let task_id = reply.task_id.clone();
+                self.upsert_plan_reply(reply);
+                self.mark_catch_up_updated(&task_id);
+            }
             OrchEvent::PlanReplyProgress {
                 reply_id,
                 activity,
@@ -430,7 +456,11 @@ impl AppState {
                         .insert(reply_id, ReplyProgress { activity, preview });
                 }
             }
-            OrchEvent::PlanSideChatUpdated { side_chat } => self.upsert_plan_side_chat(side_chat),
+            OrchEvent::PlanSideChatUpdated { side_chat } => {
+                let task_id = side_chat.task_id.clone();
+                self.upsert_plan_side_chat(side_chat);
+                self.mark_catch_up_updated(&task_id);
+            }
             OrchEvent::ArtifactSideChatUpdated { side_chat } => {
                 self.upsert_artifact_side_chat(side_chat);
             }
@@ -546,6 +576,7 @@ impl AppState {
             .retain(|artifact| artifact.task_id != task_id);
         self.pending_permissions
             .retain(|request| request.chat_id != task_id);
+        self.remove_catch_up_for_task(task_id);
         self.forget_live_turn(task_id);
         self.task_diffs.remove(task_id);
         self.task_messages.remove(task_id);

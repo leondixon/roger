@@ -9,9 +9,11 @@ use serde_json::json;
 
 impl AppState {
     pub fn apply_action(&mut self, action: UiAction) -> Option<BackendEffect> {
+        self.note_user_activity();
         self.store_card_inputs();
         let effect = self.apply_action_inner(action);
         self.reconcile_card_inputs();
+        self.sync_front_card_catch_up(0);
         self.sync_file_filter();
         self.sync_test_results_filter();
         self.close_offscreen_script();

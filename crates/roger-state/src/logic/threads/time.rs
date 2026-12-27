@@ -68,7 +68,7 @@ fn offset_ms(zone: &str) -> Option<i64> {
     Some(sign * (number(zone, 1, 2)? * 60 + minutes) * 60_000)
 }
 
-pub(super) fn parse_ms(text: &str) -> Option<i64> {
+pub(crate) fn parse_ms(text: &str) -> Option<i64> {
     let text = text.trim();
     let bytes = text.as_bytes();
     let (year, month, day) = (
