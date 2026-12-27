@@ -113,9 +113,17 @@ impl FontEngine {
         }
     }
 
-    fn primary_face(&self, kind: FontKind) -> Option<&'static faces::Face> {
+    pub(crate) fn primary_face(&self, kind: FontKind) -> Option<&'static faces::Face> {
         self.font_for(kind)?;
         faces::face(faces::primary(kind, false)).filter(|f| f.has_weight_axis())
+    }
+
+    pub(crate) fn baseline_in_line(&self, font_kind: FontKind, size: f32, line_h: f32) -> f32 {
+        let (raw_asc, raw_desc) = self.vertical_metrics(font_kind, size);
+        let asc = raw_asc.round();
+        let desc = (-raw_desc).round();
+        let half_leading = ((line_h - (asc + desc)) * 0.5).floor();
+        half_leading + asc
     }
 
     pub(crate) fn primary_has(&self, kind: FontKind, ch: char) -> bool {
@@ -219,6 +227,12 @@ impl FontEngine {
         px_size: f32,
         inv_scale: f32,
     ) -> f32 {
+        if let Some(face) = self.primary_face(font_kind) {
+            return face
+                .char_advances(text, weight, px_size * inv_scale)
+                .into_iter()
+                .sum();
+        }
         let mut width = 0.0f32;
         let mut prev: Option<char> = None;
         for ch in text.chars() {
@@ -374,14 +388,21 @@ impl FontEngine {
         current: &mut String,
         current_w: &mut f32,
     ) {
+        let shaped_adv = self
+            .primary_face(style.font)
+            .map(|face| face.char_advances(word, style.weight, px_size * inv_scale));
         let mut prev: Option<char> = None;
-        for ch in word.chars() {
-            let step =
-                self.measure_char_step(ch, prev, style.font, style.weight, px_size, inv_scale);
+        for (idx, ch) in word.chars().enumerate() {
+            let step = match &shaped_adv {
+                Some(advs) => advs[idx],
+                None => self.measure_char_step(ch, prev, style.font, style.weight, px_size, inv_scale),
+            };
             if !current.is_empty() && *current_w + step > limit {
                 out.push((std::mem::take(current), *current_w));
-                let fresh_step =
-                    self.measure_char_step(ch, None, style.font, style.weight, px_size, inv_scale);
+                let fresh_step = match &shaped_adv {
+                    Some(advs) => advs[idx],
+                    None => self.measure_char_step(ch, None, style.font, style.weight, px_size, inv_scale),
+                };
                 current.push(ch);
                 *current_w = fresh_step;
                 prev = Some(ch);
@@ -512,12 +533,16 @@ impl FontEngine {
         };
 
         let lines = self.wrap_lines(text, style, max_width, layout_size, layout_inv_scale);
-        let line_h = (style.size * style.line_height).ceil().max(1.0);
-        let (ascent_px, descent_px) = self.vertical_metrics(style.font, layout_size);
-        let ascent = ascent_px * layout_inv_scale;
-        let descent = descent_px * layout_inv_scale;
-        let leading = line_h - (ascent - descent);
-        let first_baseline_y = bounds.y + leading * 0.5 + ascent;
+        let line_h = (style.size * style.line_height).max(1.0);
+        let first_baseline_y = if use_var_face {
+            bounds.y + self.baseline_in_line(style.font, layout_size, line_h)
+        } else {
+            let (ascent_px, descent_px) = self.vertical_metrics(style.font, layout_size);
+            let asc = (ascent_px * layout_inv_scale).round();
+            let desc = (-descent_px * layout_inv_scale).round();
+            let half_leading = ((line_h - (asc + desc)) * 0.5).floor();
+            bounds.y + half_leading + asc
+        };
 
         let mut positioned = Vec::with_capacity(text.len());
         for (line_idx, (line, line_width)) in lines.iter().enumerate() {
@@ -537,6 +562,27 @@ impl FontEngine {
             };
 
             let mut pen_x = start_x;
+            if let Some(face) = self.primary_face(style.font) {
+                let advances = face.char_advances(line, style.weight, layout_size);
+                for (ch, adv) in line.chars().zip(advances) {
+                    if ch == '\r' {
+                        continue;
+                    }
+                    if !ch.is_control() && !ch.is_whitespace() {
+                        positioned.push(PositionedGlyph {
+                            ch,
+                            font: style.font,
+                            weight: style.weight,
+                            px_size,
+                            x: pen_x,
+                            y: baseline_y,
+                            shaped: None,
+                        });
+                    }
+                    pen_x += adv;
+                }
+                continue;
+            }
             let mut prev: Option<char> = None;
             for ch in line.chars() {
                 if ch == '\r' {
@@ -555,27 +601,7 @@ impl FontEngine {
                     prev = None;
                     continue;
                 }
-                if use_var_face {
-                    if !ch.is_control() && !ch.is_whitespace() {
-                        positioned.push(PositionedGlyph {
-                            ch,
-                            font: style.font,
-                            weight: style.weight,
-                            px_size,
-                            x: pen_x,
-                            y: baseline_y,
-                            shaped: None,
-                        });
-                    }
-                    pen_x += self.measure_char_step(
-                        ch,
-                        prev,
-                        style.font,
-                        style.weight,
-                        layout_size,
-                        layout_inv_scale,
-                    );
-                } else if let Some(font) = self.font_for(style.font) {
+                if let Some(font) = self.font_for(style.font) {
                     let scaled = font.as_scaled(Self::css_px_scale(font, layout_size));
                     let gid = font.glyph_id(ch);
                     if let Some(p) = prev {
@@ -634,7 +660,7 @@ impl FontEngine {
 impl TextMeasurer for FontEngine {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextMetrics {
         let size = style.size.clamp(1.0, 256.0);
-        let line_h = (size * style.line_height).ceil().max(1.0);
+        let line_h = (size * style.line_height).max(1.0);
         if text.is_empty() {
             return TextMetrics {
                 width: 0.0,
@@ -697,6 +723,17 @@ impl TextMeasurer for FontEngine {
             return offsets;
         }
         let size = style.size.clamp(1.0, 256.0);
+        if let Some(face) = self.primary_face(style.font) {
+            let advances = face.char_advances(text, style.weight, size);
+            let mut x = 0.0f32;
+            let mut offsets = Vec::with_capacity(advances.len() + 1);
+            offsets.push(x);
+            for adv in advances {
+                x += adv;
+                offsets.push(x);
+            }
+            return offsets;
+        }
         let mut x = 0.0f32;
         let mut prev: Option<char> = None;
         let mut offsets = Vec::with_capacity(text.len() + 1);
@@ -1121,5 +1158,54 @@ mod tests {
                 metrics.width
             );
         }
+    }
+
+    #[test]
+    fn widths_and_baselines_match_chromium_across_sizes_and_weights() {
+        let engine = FontEngine::new();
+        if !engine.has_sans_font() {
+            return;
+        }
+        let chromium: &[(f32, FontWeight, f32, f32)] = &[
+            (10.0, FontWeight::Regular, 98.172, 76.250),
+            (10.0, FontWeight::Medium, 100.141, 77.828),
+            (10.0, FontWeight::SemiBold, 102.109, 79.422),
+            (11.0, FontWeight::Regular, 106.766, 82.969),
+            (11.0, FontWeight::Medium, 108.938, 84.703),
+            (11.0, FontWeight::SemiBold, 111.094, 86.453),
+            (12.0, FontWeight::Regular, 115.125, 89.531),
+            (12.0, FontWeight::Medium, 117.500, 91.422),
+            (12.0, FontWeight::SemiBold, 119.859, 93.328),
+            (13.0, FontWeight::Regular, 123.266, 95.922),
+            (13.0, FontWeight::Medium, 125.844, 97.984),
+            (13.0, FontWeight::SemiBold, 128.391, 100.047),
+            (14.0, FontWeight::Regular, 131.453, 102.344),
+            (14.0, FontWeight::Medium, 134.234, 104.563),
+            (14.0, FontWeight::SemiBold, 136.969, 106.781),
+            (16.0, FontWeight::Regular, 147.563, 114.984),
+            (16.0, FontWeight::Medium, 150.734, 117.516),
+            (16.0, FontWeight::SemiBold, 153.859, 120.063),
+            (18.0, FontWeight::Regular, 163.344, 127.422),
+            (18.0, FontWeight::Medium, 166.922, 130.281),
+            (18.0, FontWeight::SemiBold, 170.578, 133.172),
+            (20.0, FontWeight::Regular, 177.750, 138.938),
+            (20.0, FontWeight::Medium, 181.953, 142.188),
+            (20.0, FontWeight::SemiBold, 186.125, 145.391),
+        ];
+        for &(sz, wt, exp_tick, exp_av) in chromium {
+            let tick = engine.measure_run_width("Tick two to compare", FontKind::Sans, wt, sz, 1.0);
+            let av = engine.measure_run_width("AVATAR To Wait", FontKind::Sans, wt, sz, 1.0);
+            assert!(
+                (tick - exp_tick).abs() < 0.2,
+                "sz={sz} wt={wt:?} Tick={tick:.3} expected {exp_tick:.3}"
+            );
+            assert!(
+                (av - exp_av).abs() < 0.2,
+                "sz={sz} wt={wt:?} AV={av:.3} expected {exp_av:.3}"
+            );
+        }
+        assert_eq!(engine.baseline_in_line(FontKind::Sans, 12.0, 16.2), 12.0);
+        assert_eq!(engine.baseline_in_line(FontKind::Sans, 13.5, 19.575), 14.0);
+        assert_eq!(engine.baseline_in_line(FontKind::Sans, 16.0, 21.6), 16.0);
     }
 }

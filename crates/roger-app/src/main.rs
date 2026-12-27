@@ -451,8 +451,12 @@ fn build_initial_state(
 
     if cli.light {
         state.theme = ThemeMode::Light;
+        state.theme_system = false;
+        state.theme_override = Some(ThemeMode::Light);
     } else if cli.dark {
         state.theme = ThemeMode::Dark;
+        state.theme_system = false;
+        state.theme_override = Some(ThemeMode::Dark);
     }
     if let Some(accent_raw) = &cli.accent {
         state.accent = AccentName::parse(accent_raw).ok_or_else(|| {

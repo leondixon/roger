@@ -98,35 +98,49 @@ pub fn discard_bar(
             tokens,
         )
     };
+    let danger_border = tokens.danger.with_alpha(match tokens.theme {
+        roger_core::ThemeMode::Dark => 0.38,
+        roger_core::ThemeMode::Light => 0.30,
+    });
+    let danger_soft = tokens.danger.with_alpha(match tokens.theme {
+        roger_core::ThemeMode::Dark => 0.14,
+        roger_core::ThemeMode::Light => 0.09,
+    });
     Some(
-        Element::row(Role::Alert)
+        Element::column(Role::Alert)
             .with_test_id(bar)
             .with_label("Discard unsaved changes?")
-            .with_background(tokens.danger.with_alpha(match tokens.theme {
-                roger_core::ThemeMode::Dark => 0.14,
-                roger_core::ThemeMode::Light => 0.09,
-            }))
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(18.0, 12.0))
-                    .gap(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
+            .with_background(danger_soft)
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .child(
+                Element::container(Role::Separator)
+                    .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+                    .with_background(danger_border),
             )
-            .child(label(
-                "Discard unsaved changes?",
-                12.5,
-                FontWeight::Medium,
-                tokens.text_primary,
-            ))
-            .child(spacer())
-            .child(btn(
-                &keep_id,
-                "Keep editing",
-                ButtonVariant::Secondary,
-                keep,
-            ))
-            .child(btn(&discard_btn, "Discard", ButtonVariant::Danger, discard)),
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(18.0, 12.0))
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(label(
+                        "Discard unsaved changes?",
+                        tokens.size_base,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    ))
+                    .child(spacer())
+                    .child(btn(
+                        &keep_id,
+                        "Keep editing",
+                        ButtonVariant::Secondary,
+                        keep,
+                    ))
+                    .child(btn(&discard_btn, "Discard", ButtonVariant::Danger, discard)),
+            ),
     )
 }

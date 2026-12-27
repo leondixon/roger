@@ -270,7 +270,15 @@ fn turbo_look(ctx: &RenderCtx<'_>, mut chip: Element) -> Element {
 
 /// why: the way to every mode without a Shift-click, for the keyboard and screen readers.
 fn autonomy_more(ctx: &RenderCtx<'_>) -> Element {
-    Element::row(Role::Button)
+    let tokens = ctx.tokens;
+    let shown = ctx.state.launcher_autonomy() == AutonomyMode::Turbo
+        || ctx.is_hovered("autonomous-toggle")
+        || ctx.ui.is_focused("autonomous-toggle")
+        || ctx.is_hovered(AUTONOMY_CHIP)
+        || ctx.ui.is_focused(AUTONOMY_CHIP)
+        || ctx.ui.popovers.is_open(AUTONOMY_MENU);
+    let hovered = ctx.is_hovered(AUTONOMY_CHIP);
+    let mut btn = Element::row(Role::Button)
         .with_test_id(AUTONOMY_CHIP)
         .with_label("Choose autonomy mode")
         .with_action(UiAction::Ui(UiCommand::TogglePopover {
@@ -282,18 +290,46 @@ fn autonomy_more(ctx: &RenderCtx<'_>) -> Element {
         .with_tooltip("Choose Off, Autonomous or Turbo")
         .with_style(
             LayoutStyle::row()
-                .h(26.0)
-                .w(20.0)
+                .pos_absolute(AbsoluteInset {
+                    left: None,
+                    right: Some(-5.0),
+                    top: Some(-5.0),
+                    bottom: None,
+                })
+                .h(16.0)
+                .w(16.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
         )
         .with_radius(999.0)
+        .with_effects(if shown { 1.0 } else { 0.0 }, 0.0, 0.0)
         .child(Element::icon(
             IconKind::ChevronUp,
-            ctx.tokens.text_secondary,
+            if hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            },
             10.0,
-        ))
+        ));
+    if shown {
+        btn = btn
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_elevated
+            })
+            .with_border(Border::new(1.0, tokens.border_medium));
+    }
+    btn
+}
+
+fn autonomous_group(ctx: &RenderCtx<'_>) -> Element {
+    Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(autonomous_chip(ctx))
+        .child(autonomy_more(ctx))
 }
 
 fn autonomy_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -382,7 +418,7 @@ fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
 
 fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -> Element {
     let tokens = ctx.tokens;
-    let active = on || ctx.is_hovered(id) || ctx.is_focused(id);
+    let active = on || ctx.is_hovered(id) || ctx.ui.is_focused(id);
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(id)
         .with_label(name)
@@ -480,11 +516,11 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
         let color = Color::parse_css(&repo.color).unwrap_or(tokens.accent_color);
         let id = format!("repo-opt-{}", repo.id);
         let edit_id = format!("repo-edit-{}", repo.id);
-        let row_active = on
-            || ctx.is_hovered(&id)
-            || ctx.is_focused(&id)
+        let edit_visible = ctx.is_hovered(&id)
+            || ctx.ui.is_focused(&id)
             || ctx.is_hovered(&edit_id)
-            || ctx.is_focused(&edit_id);
+            || ctx.ui.is_focused(&edit_id);
+        let row_active = on || edit_visible;
         let mut row = menu_item(ctx, &id, &repo.name, on, pick(Some(repo.id.clone())))
             .with_background(Color::TRANSPARENT)
             .child(dot_of(color))
@@ -542,9 +578,14 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
             22.0,
             edit.into(),
         )
-        .with_effects(if row_active { 1.0 } else { 0.0 }, 0.0, 0.0);
+        .with_effects(if edit_visible { 1.0 } else { 0.0 }, 0.0, 0.0);
         let mut wrap = Element::row(Role::Region)
-            .with_style(LayoutStyle::row().gap(2.0).align(Align::Center))
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::new(0.0, 3.0, 0.0, 0.0))
+                    .gap(2.0)
+                    .align(Align::Center),
+            )
             .with_radius(tokens.radius_sm)
             .child(row)
             .child(edit_btn);
@@ -563,7 +604,7 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
         )
         .with_background(tokens.border_subtle);
     let add = ShellAction::OpenProjectEditor(None);
-    let add_active = ctx.is_hovered("repo-add-project") || ctx.is_focused("repo-add-project");
+    let add_active = ctx.is_hovered("repo-add-project") || ctx.ui.is_focused("repo-add-project");
     list.child(sep).child(
         menu_item(ctx, "repo-add-project", "Add project…", false, add.into())
             .child(Element::icon(
@@ -804,7 +845,7 @@ fn loop_field(ctx: &RenderCtx<'_>, id: &str, placeholder: &str, mono: bool) -> E
         },
         tokens,
     );
-    Element::row(Role::Region)
+    let mut wrap = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
@@ -821,7 +862,17 @@ fn loop_field(ctx: &RenderCtx<'_>, id: &str, placeholder: &str, mono: bool) -> E
             },
         ))
         .with_radius(tokens.radius_sm)
-        .child(field.with_label(placeholder))
+        .child(field.with_label(placeholder));
+    if focused {
+        wrap = wrap.with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: 0.0,
+            spread: 2.0,
+            color: tokens.accent_soft,
+        });
+    }
+    wrap
 }
 
 fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
@@ -969,7 +1020,7 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
     .with_disabled(!ready)
     .with_effects(if ready { 1.0 } else { 0.5 }, 0.0, 0.0);
     let footer = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().gap(6.0))
+        .with_style(LayoutStyle::column().gap(2.0))
         .child(
             Element::container(Role::Separator)
                 .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
@@ -1037,8 +1088,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
                 )
                 .with_background(ctx.tokens.border_subtle),
         )
-        .child(autonomous_chip(ctx))
-        .child(autonomy_more(ctx))
+        .child(autonomous_group(ctx))
         .child(loop_chip(ctx));
     if !ctx.state.projects.is_empty() {
         options = options.child(repo_chip(ctx));
@@ -1067,6 +1117,11 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     if ctx.state.repo_popover_open {
         stack = stack.child(repo_menu(ctx));
     }
+    let autofocus_field = if ctx.state.features.composer.loop_draft.mode == LoopMode::ShellCheck {
+        LOOP_COMMAND_FIELD
+    } else {
+        LOOP_CRITERIA_FIELD
+    };
     let loop_popover = popover(
         ctx.ui,
         LOOP_POPOVER,
@@ -1081,6 +1136,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     .map(|mut el| {
         if let Some(layer) = el.interact_mut().layer.as_mut() {
             layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
+            layer.autofocus = Some(autofocus_field.to_string());
         }
         el
     });

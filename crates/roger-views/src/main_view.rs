@@ -66,7 +66,12 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
         .child(build_workspace_frame(ctx));
 
     if ctx.state.inspector_open() {
-        root = root.child(crate::features::inspector::build(ctx));
+        let shown = ctx.ui.motion.value("inspector-open", 0.0);
+        root = root.child(
+            crate::features::inspector::build(ctx)
+                .with_motion("inspector-open", 0.0, 1.0, 140, Ease::Out)
+                .with_effects(shown, 0.0, 0.0),
+        );
     }
 
     root = root.children(crate::features::setup::build_setup_modal(ctx));
@@ -87,21 +92,34 @@ fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
     let brand_icon = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .w(20.0)
-                .h(20.0)
+                .w(22.0)
+                .h(22.0)
+                .p(1.0)
+                .margin(Edges::all(-1.0))
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0)
                 .clip(),
         )
         .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(5.0)
+        .with_radius(6.0)
         .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 20.0));
 
     let brand = Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).gap(7.0).shrink(0.0))
         .child(brand_icon)
-        .child(label("Roger", 13.5, FontWeight::Bold, tokens.text_strong));
+        .child(Element::text(
+            "Roger",
+            TextStyle {
+                font: FontKind::Sans,
+                size: 13.5,
+                weight: FontWeight::Bold,
+                line_height: 1.45,
+                color: tokens.text_strong,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+        ));
 
     Element::row(Role::Region)
         .with_test_id("titlebar")
@@ -419,6 +437,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
     let mut gear_btn = Element::row(Role::Button)
         .with_test_id("orbit-settings")
         .with_label("Orbit settings")
+        .with_tooltip("Orbit style")
         .with_style(
             LayoutStyle::row()
                 .w(28.0)
@@ -3433,7 +3452,8 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         UiAction::OpenSettings(SettingsSection::General),
         ctx.is_hovered("open-settings-btn"),
         tokens,
-    );
+    )
+    .with_tooltip("Settings (⌘,)");
 
     let models_btn = frameless_icon_text_btn(
         "open-models-btn",
@@ -3442,7 +3462,8 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
         UiAction::OpenSetup(SetupStep::Models),
         ctx.is_hovered("open-models-btn"),
         tokens,
-    );
+    )
+    .with_tooltip("Choose models");
 
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
     let bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {

@@ -1,7 +1,7 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Anchor, Border, CanvasMode, Color, CursorKind, FontKind, FontWeight, IconKind, Role, Shadow,
-    ShellAction, TextAlign, TextStyle, ToastVariant, UiAction,
+    Anchor, Border, CanvasMode, Color, CursorKind, Ease, FontKind, FontWeight, IconKind, Role,
+    Shadow, ShellAction, TextAlign, TextStyle, ToastVariant, UiAction,
 };
 use roger_kit::label;
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
@@ -108,6 +108,8 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
         ToastVariant::Warning => ("Warning", IconKind::AlertTriangle, tokens.warning),
         ToastVariant::Error => ("Error", IconKind::CircleAlert, tokens.danger),
     };
+    let key = format!("toast:{}", toast.id);
+    let shown = ctx.ui.motion.value(&key, 0.0);
     let mut card = Element::row(Role::Region)
         .with_label(name)
         .with_style(
@@ -127,6 +129,8 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
             spread: 0.0,
             color: tokens.shadow_toast,
         })
+        .with_motion(key, 0.0, 1.0, 180, Ease::Out)
+        .with_effects(shown, 0.0, (1.0 - shown) * 6.0)
         .child(Element::icon(icon, color, 15.0))
         .child(
             Element::text(
@@ -204,8 +208,8 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
         .with_radius(tokens.radius_sm)
         .with_style(
             LayoutStyle::row()
-                .w(24.0)
-                .h(24.0)
+                .w(22.0)
+                .h(22.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),

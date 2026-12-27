@@ -28,7 +28,8 @@ const TOP_CLEARANCE: f32 = 178.0;
 const MAX_HEIGHT: f32 = 560.0;
 
 fn bottom(ctx: &RenderCtx<'_>) -> f32 {
-    if compute_threads_dock_layout(ctx.viewport.width).lift_pill_above_launcher {
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
         LIFTED_BOTTOM
     } else {
         BOTTOM
@@ -171,6 +172,7 @@ impl Pane<'_, '_> {
         name: &str,
         tip: &str,
         icon: IconKind,
+        icon_size: f32,
         action: Option<UiAction>,
     ) -> Element {
         let tokens = self.ctx.tokens;
@@ -185,8 +187,8 @@ impl Pane<'_, '_> {
             .with_radius(tokens.radius_sm)
             .with_style(
                 LayoutStyle::row()
-                    .w(20.0)
-                    .h(20.0)
+                    .w(22.0)
+                    .h(22.0)
                     .align(Align::Center)
                     .justify(Justify::Center)
                     .shrink(0.0),
@@ -198,7 +200,7 @@ impl Pane<'_, '_> {
                 } else {
                     tokens.text_muted
                 },
-                11.0,
+                icon_size,
             ));
         if hovered {
             button = button.with_background(tokens.bg_surface_hover);
@@ -265,8 +267,8 @@ impl Pane<'_, '_> {
             || self.ctx.is_hovered("linear-pane")
             || self.ctx.is_hovered("linear-pane-refresh")
             || self.ctx.is_hovered("linear-pane-close")
-            || self.ctx.is_focused("linear-pane-refresh")
-            || self.ctx.is_focused("linear-pane-close");
+            || self.ctx.ui.is_focused("linear-pane-refresh")
+            || self.ctx.ui.is_focused("linear-pane-close");
 
         let mut title = Element::row(Role::Heading)
             .with_label("Linear")
@@ -308,6 +310,7 @@ impl Pane<'_, '_> {
                 "Refresh Linear issues",
                 "Refresh",
                 IconKind::Refresh,
+                11.0,
                 (!loading).then(|| LinearAction::Refresh.into()),
             ))
             .child(self.icon_button(
@@ -315,6 +318,7 @@ impl Pane<'_, '_> {
                 "Collapse Linear pane",
                 "Collapse Linear",
                 IconKind::ChevronDown,
+                13.0,
                 Some(close(overlay)),
             ));
         let top = Element::row(Role::Region)
@@ -333,8 +337,11 @@ impl Pane<'_, '_> {
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .px(7.0)
-                    .py(4.0)
+                    .padding(if overlay {
+                        Edges::new(8.0, 8.0, 6.0, 11.0)
+                    } else {
+                        Edges::new(4.0, 4.0, 4.0, 7.0)
+                    })
                     .gap(4.0)
                     .shrink(0.0),
             )
@@ -370,39 +377,15 @@ impl Pane<'_, '_> {
                 } else {
                     tokens.text_muted
                 };
-                let mut filter = Element::row(Role::Button)
-                    .with_test_id("linear-filter-btn")
-                    .with_label(name)
-                    .with_focusable(true)
-                    .with_cursor(CursorKind::Pointer)
-                    .with_radius(999.0)
-                    .with_border(Border::new(
-                        1.0,
-                        if filter_on {
-                            tokens.accent_border
-                        } else {
-                            tokens.border_subtle
-                        },
-                    ))
-                    .with_background(if filter_on {
-                        tokens.accent_soft
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .with_style(
-                        LayoutStyle::row()
-                            .h(18.0)
-                            .px(7.0)
-                            .gap(4.0)
-                            .align(Align::Center)
-                            .shrink(0.0),
-                    )
+                let mut filter = self
+                    .pill_button("linear-filter-btn", name, "Filter", filter_on)
                     .with_action(UiAction::Ui(UiCommand::TogglePopover {
                         id: LINEAR_FILTER_MENU.into(),
                         anchor: AnchorTo::Node("linear-filter-row".into()),
-                    }))
-                    .child(Element::icon(IconKind::Filter, filter_ink, 9.0))
-                    .child(label("Filter", 9.5, FontWeight::Medium, filter_ink));
+                    }));
+                filter
+                    .children
+                    .insert(0, Element::icon(IconKind::Filter, filter_ink, 10.0));
                 if count > 0 {
                     filter = filter.child(label(
                         count.to_string(),
@@ -465,7 +448,13 @@ impl Pane<'_, '_> {
         let mut card = Element::column(Role::Region)
             .with_test_id("linear-message")
             .with_label(title)
-            .with_style(LayoutStyle::column().w_full().p(10.0).gap(3.0).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .p(10.0)
+                    .gap(3.0)
+                    .shrink(0.0),
+            )
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
@@ -512,7 +501,9 @@ impl Pane<'_, '_> {
                     .child(btn),
             );
         }
-        card
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().p(4.0).shrink(0.0))
+            .child(card)
     }
 
     fn empty_state(&self) -> Option<Element> {

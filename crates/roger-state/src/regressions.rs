@@ -478,6 +478,23 @@ fn following_the_system_is_not_the_same_as_dark() {
 }
 
 #[test]
+fn cli_theme_override_wins_over_saved_settings_until_user_changes_theme() {
+    let mut state = live();
+    state.theme = ThemeMode::Light;
+    state.theme_override = Some(ThemeMode::Light);
+    let settings = roger_protocol::AppSettings {
+        theme: "dark".into(),
+        ..Default::default()
+    };
+    state.apply_app_settings(settings);
+    assert_eq!(state.theme, ThemeMode::Light);
+
+    state.apply_action(UiAction::SetTheme(ThemeMode::Dark));
+    assert_eq!(state.theme_override, None);
+    assert_eq!(state.theme, ThemeMode::Dark);
+}
+
+#[test]
 fn parts_that_could_not_load_keep_what_was_known_and_are_reported_once() {
     let mut state = live();
     let bundle = StateSnapshotBundle {

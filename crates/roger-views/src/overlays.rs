@@ -262,6 +262,7 @@ const ORBIT_PLANETS: usize = 5;
 struct ListedRepo<'a> {
     name: String,
     color: Color,
+    planet_idx: Option<usize>,
     index: Option<&'a ProjectRepoIndex>,
     demo_detail: &'static str,
 }
@@ -274,15 +275,18 @@ fn listed_repos(state: &AppState) -> Vec<ListedRepo<'_>> {
         Color::from_rgba8(0x34, 0xd3, 0x99, 0xff),
         Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff),
     ];
+    let world = state.orbit_world();
     if !state.projects.is_empty() {
-        return state
-            .projects
-            .iter()
+        let mut projects: Vec<_> = state.projects.iter().collect();
+        projects.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        return projects
+            .into_iter()
             .enumerate()
             .map(|(at, project)| ListedRepo {
                 name: project.name.clone(),
                 color: parse_hex_color(&project.color)
                     .unwrap_or(planet_colors[at % ORBIT_PLANETS]),
+                planet_idx: world.planets.iter().position(|p| p.id == project.id),
                 index: state
                     .repo_index_for_project(Some(&project.id))
                     .or_else(|| state.repo_index_for_project(Some(&project.name))),
@@ -306,6 +310,7 @@ fn listed_repos(state: &AppState) -> Vec<ListedRepo<'_>> {
         .map(|(at, name)| ListedRepo {
             name: (*name).to_string(),
             color: planet_colors[at % ORBIT_PLANETS],
+            planet_idx: (at < world.planets.len()).then_some(at),
             index: None,
             demo_detail: domains[at % domains.len()],
         })
@@ -344,8 +349,8 @@ fn index_detail(state: &AppState, index: &ProjectRepoIndex) -> String {
 fn repo_row(ctx: &RenderCtx<'_>, at: usize, repo: &ListedRepo<'_>) -> Element {
     let (state, tokens) = (ctx.state, ctx.tokens);
     let test_id = format!("indexed-repo-{at}");
-    let planet = at < ORBIT_PLANETS;
-    let active = planet && state.orbit_focused_planet == Some(at);
+    let planet = repo.planet_idx;
+    let active = planet.is_some() && state.orbit_focused_planet == planet;
     let detail = repo.index.map_or_else(
         || repo.demo_detail.to_string(),
         |index| index_detail(state, index),
@@ -401,7 +406,7 @@ fn repo_row(ctx: &RenderCtx<'_>, at: usize, repo: &ListedRepo<'_>) -> Element {
             tokens.text_muted,
         ));
 
-    let role = if planet { Role::Button } else { Role::Region };
+    let role = if planet.is_some() { Role::Button } else { Role::Region };
     let mut focus = Element::row(role)
         .with_test_id(test_id.clone())
         .with_label(repo.name.clone())
@@ -421,15 +426,15 @@ fn repo_row(ctx: &RenderCtx<'_>, at: usize, repo: &ListedRepo<'_>) -> Element {
         .with_radius(6.0)
         .child(dot(repo.color, 6.0))
         .child(words);
-    if planet {
+    if let Some(idx) = planet {
         focus = focus
-            .with_action(UiAction::FocusOrbitPlanet(Some(at)))
+            .with_action(UiAction::FocusOrbitPlanet(Some(idx)))
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer);
     }
     if active {
         focus = focus.with_background(tokens.accent_soft);
-    } else if planet && ctx.is_hovered(&test_id) {
+    } else if planet.is_some() && ctx.is_hovered(&test_id) {
         focus = focus.with_background(tokens.bg_surface_hover);
     }
 
