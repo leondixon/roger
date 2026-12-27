@@ -1542,6 +1542,11 @@ fn build_orbit_interactive_layer(
         } else {
             tokens.glass_pill_bg
         };
+        let whole_fg = if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        };
         let whole_btn = Element::row(Role::Button)
             .with_test_id("orbit-whole-system")
             .with_label("Whole system")
@@ -1560,17 +1565,8 @@ fn build_orbit_interactive_layer(
             .with_background(whole_bg)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(999.0)
-            .child(Element::icon(IconKind::Minimize2, tokens.text_secondary, 11.0))
-            .child(label(
-                "Whole system",
-                11.0,
-                FontWeight::Medium,
-                if hovered {
-                    tokens.text_primary
-                } else {
-                    tokens.text_secondary
-                },
-            ));
+            .child(Element::icon(IconKind::Minimize2, whole_fg, 11.0))
+            .child(label("Whole system", 11.0, FontWeight::Medium, whole_fg));
         layer = layer.child(whole_btn);
     }
 
