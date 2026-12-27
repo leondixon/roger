@@ -4085,6 +4085,31 @@ pub fn list_events(db: &Database, limit: usize) -> Result<Vec<OrchEventRecord>, 
     })
 }
 
+pub fn list_task_events(
+    db: &Database,
+    task_id: &str,
+    event_types: &[&str],
+    limit: usize,
+) -> Result<Vec<OrchEventRecord>, String> {
+    let wanted = serde_json::to_string(event_types).map_err(|e| e.to_string())?;
+    db.with_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, event_type, task_id, payload_json, created_at
+                 FROM orch_events
+                 WHERE task_id = ?1 AND event_type IN (SELECT value FROM json_each(?2))
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?3",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id, wanted, limit as i64], row_to_event)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    })
+}
+
 pub fn has_cached_activity_summary(
     db: &Database,
     task_id: &str,

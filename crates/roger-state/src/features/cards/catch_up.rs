@@ -434,11 +434,11 @@ impl AppState {
             })
         {
             let label = match event.event_type.as_str() {
-                "task:completed" => Some("Work finished since you last looked."),
-                "task:turn_finished" => Some("New update from the agent since you last looked."),
-                "decision:created" => Some("A new decision was raised."),
-                "decision:resolved" => Some("A previous decision was settled."),
-                "artifact:created" | "artifact:updated" => Some("The plan or artifacts were updated."),
+                "task_completed" => Some("Work finished since you last looked."),
+                "task_turn_finished" => Some("New update from the agent since you last looked."),
+                "decision_requested" => Some("A new decision was raised."),
+                "decision_resolved" => Some("A previous decision was settled."),
+                "artifact_published" | "artifact_updated" => Some("The plan or artifacts were updated."),
                 _ => None,
             };
             if let Some(line) = label {

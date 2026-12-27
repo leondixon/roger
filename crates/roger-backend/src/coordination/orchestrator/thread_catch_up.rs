@@ -26,6 +26,17 @@ const MAX_POINTS: usize = 3;
 const MODEL_TIMEOUT_SECS: u64 = 20;
 const SINCE_BUCKET_MS: i64 = 15 * 60 * 1_000;
 
+const CATCH_UP_EVENTS: &[&str] = &[
+    "task_completed",
+    "task_turn_finished",
+    "task_failed",
+    "task_merge_completed",
+    "decision_requested",
+    "decision_resolved",
+    "artifact_published",
+    "artifact_updated",
+];
+
 const SYSTEM_PROMPT: &str = "\
 You write a very short catch-up note for someone returning to a work thread after time away.
 Reply with strict JSON only, with no code fences and no other text:
@@ -164,7 +175,8 @@ pub async fn load_or_generate(
         .unwrap_or_default();
     let messages =
         store::list_task_messages_without_tool_payloads(&state.db, task_id).unwrap_or_default();
-    let events = store::list_events(&state.db, 200).unwrap_or_default();
+    let events = store::list_task_events(&state.db, task_id, CATCH_UP_EVENTS, MAX_EVENTS)
+        .map_err(CatchUpError::Storage)?;
 
     let input = build_input(
         &task,
@@ -338,8 +350,8 @@ fn compact_sentence(text: &str, max_chars: usize) -> String {
 
 fn event_detail(event: &OrchEventRecord) -> String {
     match event.event_type.as_str() {
-        "task:completed" => "Thread completed".to_string(),
-        "task:turn_finished" => {
+        "task_completed" => "Thread completed".to_string(),
+        "task_turn_finished" => {
             let summary = event
                 .payload
                 .get("summary")
@@ -348,8 +360,9 @@ fn event_detail(event: &OrchEventRecord) -> String {
                 .filter(|s| !s.is_empty());
             summary.unwrap_or_else(|| "Agent finished a turn".to_string())
         }
-        "task:failed" => "Thread failed".to_string(),
-        "decision:created" => {
+        "task_failed" => "Thread failed".to_string(),
+        "task_merge_completed" => "Work merged".to_string(),
+        "decision_requested" => {
             let title = event
                 .payload
                 .get("decision")
@@ -362,10 +375,11 @@ fn event_detail(event: &OrchEventRecord) -> String {
                 None => "New decision added".to_string(),
             }
         }
-        "decision:resolved" => {
+        "decision_resolved" => {
             let answer = event
                 .payload
-                .get("answer")
+                .get("decision")
+                .and_then(|d| d.get("answer"))
                 .and_then(Value::as_str)
                 .map(|s| compact_sentence(s, 100))
                 .filter(|s| !s.is_empty());
@@ -374,7 +388,7 @@ fn event_detail(event: &OrchEventRecord) -> String {
                 None => "Decision resolved".to_string(),
             }
         }
-        "artifact:created" | "artifact:updated" => {
+        "artifact_published" | "artifact_updated" => {
             let title = event
                 .payload
                 .get("artifact")
@@ -387,7 +401,7 @@ fn event_detail(event: &OrchEventRecord) -> String {
                 None => "Artifact updated".to_string(),
             }
         }
-        other => other.replace([':', '_'], " "),
+        other => other.replace('_', " "),
     }
 }
 
@@ -456,14 +470,7 @@ pub(super) fn build_input(
 
     let mut task_events: Vec<&OrchEventRecord> = events
         .iter()
-        .filter(|event| event.task_id.as_deref() == Some(task.id.as_str()))
         .filter(|event| is_after_since(&event.created_at, since_ms))
-        .filter(|event| {
-            !matches!(
-                event.event_type.as_str(),
-                "task:progress" | "task:updated" | "task:activity_summary_updated"
-            )
-        })
         .take(MAX_EVENTS)
         .collect();
     task_events.reverse();
@@ -649,19 +656,7 @@ pub(super) fn build_facts_catch_up(
 
     for event in events
         .iter()
-        .filter(|e| e.task_id.as_deref() == Some(task.id.as_str()))
         .filter(|e| is_after_since(&e.created_at, since_ms))
-        .filter(|e| {
-            matches!(
-                e.event_type.as_str(),
-                "task:completed"
-                    | "task:turn_finished"
-                    | "decision:created"
-                    | "decision:resolved"
-                    | "artifact:created"
-                    | "artifact:updated"
-            )
-        })
     {
         push_point(&mut points, event_detail(event));
     }

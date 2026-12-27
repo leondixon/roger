@@ -1,6 +1,7 @@
 use super::store::{
     self, CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
 };
+use super::types::OrchEvent;
 use super::thread_catch_up::{is_env_flag_enabled, since_bucket, MAX_PLAN_CHARS};
 use crate::db::Database;
 use crate::http::{build_router, AppState};
@@ -304,4 +305,39 @@ fn ai_disable_flag_recognises_truthy_values() {
     assert!(is_env_flag_enabled(Some("YES")));
     assert!(!is_env_flag_enabled(Some("0")));
     assert!(!is_env_flag_enabled(None));
+}
+
+#[tokio::test]
+async fn the_threads_own_events_reach_the_prompt_however_busy_other_threads_are() {
+    let fixture = Fixture::new().await;
+    let turn_finished = |task_id: &str, summary: &str| {
+        let event: OrchEvent = serde_json::from_value(json!({
+            "kind": "task_turn_finished",
+            "task_id": task_id,
+            "title": "Plan the late fee",
+            "summary": summary,
+            "assistant_message": summary,
+        }))
+        .unwrap();
+        store::record_event(
+            &fixture.state.db,
+            event.event_type(),
+            Some(task_id),
+            &serde_json::to_value(&event).unwrap(),
+        )
+        .unwrap();
+    };
+    turn_finished(&fixture.task_id, "Checked refunds against the cap.");
+    for _ in 0..250 {
+        turn_finished("otask_other", "Unrelated banner work.");
+    }
+    fixture.answer_with(|_, prompt| {
+        assert!(prompt.contains("Checked refunds against the cap."), "{prompt}");
+        assert!(!prompt.contains("Unrelated banner work."), "{prompt}");
+        Ok(REPLY.to_string())
+    });
+
+    let (status, body) = fixture.post(json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "model");
 }
