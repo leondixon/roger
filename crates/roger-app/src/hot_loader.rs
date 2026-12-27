@@ -349,6 +349,8 @@ impl HotViewEngine {
                 viewport,
                 mode,
                 time_sec,
+                now_ms: state.now_ms,
+                orbit_parallax: state.features.canvas.orbit_parallax,
                 focused_test_id: ui.focus.focused_test_id.clone(),
                 hovered_test_id: ui.focus.hovered_test_id.clone(),
                 hot_reload_generation: self.generation,

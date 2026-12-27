@@ -265,7 +265,10 @@ impl RogerAppHandler {
     }
 
     fn check_hot_reload_now(&mut self) {
-        self.last_hot_check -= HOT_CHECK_INTERVAL;
+        self.last_hot_check = self
+            .last_hot_check
+            .checked_sub(HOT_CHECK_INTERVAL)
+            .unwrap_or(self.last_hot_check);
     }
 
     /// why: the app fixes the window's look, so the window is not told when the system's changes.

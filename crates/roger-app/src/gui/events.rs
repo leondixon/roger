@@ -19,7 +19,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::Wake => {
-                if self.drain_live_events() || self.check_hot_reload() {
+                if self.drain_live_events() | self.check_hot_reload() {
                     if let Some(ws) = &self.window_state {
                         ws.window.request_redraw();
                     }
@@ -285,7 +285,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.sync_with_system(event_loop);
-        let dirty = self.drain_live_events() || self.check_hot_reload();
+        let dirty = self.drain_live_events() | self.check_hot_reload();
         let files = self
             .window_state
             .as_ref()

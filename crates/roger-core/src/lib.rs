@@ -1638,6 +1638,10 @@ pub struct HotViewRenderRequest {
     pub viewport: Size,
     pub mode: ViewMode,
     pub time_sec: f32,
+    #[serde(default)]
+    pub now_ms: i64,
+    #[serde(default)]
+    pub orbit_parallax: [f32; 2],
     pub focused_test_id: Option<String>,
     pub hovered_test_id: Option<String>,
     pub hot_reload_generation: u64,

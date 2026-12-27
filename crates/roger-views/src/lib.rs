@@ -530,6 +530,10 @@ mod tests {
         let mut state = AppState::demo();
         state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
         state.composer_text = "Run checks".to_string();
+        state.now_ms = 180_000;
+        state.features.canvas.orbit_turn = 1.25;
+        state.features.canvas.orbit_parallax = [0.3, -0.2];
+        state.features.canvas.orbit_events.nod = Some(9);
         let bundle = TokenBundle::embedded();
         let tokens = bundle.resolve(ThemeMode::Light, AccentName::Amber, 4);
         let req = HotViewRenderRequest {
@@ -539,6 +543,8 @@ mod tests {
             viewport: Size::new(1280.0, 820.0),
             mode: ViewMode::Main,
             time_sec: 2.0,
+            now_ms: 180_000,
+            orbit_parallax: [0.3, -0.2],
             focused_test_id: Some("launcher-input".to_string()),
             hovered_test_id: None,
             hot_reload_generation: 7,
@@ -559,6 +565,25 @@ mod tests {
         assert!(resp.frame.ui_tree.find_by_test_id("titlebar").is_some());
         assert!(resp.frame.ui_tree.find_by_test_id("active-deck-card").is_some());
         assert!(resp.frame.ui_tree.find_by_test_id("launcher-send").is_some());
+        assert!(resp
+            .frame
+            .interaction
+            .motions
+            .iter()
+            .any(|t| t.key == "orbit-fx-9"));
+        let first_orbit = resp
+            .frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                PaintCommand::Orbit25 { scene, .. } => Some(scene),
+                _ => None,
+            })
+            .expect("orbit backdrop present");
+        assert!((first_orbit.turn - 1.25).abs() < 1e-4);
+        assert_eq!(first_orbit.parallax, [0.3, -0.2]);
+        assert_eq!(first_orbit.beat_tick, 1000);
 
         // SAFETY: `out_ptr` and `out_len` were allocated by `roger_views_render_json` above.
         unsafe {
@@ -572,6 +597,8 @@ mod tests {
             viewport: Size::new(1280.0, 820.0),
             mode: ViewMode::Main,
             time_sec: 2.5,
+            now_ms: 180_540,
+            orbit_parallax: [-0.4, 0.5],
             focused_test_id: Some("launcher-input".to_string()),
             hovered_test_id: None,
             hot_reload_generation: 7,
@@ -589,6 +616,19 @@ mod tests {
         let cached_resp_bytes = unsafe { std::slice::from_raw_parts(cached_ptr, cached_len) };
         let cached_resp: HotViewRenderResponse = serde_json::from_slice(cached_resp_bytes).unwrap();
         assert!(cached_resp.frame.ui_tree.find_by_test_id("active-deck-card").is_some());
+        let cached_orbit = cached_resp
+            .frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                PaintCommand::Orbit25 { scene, .. } => Some(scene),
+                _ => None,
+            })
+            .expect("cached orbit backdrop present");
+        assert!((cached_orbit.turn - 1.25).abs() < 1e-4);
+        assert_eq!(cached_orbit.parallax, [-0.4, 0.5]);
+        assert_eq!(cached_orbit.beat_tick, 1003);
         // SAFETY: `cached_ptr` and `cached_len` were allocated by `roger_views_render_json` above.
         unsafe {
             roger_views_free_buf(cached_ptr, cached_len);
@@ -601,6 +641,8 @@ mod tests {
             viewport: Size::new(1280.0, 820.0),
             mode: ViewMode::Main,
             time_sec: 2.5,
+            now_ms: 0,
+            orbit_parallax: [0.0, 0.0],
             focused_test_id: None,
             hovered_test_id: None,
             hot_reload_generation: 7,
