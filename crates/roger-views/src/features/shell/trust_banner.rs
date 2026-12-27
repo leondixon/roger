@@ -1,7 +1,8 @@
+use crate::features::settings::widgets::tone_soft_bg;
 use crate::main_view::RenderCtx;
-use roger_core::{Border, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{button, hstack, label, paragraph, spacer, ButtonVariant};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_core::{Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
+use roger_kit::{focus_ringed, hstack, label, paragraph, spacer, ButtonVariant, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use std::path::Path;
 
 pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -22,37 +23,73 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
     );
     let answer = |id: &str, text: &str, variant, trusted: bool| {
         let saving = prompt.saving == Some(trusted);
-        let button = button(
-            id,
-            text,
-            variant,
-            saving.then_some(IconKind::Refresh),
-            ShellAction::DecideTrust {
-                root: folder.root.clone(),
-                trusted,
-            }
-            .into(),
-            ctx.is_hovered(id),
-            ctx.is_focused(id),
-            tokens,
-        )
-        .with_label(text);
+        let hovered = ctx.is_hovered(id);
+        let (bg, fg) = match variant {
+            ButtonVariant::Primary => (
+                if hovered {
+                    tokens.accent_hover
+                } else {
+                    tokens.accent_color
+                },
+                tokens.text_on_accent,
+            ),
+            _ => (
+                if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    Color::TRANSPARENT
+                },
+                if hovered {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                },
+            ),
+        };
+        let mut btn = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(text)
+            .with_action(
+                ShellAction::DecideTrust {
+                    root: folder.root.clone(),
+                    trusted,
+                }
+                .into(),
+            )
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_background(bg)
+            .with_radius(7.0)
+            .with_style(
+                LayoutStyle::row()
+                    .h(26.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            );
+        if saving {
+            btn = btn.child(Element::icon(IconKind::Refresh, fg, 12.0));
+        }
+        btn = btn.child(label(text, 12.0, FontWeight::Medium, fg));
+        let btn = focus_ringed(btn, ctx.is_focused(id), tokens);
         if prompt.saving.is_some() {
-            button.with_disabled(true).with_effects(0.6, 0.0, 0.0)
+            btn.with_disabled(true).with_effects(0.6, 0.0, 0.0)
         } else {
-            button
+            btn
         }
     };
     let heading = hstack(8.0)
         .child(Element::icon(IconKind::Lock, tokens.warning, 14.0))
         .child(label(
             title.clone(),
-            tokens.size_base,
+            12.0,
             FontWeight::SemiBold,
             tokens.text_strong,
         ));
     let actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
         .child(spacer())
         .child(answer(
             "workspace-trust-deny",
@@ -69,22 +106,22 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
     let mut banner = Element::column(Role::Region)
         .with_test_id("workspace-trust")
         .with_label(title)
-        .with_style(LayoutStyle::column().w_full().p(10.0).gap(6.0).shrink(0.0))
-        .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, tokens.warning))
-        .with_radius(tokens.radius_md)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .with_background(tone_soft_bg(Tone::Warning, tokens))
+        .with_radius(tokens.radius_sm)
         .child(heading)
         .child(
             Element::row(Role::Text)
                 .with_test_id("workspace-trust-body")
                 .with_label(body.clone())
                 .with_style(LayoutStyle::row().w_full())
-                .child(paragraph(
-                    body,
-                    tokens.size_sm,
-                    tokens.text_primary,
-                    tokens.line_height,
-                )),
+                .child(paragraph(body, 12.0, tokens.text_primary, 1.45)),
         );
     if let Some(error) = &prompt.error {
         banner = banner.child(

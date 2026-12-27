@@ -1,7 +1,9 @@
-use super::icon_button;
 use crate::main_view::RenderCtx;
-use roger_core::{Anchor, CanvasMode, IconKind, Role, Shadow, ShellAction, ToastVariant, UiAction};
-use roger_kit::{button, paragraph, ButtonVariant};
+use roger_core::{
+    Anchor, Border, CanvasMode, Color, CursorKind, FontKind, FontWeight, IconKind, Role, Shadow,
+    ShellAction, TextAlign, TextStyle, ToastVariant, UiAction,
+};
+use roger_kit::{focus_ringed, label};
 use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_state::features::shell::{toast_test_id, Toast};
 
@@ -117,7 +119,7 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
                 .shrink(0.0),
         )
         .with_background(tokens.bg_elevated)
-        .with_radius(10.0)
+        .with_radius(tokens.radius_md)
         .with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 8.0,
@@ -127,30 +129,95 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
         })
         .child(Element::icon(icon, color, 15.0))
         .child(
-            paragraph(toast.message.clone(), 13.0, tokens.text_strong, 1.4)
-                .with_test_id(format!("{id}-message"))
-                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            Element::text(
+                toast.message.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.4,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_test_id(format!("{id}-message"))
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
         )
         .with_test_id(id.clone());
     if let Some(action) = &toast.action {
         let action_id = format!("{id}-action");
-        card = card.child(button(
-            &action_id,
-            action.label.clone(),
-            ButtonVariant::Secondary,
-            None,
-            ShellAction::RunToastAction(toast.id).into(),
-            ctx.is_hovered(&action_id),
-            ctx.is_focused(&action_id),
-            tokens,
-        ));
+        let hovered = ctx.is_hovered(&action_id);
+        let btn = Element::row(Role::Button)
+            .with_test_id(&action_id)
+            .with_label(action.label.clone())
+            .with_action(ShellAction::RunToastAction(toast.id).into())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_background(if hovered {
+                tokens.bg_surface_active
+            } else {
+                tokens.bg_surface_hover
+            })
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.border_strong
+                } else {
+                    tokens.border_medium
+                },
+            ))
+            .with_radius(tokens.radius_sm)
+            .with_style(
+                LayoutStyle::row()
+                    .h(22.0)
+                    .px(8.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .child(label(
+                action.label.clone(),
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                },
+            ));
+        card = card.child(focus_ringed(btn, ctx.is_focused(&action_id), tokens));
     }
-    card.child(icon_button(
-        ctx,
-        &format!("{id}-dismiss"),
-        "Dismiss notification",
-        IconKind::X,
-        24.0,
-        UiAction::from(ShellAction::DismissToast(toast.id)),
-    ))
+    let dismiss_id = format!("{id}-dismiss");
+    let dismiss_hovered = ctx.is_hovered(&dismiss_id);
+    let dismiss = Element::row(Role::Button)
+        .with_test_id(&dismiss_id)
+        .with_label("Dismiss notification")
+        .with_action(UiAction::from(ShellAction::DismissToast(toast.id)))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(if dismiss_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(tokens.radius_sm)
+        .with_style(
+            LayoutStyle::row()
+                .w(24.0)
+                .h(24.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(
+            IconKind::X,
+            if dismiss_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            },
+            13.0,
+        ));
+    card.child(focus_ringed(dismiss, ctx.is_focused(&dismiss_id), tokens))
 }

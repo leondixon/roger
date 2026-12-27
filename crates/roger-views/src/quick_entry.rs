@@ -3,10 +3,8 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontWeight, IconKind, PixelSpriteKind, Role, Shadow,
     ShellAction, TextInputTarget, ThemeMode, UiAction,
 };
-use roger_kit::{
-    composer_spans, label, paragraph, scroll_area, send_button, text_field, FieldProps,
-};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{composer_spans, focus_ringed, label, paragraph, scroll_area, text_field, FieldProps};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::NO_REPO_PROJECT_ID;
 
 const AUTO: &str = "Auto project";
@@ -18,7 +16,7 @@ pub fn build_quick_entry_view(ctx: &RenderCtx<'_>) -> Element {
     let quick = &ctx.state.features.shell.quick;
 
     let surface_bg = if dark {
-        tokens.bg_composer
+        Color::from_rgba8(0x1c, 0x1d, 0x22, 0xff)
     } else {
         Color::WHITE
     };
@@ -30,19 +28,18 @@ pub fn build_quick_entry_view(ctx: &RenderCtx<'_>) -> Element {
             LayoutStyle::column()
                 .w_full()
                 .h_full()
-                .padding(Edges::new(12.0, 14.0, 10.0, 14.0))
-                .gap(6.0)
+                .padding(Edges::new(14.0, 14.0, 10.0, 14.0))
+                .gap(8.0)
                 .clip(),
         )
         .with_background(surface_bg)
-        .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(18.0)
         .with_shadow(Shadow {
             offset_x: 0.0,
             offset_y: 4.0,
             blur: 14.0,
             spread: 0.0,
-            color: Color::rgba(0.0, 0.0, 0.0, if dark { 0.45 } else { 0.14 }),
+            color: Color::rgba(0.0, 0.0, 0.0, if dark { 0.45 } else { 0.12 }),
         });
     card = if quick.picking {
         card.child(repository_list(ctx))
@@ -115,6 +112,7 @@ fn message(ctx: &RenderCtx<'_>) -> Element {
 
 fn footer(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
+    let dark = tokens.theme == ThemeMode::Dark;
     let quick = &ctx.state.features.shell.quick;
     let can_send = !quick.sending && !ctx.state.composer_text.trim().is_empty();
     let hint = if quick.sending {
@@ -122,26 +120,62 @@ fn footer(ctx: &RenderCtx<'_>) -> Element {
     } else {
         "↵ send · ⇧↵ newline · Esc close"
     };
-    let send = send_button(
-        "launcher-send",
-        can_send,
-        false,
-        28.0,
-        UiAction::SubmitComposer,
-        ctx.is_hovered("launcher-send"),
-        tokens,
-    )
-    .with_label(if quick.sending {
-        "Sending…"
+    let hovered = ctx.is_hovered("launcher-send") && can_send;
+    let (bg, fg) = if dark {
+        (
+            if hovered {
+                Color::from_rgba8(0xc9, 0x8a, 0x42, 0xff)
+            } else {
+                Color::from_rgba8(0xd9, 0x9b, 0x52, 0xff)
+            },
+            Color::from_rgba8(0x14, 0x12, 0x10, 0xff),
+        )
     } else {
-        "Send message"
-    });
+        (
+            if hovered {
+                Color::from_rgba8(0x84, 0x51, 0x0f, 0xff)
+            } else {
+                Color::from_rgba8(0x9c, 0x61, 0x18, 0xff)
+            },
+            Color::WHITE,
+        )
+    };
+    let mut send = Element::row(Role::Button)
+        .with_test_id("launcher-send")
+        .with_label(if quick.sending {
+            "Sending…"
+        } else {
+            "Send message"
+        })
+        .with_action(UiAction::SubmitComposer)
+        .with_focusable(can_send)
+        .with_disabled(!can_send)
+        .with_cursor(if can_send {
+            CursorKind::Pointer
+        } else {
+            CursorKind::Default
+        })
+        .with_background(bg)
+        .with_radius(999.0)
+        .with_style(
+            LayoutStyle::row()
+                .w(28.0)
+                .h(28.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::ArrowUp, fg, 14.0));
+    if !can_send {
+        send = send.with_effects(0.4, 0.0, 0.0);
+    }
+    let send = focus_ringed(send, ctx.is_focused("launcher-send"), tokens);
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
                 .align(Align::Center)
-                .gap(8.0)
+                .gap(10.0)
                 .shrink(0.0),
         )
         .child(Element::pixel_art(PixelSpriteKind::RogerAppIcon, 18.0))

@@ -1,10 +1,11 @@
+use crate::features::settings::widgets::{mix, tone_soft_bg};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, Color, Edges, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{button, label, paragraph, ButtonVariant};
+use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
+use roger_kit::{focus_ringed, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::shell::FirstLoad;
 
-const BANNER_HEIGHT: f32 = 40.0;
+const BANNER_HEIGHT: f32 = 34.0;
 const GAP: f32 = 6.0;
 
 fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool) {
@@ -27,37 +28,52 @@ pub fn connection_banners(ctx: &RenderCtx<'_>) -> Option<Element> {
     let mut banners = Vec::new();
     if let Some(message) = error {
         banners.push(
-            banner(tokens.danger, Role::Alert, "connection-error")
-                .with_label(format!("Connection error: {message}"))
-                .child(Element::icon(IconKind::AlertTriangle, tokens.danger, 14.0))
-                .child(label(
-                    "Connection error:",
-                    12.5,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
-                ))
-                .child(
-                    label(message, 12.5, FontWeight::Regular, tokens.text_primary)
-                        .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
-                )
-                .child(retry(ctx, "connection-retry", ButtonVariant::Danger)),
+            banner(
+                tone_soft_bg(Tone::Danger, tokens),
+                Role::Alert,
+                "connection-error",
+                tokens.radius_sm,
+            )
+            .with_label(format!("Connection error: {message}"))
+            .child(Element::icon(IconKind::AlertTriangle, tokens.danger, 14.0))
+            .child(label(
+                "Connection error:",
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            ))
+            .child(
+                label(message, 12.0, FontWeight::Regular, tokens.text_primary)
+                    .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            )
+            .child(retry(ctx, "connection-retry", ButtonVariant::Danger, None)),
         );
     }
     if reconnecting {
         banners.push(
-            banner(tokens.warning, Role::Region, "connection-reconnecting")
-                .with_label("Reconnecting to backend…")
-                .child(Element::icon(IconKind::Refresh, tokens.warning, 14.0))
-                .child(
-                    label(
-                        "Reconnecting to backend…",
-                        12.5,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    )
-                    .with_style(LayoutStyle::default().grow(1.0)),
+            banner(
+                tone_soft_bg(Tone::Warning, tokens),
+                Role::Region,
+                "connection-reconnecting",
+                tokens.radius_sm,
+            )
+            .with_label("Reconnecting to backend…")
+            .child(Element::icon(IconKind::Refresh, tokens.warning, 14.0))
+            .child(
+                label(
+                    "Reconnecting to backend…",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_primary,
                 )
-                .child(retry(ctx, "reconnect-retry", ButtonVariant::Secondary)),
+                .with_style(LayoutStyle::default().grow(1.0)),
+            )
+            .child(retry(
+                ctx,
+                "reconnect-retry",
+                ButtonVariant::Secondary,
+                Some(IconKind::Refresh),
+            )),
         );
     }
     (!banners.is_empty()).then(|| {
@@ -73,34 +89,83 @@ pub fn connection_banners(ctx: &RenderCtx<'_>) -> Option<Element> {
     })
 }
 
-fn banner(tone: Color, role: Role, test_id: &str) -> Element {
+fn banner(fill: Color, role: Role, test_id: &str, radius: f32) -> Element {
     Element::row(role)
         .with_test_id(test_id)
         .with_style(
             LayoutStyle::row()
-                .h(BANNER_HEIGHT)
-                .padding(Edges::new(0.0, 6.0, 0.0, 12.0))
+                .min_h(BANNER_HEIGHT)
+                .padding(Edges::xy(8.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center)
                 .shrink(0.0)
                 .clip(),
         )
-        .with_background(tone.with_alpha(0.12))
-        .with_border(Border::new(1.0, tone.with_alpha(0.45)))
-        .with_radius(8.0)
+        .with_background(fill)
+        .with_radius(radius)
 }
 
-fn retry(ctx: &RenderCtx<'_>, test_id: &str, variant: ButtonVariant) -> Element {
-    button(
-        test_id,
-        "Retry",
-        variant,
-        None,
-        ShellAction::Reload.into(),
-        ctx.is_hovered(test_id),
-        ctx.is_focused(test_id),
-        ctx.tokens,
-    )
+fn retry(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    variant: ButtonVariant,
+    icon: Option<IconKind>,
+) -> Element {
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(test_id);
+    let (bg, fg, border) = match variant {
+        ButtonVariant::Danger => (
+            if hovered {
+                mix(tokens.danger, Color::BLACK, 0.14)
+            } else {
+                tokens.danger
+            },
+            Color::WHITE,
+            None,
+        ),
+        _ => (
+            if hovered {
+                tokens.bg_surface_active
+            } else {
+                tokens.bg_surface_hover
+            },
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+            Some(if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_medium
+            }),
+        ),
+    };
+    let mut btn = Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label("Retry")
+        .with_action(ShellAction::Reload.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(bg)
+        .with_radius(tokens.radius_sm)
+        .with_style(
+            LayoutStyle::row()
+                .h(22.0)
+                .px(8.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        );
+    if let Some(edge) = border {
+        btn = btn.with_border(Border::new(1.0, edge));
+    }
+    if let Some(icon) = icon {
+        btn = btn.child(Element::icon(icon, fg, 12.0));
+    }
+    btn = btn.child(label("Retry", 11.0, FontWeight::Medium, fg));
+    focus_ringed(btn, ctx.is_focused(test_id), tokens)
 }
 
 pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -137,7 +202,12 @@ pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {
                 tokens.text_strong,
             ))
             .child(paragraph(message, 12.5, tokens.text_primary, 1.45))
-            .child(retry(ctx, "orchestrator-retry", ButtonVariant::Secondary)),
+            .child(retry(
+                ctx,
+                "orchestrator-retry",
+                ButtonVariant::Secondary,
+                None,
+            )),
     };
     Some(
         Element::column(Role::Region)
