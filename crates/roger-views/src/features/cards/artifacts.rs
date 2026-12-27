@@ -167,7 +167,7 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
     if pills.is_empty() && thumbs.is_none() && failure_blocks.is_empty() {
         return None;
     }
-    let max_width = crate::main_view::deck_card_inner_width(ctx, false, false).max(240.0);
+    let max_width = super::deck::deck_card_inner_width(ctx, false, false).max(240.0);
     let wrapped = (!pills.is_empty()).then(|| wrap(pills, max_width));
     if thumbs.is_none() && failure_blocks.is_empty() {
         return wrapped;

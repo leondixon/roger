@@ -1,3 +1,4 @@
+mod chrome;
 mod connection;
 mod lightbox;
 mod project_modal;
@@ -6,6 +7,7 @@ mod toasts;
 mod trust_banner;
 mod update_pills;
 
+pub(crate) use chrome::{bottom_left_lifted, build_bottom_left_controls, build_titlebar};
 pub use connection::{banners_height, connection_banners, first_load};
 pub use lightbox::lightbox;
 pub use project_modal::project_modal;

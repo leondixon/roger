@@ -7,6 +7,7 @@ pub mod dock;
 pub mod guide;
 pub mod inspector;
 pub mod linear;
+pub mod orbit;
 pub mod settings;
 pub mod setup;
 pub mod shell;

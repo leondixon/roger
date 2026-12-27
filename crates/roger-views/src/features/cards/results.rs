@@ -3,8 +3,9 @@ use super::artifacts::{
 };
 use super::note::box_composer;
 use super::shell::{body, markdown, prose, row, CardButton};
+use super::deck::deck_card_inner_width;
 use crate::features::composer::Composer;
-use crate::main_view::{deck_card_inner_width, RenderCtx};
+use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind,
     FontWeight, IconKind, InspectorAction, InspectorTab, ResultsAction, Role, Shadow, TextAlign,

@@ -1,0 +1,611 @@
+use super::{images, RogerAppHandler};
+use roger_core::{
+    compute_orbit_scene, CanvasMode, CanvasStyle, Color, PaintCommand, Rect, Role, Size,
+    UiCommand, UiTree, ViewMode, QUIET_PACE, ROBOT_TICK_MS,
+};
+use roger_gpu::wgpu;
+use roger_kit::interaction::cursor_at;
+use roger_shell::{map_cursor, spelling};
+use roger_state::clock::now_ms;
+use std::time::{Duration, Instant};
+
+pub(super) fn frame_interval_for_refresh(
+    override_hz: Option<f32>,
+    monitor_millihertz: Option<u32>,
+) -> Duration {
+    if let Some(hz) = override_hz.filter(|h| h.is_finite() && *h > 0.0) {
+        let clamped = hz.clamp(15.0, 500.0);
+        return Duration::from_secs_f64(1.0 / f64::from(clamped));
+    }
+    if let Some(mhz) = monitor_millihertz.filter(|&m| m > 0) {
+        let clamped = mhz.clamp(30_000, 360_000);
+        return Duration::from_nanos(1_000_000_000_000u64 / u64::from(clamped));
+    }
+    Duration::from_nanos(16_666_667)
+}
+
+impl RogerAppHandler {
+    pub(super) fn orbit_is_animating(&self) -> bool {
+        orbit_moves(
+            self.state.view_mode == ViewMode::Main
+                && self.state.canvas_mode == CanvasMode::Orbit25
+                && !self.state.prefs.plain_view,
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
+    }
+
+    fn has_visible_spinner(&self) -> bool {
+        self.last_frame.paint_list.commands.iter().any(|cmd| {
+            matches!(
+                cmd,
+                PaintCommand::Icon {
+                    icon: roger_core::IconKind::Loader2,
+                    color,
+                    ..
+                } if color.a > 0.0
+            )
+        })
+    }
+
+    fn spinner_is_animating(&self) -> bool {
+        orbit_moves(
+            self.has_visible_spinner(),
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
+    }
+
+    fn has_visible_hit_id(&self, id: &str) -> bool {
+        self.last_frame
+            .hit_regions
+            .iter()
+            .any(|r| r.test_id.as_deref() == Some(id))
+    }
+
+    pub(super) fn task_visible_on_screen(&self, task_id: &str) -> bool {
+        if self.state.inspector_open() {
+            return self.state.inspector_task_id.as_deref() == Some(task_id)
+                && self.state.inspector_tab == roger_core::InspectorTab::Activity;
+        }
+        if self.state.canvas_mode == CanvasMode::Orbit25 || !self.state.threads_dock_expanded {
+            return true;
+        }
+        let row_id = format!("task-row-{task_id}");
+        self.has_visible_hit_id(&row_id)
+    }
+
+    fn has_live_pulse(&self) -> bool {
+        if self.state.inspector_open() {
+            if self.state.inspector_tab != roger_core::InspectorTab::Activity {
+                return false;
+            }
+            if let Some(id) = self.state.inspector_task_id.as_deref() {
+                if self
+                    .state
+                    .task_by_id(id)
+                    .is_some_and(|t| t.status.is_live() || t.merge_queued || t.merge_in_progress)
+                {
+                    return true;
+                }
+                if self
+                    .state
+                    .features
+                    .inspector
+                    .summaries
+                    .get(id)
+                    .is_some_and(|s| s.steps.iter().any(|step| step.status == "in_progress"))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if self.state.is_roger_replying() {
+            return true;
+        }
+        let has_live = self
+            .state
+            .tasks
+            .iter()
+            .any(|t| t.status.is_live() || t.merge_queued || t.merge_in_progress);
+        if !has_live {
+            return false;
+        }
+        if !self.state.threads_dock_expanded || self.state.canvas_mode == CanvasMode::Orbit25 {
+            return true;
+        }
+        self.state.tasks.iter().any(|t| {
+            (t.status.is_live() || t.merge_queued || t.merge_in_progress)
+                && self.has_visible_hit_id(&format!("task-row-{}", t.id))
+        })
+    }
+
+    pub(super) fn pulse_is_animating(&self) -> bool {
+        orbit_moves(
+            self.has_live_pulse(),
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
+    }
+
+    pub(super) fn is_animating(&self) -> bool {
+        self.orbit_is_animating() || self.spinner_is_animating()
+    }
+
+    fn advance_spinners_in_place(&mut self) {
+        let angle = if self.input.ui.motion.reduced {
+            0.0
+        } else {
+            self.started_at.elapsed().as_secs_f32().rem_euclid(1.0) * std::f32::consts::TAU
+        };
+        for cmd in &mut self.last_frame.paint_list.commands {
+            if let PaintCommand::Icon {
+                icon: roger_core::IconKind::Loader2,
+                rotation,
+                ..
+            } = cmd
+            {
+                *rotation = angle;
+            }
+        }
+    }
+
+    fn pointing_at_bot(&self) -> bool {
+        orbit_slows_for_hover(
+            self.input.ui.focus.hovered_test_id.as_deref(),
+            self.input.ui.hovered_dock_task(),
+            |task_id| self.state.canvas_tracks_thread(task_id),
+        )
+    }
+
+    pub(super) fn refresh_frame_interval(&mut self) {
+        let mhz = self
+            .window_state
+            .as_ref()
+            .and_then(|ws| ws.window.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz());
+        self.frame_interval = frame_interval_for_refresh(self.fps_override, mhz);
+    }
+
+    fn advance_orbit_in_place(&mut self, time_sec: f32) -> bool {
+        let mut orbit_info = None;
+        for cmd in &mut self.last_frame.paint_list.commands {
+            if let PaintCommand::Orbit25 {
+                bounds,
+                time_sec: ref mut cmd_time,
+                scene,
+                ..
+            } = cmd
+            {
+                *cmd_time = time_sec;
+                scene.parallax = self.orbit_parallax;
+                scene.beat_tick = wall_beat_tick(now_ms());
+                orbit_info = Some((*bounds, scene.clone()));
+                break;
+            }
+        }
+        let Some((bounds, scene_params)) = orbit_info else {
+            return true;
+        };
+
+        let local_bounds = Rect::new(0.0, 0.0, bounds.width, bounds.height);
+        let orbit = compute_orbit_scene(local_bounds, time_sec, &scene_params);
+        let stage_w = bounds.width;
+        let stage_h = bounds.height;
+        let visible_planets = orbit.planets.len();
+
+        let mut moved_label = self.last_orbit_planet_pos.len() != visible_planets;
+        if !moved_label {
+            for (idx, p) in orbit.planets.iter().enumerate().take(visible_planets) {
+                let pos = (p.x.round() as i32, p.y.round() as i32);
+                if self.last_orbit_planet_pos[idx] != pos {
+                    moved_label = true;
+                    break;
+                }
+            }
+        }
+        self.last_orbit_planet_pos.clear();
+        for p in orbit.planets.iter().take(visible_planets) {
+            self.last_orbit_planet_pos
+                .push((p.x.round() as i32, p.y.round() as i32));
+        }
+
+        if moved_label || self.pointing_at_bot() {
+            return true;
+        }
+
+        for region in &mut self.last_frame.hit_regions {
+            let Some(tid) = region.test_id.as_deref() else {
+                continue;
+            };
+            if let Some(rest) = tid.strip_prefix("orbit-planet-") {
+                if let Ok(idx) = rest.parse::<usize>() {
+                    if let Some(p) = orbit.planets.get(idx) {
+                        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0);
+                        let hx =
+                            (p.x - hit_size * 0.5).clamp(4.0, (stage_w - hit_size - 4.0).max(4.0));
+                        let hy =
+                            (p.y - hit_size * 0.5).clamp(4.0, (stage_h - hit_size - 4.0).max(4.0));
+                        region.bounds =
+                            Rect::new(bounds.x + hx, bounds.y + hy, hit_size, hit_size);
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn layout_now(&mut self, time_sec: f32) -> bool {
+        let layout_start = Instant::now();
+        self.check_live_spelling();
+        // why: focus moving during layout can change the state, which then needs one more pass.
+        for _ in 0..3 {
+            let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+            self.input.ui.advance(self.input.now());
+            let (views, state, fonts, viewport) =
+                (&self.views, &self.state, &self.fonts, self.last_viewport);
+            let settled = self.input.ui.settle_with_text(&tokens, fonts, |ui| {
+                views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
+            });
+            match settled {
+                Ok(frame) => self.last_frame = frame,
+                Err(err) => {
+                    tracing::error!("view render error: {err}");
+                    return false;
+                }
+            }
+            self.layout_dirty = false;
+            self.check_spelling();
+            let quick_entry = self.state.view_mode == ViewMode::QuickEntry;
+            if quick_entry && self.input.ui.focus.focused_test_id.is_none() {
+                let id = "launcher-input".to_string();
+                self.input
+                    .ui
+                    .command(UiCommand::Focus { id }, &self.last_frame);
+                self.layout_dirty = true;
+            }
+            let focused = self.input.ui.focus.focused_test_id.as_deref();
+            let terminals = self
+                .state
+                .terminal_sync(&self.last_frame, focused, &self.fonts);
+            for action in self.input.ui.take_actions().into_iter().chain(terminals) {
+                self.dispatch_action(action);
+            }
+            if !self.layout_dirty {
+                break;
+            }
+        }
+        if self.orbit_is_animating() {
+            let _ = self.advance_orbit_in_place(time_sec);
+        }
+        if self.has_visible_spinner() {
+            self.advance_spinners_in_place();
+        }
+        self.report_inline_errors();
+        self.sync_cursor();
+        if let Some(ws) = &mut self.window_state {
+            self.input.sync_ime(&ws.window, &self.last_frame, self.zoom);
+            ws.accessibility
+                .update(
+                    &self.last_frame,
+                    ws.window.scale_factor() * f64::from(self.zoom),
+                    &self.fonts,
+                );
+        }
+        self.last_layout_ms = layout_start.elapsed().as_secs_f64() * 1000.0;
+        if self.first_picture_ms.is_none()
+            && self.state.first_load().is_none()
+            && !self.last_frame.paint_list.commands.is_empty()
+        {
+            self.first_picture_ms = Some(self.started_at.elapsed().as_secs_f64() * 1000.0);
+        }
+        true
+    }
+
+    fn check_live_spelling(&mut self) {
+        let pending: Vec<(String, String)> = self
+            .input
+            .ui
+            .unchecked_live_spelling(&self.last_frame)
+            .into_iter()
+            .map(|(id, text)| (id, text.to_string()))
+            .collect();
+        for (id, text) in pending {
+            let found = spelling::misspelled(&text);
+            self.input.ui.set_misspelled(&id, &text, found);
+        }
+    }
+
+    fn check_spelling(&mut self) {
+        for (id, text) in self.input.ui.unchecked_spelling(&self.last_frame) {
+            let found = spelling::misspelled(text);
+            self.layout_dirty |= !found.is_empty();
+            let (id, text) = (id.to_string(), text.to_string());
+            self.input.ui.set_misspelled(&id, &text, found);
+        }
+    }
+
+    pub(super) fn report_failed_images(&mut self) {
+        let failed = std::mem::take(&mut *self.failed_images.lock().expect("no holder can panic"));
+        for source in failed {
+            self.state.report_media_failure(&source);
+        }
+    }
+
+    fn report_inline_errors(&mut self) {
+        if !self.state.dev_backend_status.enabled {
+            return;
+        }
+        let alerts = inline_errors(&self.last_frame.ui_tree);
+        self.state.report_alerts(alerts);
+    }
+
+    pub(super) fn sync_cursor(&mut self) {
+        let cursor = cursor_at(&self.last_frame, self.input.pointer());
+        if cursor != self.last_cursor {
+            self.last_cursor = cursor;
+            if let Some(ws) = &self.window_state {
+                ws.window.set_cursor(map_cursor(cursor));
+            }
+        }
+    }
+
+    pub(super) fn view_time(&self) -> f32 {
+        // why: a paused orbit must stay where it stopped, not jump to the wall clock.
+        if self.state.view_mode == ViewMode::Main {
+            self.orbit_time_sec
+        } else {
+            self.started_at.elapsed().as_secs_f32()
+        }
+    }
+
+    pub(super) fn render_now(&mut self) {
+        let orbit_animating = self.orbit_is_animating();
+        let spinner_animating = self.spinner_is_animating();
+        let (viewport, scale) = if let Some(offscreen) = &self.offscreen {
+            (offscreen.viewport, offscreen.scale)
+        } else {
+            let Some(ws) = &mut self.window_state else {
+                return;
+            };
+            let scale = ws.window.scale_factor() as f32 * self.zoom;
+            let phys = ws.window.inner_size();
+            if phys.width == 0 || phys.height == 0 {
+                return;
+            }
+            if phys.width != ws.surface_config.width || phys.height != ws.surface_config.height {
+                ws.surface_config.width = phys.width;
+                ws.surface_config.height = phys.height;
+                ws.surface.configure(&ws.gpu.device, &ws.surface_config);
+                self.layout_dirty = true;
+            }
+            let viewport = Size::new(phys.width as f32 / scale, phys.height as f32 / scale);
+            (viewport, scale)
+        };
+        if viewport != self.last_viewport {
+            self.last_viewport = viewport;
+            self.layout_dirty = true;
+        }
+        let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+        let now = Instant::now();
+        let dt = now
+            .saturating_duration_since(self.last_anim_tick)
+            .as_secs_f32()
+            .min(0.05);
+        self.last_anim_tick = now;
+        if orbit_animating {
+            let pace = if self.state.canvas_style == CanvasStyle::Orbit25Light {
+                QUIET_PACE
+            } else {
+                1.0
+            };
+            let target_flow = if self.pointing_at_bot() { 0.15 } else { pace };
+            self.orbit_flow += (target_flow - self.orbit_flow) * (dt * 6.0).min(1.0);
+            self.orbit_time_sec += dt * self.orbit_flow;
+            let follow = (dt * 1.2).min(1.0);
+            self.orbit_parallax[0] += (self.orbit_pointer[0] - self.orbit_parallax[0]) * follow;
+            self.orbit_parallax[1] += (self.orbit_pointer[1] - self.orbit_parallax[1]) * follow;
+            self.state.features.canvas.orbit_parallax = self.orbit_parallax;
+        } else if self.input.ui.motion.reduced {
+            self.orbit_parallax = [0.0, 0.0];
+            self.state.features.canvas.orbit_parallax = [0.0, 0.0];
+        }
+        let time_sec = self.view_time();
+
+        if orbit_animating
+            && !self.layout_dirty
+            && !self.last_frame.paint_list.commands.is_empty()
+            && self.advance_orbit_in_place(time_sec)
+        {
+            self.layout_dirty = true;
+        }
+
+        if self.layout_dirty || self.last_frame.paint_list.commands.is_empty() {
+            if !self.layout_now(time_sec) {
+                return;
+            }
+        } else {
+            self.input.ui.advance(self.input.now());
+            self.input.ui.blink(&mut self.last_frame, &tokens);
+            if spinner_animating {
+                self.advance_spinners_in_place();
+            }
+        }
+
+        if self.measure_offscreen_lightbox() {
+            self.layout_now(time_sec);
+        }
+
+        // why: nobody sees a headless frame, so its pixels are only drawn for a shot.
+        self.redraw_needed &= self.offscreen.is_none();
+        self.sync_web_surfaces();
+        let Some(ws) = &mut self.window_state else {
+            return;
+        };
+        let output = match ws.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                ws.surface.configure(&ws.gpu.device, &ws.surface_config);
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                // why: asking again before the window can be seen would keep a core busy.
+                self.redraw_needed = false;
+                return;
+            }
+            _ => return,
+        };
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let clear = match self.state.view_mode {
+            ViewMode::QuickEntry => Color::TRANSPARENT,
+            ViewMode::Main => tokens.bg_sidebar,
+        };
+        ws.renderer.render_to_view(
+            &ws.gpu.device,
+            &ws.gpu.queue,
+            &view,
+            ws.surface_config.format,
+            ws.surface_config.width,
+            ws.surface_config.height,
+            scale,
+            clear,
+            &self.last_frame.paint_list,
+            &self.fonts,
+        );
+        ws.gpu.queue.present(output);
+        self.redraw_needed = false;
+        let measured =
+            images::lightbox_measurement(&self.state, viewport, ws.renderer.images_mut());
+        if let Some(action) = measured {
+            self.dispatch_action(action);
+            self.mark_dirty();
+        }
+    }
+
+    // why: a headless app draws no frames, so the image is loaded here to learn its size.
+    fn measure_offscreen_lightbox(&mut self) -> bool {
+        let Some(offscreen) = &mut self.offscreen else {
+            return false;
+        };
+        if self.state.features.shell.lightbox.is_none() && self.state.shown_image_source().is_none()
+        {
+            return false;
+        }
+        let renderer = &mut offscreen.renderer;
+        if let Err(error) =
+            renderer.load_images(&self.last_frame.paint_list, &self.fonts, self.last_viewport)
+        {
+            tracing::error!("failed to load images: {error:#}");
+            return false;
+        }
+        let measured = images::lightbox_measurement(
+            &self.state,
+            self.last_viewport,
+            renderer.images_mut(),
+        );
+        let Some(action) = measured else {
+            return false;
+        };
+        self.dispatch_action(action);
+        true
+    }
+}
+
+fn inline_errors(tree: &UiTree) -> Vec<String> {
+    tree.nodes
+        .iter()
+        .filter(|node| node.role == Role::Alert)
+        .filter(|node| {
+            let id = node.test_id.as_deref().unwrap_or_default();
+            !id.starts_with("toast") && !id.ends_with(":discard")
+        })
+        .filter_map(|node| {
+            let mut said = node.label.clone();
+            let mut waiting = node.children.clone();
+            while let Some(child) = waiting.pop().and_then(|id| tree.get(id)) {
+                if !child.label.is_empty() && !said.contains(&child.label) {
+                    said = format!("{said} {}", child.label);
+                }
+                waiting.extend(child.children.iter().rev());
+            }
+            Some(said.trim().to_string()).filter(|said| !said.is_empty())
+        })
+        .collect()
+}
+
+// why: nobody watches a hidden or unfocused window, so drawing it only spends power.
+fn orbit_moves(shown: bool, reduced_motion: bool, watched: bool) -> bool {
+    shown && !reduced_motion && watched
+}
+
+fn orbit_slows_for_hover(
+    hovered: Option<&str>,
+    hovered_dock_task: Option<&str>,
+    tracks_thread: impl FnOnce(&str) -> bool,
+) -> bool {
+    if hovered.is_some_and(|id| id.starts_with("orbit-bot-") || id.starts_with("orbit-card-")) {
+        return true;
+    }
+    hovered_dock_task.is_some_and(tracks_thread)
+}
+
+fn wall_beat_tick(now_ms: i64) -> u32 {
+    if now_ms <= 0 {
+        return 0;
+    }
+    ((now_ms / i64::from(ROBOT_TICK_MS)) as u32).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_hover_slowdown_and_wall_clock_beat_tick() {
+        assert!(orbit_slows_for_hover(Some("orbit-bot-0"), None, |_| false));
+        assert!(orbit_slows_for_hover(Some("task-row-otask_1"), Some("otask_1"), |id| id == "otask_1"));
+        assert!(!orbit_slows_for_hover(Some("task-row-done"), Some("done"), |id| id == "otask_1"));
+        assert!(orbit_slows_for_hover(None, Some("otask_1"), |id| id == "otask_1"));
+        assert!(orbit_slows_for_hover(Some("orbit-card-0"), None, |_| false));
+        assert!(!orbit_slows_for_hover(Some("orbit-planet-0"), None, |_| true));
+        assert!(!orbit_slows_for_hover(None, None, |_| true));
+
+        assert_eq!(wall_beat_tick(0), 0);
+        assert_eq!(wall_beat_tick(180), 1);
+        assert_eq!(wall_beat_tick(360), 2);
+        assert_eq!(wall_beat_tick(1_760_000_000_000) + 1, wall_beat_tick(1_760_000_000_180));
+    }
+
+    #[test]
+    fn the_orbit_only_moves_when_someone_can_see_it_and_wants_motion() {
+        assert!(orbit_moves(true, false, true));
+        assert!(!orbit_moves(false, false, true));
+        assert!(!orbit_moves(true, true, true));
+        assert!(!orbit_moves(true, false, false));
+    }
+
+    #[test]
+    fn frame_interval_adapts_to_any_display_hz_and_override() {
+        let d60 = frame_interval_for_refresh(None, Some(60_000));
+        assert!((d60.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
+
+        let d120 = frame_interval_for_refresh(None, Some(120_000));
+        assert!((d120.as_secs_f64() - 1.0 / 120.0).abs() < 1e-5);
+
+        let d144 = frame_interval_for_refresh(None, Some(144_000));
+        assert!((d144.as_secs_f64() - 1.0 / 144.0).abs() < 1e-5);
+
+        let d240 = frame_interval_for_refresh(None, Some(240_000));
+        assert!((d240.as_secs_f64() - 1.0 / 240.0).abs() < 1e-5);
+
+        let d_override = frame_interval_for_refresh(Some(165.0), Some(60_000));
+        assert!((d_override.as_secs_f64() - 1.0 / 165.0).abs() < 1e-5);
+
+        let d_fallback = frame_interval_for_refresh(None, None);
+        assert!((d_fallback.as_secs_f64() - 1.0 / 60.0).abs() < 1e-5);
+    }
+}

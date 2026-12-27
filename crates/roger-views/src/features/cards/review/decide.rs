@@ -346,7 +346,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
                 label(more, 10.0, FontWeight::Regular, tokens.text_muted)
             });
         }
-        let room = (crate::main_view::deck_card_inner_width(card.ctx, false, false) - 22.0).max(200.0);
+        let room = (super::super::deck::deck_card_inner_width(card.ctx, false, false) - 22.0).max(200.0);
         let mut rows = Element::column(Role::Region)
             .with_label("Affected files")
             .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));

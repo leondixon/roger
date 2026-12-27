@@ -1,4 +1,5 @@
-use crate::main_view::{card_dot_color, RenderCtx};
+use super::deck::card_dot_color;
+use crate::main_view::RenderCtx;
 use roger_core::{
     Anchor, Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, LayerKind, Role,
     ScrollAxis, Shadow, TextAlign, TextStyle,

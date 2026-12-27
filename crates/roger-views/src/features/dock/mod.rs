@@ -27,6 +27,19 @@ const TITLEBAR: f32 = 44.0;
 const EDGE: f32 = 16.0;
 const ABOVE_LAUNCHER: f32 = 88.0;
 
+pub(crate) fn is_expanded(ctx: &RenderCtx<'_>) -> bool {
+    let has_recent = match ctx.precomputed_dock {
+        Some(threads) => threads.selection.visible_count > 0,
+        None => ctx.state.dock_threads().selection.visible_count > 0,
+    };
+    let expanded = if crate::features::orbit::is_quiet_light(ctx) {
+        !ctx.state.threads_dock_expanded || ctx.state.threads_dock_view != ThreadsDockView::Recent
+    } else {
+        ctx.state.threads_dock_expanded
+    };
+    expanded && (has_recent || ctx.state.threads_dock_view != ThreadsDockView::Recent)
+}
+
 struct Dock<'a, 's> {
     ctx: &'a RenderCtx<'s>,
     threads: &'a DockThreads<'s>,

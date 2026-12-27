@@ -1,4 +1,5 @@
-use crate::main_view::{deck_card_inner_width, RenderCtx};
+use super::deck::deck_card_inner_width;
+use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
     ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
