@@ -347,6 +347,11 @@ impl View<'_> {
         self.pill_badge(text, tone, false)
     }
 
+    pub fn outline_pill_badge(&self, text: impl Into<String>, mono: bool) -> Element {
+        self.pill_badge(text, Tone::Neutral, mono)
+            .with_border(Border::new(1.0, self.tokens.border_subtle))
+    }
+
     pub fn pill_badge(&self, text: impl Into<String>, tone: Tone, mono: bool) -> Element {
         let text = text.into();
         let bg = tone_soft_bg(tone, self.tokens);
@@ -1512,7 +1517,7 @@ impl View<'_> {
                         wrap: true,
                     },
                 )
-                .with_style(LayoutStyle::default().max_w(360.0)),
+                .with_style(LayoutStyle::default().max_w(272.0)),
             );
         }
         empty
