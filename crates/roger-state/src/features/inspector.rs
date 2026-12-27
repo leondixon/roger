@@ -514,12 +514,17 @@ mod tests {
             message_id: "q1".into(),
         };
         let save = || InspectorAction::SaveQueuedEdit("t1".into());
-        sent(&mut state, edit.clone());
+        assert_eq!(
+            state.apply_action(UiAction::from(edit.clone())),
+            Some(BackendEffect::Ui(roger_core::UiCommand::Focus {
+                id: QUEUED_EDIT_FIELD.into(),
+            }))
+        );
         assert_eq!(state.field_text(QUEUED_EDIT_FIELD), "first");
         assert_eq!(sent(&mut state, save()), None);
         assert_eq!(state.features.inspector.queued_edit, None);
 
-        sent(&mut state, edit);
+        state.apply_action(UiAction::from(edit));
         state.apply_action(UiAction::InputChanged {
             id: QUEUED_EDIT_FIELD.into(),
             text: "second".into(),

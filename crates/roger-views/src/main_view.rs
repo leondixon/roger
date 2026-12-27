@@ -3561,17 +3561,16 @@ fn build_plan_step_approve(
             let q_files = ctx.state.question_attachments(&dec.id, &question.id);
             let failed_files = ctx.state.question_failed_attachments(&dec.id, &question.id);
             let option = answer.and_then(|a| question.options.iter().find(|o| o.id == a.option_id));
+            let fallback = if q_files.is_empty() {
+                "Not answered yet"
+            } else {
+                "See attached files"
+            };
             let chosen = option
                 .map(|option| option.label.as_str())
                 .or_else(|| answer.map(|a| a.custom_text.trim()))
                 .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| {
-                    if !q_files.is_empty() {
-                        "See attached files"
-                    } else {
-                        "Not answered yet"
-                    }
-                });
+                .unwrap_or(fallback);
             let heading = question
                 .section_heading
                 .as_deref()

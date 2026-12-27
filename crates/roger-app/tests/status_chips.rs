@@ -162,7 +162,7 @@ fn a_thread_chip_inside_text_previews_on_hover() {
     let mut app = harness(planning());
     run(
         &mut app,
-        json!([{ "op": "scroll", "test_id": "plan-document", "dy": 60.0 }]),
+        json!([{ "op": "scroll", "test_id": "plan-approve-body", "dy": 60.0 }]),
     );
     let frame = app.render_frame().unwrap();
     let chip = frame
