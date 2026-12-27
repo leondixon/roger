@@ -18,8 +18,9 @@ use roger_state::fields::note_field;
 use roger_state::logic::integrations::models::format_task_model_label;
 use roger_state::logic::threads::artifacts::list_thread_files;
 use roger_state::logic::threads::subthreads::{
-    button_name, continue_label, describe_result_counts, pick_result_artifact, plan_label,
-    short_subthread_names, subthread_state, summary_line, SubthreadState,
+    build_compare_fact_rows, button_name, continue_label, describe_result_counts,
+    pick_result_artifact, plan_label, short_subthread_names, subthread_state, summary_line,
+    CompareFactInput, CompareFactRow, SubthreadState,
 };
 use roger_state::DeckCard;
 
@@ -475,12 +476,77 @@ impl<'a> Results<'a> {
         grid
     }
 
-    fn compared(&self, pair: [&OrchTask; 2]) -> Element {
+    fn compare_facts(&self, sub: &OrchTask, side: usize, rows: &[CompareFactRow]) -> Element {
         let tokens = self.ctx.tokens;
+        let mut list = Element::column(Role::List)
+            .with_test_id(format!("results-compare-facts-{}", sub.id))
+            .with_label(format!("Facts for {}", self.name(sub)))
+            .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0));
+        for fact in rows {
+            let value = &fact.values[side];
+            let mut key = label(fact.label, 11.0, FontWeight::Regular, tokens.text_muted);
+            key.style.width = Dim::Px(56.0);
+            key.style.flex_shrink = 0.0;
+            let mut val = label(value.as_str(), 11.0, FontWeight::Regular, tokens.text_muted)
+                .ellipsis();
+            val.style.flex_grow = 1.0;
+            val.style.min_width = Dim::Px(0.0);
+            let mut row = Element::row(Role::ListItem)
+                .with_test_id(format!("results-compare-fact-{}-{}", sub.id, fact.key))
+                .with_label(format!("{}: {}", fact.label, value))
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .h(16.0)
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0)
+                        .clip(),
+                )
+                .child(key)
+                .child(val);
+            if value != "—" {
+                row = row.with_tooltip(format!("{}: {}", fact.label, value));
+            }
+            list = list.child(row);
+        }
+        list
+    }
+
+    fn compared(&self, pair: [&OrchTask; 2]) -> Element {
+        let state = self.ctx.state;
+        let tokens = self.ctx.tokens;
+        let models = state.features.settings.models.as_ref();
+        let runs = [state.card_run(&pair[0].id), state.card_run(&pair[1].id)];
+        let cards = state.deck_cards();
+        let has_card = |id: &str| cards.iter().any(|card| card.task_id == id);
+        let artifact_count = |id: &str| state.artifacts.iter().filter(|a| a.task_id == id).count();
+        let fact_rows = build_compare_fact_rows([
+            CompareFactInput {
+                task: pair[0],
+                has_card: has_card(&pair[0].id),
+                model_label: format_task_model_label(&pair[0].model, models),
+                now_ms: state.now_ms,
+                diff: state.task_diffs.get(&pair[0].id),
+                run: runs[0].as_deref(),
+                artifact_count: artifact_count(&pair[0].id),
+            },
+            CompareFactInput {
+                task: pair[1],
+                has_card: has_card(&pair[1].id),
+                model_label: format_task_model_label(&pair[1].model, models),
+                now_ms: state.now_ms,
+                diff: state.task_diffs.get(&pair[1].id),
+                run: runs[1].as_deref(),
+                artifact_count: artifact_count(&pair[1].id),
+            },
+        ]);
         let mut line = Element::row(Role::Region)
             .with_style(LayoutStyle::row().w_full().gap(12.0).shrink(0.0));
-        for sub in pair {
+        for (side, sub) in pair.into_iter().enumerate() {
             let name = self.name(sub);
+            let mut title = label(name, 12.0, FontWeight::SemiBold, tokens.text_strong).ellipsis();
+            title.style.height = Dim::Px(18.0);
             let mut tile = Element::column(Role::Region)
                 .with_label(name)
                 .with_style(
@@ -496,6 +562,8 @@ impl<'a> Results<'a> {
                 .with_background(tokens.bg_elevated)
                 .with_radius(8.0)
                 .with_border(Border::new(1.0, tokens.border_subtle))
+                .child(title)
+                .child(self.compare_facts(sub, side, &fact_rows))
                 .children(
                     self.result_artifact(sub)
                         .filter(|a| {
@@ -513,7 +581,6 @@ impl<'a> Results<'a> {
                     &sub.latest_summary,
                     Some(&sub.id),
                 ))
-                .child(label(name, 12.0, FontWeight::SemiBold, tokens.text_strong))
                 .child(prose(
                     self.describe(sub),
                     11.0,
