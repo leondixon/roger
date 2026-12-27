@@ -1549,7 +1549,7 @@ impl View<'_> {
         action: impl Into<UiAction>,
     ) -> Element {
         row(8.0)
-            .with_role(Role::Alert)
+            .with_role(Role::Dialog)
             .with_test_id(id)
             .with_label(question)
             .with_style(

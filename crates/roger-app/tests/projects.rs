@@ -1,5 +1,5 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
-use roger_core::{ResolvedTokens, Size, TextMeasurer, ViewMode};
+use roger_core::{ResolvedTokens, Role, Size, TextMeasurer, ViewMode};
 use roger_kit::Interaction;
 use roger_protocol::*;
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DEFAULT_BACKEND_URL};
@@ -175,6 +175,20 @@ fn removing_a_repository_says_what_goes_and_asks_first() {
         ]),
     );
     assert!(!app.state().is_removing_project());
+    let frame = app.render_frame().unwrap();
+    let question = frame
+        .ui_tree
+        .find_by_test_id("project-remove-question")
+        .unwrap();
+    assert_eq!(question.role, Role::Status);
+    assert!(
+        !frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.role == Role::Alert),
+        "repository removal confirmation must not render as an alert"
+    );
     shots(&mut app, "project-remove");
     run(
         &mut app,
