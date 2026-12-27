@@ -96,7 +96,12 @@ pub fn banner(
             }),
         );
     }
-    let mut row = Element::row(Role::Alert)
+    let role = if tone == Tone::Danger {
+        Role::Alert
+    } else {
+        Role::Status
+    };
+    let mut row = Element::row(role)
         .with_test_id(test_id)
         .with_label(if title.is_empty() { message } else { title })
         .with_value(message)
