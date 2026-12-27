@@ -3,8 +3,8 @@ use super::markdown;
 use crate::features::widgets::{text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
-    RichText, Role, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DocumentAction, Ease, Edges, FontKind, FontWeight,
+    IconKind, RichText, Role, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{label, popover, scroll_area, virtual_list};
 use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle, Placement, Side};
@@ -675,7 +675,14 @@ fn sections(
                 prev_cell = prev_cell.child(markdown(ctx, task, key, prev_body));
             }
         }
-        prev_cell = prev_cell.with_effects(0.78, 0.0, 0.0);
+        let prev_id = format!("compare-prev:{}:{index}", artifact.id);
+        let prev_hovered = ctx.is_hovered(&prev_id);
+        let prev_target = if prev_hovered { 0.96 } else { 0.78 };
+        let prev_op = ctx.ui.motion.value(&prev_id, prev_target);
+        prev_cell = prev_cell
+            .with_test_id(prev_id.clone())
+            .with_motion(prev_id, prev_target, prev_target, 100, Ease::Out)
+            .with_effects(prev_op, 0.0, 0.0);
 
         let mut curr_cell = Element::column(Role::Region).with_style(
             LayoutStyle::column()

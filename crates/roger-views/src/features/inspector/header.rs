@@ -7,7 +7,9 @@ use roger_core::{
 };
 use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
-use roger_protocol::{OrchArtifact, OrchTask, OrchTaskStatus, StatusRefTone};
+use roger_protocol::{
+    OrchArtifact, OrchTask, OrchTaskStatus, ReviewCommand, StatusRefTone, TaskCommand,
+};
 use roger_state::logic::plan::deck_cards::TicketPrefixes;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
 use roger_state::logic::threads::assignments::{
@@ -658,50 +660,83 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tab = tab.then_some(state.inspector_tab);
     if tab == Some(InspectorTab::Activity) {
         let (text, tone) = status_badge(task);
+        let loading = [false, true].into_iter().any(|refresh| {
+            state.is_loading(TaskCommand::ActivitySummary {
+                task_id: task.id.clone(),
+                refresh,
+            })
+        });
         row = row
             .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
             .child(xs_icon_button(
                 ctx,
                 "inspector-refresh-activity",
                 "Refresh activity summary",
-                IconKind::Refresh,
+                if loading {
+                    IconKind::Loader2
+                } else {
+                    IconKind::Refresh
+                },
                 12.0,
                 InspectorAction::RefreshActivity(task.id.clone()).into(),
             ));
     }
 
     if tab == Some(InspectorTab::Impact) {
+        let loading = state.is_loading(ReviewCommand::Diff {
+            task_id: task.id.clone(),
+        });
         row = row
             .children(crate::features::diff::header_meta(ctx, task))
             .child(xs_icon_button(
                 ctx,
                 "inspector-refresh-impact",
                 "Refresh change impact",
-                IconKind::Refresh,
+                if loading {
+                    IconKind::Loader2
+                } else {
+                    IconKind::Refresh
+                },
                 12.0,
                 DiffAction::Refresh(task.id.clone()).into(),
             ));
     }
 
     if tab == Some(InspectorTab::Diff) {
+        let loading = state.is_loading(ReviewCommand::Diff {
+            task_id: task.id.clone(),
+        });
         row = row
             .children(crate::features::diff::header_meta(ctx, task))
             .child(xs_icon_button(
                 ctx,
                 "inspector-diff-refresh",
                 "Refresh",
-                IconKind::Refresh,
+                if loading {
+                    IconKind::Loader2
+                } else {
+                    IconKind::Refresh
+                },
                 12.0,
                 DiffAction::Refresh(task.id.clone()).into(),
             ));
     }
 
     if tab == Some(InspectorTab::ReviewGuide) {
+        let loading = state.is_loading(ReviewCommand::Guide {
+            task_id: task.id.clone(),
+        }) || state.is_loading(ReviewCommand::GenerateGuide {
+            task_id: task.id.clone(),
+        });
         row = row.child(xs_icon_button(
             ctx,
             "inspector-refresh-guide",
             "Refresh review guide",
-            IconKind::Refresh,
+            if loading {
+                IconKind::Loader2
+            } else {
+                IconKind::Refresh
+            },
             12.0,
             GuideAction::Load(task.id.clone()).into(),
         ));

@@ -3,8 +3,8 @@ use crate::features::widgets::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CursorKind, DiffAction, Edges, FontKind, FontWeight, GuideAction, IconKind, RichText,
-    Role, TextAlign, TextSpan, TextStyle, UiAction,
+    Border, CursorKind, DiffAction, Ease, Edges, FontKind, FontWeight, GuideAction, IconKind,
+    RichText, Role, TextAlign, TextSpan, TextStyle, UiAction,
 };
 use roger_kit::{badge, code, label, mono_line, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -389,6 +389,7 @@ fn head(
         let done = ctx.state.guide_reviewed_count(&task.id, doc);
         let progress = format!("{done} of {to_review} reviewed");
         let pct = (done as f32 / to_review as f32 * 100.0).clamp(0.0, 100.0);
+        let anim_pct = ctx.ui.motion.value("guide:review-progress", pct);
         rows.push(
             Element::row(Role::Region)
                 .with_style(
@@ -407,13 +408,13 @@ fn head(
                         .with_radius(2.0)
                         .child(
                             Element::container(Role::Region)
-                                .with_style(LayoutStyle::default().h(2.0).shrink(0.0))
-                                .with_background(tokens.accent_color)
                                 .with_style({
                                     let mut s = LayoutStyle::default().h(2.0).shrink(0.0);
-                                    s.width = Dim::Percent(pct);
+                                    s.width = Dim::Percent(anim_pct);
                                     s
-                                }),
+                                })
+                                .with_background(tokens.accent_color)
+                                .with_motion("guide:review-progress", pct, pct, 220, Ease::Out),
                         ),
                 )
                 .child(

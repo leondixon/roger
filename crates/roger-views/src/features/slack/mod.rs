@@ -1,8 +1,8 @@
 use crate::features::composer::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, IconKind, NativeAction, Role, SettingsSection,
-    SlackAction, SubmitKey, UiAction,
+    Border, Color, CursorKind, Ease, Edges, FontWeight, IconKind, NativeAction, Role,
+    SettingsSection, SlackAction, SubmitKey, UiAction,
 };
 use roger_kit::{
     button, divider, label, paragraph, scroll_area, spacer, stick_to_end, text_field,
@@ -458,9 +458,10 @@ fn message(
     let tick_id = format!("slack-tick-{ts}");
     let show_tick =
         picking || ticked || ctx.is_hovered(&msg_id) || ctx.is_hovered(&tick_id) || ctx.is_focused(&tick_id);
-    let tick_border = if !show_tick {
-        Color::TRANSPARENT
-    } else if ctx.is_focused(&tick_id) {
+    let tick_key = format!("slack-tick:{ts}");
+    let tick_target = if show_tick { 1.0 } else { 0.0 };
+    let tick_opacity = ctx.ui.motion.value(&tick_key, tick_target);
+    let tick_border = if ctx.is_focused(&tick_id) {
         tokens.accent_border
     } else if ticked {
         tokens.accent_color
@@ -489,7 +490,9 @@ fn message(
         )
         .with_border(Border::new(1.0, tick_border))
         .with_radius(3.0)
-        .with_test_id(tick_id);
+        .with_test_id(tick_id)
+        .with_motion(tick_key, tick_target, tick_target, 100, Ease::Out)
+        .with_effects(tick_opacity, 0.0, 0.0);
     if ticked {
         tick = tick
             .with_background(tokens.accent_color)

@@ -22,6 +22,10 @@ pub struct Popovers {
 }
 
 impl Popovers {
+    pub fn has_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     pub fn is_open(&self, id: &str) -> bool {
         self.anchor(id).is_some()
     }

@@ -271,8 +271,42 @@ impl RogerAppHandler {
         )
     }
 
+    fn has_live_pulse(&self) -> bool {
+        if self.state.is_roger_replying() {
+            return true;
+        }
+        if self.state.tasks.iter().any(|t| {
+            t.status.is_live() || t.merge_queued || t.merge_in_progress
+        }) {
+            return true;
+        }
+        if self.state.inspector_open() {
+            if let Some(id) = self.state.inspector_task_id.as_deref() {
+                if self
+                    .state
+                    .features
+                    .inspector
+                    .summaries
+                    .get(id)
+                    .is_some_and(|s| s.steps.iter().any(|step| step.status == "in_progress"))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn pulse_is_animating(&self) -> bool {
+        orbit_moves(
+            self.has_live_pulse(),
+            self.input.ui.motion.reduced,
+            self.window_focused && !self.window_occluded,
+        )
+    }
+
     fn is_animating(&self) -> bool {
-        self.orbit_is_animating() || self.spinner_is_animating()
+        self.orbit_is_animating() || self.spinner_is_animating() || self.pulse_is_animating()
     }
 
     fn advance_spinners_in_place(&mut self) {
@@ -294,7 +328,11 @@ impl RogerAppHandler {
     }
 
     fn pointing_at_bot(&self) -> bool {
-        orbit_slows_for_hover(self.input.ui.focus.hovered_test_id.as_deref())
+        orbit_slows_for_hover(
+            self.input.ui.focus.hovered_test_id.as_deref(),
+            self.input.ui.hovered_dock_task(),
+            |task_id| self.state.canvas_tracks_thread(task_id),
+        )
     }
 
     fn refresh_frame_interval(&mut self) {
@@ -1430,9 +1468,10 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         }
         let now = Instant::now();
         let gliding = self.input.ui.is_animating();
+        let pulsing = self.pulse_is_animating();
         if (self.is_animating() || gliding) && now >= self.next_anim_frame {
             self.redraw_needed = true;
-            self.layout_dirty |= gliding;
+            self.layout_dirty |= gliding || pulsing;
             let next = self.next_anim_frame + self.frame_interval;
             self.next_anim_frame = if next <= now {
                 now + self.frame_interval
@@ -1527,12 +1566,15 @@ fn orbit_moves(shown: bool, reduced_motion: bool, watched: bool) -> bool {
     shown && !reduced_motion && watched
 }
 
-fn orbit_slows_for_hover(hovered: Option<&str>) -> bool {
-    hovered.is_some_and(|id| {
-        id.starts_with("orbit-bot-")
-            || id.starts_with("task-row-")
-            || id.starts_with("orbit-card-")
-    })
+fn orbit_slows_for_hover(
+    hovered: Option<&str>,
+    hovered_dock_task: Option<&str>,
+    tracks_thread: impl FnOnce(&str) -> bool,
+) -> bool {
+    if hovered.is_some_and(|id| id.starts_with("orbit-bot-") || id.starts_with("orbit-card-")) {
+        return true;
+    }
+    hovered_dock_task.is_some_and(tracks_thread)
 }
 
 fn wall_beat_tick(now_ms: i64) -> u32 {
@@ -1548,11 +1590,13 @@ mod tests {
 
     #[test]
     fn orbit_hover_slowdown_and_wall_clock_beat_tick() {
-        assert!(orbit_slows_for_hover(Some("orbit-bot-0")));
-        assert!(orbit_slows_for_hover(Some("task-row-otask_1")));
-        assert!(orbit_slows_for_hover(Some("orbit-card-0")));
-        assert!(!orbit_slows_for_hover(Some("orbit-planet-0")));
-        assert!(!orbit_slows_for_hover(None));
+        assert!(orbit_slows_for_hover(Some("orbit-bot-0"), None, |_| false));
+        assert!(orbit_slows_for_hover(Some("task-row-otask_1"), Some("otask_1"), |id| id == "otask_1"));
+        assert!(!orbit_slows_for_hover(Some("task-row-done"), Some("done"), |id| id == "otask_1"));
+        assert!(orbit_slows_for_hover(None, Some("otask_1"), |id| id == "otask_1"));
+        assert!(orbit_slows_for_hover(Some("orbit-card-0"), None, |_| false));
+        assert!(!orbit_slows_for_hover(Some("orbit-planet-0"), None, |_| true));
+        assert!(!orbit_slows_for_hover(None, None, |_| true));
 
         assert_eq!(wall_beat_tick(0), 0);
         assert_eq!(wall_beat_tick(180), 1);

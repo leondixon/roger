@@ -2,7 +2,7 @@ use super::passage_region;
 use crate::features::widgets::small_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Anchor, Border, CanvasMode, ChatsAction, IconKind, InspectorTab, LayerKind, Point, Role,
+    Anchor, Border, CanvasMode, ChatsAction, Ease, IconKind, InspectorTab, LayerKind, Point, Role,
     UiAction, UiCommand,
 };
 use roger_kit::{ButtonVariant, Selected};
@@ -163,6 +163,7 @@ fn quote_buttons(
 fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>) -> Element {
     let tokens = ctx.tokens;
     let bounds = selected.bounds;
+    let shown = ctx.ui.motion.value("popover:selection-toolbar", 0.0);
     Element::row(Role::Menu)
         .with_test_id("selection-toolbar")
         .with_label("Selection actions (Alt+Down to focus)")
@@ -188,6 +189,8 @@ fn floating_bar(ctx: &RenderCtx<'_>, selected: &Selected, buttons: Vec<Element>)
             autofocus: None,
             inert: false,
         })
+        .with_motion("popover:selection-toolbar", 0.0, 1.0, 100, Ease::Out)
+        .with_effects(shown, 0.0, (1.0 - shown) * 3.0)
 }
 
 pub fn quote_actions(ctx: &RenderCtx<'_>, passage: &str) -> Vec<Element> {

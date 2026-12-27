@@ -1326,25 +1326,30 @@ fn walk_and_emit<'a>(
     }
     if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
         let opacity = effects.opacity.max(0.0);
-        let draws = ctx.paint_list.commands[first_command..]
-            .iter()
-            .filter(|cmd| {
-                !matches!(
-                    cmd,
-                    PaintCommand::PushClip { .. }
-                        | PaintCommand::PopClip
-                        | PaintCommand::PushTransform(_)
-                        | PaintCommand::PopTransform
-                        | PaintCommand::PushOpacity(_)
-                        | PaintCommand::PopOpacity
-                )
-            })
-            .count();
-        if opacity <= 0.0 || draws <= 1 {
+        let mut draws = 0usize;
+        let mut all_fadeable = true;
+        for cmd in &ctx.paint_list.commands[first_command..] {
+            if matches!(
+                cmd,
+                PaintCommand::PushClip { .. }
+                    | PaintCommand::PopClip
+                    | PaintCommand::PushTransform(_)
+                    | PaintCommand::PopTransform
+                    | PaintCommand::PushOpacity(_)
+                    | PaintCommand::PopOpacity
+            ) {
+                continue;
+            }
+            draws += 1;
+            if !can_fade(cmd) {
+                all_fadeable = false;
+            }
+        }
+        if all_fadeable && (opacity <= 0.0 || draws <= 1) {
             for command in &mut ctx.paint_list.commands[first_command..] {
                 fade(command, opacity);
             }
-        } else {
+        } else if draws > 0 {
             ctx.paint_list
                 .commands
                 .insert(first_command, PaintCommand::PushOpacity(opacity));
@@ -1486,6 +1491,16 @@ fn place_thumbs(region: &mut ScrollRegion) {
         let (len, at) = along(b.width, c.width, o.x, max.x);
         region.thumb_h = Some(Rect::new(b.x + at, b.bottom() - THUMB_WIDTH - 2.0, len, THUMB_WIDTH));
     }
+}
+
+fn can_fade(command: &PaintCommand) -> bool {
+    matches!(
+        command,
+        PaintCommand::Rect { .. }
+            | PaintCommand::Text { .. }
+            | PaintCommand::Icon { .. }
+            | PaintCommand::RadialGlow { .. }
+    )
 }
 
 fn fade(command: &mut PaintCommand, opacity: f32) {

@@ -121,19 +121,58 @@ pub fn section(
             1.45,
             muted_ink,
         ));
+    let motion_key = format!("dock-sec:{key}");
+    let target = if collapsed { 0.0 } else { 1.0 };
+    let open_t = ctx.ui.motion.value(&motion_key, target);
     let mut column = Element::column(Role::Region)
         .with_label(title)
         .with_style(LayoutStyle::column().w_full().gap(2.0).shrink(0.0))
+        .with_motion(motion_key, target, target, 160, Ease::Out)
         .child(header);
-    if !collapsed {
-        let motion_key = format!("dock-sec:{key}");
-        let shown = ctx.ui.motion.value(&motion_key, 1.0);
+    if !collapsed || open_t > 0.01 {
+        let sliding = open_t < 0.999;
+        let children: Vec<Element> = tasks
+            .iter()
+            .map(|task| {
+                let el = row(dock, section, task);
+                if !sliding {
+                    return el;
+                }
+                let unfolded_subs = if ctx.state.features.dock.folded.contains(&task.id) {
+                    0
+                } else {
+                    dock.threads
+                        .subthreads
+                        .get(task.id.as_str())
+                        .map_or(0, |subs| {
+                            if ctx.state.threads_dock_view == roger_core::ThreadsDockView::History {
+                                subs.len()
+                            } else {
+                                open_subthreads(subs).len()
+                            }
+                        })
+                };
+                let est_h = 42.0 + unfolded_subs as f32 * 23.0;
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .w_full()
+                            .max_h((est_h * open_t).max(0.0))
+                            .shrink(0.0)
+                            .clip(),
+                    )
+                    .child(el)
+            })
+            .collect();
         column = column.child(
             Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
-                .with_motion(motion_key, 0.0, 1.0, 160, Ease::Out)
-                .with_effects(shown, 0.0, (1.0 - shown) * -4.0)
-                .children(tasks.iter().map(|task| row(dock, section, task))),
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(if sliding { open_t } else { 1.0 })
+                        .shrink(0.0),
+                )
+                .children(children),
         );
     }
     column
@@ -168,8 +207,9 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
     if ctx.ui.motion.reduced {
         return 0;
     }
-    if ctx.time_sec > 0.0 {
-        (ctx.time_sec / 0.18).floor() as u32
+    let t = ctx.wall_time_sec();
+    if t > 0.0 {
+        (t / 0.18).floor() as u32
     } else {
         ((ctx.state.now_ms.max(0) / 180) % 1_000_000) as u32
     }
@@ -184,7 +224,7 @@ fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
     } else {
         std::f32::consts::TAU
     };
-    let start = (ctx.time_sec * speed) % std::f32::consts::TAU;
+    let start = (ctx.wall_time_sec() * speed) % std::f32::consts::TAU;
     let sweep = std::f32::consts::TAU * 0.75;
     let steps = 18;
     let mut path = VectorPath::default();
@@ -758,7 +798,7 @@ struct Line<'a> {
     detail: Option<DetailSpec>,
     age: Option<String>,
     crew_tag: Option<(&'static str, Color)>,
-    hide_trailing: bool,
+    trailing_opacity: f32,
     indicator: Element,
     selected: bool,
     crew_highlighted: bool,
@@ -926,8 +966,8 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         let mut tag_wrap = Element::column(Role::Region)
             .with_style(LayoutStyle::column().justify(Justify::Start).shrink(0.0))
             .child(tag);
-        if line.hide_trailing {
-            tag_wrap = tag_wrap.with_effects(0.0, 0.0, 0.0);
+        if line.trailing_opacity < 0.999 {
+            tag_wrap = tag_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
         }
         main = main.child(tag_wrap);
     } else if let Some(age) = line.age {
@@ -944,8 +984,8 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                         tokens.text_muted,
                     )),
             );
-        if line.hide_trailing {
-            age_wrap = age_wrap.with_effects(0.0, 0.0, 0.0);
+        if line.trailing_opacity < 0.999 {
+            age_wrap = age_wrap.with_effects(line.trailing_opacity, 0.0, 0.0);
         }
         main = main.child(age_wrap);
     }
@@ -1063,6 +1103,9 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
     let open_subs = open_subthreads(&subs);
     let subject = thread_label(task, &dock.prefixes);
     let open_row = !menu_is_open(ctx) && row_is_open(ctx, &task.id);
+    let hover_key = format!("dock-row-hover:{}", task.id);
+    let hover_target = if open_row { 1.0 } else { 0.0 };
+    let hover_t = ctx.ui.motion.value(&hover_key, hover_target);
     let crew_highlight = row_is_crew_highlighted(dock, &task.id);
     let settled = matches!(
         section,
@@ -1094,24 +1137,34 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             .map(|(text, ellipsis)| DetailSpec::Plain(text, detail_color, ellipsis)),
         age,
         crew_tag,
-        hide_trailing: open_row,
+        trailing_opacity: 1.0 - hover_t,
         indicator: indicator(dock, section, task),
         selected: is_selected(ctx, dock, &task.id),
         crew_highlighted: crew_highlight.is_some(),
     };
     let resting = resting_pill(dock, section, task, &subject);
-    let mut top = shell(dock, task, main_part(dock, line), crew_highlight);
+    let mut top = shell(dock, task, main_part(dock, line), crew_highlight)
+        .with_motion(hover_key, hover_target, hover_target, 100, Ease::Out);
     if let Some(mut rest_el) = resting {
-        if open_row && subs.is_empty() {
-            rest_el.test_id = None;
-            rest_el.action = None;
-            rest_el.focusable = false;
-            rest_el = rest_el.with_effects(0.0, 0.0, 0.0);
+        if subs.is_empty() && (open_row || hover_t > 0.01) {
+            if open_row {
+                rest_el.test_id = None;
+                rest_el.action = None;
+                rest_el.focusable = false;
+            }
+            rest_el = rest_el.with_effects(1.0 - hover_t, 0.0, 0.0);
         }
         top = top.child(rest_el);
     }
-    if open_row {
-        let row_actions = hover_actions(dock, section, task, &subject);
+    if open_row || (subs.is_empty() && hover_t > 0.01) {
+        let mut row_actions = hover_actions(dock, section, task, &subject);
+        if !open_row {
+            for act in &mut row_actions {
+                act.test_id = None;
+                act.action = None;
+                act.focusable = false;
+            }
+        }
         if subs.is_empty() {
             let base_bg = if dock.elevated {
                 tokens.bg_surface
@@ -1129,34 +1182,36 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                     .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
                     .with_background(fade_bg.with_alpha(alpha))
             };
-            top = top.child(
-                Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .pos_absolute(AbsoluteInset::new(
-                                Some(0.0),
-                                Some(3.0),
-                                Some(0.0),
-                                None,
-                            ))
-                            .align(Align::Center),
-                    )
-                    .child(fade_strip(0.35, 8.0))
-                    .child(fade_strip(0.75, 8.0))
-                    .child(
-                        Element::row(Role::Region)
-                            .with_style(
-                                LayoutStyle::row()
-                                    .h(22.0)
-                                    .padding(Edges::new(0.0, 2.0, 0.0, 4.0))
-                                    .gap(1.0)
-                                    .align(Align::Center),
-                            )
-                            .with_background(fade_bg)
-                            .with_radius(tokens.radius_sm)
-                            .children(row_actions),
-                    ),
-            );
+            let mut overlay = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .pos_absolute(AbsoluteInset::new(
+                            Some(0.0),
+                            Some(3.0),
+                            Some(0.0),
+                            None,
+                        ))
+                        .align(Align::Center),
+                )
+                .child(fade_strip(0.35, 8.0))
+                .child(fade_strip(0.75, 8.0))
+                .child(
+                    Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .h(22.0)
+                                .padding(Edges::new(0.0, 2.0, 0.0, 4.0))
+                                .gap(1.0)
+                                .align(Align::Center),
+                        )
+                        .with_background(fade_bg)
+                        .with_radius(tokens.radius_sm)
+                        .children(row_actions),
+                );
+            if hover_t < 0.999 {
+                overlay = overlay.with_effects(hover_t, 0.0, 0.0);
+            }
+            top = top.child(overlay);
         } else {
             top = top.children(row_actions);
         }
@@ -1305,6 +1360,9 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
         }
     }
     let open = row_is_open(ctx, &task.id);
+    let hover_key = format!("dock-ended-hover:{}", task.id);
+    let hover_target = if open { 1.0 } else { 0.0 };
+    let hover_t = ctx.ui.motion.value(&hover_key, hover_target);
     let busy = ctx.state.is_thread_busy(&task.id);
     let subject = thread_label(task, &dock.prefixes);
     let (ticket, title) = title_parts(dock, task);
@@ -1338,7 +1396,7 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
         detail: Some(detail),
         age: Some(format_thread_age(task, ctx.state.now_ms)),
         crew_tag: None,
-        hide_trailing: open,
+        trailing_opacity: 1.0 - hover_t,
         indicator: Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
@@ -1356,33 +1414,44 @@ pub fn ended_row(dock: &Dock<'_, '_>, task: &OrchTask) -> Element {
         selected: false,
         crew_highlighted: false,
     };
-    let mut row = shell(dock, task, main_part(dock, line), None);
-    if open {
-        row = row.child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .pos_absolute(AbsoluteInset::new(Some(0.0), Some(3.0), Some(0.0), None))
-                        .padding(Edges::new(0.0, 2.0, 0.0, 12.0))
-                        .gap(2.0)
-                        .align(Align::Center),
-                )
-                .with_background(tokens.bg_surface)
-                .with_radius(tokens.radius_sm)
-                .child(resume(ctx, task, busy, 2.0))
-                .child(
-                    super::small_button(
-                        ctx,
-                        &format!("task-dismiss-{}", task.id),
-                        &format!("Dismiss {subject}"),
-                        IconKind::X,
-                        11.0,
-                        DockAction::DismissEnded(task.id.clone()).into(),
-                    )
-                    .with_disabled(busy)
-                    .with_tooltip("Dismiss — stays in History"),
-                ),
-        );
+    let mut row = shell(dock, task, main_part(dock, line), None)
+        .with_motion(hover_key, hover_target, hover_target, 100, Ease::Out);
+    if open || hover_t > 0.01 {
+        let mut resume_btn = resume(ctx, task, busy, 2.0);
+        let mut dismiss_btn = super::small_button(
+            ctx,
+            &format!("task-dismiss-{}", task.id),
+            &format!("Dismiss {subject}"),
+            IconKind::X,
+            11.0,
+            DockAction::DismissEnded(task.id.clone()).into(),
+        )
+        .with_disabled(busy)
+        .with_tooltip("Dismiss — stays in History");
+        if !open {
+            resume_btn.test_id = None;
+            resume_btn.action = None;
+            resume_btn.focusable = false;
+            dismiss_btn.test_id = None;
+            dismiss_btn.action = None;
+            dismiss_btn.focusable = false;
+        }
+        let mut overlay = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .pos_absolute(AbsoluteInset::new(Some(0.0), Some(3.0), Some(0.0), None))
+                    .padding(Edges::new(0.0, 2.0, 0.0, 12.0))
+                    .gap(2.0)
+                    .align(Align::Center),
+            )
+            .with_background(tokens.bg_surface)
+            .with_radius(tokens.radius_sm)
+            .child(resume_btn)
+            .child(dismiss_btn);
+        if hover_t < 0.999 {
+            overlay = overlay.with_effects(hover_t, 0.0, 0.0);
+        }
+        row = row.child(overlay);
     }
     row
 }

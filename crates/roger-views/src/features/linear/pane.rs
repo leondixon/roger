@@ -3,8 +3,8 @@ use super::{filter_menu, popover};
 use crate::features::settings::widgets::mix;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontWeight, IconKind, LinearAction,
-    Role, SettingsSection, Shadow, UiAction, UiCommand,
+    AnchorTo, Border, Color, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
+    LinearAction, Role, SettingsSection, Shadow, UiAction, UiCommand,
 };
 use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -26,6 +26,10 @@ const BOTTOM: f32 = 52.0;
 const LIFTED_BOTTOM: f32 = 122.0;
 const TOP_CLEARANCE: f32 = 178.0;
 const MAX_HEIGHT: f32 = 560.0;
+
+fn is_linear_pane_id(id: &str) -> bool {
+    id.starts_with("linear-") && id != "linear-pill"
+}
 
 fn bottom(ctx: &RenderCtx<'_>) -> f32 {
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
@@ -57,6 +61,8 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
         UiAction::ToggleLinearPane
     };
     let hovered = ctx.is_hovered("linear-pill");
+    let target_bottom = bottom(ctx);
+    let anim_bottom = ctx.ui.motion.value("linear-pill:bottom", target_bottom);
     let mut pill = Element::row(Role::Button)
         .with_test_id("linear-pill")
         .with_label(text.clone())
@@ -71,13 +77,14 @@ pub(super) fn pill(ctx: &RenderCtx<'_>, beside: bool) -> Element {
         .with_radius(999.0)
         .with_style(
             LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::bl(bottom(ctx), EDGE))
+                .pos_absolute(AbsoluteInset::bl(anim_bottom, EDGE))
                 .h(28.0)
                 .px(9.0)
                 .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
+        .with_motion("linear-pill:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .child(Element::icon(
             status_icon(status),
             status_color(status, tokens),
@@ -125,7 +132,9 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
         error,
         Some(LinearErrorCode::NotConfigured | LinearErrorCode::Auth)
     );
-    let height = (ctx.viewport.height - bottom(ctx) - TOP_CLEARANCE).clamp(160.0, MAX_HEIGHT);
+    let target_bottom = bottom(ctx);
+    let anim_bottom = ctx.ui.motion.value("linear-pane:bottom", target_bottom);
+    let height = (ctx.viewport.height - anim_bottom - TOP_CLEARANCE).clamp(160.0, MAX_HEIGHT);
     let mut pane = Element::column(Role::Region)
         .with_test_id("linear-pane")
         .with_label(if all {
@@ -136,11 +145,12 @@ pub(super) fn pane(ctx: &RenderCtx<'_>, overlay: bool) -> Element {
         .with_radius(tokens.radius_lg)
         .with_style(
             LayoutStyle::column()
-                .pos_absolute(AbsoluteInset::bl(bottom(ctx), EDGE))
+                .pos_absolute(AbsoluteInset::bl(anim_bottom, EDGE))
                 .w(WIDTH)
                 .max_h(height)
                 .clip(),
         )
+        .with_motion("linear-pane:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .child(view.header(overlay, can_filter))
         .children(view.notice())
         .child(view.body(&listing.groups, overlay));
@@ -270,11 +280,8 @@ impl Pane<'_, '_> {
 
         let pane_active = overlay
             || state.linear_loading()
-            || self.ctx.is_hovered("linear-pane")
-            || self.ctx.is_hovered("linear-pane-refresh")
-            || self.ctx.is_hovered("linear-pane-close")
-            || self.ctx.ui.is_focused("linear-pane-refresh")
-            || self.ctx.ui.is_focused("linear-pane-close");
+            || self.ctx.hovered_test_id.is_some_and(is_linear_pane_id)
+            || self.ctx.focused_test_id.is_some_and(is_linear_pane_id);
 
         let mut title = Element::row(Role::Heading)
             .with_label("Linear")
@@ -308,14 +315,21 @@ impl Pane<'_, '_> {
         }
 
         let loading = state.linear_loading();
+        let target_op = if pane_active { 1.0 } else { 0.0 };
+        let actions_op = self.ctx.ui.motion.value("linear:head-actions", target_op);
         let actions = Element::row(Role::Region)
             .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
-            .with_effects(if pane_active { 1.0 } else { 0.0 }, 0.0, 0.0)
+            .with_motion("linear:head-actions", target_op, target_op, 100, Ease::Out)
+            .with_effects(actions_op, 0.0, 0.0)
             .child(self.icon_button(
                 "linear-pane-refresh",
                 "Refresh Linear issues",
                 "Refresh",
-                IconKind::Refresh,
+                if loading {
+                    IconKind::Loader2
+                } else {
+                    IconKind::Refresh
+                },
                 11.0,
                 (!loading).then(|| LinearAction::Refresh.into()),
             ))
@@ -562,7 +576,7 @@ impl Pane<'_, '_> {
                                 .align(Align::Center),
                         )
                         .child(Element::icon(
-                            IconKind::Refresh,
+                            IconKind::Loader2,
                             self.ctx.tokens.text_muted,
                             14.0,
                         ))
@@ -658,8 +672,14 @@ impl Pane<'_, '_> {
         );
         let id = format!("linear-group-{}", group.key);
         let count = group.issues.len();
-        let mut heading = Element::row(Role::Button)
-            .with_test_id(id.clone())
+        let heading_hovered = self.ctx.is_hovered(&id) || self.ctx.is_focused(&id);
+        let heading_muted = if heading_hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let heading = Element::row(Role::Button)
+            .with_test_id(id)
             .with_label(format!("{}, {count}", group.label))
             .with_checked(Some(expanded))
             .with_action(
@@ -687,7 +707,7 @@ impl Pane<'_, '_> {
                 } else {
                     IconKind::ChevronRight
                 },
-                tokens.text_muted,
+                heading_muted,
                 9.0,
             ))
             .child(Element::icon(
@@ -706,11 +726,8 @@ impl Pane<'_, '_> {
                 count.to_string(),
                 10.0,
                 FontWeight::SemiBold,
-                tokens.text_muted,
+                heading_muted,
             ));
-        if self.ctx.is_hovered(&id) {
-            heading = heading.with_background(tokens.bg_surface_hover);
-        }
         let mut section = Element::column(Role::List)
             .with_label(group.label.clone())
             .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0))
@@ -796,8 +813,9 @@ impl Pane<'_, '_> {
             main = main.on_shift_click(DockAction::Attach(link.task.id.clone()).into());
         }
 
-        // why: always there so it can be clicked and tabbed to, painted only on the active row.
-        let paint = |color: Color| if active { color } else { Color::TRANSPARENT };
+        let start_key = format!("linear:start:{id}");
+        let start_target = if active { 1.0 } else { 0.0 };
+        let start_op = ctx.ui.motion.value(&start_key, start_target);
         let (name, tip) = if link.is_none() {
             (
                 format!("Start {}", issue.identifier),
@@ -840,22 +858,26 @@ impl Pane<'_, '_> {
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer)
             .with_radius(999.0)
-            .with_border(Border::new(1.0, paint(tokens.accent_border)))
-            .with_background(paint(start_bg))
-            .with_style(start_style);
+            .with_border(Border::new(1.0, tokens.accent_border))
+            .with_background(start_bg)
+            .with_style(start_style)
+            .with_motion(start_key, start_target, start_target, 100, Ease::Out);
         start = match link {
             None => start.child(label(
                 "Start",
                 9.5,
                 FontWeight::SemiBold,
-                paint(tokens.accent_text),
+                tokens.accent_text,
             )),
             Some(_) => start.child(Element::icon(
                 IconKind::Plus,
-                paint(tokens.accent_text),
+                tokens.accent_text,
                 10.0,
             )),
         };
+        if start_op < 0.999 {
+            start = start.with_effects(start_op, 0.0, 0.0);
+        }
 
         let mut row = Element::row(Role::Region)
             .with_style(
@@ -872,7 +894,7 @@ impl Pane<'_, '_> {
             .child(main)
             .child(start);
         if active || selected {
-            row = row.with_background(tokens.bg_surface_hover);
+            row = row.with_background(tokens.sidebar_row_hover);
         }
         row
     }

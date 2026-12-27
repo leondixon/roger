@@ -205,9 +205,13 @@ fn stage_pill_shell(
     let border = if focused {
         tokens.focus_ring
     } else if accent {
-        tokens.accent_border
+        if hovered {
+            tokens.accent_color
+        } else {
+            tokens.accent_border
+        }
     } else if hovered {
-        tokens.border_medium
+        tokens.accent_border
     } else {
         tokens.border_subtle
     };
@@ -304,9 +308,9 @@ fn pill(
         .child(Element::icon(
             IconKind::ArrowUpRight,
             if hovered {
-                tokens.text_primary
+                tokens.accent_text
             } else {
-                tokens.text_muted.with_alpha(0.6)
+                tokens.text_muted.with_alpha(0.8)
             },
             11.0,
         ));

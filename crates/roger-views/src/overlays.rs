@@ -1,7 +1,8 @@
 use crate::features::widgets::{icon_button, small_button, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, IconKind, ResolvedTokens, Role, Shadow, UiAction,
+    Border, Color, CursorKind, Ease, Edges, FontWeight, IconKind, ResolvedTokens, Role, Shadow,
+    UiAction,
 };
 use roger_kit::{badge, divider, label, scroll_area, spacer, ButtonVariant, Tone};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -43,13 +44,12 @@ fn parse_hex_color(hex: &str) -> Option<Color> {
 
 /// Shared cross-repo handoff menu: choose a repository to start a linked Plan thread.
 pub fn build_action_in_repo_popover(
-    state: &AppState,
+    ctx: &RenderCtx<'_>,
     source_task_id: &str,
-    tokens: &ResolvedTokens,
-    hovered_test_id: Option<&str>,
     inset: AbsoluteInset,
     justify: Justify,
 ) -> Element {
+    let (state, tokens, hovered_test_id) = (ctx.state, ctx.tokens, ctx.hovered_test_id);
     let projects = state.available_target_projects();
     let palette: [Color; 5] = [
         Color::from_rgba8(0xe5, 0x48, 0x4d, 0xff),
@@ -118,6 +118,7 @@ pub fn build_action_in_repo_popover(
         popover = popover.child(row);
     }
 
+    let shown = ctx.ui.motion.value("popover:action-in-repo", 0.0);
     Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -125,6 +126,8 @@ pub fn build_action_in_repo_popover(
                 .justify(justify)
                 .align(Align::Start),
         )
+        .with_motion("popover:action-in-repo", 0.0, 1.0, 100, Ease::Out)
+        .with_effects(shown, 0.0, (shown - 1.0) * 2.0)
         .child(popover)
 }
 
@@ -237,6 +240,7 @@ pub fn build_indexed_repos_popover(ctx: &RenderCtx<'_>) -> Element {
     let mut scroller = scroll_area(ctx.ui, "indexed-repos-list", tokens).child(list);
     scroller.style = scroller.style.w_full().max_h(360.0);
 
+    let shown = ctx.ui.motion.value("popover:orbit-repos", 0.0);
     Element::column(Role::Dialog)
         .with_test_id("orbit-repos-popover")
         .with_label("Indexed repositories")
@@ -252,6 +256,8 @@ pub fn build_indexed_repos_popover(ctx: &RenderCtx<'_>) -> Element {
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(10.0)
         .with_shadow(pop_shadow(tokens))
+        .with_motion("popover:orbit-repos", 0.0, 1.0, 100, Ease::Out)
+        .with_effects(shown, 0.0, (shown - 1.0) * 2.0)
         .child(header)
         .child(divider(tokens))
         .child(scroller)

@@ -101,12 +101,15 @@ pub(crate) fn status_chip(
     if chip.ticket.is_some() {
         element = element.child(Element::icon(status_icon(chip.ticket), ink, 11.0));
     } else if chip.status.is_some() {
-        element = element.child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                .with_background(ink)
-                .with_radius(3.0),
-        );
+        let mut dot = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+            .with_background(ink)
+            .with_radius(3.0);
+        if chip.tone == StatusRefTone::Live && !ctx.ui.motion.reduced {
+            let alpha = 0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos();
+            dot = dot.with_effects(alpha, 0.0, 0.0);
+        }
+        element = element.child(dot);
     }
     element = element.child(
         label(

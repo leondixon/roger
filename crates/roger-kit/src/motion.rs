@@ -4,13 +4,41 @@ use roger_core::{Ease, MotionTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let sample = |a1: f32, a2: f32, u: f32| {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * a1 + 3.0 * inv * u * u * a2 + u * u * u
+    };
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut u = x;
+    for _ in 0..12 {
+        let sx = sample(x1, x2, u);
+        if (sx - x).abs() < 1e-5 {
+            break;
+        }
+        if sx < x {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        u = 0.5 * (lo + hi);
+    }
+    sample(y1, y2, u)
+}
+
 pub fn ease(kind: Ease, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     match kind {
         Ease::Linear => t,
-        Ease::Out => 1.0 - (1.0 - t).powi(3),
-        Ease::InOut if t < 0.5 => 4.0 * t * t * t,
-        Ease::InOut => 1.0 - (-2.0 * t + 2.0).powi(3) * 0.5,
+        Ease::Out => cubic_bezier(0.2, 0.8, 0.2, 1.0, t),
+        Ease::InOut => cubic_bezier(0.4, 0.0, 0.2, 1.0, t),
     }
 }
 
@@ -54,6 +82,10 @@ impl Motions {
 
     pub fn value(&self, key: &str, initial: f32) -> f32 {
         self.tweens.get(key).map_or(initial, |t| t.at(self.now))
+    }
+
+    pub fn now(&self) -> f64 {
+        self.now
     }
 
     pub fn is_animating(&self) -> bool {

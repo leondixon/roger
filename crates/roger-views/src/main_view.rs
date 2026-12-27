@@ -52,6 +52,11 @@ impl<'a> RenderCtx<'a> {
     pub fn is_hovered(&self, test_id: &str) -> bool {
         self.hovered_test_id == Some(test_id)
     }
+
+    pub fn wall_time_sec(&self) -> f32 {
+        let t = self.ui.motion.now() as f32;
+        if t > 0.0 { t } else { self.time_sec }
+    }
 }
 
 pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
@@ -86,7 +91,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
         root = root.child(
             inspector
-                .with_motion("inspector-open", 0.0, 1.0, 140, Ease::Out)
+                .with_motion("inspector-open", 0.0, 1.0, 100, Ease::Out)
                 .with_effects(shown, 0.0, 0.0),
         );
     }
@@ -618,7 +623,7 @@ fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             let dot_alpha = if ctx.ui.motion.reduced {
                 1.0
             } else {
-                0.675 + 0.325 * (ctx.time_sec * std::f32::consts::TAU / 1.8).cos()
+                0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
             };
             status_pill = status_pill
                 .child(dot_el(tokens.success, 6.0).with_effects(dot_alpha, 0.0, 0.0))
@@ -971,7 +976,7 @@ fn build_orbit_scene_data(
         let moving = events.moved.iter().find(|e| e.task_id == b.task_id);
         let effect = if let Some(ev) = arriving.filter(|_| b.pose == OrbitPose::Orbit) {
             let p = orbit_progress(ctx, ev.seq);
-            if p < 1000 {
+            if p < 1000 && !is_still {
                 OrbitBotEffect::Arriving(p)
             } else {
                 OrbitBotEffect::None
@@ -1230,7 +1235,7 @@ fn orbit_planet_label_row(
                     .align(Align::Center)
                     .justify(Justify::Center),
             )
-            .with_motion(name_key, target_op, target_op, 120, Ease::Out)
+            .with_motion(name_key, target_op, target_op, 100, Ease::Out)
             .with_effects(name_op, 0.0, 0.0)
             .child(content),
     )
@@ -1273,7 +1278,8 @@ fn build_orbit_interactive_layer(
         || ctx.state.repo_popover_open
         || ctx.state.action_in_repo_menu_open
         || ctx.state.audit_target_repo_menu_open
-        || ctx.state.perf_popover_open;
+        || ctx.state.perf_popover_open
+        || ctx.ui.popovers.has_open();
     let show_hover_tip = !ctx
         .hovered_test_id
         .is_some_and(|tid| tid.starts_with("orbit-card-"));
@@ -1422,7 +1428,10 @@ fn build_orbit_interactive_layer(
     if ctx.state.orbit_focused_planet.is_some() {
         let hovered = ctx.is_hovered("orbit-whole-system");
         let whole_bg = if hovered {
-            tokens.bg_surface_hover
+            match tokens.theme {
+                ThemeMode::Dark => Color::rgba(30.0 / 255.0, 32.0 / 255.0, 38.0 / 255.0, 0.96),
+                ThemeMode::Light => Color::rgba(244.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 0.98),
+            }
         } else {
             tokens.glass_pill_bg
         };
@@ -3590,11 +3599,12 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     .with_tooltip("Choose models");
 
     let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    let bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
+    let target_bottom = if compute_threads_dock_layout(stage_w).lift_pill_above_launcher {
         86.0
     } else {
         16.0
     };
+    let bottom = ctx.ui.motion.value("bottom-left:bottom", target_bottom);
 
     let mut row = Element::row(Role::Region)
         .with_test_id("bottom-left-controls")
@@ -3605,6 +3615,7 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::Center)
                 .gap(6.0),
         )
+        .with_motion("bottom-left:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .child(settings_btn)
         .child(models_btn)
         .children(crate::features::shell::update_pills(ctx));
@@ -3612,21 +3623,28 @@ fn build_bottom_left_controls(ctx: &RenderCtx<'_>) -> Element {
     if let Some(dev_update) =
         derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status))
     {
-        row = row.child(build_dev_backend_pill(
-            &dev_update,
-            ctx.is_hovered("dev-backend-pill"),
-            tokens,
-        ));
+        row = row.child(build_dev_backend_pill(ctx, &dev_update, tokens));
     }
 
     row
 }
 
 fn build_dev_backend_pill(
+    ctx: &RenderCtx<'_>,
     display: &DevBackendUpdateDisplay,
-    hovered: bool,
     tokens: &ResolvedTokens,
 ) -> Element {
+    let hovered = ctx.is_hovered("dev-backend-pill");
+    let focused = ctx.is_focused("dev-backend-pill");
+    let target_opacity = if hovered || focused || display.busy || display.is_error {
+        1.0
+    } else {
+        0.78
+    };
+    let opacity = ctx
+        .ui
+        .motion
+        .value("dev-backend-pill:opacity", target_opacity);
     let (bg, border_color, lead_icon, lead_color, tail_icon, tail_color) = if display.is_error {
         (
             if hovered {
@@ -3683,6 +3701,14 @@ fn build_dev_backend_pill(
         .with_background(bg)
         .with_border(Border::new(1.0, border_color))
         .with_radius(999.0)
+        .with_motion(
+            "dev-backend-pill:opacity",
+            target_opacity,
+            target_opacity,
+            100,
+            Ease::Out,
+        )
+        .with_effects(opacity, 0.0, 0.0)
         .child(Element::icon(lead_icon, lead_color, 13.0))
         .child(label(
             &display.label,

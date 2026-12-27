@@ -18,8 +18,14 @@ pub fn modal(
     if !open && shown <= 0.0 {
         return None;
     }
+    let (opacity, target, ms, ease) = if open {
+        (shown.clamp(0.0, 1.0), 1.0, 180, Ease::Out)
+    } else {
+        let p = (1.0 - shown).clamp(0.0, 1.0);
+        (1.0 - p * p, 0.0, 100, Ease::Linear)
+    };
     let dismiss = dismiss.filter(|_| open);
-    let mut card = card().with_effects(1.0, 0.0, (1.0 - shown) * 8.0);
+    let mut card = card();
     // why: only identified elements take clicks, and one on the card must not reach the backdrop.
     card.test_id.get_or_insert_with(|| format!("{id}-card"));
     let mut backdrop = Element::column(Role::Region);
@@ -43,14 +49,8 @@ pub fn modal(
                 autofocus: None,
                 inert: !open,
             })
-            .with_motion(
-                key,
-                0.0,
-                if open { 1.0 } else { 0.0 },
-                if open { 180 } else { 100 },
-                Ease::Out,
-            )
-            .with_effects(shown, 0.0, 0.0)
+            .with_motion(key, 0.0, target, ms, ease)
+            .with_effects(opacity, 0.0, 0.0)
             .child(card),
     )
 }
