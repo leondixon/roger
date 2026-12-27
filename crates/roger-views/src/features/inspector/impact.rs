@@ -19,6 +19,7 @@ use roger_state::logic::review::domain_network::layers::layer_label;
 const DRAWER_WIDTH: f32 = 320.0;
 const CHROME_HEIGHT: f32 = 160.0;
 const MIN_FIT: f32 = 0.4;
+const MAX_FIT: f32 = 1.05;
 const ZOOM_STEP: f32 = 1.22;
 const DOT_GRID_STEP: f32 = 24.0;
 
@@ -95,7 +96,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     );
     let fit = (room.0 / map.width)
         .min(room.1 / map.height)
-        .clamp(MIN_FIT, 1.0);
+        .clamp(MIN_FIT, MAX_FIT);
     let scale = state
         .features
         .impact
