@@ -112,6 +112,8 @@ pub struct ReviewState {
     diff_read: HashMap<String, String>,
     merge_checked: HashMap<String, String>,
     merges_seen: u64,
+    #[serde(skip)]
+    merge_toasts_at: HashMap<(String, bool), i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1000,6 +1002,18 @@ impl AppState {
         true
     }
 
+    fn claim_merge_toast(&mut self, task_id: &str, blocked: bool) -> bool {
+        const MERGE_TOAST_DEDUP_MS: i64 = 4_000;
+        let key = (task_id.to_string(), blocked);
+        if let Some(&at) = self.features.review.merge_toasts_at.get(&key) {
+            if self.now_ms.saturating_sub(at) < MERGE_TOAST_DEDUP_MS {
+                return false;
+            }
+        }
+        self.features.review.merge_toasts_at.insert(key, self.now_ms);
+        true
+    }
+
     fn review_merged(&mut self, task_id: &str, reply: &OrchTaskMergeResponse) {
         let push_error = filled(&reply.task.merge_push_error)
             || reply.merge.as_ref().is_some_and(|m| filled(&m.push_error));
@@ -1011,6 +1025,9 @@ impl AppState {
             }
             self.acknowledge_task(task_id);
         }
+        if !self.claim_merge_toast(task_id, false) {
+            return;
+        }
         let title = title_of(&reply.task);
         let notice = format_merge_success_toast(&title, reply, &base_branch(&reply.task));
         let variant = match notice.variant {
@@ -1021,9 +1038,14 @@ impl AppState {
         self.set_toast(notice.message, variant, false);
     }
 
-    pub(crate) fn review_merge_reported(&mut self, title: &str, merge: OrchTaskMergeResult) {
+    pub(crate) fn review_merge_reported(
+        &mut self,
+        task_id: &str,
+        title: &str,
+        merge: OrchTaskMergeResult,
+    ) {
         self.features.review.merges_seen += 1;
-        if title.is_empty() {
+        if title.is_empty() || !self.claim_merge_toast(task_id, false) {
             return;
         }
         let base = merge.base_branch.clone();
@@ -1060,6 +1082,9 @@ impl AppState {
         error: &str,
         blocker: Option<&roger_protocol::MergeBlockerInfo>,
     ) {
+        if !self.claim_merge_toast(task_id, true) {
+            return;
+        }
         let base = self.task_by_id(task_id).map(base_branch);
         let base = base.unwrap_or_else(|| "main".to_string());
         let notice = format_merge_blocked_toast(title, error, blocker, &base);

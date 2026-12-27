@@ -359,7 +359,7 @@ impl AppState {
                     task.current_activity = None;
                     task.error = None;
                 });
-                self.review_merge_reported(&title, merge);
+                self.review_merge_reported(&task_id, &title, merge);
             }
             OrchEvent::TaskMergeBlocked {
                 task_id,

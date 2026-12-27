@@ -378,6 +378,10 @@ impl AppState {
             reason
         } else {
             self.features.shell.fields.remove(&reason);
+            self.features
+                .composer
+                .extras
+                .remove(&approval_reject_draft(approval_id));
             "appr-reject".to_string()
         };
         Some(BackendEffect::Ui(UiCommand::Focus { id: focus }))
@@ -816,6 +820,41 @@ mod tests {
         assert_eq!(state.selected_deck_card().unwrap().id, "permission:p1");
         let remembered = state.can_remember_permission(&permission("p2", "otask_1"));
         assert!(!remembered);
+    }
+
+    #[test]
+    fn canceling_reject_clears_pending_rejection_attachments() {
+        let mut state = live();
+        state.apply_server_event(ServerEvent::ApprovalRequested(slack_post()));
+        act(
+            &mut state,
+            CardsAction::SetRejecting {
+                approval_id: "a1".into(),
+                rejecting: true,
+            },
+        );
+        let draft_key = approval_reject_draft("a1");
+        state
+            .features
+            .composer
+            .extras
+            .entry(draft_key.clone())
+            .or_default()
+            .attachments
+            .push(crate::features::composer::PendingAttachment {
+                key: "f1".into(),
+                name: "note.txt".into(),
+                path: Default::default(),
+                state: crate::features::composer::UploadState::Ready(Attachment::default()),
+            });
+        act(
+            &mut state,
+            CardsAction::SetRejecting {
+                approval_id: "a1".into(),
+                rejecting: false,
+            },
+        );
+        assert!(!state.features.composer.extras.contains_key(&draft_key));
     }
 }
 

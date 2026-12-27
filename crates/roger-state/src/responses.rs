@@ -99,10 +99,18 @@ impl AppState {
                     self.set_success_toast("Autonomous mode enabled — auto-resolved pending card");
                 }
             }
-            TaskReply::SetLoop(reply)
-            | TaskReply::StopLoop(reply)
-            | TaskReply::CheckMerge(reply) => {
+            TaskReply::SetLoop(reply) | TaskReply::StopLoop(reply) => {
                 self.receive_task(reply.task);
+            }
+            TaskReply::CheckMerge(reply) => {
+                let stale = self.task_by_id(&reply.task.id).is_some_and(|existing| {
+                    !existing.updated_at.is_empty()
+                        && !reply.task.updated_at.is_empty()
+                        && existing.updated_at != reply.task.updated_at
+                });
+                if !stale {
+                    self.receive_task(reply.task);
+                }
             }
             TaskReply::Cancel(task)
             | TaskReply::Stop(task)
@@ -494,14 +502,11 @@ impl AppState {
                 if let Some(project) = reply.saved_project {
                     upsert_by_id(&mut self.projects, project, |project| &project.id);
                 }
-                self.set_success_toast(format!("Running {}", reply.run.label));
                 self.receive_run(reply.run.task_id.clone(), Some(reply.run));
             }
             RunReply::Stop(_) => {
                 if let RunCommand::Stop { task_id, .. } = command {
-                    self.enqueue(RunCommand::Current {
-                        task_id: task_id.clone(),
-                    });
+                    self.features.inspector.runs.remove(task_id);
                 }
             }
             RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
@@ -790,20 +795,15 @@ impl AppState {
         }
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {
             self.finish_early_approval(task_id);
-            // why: a card checks the changes unasked; only the inspector was opened to see them.
-            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
-                return true;
-            }
+            return true;
         }
         if let ApiCommand::Task(command) = command {
             if self.review_failed(command, error) {
                 return true;
             }
         }
-        if let ApiCommand::Review(ReviewCommand::Guide { task_id }) = command {
-            if self.inspector_task_id.as_deref() != Some(task_id.as_str()) {
-                return true;
-            }
+        if let ApiCommand::Review(ReviewCommand::Guide { .. }) = command {
+            return true;
         }
         if self.explainer_failed(command, error) {
             return true;
@@ -927,6 +927,7 @@ impl AppState {
                 self.features.linear.statuses.apply_failure(refs, now);
                 true
             }
+            ApiCommand::Slack(SlackCommand::Channels {}) => true,
             ApiCommand::Slack(SlackCommand::Threads {}) => {
                 self.features.slack.list_error = Some(error.message.clone());
                 true
