@@ -136,6 +136,7 @@ impl AppState {
                 if let Some(idx) = cards.iter().position(|c| c.task_id == task_id) {
                     if self.selected_deck_index != idx {
                         self.plan_step = 0;
+                        self.features.cards.return_to_decision_step = None;
                     }
                     self.selected_deck_index = idx;
                 }
@@ -143,6 +144,7 @@ impl AppState {
             }
             UiAction::SelectDeckIndex(index) => {
                 self.plan_step = 0;
+                self.features.cards.return_to_decision_step = None;
                 self.decision_discuss_open = false;
                 self.close_card_menus();
                 let cards = self.deck_cards();
@@ -156,6 +158,7 @@ impl AppState {
             }
             UiAction::PrevDeckCard => {
                 self.plan_step = 0;
+                self.features.cards.return_to_decision_step = None;
                 self.decision_discuss_open = false;
                 self.close_card_menus();
                 let cards = self.deck_cards();
@@ -169,6 +172,7 @@ impl AppState {
             }
             UiAction::NextDeckCard => {
                 self.plan_step = 0;
+                self.features.cards.return_to_decision_step = None;
                 self.decision_discuss_open = false;
                 self.close_card_menus();
                 let cards = self.deck_cards();
@@ -283,6 +287,7 @@ impl AppState {
             }
             UiAction::SetPlanStep(step) => {
                 self.plan_step = step;
+                self.features.cards.return_to_decision_step = None;
                 None
             }
             UiAction::ToggleThreadsDock => {

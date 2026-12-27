@@ -3,7 +3,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, Edges, Role, UiAction, UiCommand};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::decision_draft_key;
-use roger_state::fields::note_field;
+use roger_state::fields::{note_field, step_note_field};
 
 pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
@@ -173,14 +173,15 @@ pub(crate) fn note_dock(
 pub(crate) fn step_note(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
+    question_id: &str,
     placeholder: &str,
 ) -> Element {
-    let field = note_field(decision_id);
+    let field = step_note_field(decision_id, question_id);
     let draft = decision_draft_key(decision_id);
     let props = Composer {
         field: &field,
         draft: &draft,
-        value: ctx.state.decision_note(decision_id),
+        value: ctx.state.step_note_value(decision_id, question_id),
         placeholder,
         lines: 1..=5,
         submit: CardsAction::SubmitNote.into(),

@@ -32,7 +32,9 @@ use crate::logic::plan::plan_card::{
     PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_sections::find_display_section_by_heading;
-use crate::logic::plan::plan_replies::merge_plan_reply;
+use crate::logic::plan::plan_replies::{
+    create_plan_draft, merge_plan_reply, unsent_decision_notes, PlanDraft,
+};
 use crate::logic::threads::build_copy::describe_build;
 use crate::logic::threads::thread_context::ReplyCard;
 use crate::permissions::is_thread_chat;
@@ -59,6 +61,8 @@ pub struct DecisionDraft {
     pub answers: PlanAnswers,
     pub use_build_model: Option<bool>,
     pub quotes: Vec<OrchPlanQuote>,
+    pub sent_notes: HashMap<String, String>,
+    pub sent_files: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,8 @@ pub struct CardsState {
     pub plan_view: Option<plan_document::PlanDocumentView>,
     #[serde(skip)]
     pub(crate) plan_reading: HashMap<String, plan_document::PlanReading>,
+    #[serde(skip)]
+    pub return_to_decision_step: Option<(String, usize)>,
     pub explainers_by_task: HashMap<String, ExplainerStatus>,
     pub reply_cards: Vec<ReplyCard>,
     pub results: ResultsState,
@@ -307,11 +313,14 @@ impl AppState {
         }
         let decision = || self.decision_by_id(card.decision_id.as_deref()?);
         match card.kind {
-            DeckCardKind::Plan => decision().map(|decision| match self.plan_stage(decision) {
-                PlanStage::Approve => UiAction::ApproveDecision {
-                    decision_id: decision.id.clone(),
-                },
-                PlanStage::Document | PlanStage::Question { .. } => {
+            DeckCardKind::Plan => decision().map(|decision| {
+                if !self.plan_has_stepper(decision)
+                    || self.plan_stage(decision) == PlanStage::Approve
+                {
+                    UiAction::ApproveDecision {
+                        decision_id: decision.id.clone(),
+                    }
+                } else {
                     UiAction::SetPlanStep(self.plan_step + 1)
                 }
             }),
@@ -405,6 +414,44 @@ impl AppState {
             answers.extend(draft.answers.clone());
         }
         answers
+    }
+
+    pub fn step_note_value(&self, decision_id: &str, question_id: &str) -> &str {
+        let Some(answer) = self
+            .decision_draft(decision_id)
+            .and_then(|draft| draft.answers.get(question_id))
+        else {
+            return "";
+        };
+        if answer.is_custom() {
+            &answer.custom_text
+        } else {
+            &answer.note
+        }
+    }
+
+    pub(crate) fn plan_draft_view(&self, decision: &OrchDecision) -> PlanDraft {
+        let mut out = create_plan_draft(decision);
+        out.answers = self.answers(&decision.id);
+        if let Some(draft) = self.decision_draft(&decision.id) {
+            out.note = draft.note.clone();
+            out.sent_notes = draft.sent_notes.clone();
+            out.sent_files = draft.sent_files.clone();
+            out.quotes = draft.quotes.clone();
+        }
+        out
+    }
+
+    pub fn queued_section_notes_count(&self, decision: &OrchDecision) -> usize {
+        if !is_plan_decision(decision) {
+            return 0;
+        }
+        let questions = plan_questions(decision);
+        if questions.is_empty() {
+            return 0;
+        }
+        let draft = self.plan_draft_view(decision);
+        unsent_decision_notes(&questions, &draft, &HashMap::new()).len()
     }
 
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {
@@ -558,6 +605,7 @@ impl AppState {
             && self
                 .ready_attachments(&decision_draft_key(&decision.id))
                 .is_empty()
+            && self.queued_section_notes_count(decision) == 0
         {
             return Err("Add a note saying what to change, then send".to_string());
         }

@@ -5,7 +5,7 @@ use crate::logic::plan::plan_card::{
 };
 use crate::logic::plan::plan_replies::{
     active_plan_quotes, carry_over_plan_draft, create_plan_draft, find_previous_plan_decision,
-    route_plan_send, PlanDraft, PlanSend, PlanSendRoute,
+    mark_decision_notes_sent, route_plan_send, PlanDraft, PlanSend, PlanSendRoute,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
@@ -22,8 +22,38 @@ pub enum PlanStage<'a> {
 }
 
 impl AppState {
+    pub fn plan_has_stepper(&self, decision: &OrchDecision) -> bool {
+        is_plan_decision(decision) && !plan_questions(decision).is_empty()
+    }
+
+    pub fn plan_is_document_first(&self, decision: &OrchDecision) -> bool {
+        if !is_plan_decision(decision) {
+            return false;
+        }
+        if self.connection.is_demo() && decision.task_id == "otask_fruit_5" {
+            return true;
+        }
+        self.plan_artifact(&decision.id, &decision.task_id)
+            .is_some_and(|art| {
+                art.content
+                    .as_deref()
+                    .is_some_and(|c| !c.trim().is_empty())
+                    || art.path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                    || self
+                        .artifact_text(&art.id)
+                        .is_some_and(|t| !t.trim().is_empty())
+            })
+    }
+
     pub fn plan_stage<'a>(&self, decision: &'a OrchDecision) -> PlanStage<'a> {
         let questions = plan_questions(decision);
+        if questions.is_empty() {
+            return if self.plan_is_document_first(decision) {
+                PlanStage::Document
+            } else {
+                PlanStage::Approve
+            };
+        }
         match self.plan_step {
             0 => PlanStage::Document,
             step => questions
@@ -36,7 +66,12 @@ impl AppState {
     }
 
     pub fn plan_step_count(decision: &OrchDecision) -> usize {
-        plan_questions(decision).len() + 2
+        let count = plan_questions(decision).len();
+        if count == 0 {
+            0
+        } else {
+            count + 2
+        }
     }
 
     pub fn current_question_id<'a>(&self, decision: &'a OrchDecision) -> &'a str {
@@ -293,12 +328,13 @@ impl AppState {
                 .plan_replies_for(decision_id)
                 .filter(|reply| reply.status == "open")
                 .count();
+            let unsent_notes = self.queued_section_notes_count(&decision);
             match route_plan_send(PlanSend {
                 note: &note,
                 active_quotes: quotes.len(),
                 open_replies,
                 attachments: attachments.len(),
-                unsent_decision_notes: 0,
+                unsent_decision_notes: unsent_notes,
             }) {
                 PlanSendRoute::NeedsNote => {
                     self.set_warning_toast("Add a note saying what to change, then send");
@@ -439,8 +475,17 @@ impl AppState {
         }
         if self.connection.is_demo() {
             self.clear_decision_draft(decision_id);
+        } else if is_plan_decision(&decision) && !approve {
+            let mut view = self.plan_draft_view(&decision);
+            let questions = plan_questions(&decision);
+            mark_decision_notes_sent(&questions, &mut view);
+            let draft = self.draft_mut(decision_id);
+            draft.note.clear();
+            draft.quotes.clear();
+            draft.sent_notes = view.sent_notes;
         }
         self.plan_step = 0;
+        self.features.cards.return_to_decision_step = None;
         self.sync_task_to_selected_deck();
         effect
     }
@@ -491,6 +536,8 @@ impl AppState {
         let from = PlanDraft {
             note: draft.note,
             answers: draft.answers,
+            sent_notes: draft.sent_notes,
+            sent_files: draft.sent_files,
             selected_option_id: self
                 .selected_options
                 .get(&previous.id)
@@ -510,6 +557,8 @@ impl AppState {
         let to = self.draft_mut(&next.id);
         to.note = carried.note;
         to.answers = carried.answers;
+        to.sent_notes = carried.sent_notes;
+        to.sent_files = carried.sent_files;
         to.use_build_model = draft.use_build_model;
         let extras = &mut self.features.composer.extras;
         if let Some(files) = extras.remove(&decision_draft_key(&previous.id)) {
