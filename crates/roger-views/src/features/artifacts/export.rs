@@ -10,12 +10,14 @@ use roger_state::logic::threads::artifact_save::{
 };
 
 pub fn copy_content(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
-    small_button(
+    super::editing::bar_button(
         ctx,
         "artifact-copy",
-        "Copy",
-        ButtonVariant::Ghost,
-        None,
+        "",
+        Some(IconKind::Layers),
+        false,
+        false,
+        false,
         action(DocumentAction::Copy(artifact.id.clone())),
     )
     .with_label("Copy content")

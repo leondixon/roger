@@ -1,15 +1,15 @@
-use super::editing::{action, mode};
 use super::attachments::attachments;
+use super::editing::{action, bar_button, mode};
 use crate::features::composer::{attach_button, surface_id, tray, Composer};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CommentFilter, CursorKind, DocMode, DocumentAction, Edges, FontWeight, IconKind, Role,
-    SubmitKey, UiAction,
+    Border, Color, CommentFilter, CursorKind, DocMode, DocumentAction, Edges, FontKind, FontWeight,
+    IconKind, Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::editor::{text_field, FieldProps};
 use roger_kit::{badge, label, scroll_area, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchArtifactAnnotation};
 use roger_state::features::artifacts::documents::{
     note_draft_key, note_input_id, COMMENT_EDIT_FIELD,
@@ -17,6 +17,13 @@ use roger_state::features::artifacts::documents::{
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 
 const RAIL_WIDTH: f32 = 296.0;
+
+fn amber(theme: ThemeMode) -> Color {
+    match theme {
+        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
+        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
+    }
+}
 
 pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let open = ctx.state.open_comment_count(&artifact.id);
@@ -26,16 +33,14 @@ pub fn toggle(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     } else {
         "Comments".to_string()
     };
-    small_button(
+    bar_button(
         ctx,
         "artifact-comments",
         text,
-        if shown {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        },
         Some(IconKind::MessageSquare),
+        shown,
+        false,
+        false,
         action(DocumentAction::ToggleComments(artifact.id.clone())),
     )
     .with_checked(Some(shown))
@@ -47,23 +52,53 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     let comments = ctx.state.comments_of(&artifact.id);
     let count = |status: &str| comments.iter().filter(|c| c.status == status).count();
     let filter = documents.comment_filter;
+    let count_pill = Element::row(Role::Badge)
+        .with_label(count("open").to_string())
+        .with_style(
+            LayoutStyle::row()
+                .min_w(18.0)
+                .h(18.0)
+                .px(5.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(tokens.bg_surface_active)
+        .with_radius(999.0)
+        .child(Element::text(
+            count("open").to_string(),
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.0,
+                color: tokens.text_secondary,
+                align: TextAlign::Center,
+                wrap: false,
+            },
+        ));
     let head = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
-                .h(36.0)
+                .h(40.0)
                 .shrink(0.0)
-                .px(10.0)
-                .gap(8.0)
+                .padding(Edges::new(0.0, 10.0, 0.0, 12.0))
+                .gap(6.0)
                 .align(Align::Center),
         )
+        .child(Element::icon(
+            IconKind::MessageSquare,
+            tokens.text_strong,
+            13.0,
+        ))
         .child(label(
             "Annotations",
-            tokens.size_sm,
+            tokens.size_xs,
             FontWeight::SemiBold,
             tokens.text_strong,
         ))
-        .child(badge(count("open").to_string(), Tone::Neutral, tokens))
+        .child(count_pill)
         .child(roger_kit::spacer())
         .child(icon_button(
             ctx,
@@ -96,29 +131,52 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             LayoutStyle::row()
                 .w_full()
                 .shrink(0.0)
-                .px(8.0)
+                .padding(Edges::xy(8.0, 6.0))
                 .gap(2.0)
                 .align(Align::Center),
         )
         .arrow_navigation(true);
     for (target, name, text) in filters {
         let selected = filter == target;
-        tabs = tabs.child(
-            small_button(
-                ctx,
-                &format!("comments-filter-{name}"),
-                text,
-                if selected {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                },
-                None,
-                action(DocumentAction::FilterComments(target)),
+        let id = format!("comments-filter-{name}");
+        let hovered = ctx.is_hovered(&id);
+        let focused = ctx.is_focused(&id);
+        let bg = if selected {
+            tokens.bg_surface_active
+        } else if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        };
+        let fg = if selected {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let mut tab = Element::row(Role::Tab)
+            .with_test_id(id)
+            .with_label(text.clone())
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .padding(Edges::xy(4.0, 4.0))
+                    .align(Align::Center)
+                    .justify(Justify::Center),
             )
-            .with_role(Role::Tab)
-            .with_selected(selected),
-        );
+            .with_background(bg)
+            .with_radius(tokens.radius_sm)
+            .with_action(action(DocumentAction::FilterComments(target)))
+            .with_selected(selected)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(CursorKind::Pointer)
+            .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
+        if focused {
+            tab = tab.with_border(Border::new(1.0, tokens.focus_ring));
+        }
+        tabs = tabs.child(tab);
     }
     let shown: Vec<&OrchArtifactAnnotation> = comments
         .iter()
@@ -141,7 +199,28 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             CommentFilter::All => "No annotations on this artifact yet.",
         };
         list = list.child(
-            wrapped(empty, tokens.size_sm, tokens.text_muted).with_test_id("comments-empty"),
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(10.0, 20.0))
+                        .align(Align::Center),
+                )
+                .child(
+                    Element::text(
+                        empty,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: tokens.size_xs,
+                            weight: FontWeight::Regular,
+                            line_height: 1.5,
+                            color: tokens.text_muted,
+                            align: TextAlign::Center,
+                            wrap: true,
+                        },
+                    )
+                    .with_test_id("comments-empty"),
+                ),
         );
     } else {
         list = list.children(
@@ -150,39 +229,56 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
                 .map(|comment| card(ctx, artifact, comment)),
         );
     }
-    let mut rail = Element::column(Role::Region)
+    let mut inner = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .clip(),
+        )
+        .child(head)
+        .child(roger_kit::divider(tokens))
+        .child(tabs)
+        .child(roger_kit::divider(tokens));
+    if ctx.state.is_markdown_artifact(&artifact.id) && mode(ctx, artifact) == DocMode::Read {
+        let hint_color = amber(tokens.theme);
+        let hint = Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::xy(12.0, 7.0)),
+            )
+            .with_background(hint_color.with_alpha(0.10))
+            .child(roger_kit::paragraph(
+                "Select any passage in Read mode to attach an inline comment.",
+                tokens.size_xs,
+                hint_color,
+                1.4,
+            ));
+        inner = inner.child(hint).child(roger_kit::divider(tokens));
+    }
+    inner = inner
+        .child(list)
+        .child(roger_kit::divider(tokens))
+        .child(footer(ctx, artifact, count("open")));
+    let left_border = Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
+        .with_background(tokens.border_subtle);
+    Element::row(Role::Region)
         .with_test_id("comments-rail")
         .with_label(format!("Annotations for {}", artifact.title))
         .with_style(
-            LayoutStyle::column()
+            LayoutStyle::row()
                 .w(RAIL_WIDTH)
                 .h_full()
                 .shrink(0.0)
                 .clip(),
         )
-        .with_background(tokens.bg_surface)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .child(head)
-        .child(tabs);
-    if ctx.state.is_markdown_artifact(&artifact.id) && mode(ctx, artifact) == DocMode::Read {
-        rail = rail.child(inset(wrapped(
-            "Select any passage in Read mode to attach an inline comment.",
-            tokens.size_xs,
-            tokens.text_muted,
-        )));
-    }
-    rail.child(list).child(footer(ctx, artifact, count("open")))
-}
-
-fn inset(child: Element) -> Element {
-    Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(10.0, 4.0)),
-        )
-        .child(child)
+        .with_background(tokens.bg_sidebar)
+        .child(left_border)
+        .child(inner)
 }
 
 fn target(comment: &OrchArtifactAnnotation) -> String {
@@ -471,22 +567,43 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
         (false, 1) => "Send 1 annotation to thread".to_string(),
         (false, open) => format!("Send {open} annotations to thread"),
     };
-    let mut send = small_button(
-        ctx,
-        "comments-send",
-        text,
-        if open > 0 && !sending {
-            ButtonVariant::Primary
+    let disabled = sending || open == 0;
+    let cta_bg = amber(tokens.theme);
+    let cta_fg = match tokens.theme {
+        ThemeMode::Dark => Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0),
+        ThemeMode::Light => Color::WHITE,
+    };
+    let mut send = Element::row(Role::Button)
+        .with_test_id("comments-send")
+        .with_label(text.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .gap(6.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(cta_bg)
+        .with_radius(tokens.radius_sm)
+        .with_action(action(DocumentAction::SendComments(id.clone())))
+        .with_disabled(disabled)
+        .with_focusable(true)
+        .with_focused(ctx.is_focused("comments-send"))
+        .with_cursor(if disabled {
+            CursorKind::Default
         } else {
-            ButtonVariant::Ghost
-        },
-        Some(IconKind::Send),
-        action(DocumentAction::SendComments(id.clone())),
-    )
-    .with_disabled(sending || open == 0);
-    send.style.width = roger_layout::Dim::Percent(100.0);
+            CursorKind::Pointer
+        })
+        .child(Element::icon(IconKind::Send, cta_fg, 12.0))
+        .child(label(text, tokens.size_xs, FontWeight::SemiBold, cta_fg));
+    if disabled {
+        send = send.with_effects(0.45, 0.0, 0.0);
+    }
     Element::column(Role::Region)
-        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(8.0).gap(8.0))
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).p(10.0).gap(8.0))
         .child(note.child(buttons))
         .child(send)
 }

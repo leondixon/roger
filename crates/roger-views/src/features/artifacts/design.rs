@@ -1,9 +1,10 @@
+use super::editing::bar_button;
 use crate::features::composer::{composer, Composer};
 use crate::features::widgets::{banner, empty_state, small_button, text_line};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, DesignViewport, DocumentAction, Edges, FontWeight, Role, SandboxStep,
-    SubmitKey, UiAction, WebAuth, WebContent,
+    ArtifactsAction, Border, Color, CursorKind, DesignViewport, DocumentAction, Edges, FontWeight,
+    IconKind, Role, SandboxStep, SubmitKey, ThemeMode, UiAction, WebAuth, WebContent,
 };
 use roger_kit::{label, mono_line, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -20,6 +21,7 @@ pub fn build(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .with_label("Design canvas")
         .with_style(LayoutStyle::column().grow(1.0).w_full().min_h(0.0).clip())
         .child(toolbar(ctx, artifact, view))
+        .child(roger_kit::divider(ctx.tokens))
         .children(conflict(ctx, artifact))
         .children(sandbox_strip(ctx, artifact));
     let mut stage = Element::row(Role::Region).with_style(
@@ -43,53 +45,113 @@ fn row(label: &str) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_h(40.0)
                 .shrink(0.0)
-                .gap(4.0)
-                .padding(Edges::xy(12.0, 4.0))
+                .gap(8.0)
+                .padding(Edges::xy(12.0, 5.0))
                 .align(Align::Center)
                 .clip(),
         )
 }
 
-fn choice(
+fn seg_shell(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .gap(2.0)
+                .padding(Edges::all(2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_chat)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+}
+
+fn seg_choice(
     ctx: &RenderCtx<'_>,
     id: &str,
     text: &str,
     name: &str,
+    icon: Option<IconKind>,
     selected: bool,
+    amber: bool,
     action: ArtifactsAction,
 ) -> Element {
-    let variant = if selected {
-        ButtonVariant::Secondary
-    } else {
-        ButtonVariant::Ghost
+    let tokens = ctx.tokens;
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let amber_col = match tokens.theme {
+        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
+        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
     };
-    small_button(ctx, id, text, variant, None, action.into())
+    let (bg, fg) = if selected && amber {
+        (amber_col.with_alpha(0.18), amber_col)
+    } else if selected {
+        (tokens.bg_surface_active, tokens.text_strong)
+    } else if hovered {
+        (Color::TRANSPARENT, tokens.text_primary)
+    } else {
+        (Color::TRANSPARENT, tokens.text_secondary)
+    };
+    let mut el = Element::row(Role::Button)
+        .with_test_id(id)
         .with_label(name)
         .with_tooltip(name.to_string())
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .px(if text.is_empty() { 7.0 } else { 9.0 })
+                .gap(5.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_radius(4.0)
+        .with_action(action.into())
         .with_selected(selected)
         .with_checked(Some(selected))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer);
+    if focused {
+        el = el.with_border(Border::new(1.0, tokens.focus_ring));
+    }
+    if let Some(kind) = icon {
+        el = el.child(Element::icon(kind, fg, 11.0));
+    }
+    if !text.is_empty() {
+        el = el.child(label(text, tokens.size_2xs, FontWeight::Medium, fg));
+    }
+    el
 }
 
 fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignView>) -> Element {
+    let tokens = ctx.tokens;
     let annotate = view.is_some_and(|view| view.annotate);
     let viewport = view.map_or_else(DesignViewport::default, |view| view.viewport);
     let live_edit = view.is_some_and(|view| view.live_edit);
-    let mut bar = row("Canvas tools").with_test_id("design-toolbar");
+    let mut bar = row("Canvas tools")
+        .with_test_id("design-toolbar")
+        .with_background(tokens.bg_surface);
     if let Some(view) = view.filter(|view| view.variants.len() > 1) {
-        let mut tabs = Element::row(Role::TabList)
+        let mut tabs = seg_shell(ctx)
+            .with_role(Role::TabList)
             .with_label("Design variants")
-            .with_style(LayoutStyle::row().gap(4.0).shrink(1.0).min_w(0.0).clip())
             .arrow_navigation(true);
         for variant in &view.variants {
             let selected = view.variant.as_deref() == Some(variant.id.as_str());
             tabs = tabs.child(
-                choice(
+                seg_choice(
                     ctx,
                     &format!("design-variant-{}", variant.id),
                     &variant.label,
                     &variant.label,
+                    None,
                     selected,
+                    false,
                     ArtifactsAction::SetVariant(variant.id.clone()),
                 )
                 .with_role(Role::Tab),
@@ -97,24 +159,30 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         }
         bar = bar.child(tabs);
     }
-    bar = bar
-        .child(roger_kit::spacer())
-        .child(choice(
+    let mode_seg = seg_shell(ctx)
+        .child(seg_choice(
             ctx,
             "design-interact",
             "Interact",
             "Interact",
+            Some(IconKind::Send),
             !annotate,
+            false,
             ArtifactsAction::SetAnnotate(false),
         ))
-        .child(choice(
+        .child(seg_choice(
             ctx,
             "design-annotate",
             "Annotate",
             "Annotate",
+            Some(IconKind::Flag),
             annotate,
+            true,
             ArtifactsAction::SetAnnotate(true),
         ));
+    bar = bar.child(mode_seg).child(roger_kit::spacer());
+
+    let mut vp_seg = seg_shell(ctx);
     for (id, text, name, hint, size) in [
         (
             "design-desktop",
@@ -138,26 +206,33 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             DesignViewport::Mobile,
         ),
     ] {
-        bar = bar.child(
-            choice(
+        vp_seg = vp_seg.child(
+            seg_choice(
                 ctx,
                 id,
                 text,
                 name,
+                None,
                 viewport == size,
+                false,
                 ArtifactsAction::SetViewport(size),
             )
             .with_tooltip(hint),
         );
     }
-    bar = bar.children(try_live(ctx, artifact)).child(choice(
-        ctx,
-        "design-live-edit",
-        "Live edit",
-        "Live edit",
-        live_edit,
-        ArtifactsAction::SetLiveEdit(!live_edit),
-    ));
+    bar = bar.child(vp_seg).children(try_live(ctx, artifact)).child(
+        bar_button(
+            ctx,
+            "design-live-edit",
+            "Live Edit",
+            Some(IconKind::Terminal),
+            live_edit,
+            false,
+            false,
+            ArtifactsAction::SetLiveEdit(!live_edit).into(),
+        )
+        .with_checked(Some(live_edit)),
+    );
     let saving = ctx
         .state
         .features
@@ -166,36 +241,60 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
         .is_saving(&artifact.id);
     if live_edit && ctx.state.is_artifact_dirty(&artifact.id) {
         bar = bar
-            .child(small_button(
+            .child(bar_button(
                 ctx,
                 "design-discard",
                 "Discard",
-                ButtonVariant::Ghost,
                 None,
+                false,
+                false,
+                false,
                 ArtifactsAction::Discard(artifact.id.clone()).into(),
             ))
-            .child(
-                small_button(
-                    ctx,
-                    "design-save",
-                    if saving { "Saving…" } else { "Save" },
-                    ButtonVariant::Primary,
-                    None,
-                    ArtifactsAction::Save(artifact.id.clone()).into(),
-                )
-                .with_disabled(saving),
-            );
+            .child(bar_button(
+                ctx,
+                "design-save",
+                if saving { "Saving…" } else { "Save" },
+                None,
+                false,
+                true,
+                saving,
+                ArtifactsAction::Save(artifact.id.clone()).into(),
+            ));
     }
+    let pins_open = ctx.state.comments_shown(&artifact.id);
+    let pin_count = ctx.state.open_comment_count(&artifact.id);
+    let pins_label = if pin_count > 0 {
+        format!("Pins ({pin_count})")
+    } else {
+        "Pins".to_string()
+    };
     bar.child(
-        small_button(
+        bar_button(
             ctx,
             "design-copy",
-            "Copy HTML",
-            ButtonVariant::Ghost,
-            None,
+            "",
+            Some(IconKind::Layers),
+            false,
+            false,
+            false,
             ArtifactsAction::CopyHtml.into(),
         )
+        .with_label("Copy HTML")
         .with_tooltip("Copy HTML"),
+    )
+    .child(
+        bar_button(
+            ctx,
+            "artifact-comments",
+            pins_label,
+            Some(IconKind::MessageSquare),
+            pins_open,
+            false,
+            false,
+            ArtifactsAction::Document(DocumentAction::ToggleComments(artifact.id.clone())).into(),
+        )
+        .with_checked(Some(pins_open)),
     )
 }
 
@@ -242,16 +341,17 @@ fn try_live(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
         && state.connection.is_none()
         && !ctx.state.read_only;
     offered.then(|| {
-        small_button(
+        bar_button(
             ctx,
             "design-try-live",
             "Try it live",
-            ButtonVariant::Secondary,
-            None,
+            Some(IconKind::Play),
+            false,
+            false,
+            state.phase == SandboxPhase::Starting,
             ArtifactsAction::Sandbox(SandboxStep::Start).into(),
         )
         .with_tooltip("Connect this mock to a throwaway copy of Roger with made-up data")
-        .with_disabled(state.phase == SandboxPhase::Starting)
     })
 }
 
