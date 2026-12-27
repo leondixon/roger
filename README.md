@@ -201,6 +201,9 @@ Agents speak [ACP](https://agentclientprotocol.com) and talk back over MCP: `/mc
 | `roger-tokens` | Design tokens, read from `tokens/` |
 | `roger-core` | Types the UI crates share |
 | `roger-protocol` | Types the app receives from the backend |
+| `roger-sync` | Keeps the databases of several Macs in step |
 | `roger-backend` | The backend |
+
+How several Macs work together is in [docs/sync.md](docs/sync.md).
 
 Agent guidelines are in [AGENTS.md](AGENTS.md) and deferred ideas in [IDEAS.md](IDEAS.md). Roger is [MIT licensed](LICENSE).
