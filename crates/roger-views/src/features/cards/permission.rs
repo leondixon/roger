@@ -238,7 +238,7 @@ fn choices(
             id: "perm-always".into(),
             label: "Always allow",
             variant: ButtonVariant::Secondary,
-            icon: IconKind::Refresh,
+            icon: IconKind::Repeat,
             kbd: Some(if project.is_some() {
                 "always"
             } else {
@@ -280,7 +280,7 @@ fn choices(
                 },
                 icon: match kind {
                     PermissionTier::Deny => IconKind::X,
-                    PermissionTier::Always => IconKind::Refresh,
+                    PermissionTier::Always => IconKind::Repeat,
                     PermissionTier::Once | PermissionTier::Session => IconKind::Check,
                 },
                 kbd: None,

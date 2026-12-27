@@ -6,9 +6,11 @@ use roger_core::{
     ArtifactsAction, Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign,
     TextStyle,
 };
+use roger_kit::editor::{text_field, FieldProps};
 use roger_kit::{divider, scroll_area, spacer, ButtonVariant, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::OrchArtifact;
+use roger_state::fields::artifact_field;
 use roger_state::DeckCard;
 
 pub(crate) fn plan_edit_button(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
@@ -52,6 +54,39 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
     let artifacts = &ctx.state.artifacts;
     let artifact = artifacts.iter().find(|a| a.id == edit.artifact_id)?;
     let text = ctx.state.document_text(&artifact.id)?;
+    let inline_source = {
+        let name = format!("Edit {} source", artifact.title);
+        let mut field = text_field(
+            ctx.ui,
+            &artifact_field(&artifact.id),
+            FieldProps {
+                value: Some(text),
+                size: 12.0,
+                lines: 1..=100_000,
+                ..FieldProps::default()
+            },
+            ctx.tokens,
+        )
+        .with_label(name);
+        if let ElementKind::Editor(spec) = &mut field.kind {
+            spec.style.font = FontKind::Mono;
+            spec.style.line_height = 1.6;
+        }
+        field.border = None;
+        field.background = Some(ctx.tokens.bg_chat);
+        field.style.width = Dim::Percent(100.0);
+        field.style.min_height = Dim::Px(256.0);
+        Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .padding(Edges::xy(14.0, 12.0)),
+            )
+            .with_background(ctx.tokens.bg_chat)
+            .child(field)
+    };
     let body = if edit.preview {
         let preview = scroll_area(ctx.ui, "plan-edit-preview", ctx.tokens)
             .with_label("Plan preview")
@@ -60,7 +95,7 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
                     .grow(1.0)
                     .w_full()
                     .min_h(0.0)
-                    .padding(Edges::all(14.0))
+                    .padding(Edges::xy(16.0, 12.0))
                     .gap(12.0)
                     .clip(),
             )
@@ -70,9 +105,25 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
                 &card.task_id,
                 text,
             ));
-        editing::split(ctx, artifact, text, preview)
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().min_h(280.0).shrink(0.0))
+            .child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0))
+                    .child(inline_source),
+            )
+            .child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
+                    .with_background(ctx.tokens.border_subtle),
+            )
+            .child(
+                Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0))
+                    .child(preview),
+            )
     } else {
-        editing::source(ctx, artifact, text)
+        inline_source
     };
     let latest = ctx.state.plan_artifact(decision_id, &card.task_id);
     let replaced = latest.filter(|latest| latest.id != artifact.id).map(|_| {
@@ -85,16 +136,6 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
             Vec::new(),
         )
     });
-    let body_wrap = Element::column(Role::Region)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .h(280.0)
-                .shrink(0.0)
-                .clip(),
-        )
-        .with_background(ctx.tokens.bg_chat)
-        .child(body);
     let column = Element::column(Role::Region)
         .with_test_id("plan-editor")
         .with_label("Plan editor")
@@ -107,7 +148,7 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
         .child(divider(ctx.tokens))
         .children(editing::conflict(ctx, artifact))
         .children(replaced)
-        .child(body_wrap);
+        .child(body);
     Some(column)
 }
 
@@ -134,7 +175,7 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
         "plan-edit-save",
         if saving { "Saving…" } else { "Save Plan" },
         ButtonVariant::Primary,
-        None,
+        Some(IconKind::Save),
         ArtifactsAction::Save(artifact.id.clone()).into(),
     )
     .with_disabled(!dirty || saving);
@@ -176,7 +217,7 @@ fn bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, preview: bool) -> Element {
                 } else {
                     ButtonVariant::Ghost
                 },
-                Some(IconKind::Grid),
+                Some(IconKind::Columns2),
                 CardsAction::TogglePlanPreview.into(),
             )
             .with_selected(preview),

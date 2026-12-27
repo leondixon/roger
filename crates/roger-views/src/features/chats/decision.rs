@@ -182,7 +182,7 @@ fn topbar(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             },
         ))
         .with_radius(6.0)
-        .child(Element::icon(IconKind::ChevronLeft, back_fg, 12.0))
+        .child(Element::icon(IconKind::ArrowLeft, back_fg, 13.0))
         .child(label("Back to decision", 11.0, FontWeight::Medium, back_fg));
     let scope_pill = Element::row(Role::Region)
         .with_style(
@@ -239,7 +239,7 @@ fn controls(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Option<Element> {
             "dchat-stop",
             "Stop",
             ButtonVariant::Secondary,
-            Some(IconKind::Stop),
+            Some(IconKind::Square),
             UiAction::StopStream(pane.target.clone()),
         );
         return Some(stop.with_tooltip("Stop generating"));
@@ -290,7 +290,7 @@ fn controls(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Option<Element> {
         "dchat-clear",
         "Clear chat",
         ButtonVariant::Ghost,
-        Some(IconKind::RotateCcw),
+        Some(IconKind::Trash2),
         arm.into(),
     );
     Some(clear.with_tooltip("Clear this decision chat and reset its context"))
@@ -687,7 +687,7 @@ fn choices(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str, proposed: boo
             "apply",
             "Apply to decision",
             first,
-            Some(IconKind::Check),
+            Some(IconKind::CornerDownLeft),
             OutcomeApply::Smart,
         ))
         .children(custom)
@@ -737,7 +737,7 @@ fn edit_box(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str) -> Element {
             "apply-edited",
             "Apply edited",
             ButtonVariant::Primary,
-            Some(IconKind::Check),
+            Some(IconKind::CornerDownLeft),
             OutcomeApply::Smart,
         ))
         .children(custom)

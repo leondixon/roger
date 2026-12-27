@@ -567,7 +567,7 @@ impl Card<'_> {
         let name = conversation_name(&channel.name, channel.kind);
         let icon = match channel.kind {
             SlackConversationKind::Dm | SlackConversationKind::GroupDm => IconKind::MessageSquare,
-            _ => IconKind::Dot,
+            _ => IconKind::Hash,
         };
         let mut row = Element::row(Role::ListItem)
             .with_test_id(test_id.clone())

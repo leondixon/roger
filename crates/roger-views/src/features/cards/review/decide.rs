@@ -108,7 +108,7 @@ impl Card<'_, '_> {
         };
         Act::new(id, text, self.merge(MergeChoice::RetryPush))
             .primary()
-            .icon(IconKind::ArrowUp)
+            .icon(IconKind::Upload)
             .tooltip(format!("Retry pushing {base} to origin/{base}"))
     }
 
@@ -303,8 +303,8 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             task_id: id.clone(),
             manual: false,
         };
-        actions.push(card.act(check.primary().icon(IconKind::Refresh).kbd("⌘1")));
-        actions.push(card.act(copy.secondary()));
+        actions.push(card.act(check.primary().icon(IconKind::RotateCw).kbd("⌘1")));
+        actions.push(card.act(copy.secondary().icon(IconKind::Copy)));
         actions.push(card.act(Act::new("review-fix-back", "Back", back)));
     } else if view.can_resolve_conflicts {
         let text = |choice, idle: &'static str| {
@@ -373,7 +373,7 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
             "Retry",
             card.merge(MergeChoice::Default),
         )
-        .icon(IconKind::Refresh)
+        .icon(IconKind::RotateCw)
         .tooltip("Re-check primary checkout and try merging again");
         actions.push(card.act(retry));
     }
@@ -589,7 +589,7 @@ fn read_only_actions(card: &Card, right: Element) -> Element {
     let start = ReviewAction::StartThreads(id);
     let start = Act::new("audit-start-thread", &primary.label, start)
         .primary()
-        .icon(IconKind::ChevronRight)
+        .icon(IconKind::ArrowRight)
         .kbd("⌘1")
         .tooltip(primary.tooltip.clone());
     let start = card.act(start);
@@ -622,7 +622,7 @@ fn merge_actions(card: &Card, mut right: Element) -> Element {
         let branch = card.task.branch.as_deref().unwrap_or_default();
         let merge = Act::new(&merge_id, &text, UiAction::MergeTask(id))
             .primary()
-            .icon(IconKind::GitBranch)
+            .icon(IconKind::GitMerge)
             .kbd("⌘1")
             .tooltip(format!("Merge {branch} into {base} and clean up worktree"));
         card.act(merge)

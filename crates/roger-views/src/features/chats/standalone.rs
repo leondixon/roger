@@ -1,3 +1,4 @@
+use super::brand::brand_logo;
 use super::{transcript, Entry, Kind, Transcript};
 use crate::features::cards::box_composer;
 use crate::features::composer::{Composer, Stop};
@@ -160,7 +161,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
                 ChatsAction::NewStandaloneTab.into(),
             )),
     );
-    let mut bar = Element::row(Role::Region)
+    let bar = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -173,15 +174,17 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         .child(tabs);
 
     let archived = ctx.state.archived_standalone_chats();
+    let mut controls = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0));
     if !archived.is_empty() {
         let count = archived.len();
-        bar = bar.child(
+        controls = controls.child(
             small_button(
                 ctx,
                 ARCHIVED_BUTTON,
                 count.to_string(),
                 ButtonVariant::Ghost,
-                Some(IconKind::Layers),
+                Some(IconKind::Archive),
                 UiAction::Ui(UiCommand::TogglePopover {
                     id: ARCHIVED_CHATS_POPOVER.into(),
                     anchor: AnchorTo::Node(ARCHIVED_BUTTON.into()),
@@ -195,7 +198,7 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             align: Align::End,
             offset: 4.0,
         };
-        bar = bar.children(popover(
+        controls = controls.children(popover(
             ctx.ui,
             ARCHIVED_CHATS_POPOVER,
             placement,
@@ -207,13 +210,13 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         ctx,
         "standalone-archive",
         "Archive chat",
-        IconKind::Layers,
+        IconKind::Archive,
         UiAction::ArchiveStandaloneChat(chat.id.clone()),
     );
     if replying {
         archive = archive.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
-    bar.child(archive).child(
+    controls = controls.child(archive).child(
         icon_button(
             ctx,
             "standalone-close",
@@ -222,7 +225,8 @@ fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
             ChatsAction::SetStandaloneOpen(false).into(),
         )
         .with_tooltip("Close chat (Esc)"),
-    )
+    );
+    bar.child(controls)
 }
 
 fn shortened(mut button: Element) -> Element {
@@ -288,7 +292,7 @@ fn archived_list(ctx: &RenderCtx<'_>, archived: &[&OrchStandaloneChat]) -> Eleme
                     ctx,
                     &format!("standalone-delete-{}", chat.id),
                     &format!("Delete {title}"),
-                    IconKind::X,
+                    IconKind::Trash2,
                     UiAction::DiscardStandaloneChat(chat.id.clone()),
                 )),
         );
@@ -630,12 +634,13 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
         .with_radius(6.0)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(6.0, 3.0))
-                .gap(5.0)
+                .h(24.0)
+                .px(7.0)
+                .gap(6.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(Element::icon(IconKind::Cpu, tokens.text_muted, 11.0))
+        .children(brand_logo(display.brand, 12.0, tokens))
         .child(label(
             display.label,
             11.0,
@@ -647,9 +652,9 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
             },
         ));
     if let Some(tag) = display.tag {
-        button = button.child(label(tag, 11.0, FontWeight::Regular, tokens.text_muted));
+        button = button.child(label(tag, 10.5, FontWeight::Regular, tokens.text_muted));
     }
-    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+    button = button.child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 12.0));
     if hovered {
         button = button.with_background(tokens.bg_surface_hover);
     }
