@@ -1756,7 +1756,7 @@ fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
     matches!(
         ctx.state.canvas_style,
         CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
-    ) && !ctx.state.prefs.plain_view
+    )
 }
 
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
