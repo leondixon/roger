@@ -1504,4 +1504,37 @@ mod tests {
             "opening repo-chip with no projects should offer Add project"
         );
     }
+
+    #[test]
+    fn thread_inspector_header_leaves_clearance_for_window_traffic_lights() {
+        let mut state = AppState::demo();
+        let task_id = state.tasks[0].id.clone();
+        state.apply_action(UiAction::OpenInspector {
+            task_id,
+            tab: roger_core::InspectorTab::Activity,
+        });
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        for viewport in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
+            let frame =
+                render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+            let switcher = frame
+                .ui_tree
+                .find_by_test_id("inspector-thread-switcher")
+                .expect("inspector thread switcher");
+            assert!(
+                switcher.bounds.x >= 88.0,
+                "inspector-thread-switcher at x={} overlaps macOS traffic lights (viewport={}x{})",
+                switcher.bounds.x,
+                viewport.width,
+                viewport.height
+            );
+            let close = frame
+                .ui_tree
+                .find_by_test_id("inspector-close")
+                .expect("inspector close button");
+            assert_in_viewport(close.bounds, viewport, "inspector-close");
+        }
+    }
 }
