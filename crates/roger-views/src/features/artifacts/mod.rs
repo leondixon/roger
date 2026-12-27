@@ -12,6 +12,7 @@ pub mod media;
 pub mod revisions;
 pub mod selection;
 pub mod script;
+pub mod table_viewer;
 
 use crate::features::inspector::header::{compact_badge, pill_chip};
 use crate::features::widgets::{empty_state, icon_button, loading, small_button, text_line};

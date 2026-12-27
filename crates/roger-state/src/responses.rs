@@ -419,6 +419,7 @@ impl AppState {
                 let open = open.filter(|o| o.task_id.as_ref() == Some(task_id) && o.path == *path);
                 if let Some(open) = open {
                     open.file = Some(*file);
+                    self.thread_file_read(path);
                     self.reveal_line();
                 }
             }
