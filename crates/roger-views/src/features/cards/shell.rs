@@ -1,4 +1,4 @@
-use super::head::meta_sep;
+use super::head::{measure_head_text, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle,
@@ -166,6 +166,18 @@ impl<'a> CardButton<'a> {
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    pub fn build_measured(self, ctx: &RenderCtx<'_>) -> (Element, f32) {
+        let mut width =
+            22.0 + measure_head_text(&self.label, FontKind::Sans, 12.0, FontWeight::Medium);
+        if self.icon.is_some() {
+            width += 19.0;
+        }
+        if let Some(kbd) = self.kbd {
+            width += 21.0 + measure_head_text(kbd, FontKind::Mono, 10.0, FontWeight::Medium);
+        }
+        (self.build(ctx), width)
     }
 
     pub fn build(self, ctx: &RenderCtx<'_>) -> Element {

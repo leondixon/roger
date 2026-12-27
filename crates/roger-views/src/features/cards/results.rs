@@ -1,6 +1,6 @@
 use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
-use super::shell::{body, footer, markdown, prose, row, CardButton};
+use super::shell::{body, markdown, prose, row, CardButton};
 use crate::features::composer::Composer;
 use crate::main_view::{deck_card_inner_width, RenderCtx};
 use roger_core::{
@@ -718,7 +718,7 @@ impl<'a> Results<'a> {
     fn footer(&self, pair: Option<[&OrchTask; 2]>) -> Element {
         let ctx = self.ctx;
         let decision_id = || self.decision.id.clone();
-        let close = CardButton::new(
+        let (close, close_w) = CardButton::new(
             "results-close",
             "Close",
             action(ResultsAction::ConfirmClose {
@@ -729,17 +729,16 @@ impl<'a> Results<'a> {
         .variant(ButtonVariant::Ghost)
         .kbd("⌘2")
         .enabled(!self.busy)
-        .build(ctx)
-        .with_tooltip("Close without picking, then keep or delete the results");
+        .build_measured(ctx);
+        let close =
+            close.with_tooltip("Close without picking, then keep or delete the results");
 
-        let mut mid = Vec::new();
-        let mut singles = None;
+        let mut actions = Vec::new();
         match pair {
             Some(pair) => {
-                let mut buttons = Vec::new();
                 for sub in pair {
                     let id = format!("results-continue-{}", sub.id);
-                    buttons.push(
+                    actions.push(
                         CardButton::new(
                             &id,
                             format!("Continue with {}", button_name(self.name(sub))),
@@ -749,17 +748,16 @@ impl<'a> Results<'a> {
                             }),
                         )
                         .enabled(!self.locked)
-                        .build(ctx),
+                        .build_measured(ctx),
                     );
                 }
-                singles = Some(footer(Vec::new(), buttons));
             }
             None => {
                 let compare = match self.picked_names().as_slice() {
                     [a, b] => format!("Compare {} and {}", button_name(a), button_name(b)),
                     _ => "Tick two to compare".to_string(),
                 };
-                mid.push(
+                actions.push(
                     CardButton::new(
                         "results-compare",
                         compare,
@@ -770,115 +768,115 @@ impl<'a> Results<'a> {
                     )
                     .icon(IconKind::Columns2)
                     .enabled(self.picked.len() == 2)
-                    .build(ctx),
+                    .build_measured(ctx),
                 );
             }
         }
         if !ctx.state.projects.is_empty() {
-            mid.push(
-                CardButton::new(
-                    "results-repo",
-                    "Action in repo…",
-                    UiAction::Ui(UiCommand::TogglePopover {
-                        id: REPO_MENU.to_string(),
-                        anchor: AnchorTo::Node("results-repo".to_string()),
-                    }),
-                )
-                .icon(IconKind::FolderGit2)
-                .enabled(!self.locked)
-                .build(ctx)
-                .with_tooltip("Start a linked Plan thread in a repository"),
-            );
+            let (repo, width) = CardButton::new(
+                "results-repo",
+                "Action in repo…",
+                UiAction::Ui(UiCommand::TogglePopover {
+                    id: REPO_MENU.to_string(),
+                    anchor: AnchorTo::Node("results-repo".to_string()),
+                }),
+            )
+            .icon(IconKind::FolderGit2)
+            .enabled(!self.locked)
+            .build_measured(ctx);
+            actions.push((
+                repo.with_tooltip("Start a linked Plan thread in a repository"),
+                width,
+            ));
         }
         let plan = if pair.is_some() {
             "Plan with both".to_string()
         } else {
             plan_label(&self.picked_names())
         };
-        mid.push(
-            CardButton::new(
-                "results-plan",
-                plan,
-                action(ResultsAction::Plan {
-                    decision_id: decision_id(),
-                    picked_ids: self.picked_ids(),
-                }),
-            )
-            .icon(IconKind::FileText)
-            .enabled(!self.locked && !self.subs.is_empty())
-            .build(ctx)
-            .with_tooltip("Draft a Plan Card from the selected results before building"),
-        );
+        let (plan, width) = CardButton::new(
+            "results-plan",
+            plan,
+            action(ResultsAction::Plan {
+                decision_id: decision_id(),
+                picked_ids: self.picked_ids(),
+            }),
+        )
+        .icon(IconKind::FileText)
+        .enabled(!self.locked && !self.subs.is_empty())
+        .build_measured(ctx);
+        actions.push((
+            plan.with_tooltip("Draft a Plan Card from the selected results before building"),
+            width,
+        ));
         let go = if pair.is_some() {
             "Continue with both".to_string()
         } else {
             continue_label(&self.picked_names())
         };
-        let primary = CardButton::new(
-            "results-continue",
-            go,
-            action(ResultsAction::Continue {
-                decision_id: decision_id(),
-                picked_ids: self.picked_ids(),
-            }),
-        )
-        .variant(ButtonVariant::Primary)
-        .kbd("⌘1")
-        .enabled(!self.locked && !self.picked.is_empty())
-        .build(ctx);
+        actions.push(
+            CardButton::new(
+                "results-continue",
+                go,
+                action(ResultsAction::Continue {
+                    decision_id: decision_id(),
+                    picked_ids: self.picked_ids(),
+                }),
+            )
+            .variant(ButtonVariant::Primary)
+            .kbd("⌘1")
+            .enabled(!self.locked && !self.picked.is_empty())
+            .build_measured(ctx),
+        );
 
-        if self.inner_w < 600.0 && pair.is_none() {
-            return Element::column(Role::Region)
+        let line = || {
+            Element::row(Role::Region).with_style(
+                LayoutStyle::row()
+                    .align(Align::Center)
+                    .gap(6.0)
+                    .shrink(0.0),
+            )
+        };
+        let actions_w =
+            actions.iter().map(|(_, width)| width).sum::<f32>() + 6.0 * (actions.len() - 1) as f32;
+        if close_w + 10.0 + actions_w <= self.inner_w {
+            let buttons = actions.into_iter().map(|(button, _)| button);
+            return Element::row(Role::Region)
                 .with_style(
-                    LayoutStyle::column()
+                    LayoutStyle::row()
                         .w_full()
                         .padding(Edges::xy(22.0, 11.0))
-                        .gap(8.0)
+                        .align(Align::Center)
+                        .justify(Justify::SpaceBetween)
+                        .gap(10.0)
                         .shrink(0.0),
                 )
-                .child(row().child(close))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(
-                            LayoutStyle::row()
-                                .w_full()
-                                .align(Align::Center)
-                                .gap(6.0)
-                                .shrink(0.0),
-                        )
-                        .children(mid),
-                )
-                .child(row().child(primary));
+                .child(close)
+                .child(line().children(buttons));
         }
 
-        let mut right = mid;
-        right.push(primary);
+        let mut lines = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+        let mut current = line();
+        let mut used = 0.0;
+        for (button, width) in actions {
+            if used > 0.0 && used + width > self.inner_w {
+                lines = lines.child(std::mem::replace(&mut current, line()));
+                used = 0.0;
+            }
+            used += width + 6.0;
+            current = current.child(button);
+        }
         Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().shrink(0.0))
-            .children(singles)
-            .child(
-                Element::row(Role::Region)
-                    .with_style(
-                        LayoutStyle::row()
-                            .w_full()
-                            .padding(Edges::xy(22.0, 11.0))
-                            .align(Align::Center)
-                            .gap(10.0)
-                            .shrink(0.0),
-                    )
-                    .child(close)
-                    .child(spacer())
-                    .child(
-                        Element::row(Role::Region)
-                            .with_style(
-                                LayoutStyle::row()
-                                    .align(Align::Center)
-                                    .gap(6.0)
-                                    .shrink(0.0),
-                            )
-                            .children(right),
-                    ),
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::xy(22.0, 11.0))
+                    .gap(10.0)
+                    .shrink(0.0),
             )
+            .child(line().child(close))
+            .child(lines.child(current))
     }
 
     fn repo_menu(&self) -> Option<Element> {

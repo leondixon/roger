@@ -249,6 +249,16 @@ fn results_compare_shows_aligned_facts_and_omits_empty_rows() {
     for size in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
         app.set_viewport(size);
         let frame = app.render_frame().unwrap();
+        let bounds = |id: &str| frame.ui_tree.find_by_test_id(id).unwrap().bounds;
+        let close = bounds("results-close");
+        let card_right = size.width - close.x;
+        for id in ["results-continue-a", "results-plan", "results-continue"] {
+            let button = bounds(id);
+            assert!(
+                button.right() <= card_right + 1.0,
+                "{id} ran out of the card at {size:?}: {button:?}"
+            );
+        }
         for key in ["status", "model", "ran", "files", "checks", "artifacts"] {
             let left = frame
                 .ui_tree
@@ -301,6 +311,7 @@ fn results_open_button_opens_inspector_on_artifact() {
         ..Default::default()
     });
     let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 900.0));
     run(
         &mut app,
         json!([
