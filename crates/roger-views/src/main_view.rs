@@ -21,7 +21,7 @@ use roger_protocol::{
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::features::cards::{
     beside_side_chat, shown_side_chat, plan_edit_button, plan_editor,
-    build_approval_card, build_blocked_card, build_card_strip, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
+    build_approval_card, build_blocked_card, build_card_strip, build_failed_card, build_mcp_setup_card, hold_bar, hold_buttons, build_decision_artifact_stage,
     build_permission_card, build_plan_artifact_stage, build_reply_card, build_results_card,
     build_review_card, card_names, flat_composer, note_dock, plan_reply_pane, plan_reply_strip, step_note, unblocked_strip, under_parent,
     unmerged_bar, CardNames, plan_sections, ticket_context,
@@ -1693,6 +1693,7 @@ fn build_deck_card(
         DeckCardKind::Review | DeckCardKind::Audit => {
             build_review_card(ctx, base, card, active_idx, total)
         }
+        DeckCardKind::Failed => build_failed_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
     };
     if let Some(strip) = unblocked_strip(ctx, card) {
@@ -3540,6 +3541,7 @@ pub(crate) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Permission | DeckCardKind::Approval => tokens.danger,
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
+        DeckCardKind::Failed => tokens.danger,
         DeckCardKind::Blocked => tokens.text_muted,
         DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,

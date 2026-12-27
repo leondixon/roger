@@ -2,6 +2,7 @@ mod approval;
 mod artifacts;
 mod ask;
 mod blocked;
+mod failed;
 mod head;
 mod hold;
 mod mcp;
@@ -26,6 +27,7 @@ pub use artifacts::{
     DiffPills,
 };
 pub use blocked::build_blocked_card;
+pub use failed::build_failed_card;
 pub(crate) use head::model_flag;
 pub use hold::{hold_bar, hold_buttons};
 pub use mcp::build_mcp_setup_card;

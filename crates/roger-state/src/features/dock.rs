@@ -95,7 +95,8 @@ impl DockThreads<'_> {
     pub fn card_index(&self, task_id: &str) -> Option<usize> {
         self.cards.iter().position(|card| {
             // why: opening the blocked card must not move the thread out of Blocked.
-            card.kind != DeckCardKind::Blocked && card.task_ids().any(|id| id == task_id)
+            !matches!(card.kind, DeckCardKind::Blocked | DeckCardKind::Failed)
+                && card.task_ids().any(|id| id == task_id)
         })
     }
 
@@ -119,6 +120,7 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                     ThreadStep::Review
                 }
                 DeckCardKind::Blocked
+                | DeckCardKind::Failed
                 | DeckCardKind::Chat
                 | DeckCardKind::Reply
                 | DeckCardKind::McpSetup => continue,
@@ -702,7 +704,10 @@ impl AppState {
         } = group_subthreads(self.every_task());
         let cards = self.deck_cards();
         let mut card_keys: HashMap<String, String> = HashMap::new();
-        for card in cards.iter().filter(|c| c.kind != DeckCardKind::Blocked) {
+        for card in cards
+            .iter()
+            .filter(|c| !matches!(c.kind, DeckCardKind::Blocked | DeckCardKind::Failed))
+        {
             for task_id in card.task_ids() {
                 card_keys
                     .entry(task_id.to_string())

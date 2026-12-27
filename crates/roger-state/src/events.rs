@@ -231,12 +231,16 @@ impl AppState {
                 error,
             } => {
                 self.forget_live_turn(&task_id);
+                let now_ms = self.now_ms;
                 self.edit_task(&task_id, |task| {
                     task.status = OrchTaskStatus::Failed;
                     task.current_activity = None;
                     replace_if_set(&mut task.title, title.clone());
                     if !error.is_empty() {
                         task.error = Some(error.clone());
+                    }
+                    if now_ms > 0 {
+                        task.updated_at = crate::clock::iso(now_ms);
                     }
                 });
                 if !error.is_empty() {
