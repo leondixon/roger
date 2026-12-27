@@ -983,7 +983,7 @@ impl Builder<'_, '_> {
         let outer = self.copy.borrow().prefix.rest.clone();
         let marker = format!("> [!{}]\n{outer}> ", title.to_uppercase());
         let content = self.with_prefix(&marker, "> ", BlockBreak::Paragraph, || self.container(body, key, &style));
-        Element::column(Role::Alert)
+        Element::column(Role::Region)
             .with_label(format!("{title}: {}", blocks_text(body)))
             .with_style(
                 LayoutStyle::column()
