@@ -7,7 +7,7 @@ use roger_core::{
     Role, TextAlign, TextStyle,
 };
 use roger_kit::editor::{text_field, FieldProps};
-use roger_kit::{divider, label, scroll_area, spacer, ButtonVariant, Tone};
+use roger_kit::{divider, label, scroll_area, scroll_scope, spacer, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::fields::artifact_field;
@@ -97,7 +97,11 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
         field.border = None;
         field.background = Some(ctx.tokens.bg_chat);
         field.style.width = Dim::Percent(100.0);
-        scroll_area(ctx.ui, "plan-edit-source", ctx.tokens)
+        scroll_scope(
+            scroll_area(ctx.ui, "plan-edit-source", ctx.tokens),
+            ctx.ui,
+            artifact.id.as_str(),
+        )
             .with_style(
                 LayoutStyle::column()
                     .w_full()
@@ -112,7 +116,11 @@ pub(crate) fn plan_editor(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Elemen
             .child(field)
     };
     let body = if edit.preview {
-        let preview = scroll_area(ctx.ui, "plan-edit-preview", ctx.tokens)
+        let preview = scroll_scope(
+            scroll_area(ctx.ui, "plan-edit-preview", ctx.tokens),
+            ctx.ui,
+            artifact.id.as_str(),
+        )
             .with_label("Plan preview")
             .with_style(
                 LayoutStyle::column()

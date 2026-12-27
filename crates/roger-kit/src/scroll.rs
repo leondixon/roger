@@ -88,6 +88,8 @@ pub struct ScrollState {
     pinned: bool,
     sticks: bool,
     pin_key: Option<String>,
+    #[serde(default)]
+    scope_key: Option<String>,
     glide: Option<Point>,
     #[serde(skip)]
     followed: Option<String>,
@@ -107,6 +109,7 @@ impl Default for ScrollState {
             pinned: true,
             sticks: false,
             pin_key: None,
+            scope_key: None,
             glide: None,
             followed: None,
             reveal: 0.0,
@@ -294,6 +297,13 @@ impl ScrollState {
             self.pin_key = region.pin_key.clone();
             self.pinned = true;
         }
+        if self.scope_key != region.scope_key {
+            self.scope_key = region.scope_key.clone();
+            self.glide = None;
+            self.reveal = 0.0;
+            self.followed = None;
+            self.rows = RowHeights::default();
+        }
 
         if let Some(window) = &region.rows {
             if width_changed {
@@ -398,6 +408,7 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             offset: state.map_or(Point::default(), |s| s.offset),
             pinned: false,
             pin_key: None,
+            scope_key: None,
             follow: None,
             follow_smooth: false,
             measure_height: false,
@@ -424,6 +435,22 @@ fn spec_mut(area: &mut Element) -> &mut ScrollSpec {
 
 pub fn scroll_axis(mut area: Element, axis: ScrollAxis) -> Element {
     spec_mut(&mut area).axis = axis;
+    area
+}
+
+pub fn scroll_scope(mut area: Element, ui: &Interaction, scope_key: impl Into<String>) -> Element {
+    let id = area.test_id.clone().unwrap_or_default();
+    let key = scope_key.into();
+    let changed = ui
+        .scroll
+        .get(&id)
+        .is_some_and(|s| s.scope_key.as_ref() != Some(&key));
+    let spec = spec_mut(&mut area);
+    if changed {
+        spec.offset = Point::default();
+        spec.thumb = roger_core::Color::TRANSPARENT;
+    }
+    spec.scope_key = Some(key);
     area
 }
 

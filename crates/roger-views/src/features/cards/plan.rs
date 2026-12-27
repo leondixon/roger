@@ -24,8 +24,8 @@ use roger_core::{
     TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, spacer,
-    ButtonVariant,
+    button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope,
+    spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchDecision};
@@ -613,7 +613,11 @@ fn build_plan_step_doc(
         );
     }
 
-    let mut body = scroll_area(ctx.ui, "plan-document", tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "plan-document", tokens),
+        ctx.ui,
+        card.id.as_str(),
+    )
         .with_label("Plan")
         .with_style(
             LayoutStyle::column()

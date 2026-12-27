@@ -7,7 +7,7 @@ use roger_core::{
     Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, ResolvedTokens, Role,
     TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, label, rich::MarkdownView, scroll_area, spacer};
+use roger_kit::{divider, label, rich::MarkdownView, scroll_area, scroll_scope, spacer};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
 use roger_state::logic::plan::plan_card::plan_questions;
@@ -45,7 +45,12 @@ pub(super) fn build_plan_step_decision(
     decision: Option<&OrchDecision>,
 ) -> Element {
     let tokens = ctx.tokens;
-    let mut container = scroll_area(ctx.ui, "plan-decision-body", tokens).with_style(
+    let mut container = scroll_scope(
+        scroll_area(ctx.ui, "plan-decision-body", tokens),
+        ctx.ui,
+        format!("{}:{}", card.id, ctx.state.plan_step),
+    )
+    .with_style(
         LayoutStyle::column()
             .w_full()
             .padding(Edges::new(0.0, 0.0, FLOATING_NOTE_CLEARANCE, 0.0))
@@ -415,7 +420,11 @@ pub(super) fn build_plan_step_approve(
         ))
         .children(settled_header);
 
-    let mut body = scroll_area(ctx.ui, "plan-approve-body", tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "plan-approve-body", tokens),
+        ctx.ui,
+        card.id.as_str(),
+    )
         .with_style(
             LayoutStyle::column()
                 .w_full()

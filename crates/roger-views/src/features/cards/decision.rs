@@ -12,8 +12,8 @@ use roger_core::{
     ResolvedTokens, Role, TextAlign, TextInputTarget, TextStyle, UiAction,
 };
 use roger_kit::{
-    button_with_kbd, divider, flat_radio_option, label, rich::MarkdownView, scroll_area, spacer,
-    ButtonVariant,
+    button_with_kbd, divider, flat_radio_option, label, rich::MarkdownView, scroll_area,
+    scroll_scope, spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
@@ -181,7 +181,11 @@ pub(super) fn build_decision_card(
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
     let draft = roger_state::features::cards::decision_draft_key(note_id);
-    let dec_body = scroll_area(ctx.ui, "decision-card-body", tokens)
+    let dec_body = scroll_scope(
+        scroll_area(ctx.ui, "decision-card-body", tokens),
+        ctx.ui,
+        format!("{}:{}", card.id, ctx.state.plan_step),
+    )
         .with_style(
             LayoutStyle::column()
                 .w_full()

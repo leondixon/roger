@@ -465,7 +465,11 @@ pub fn build_permission_card(
         badges = badges.child(request_mono_pill(tokens, request.agent_id.as_str()));
     }
 
-    let mut body = roger_kit::scroll_area(ctx.ui, "perm-body", tokens)
+    let mut body = roger_kit::scroll_scope(
+        roger_kit::scroll_area(ctx.ui, "perm-body", tokens),
+        ctx.ui,
+        card.id.as_str(),
+    )
         .with_style(
             LayoutStyle::column()
                 .w_full()

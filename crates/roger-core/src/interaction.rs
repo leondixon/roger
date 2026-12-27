@@ -137,6 +137,8 @@ pub struct ScrollRegion {
     pub thumb_h: Option<Rect>,
     pub pin_key: Option<String>,
     #[serde(default)]
+    pub scope_key: Option<String>,
+    #[serde(default)]
     pub follow: Option<String>,
     #[serde(default)]
     pub follow_smooth: bool,

@@ -6,8 +6,8 @@ use roger_core::{
 };
 use roger_kit::rich::highlight_text;
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, spacer,
-    ButtonVariant,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_scope,
+    spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
@@ -110,7 +110,11 @@ fn section_tabs(
 ) -> Element {
     let tokens = ctx.tokens;
     let all = ctx.state.plan_reading(decision_id).all_sections;
-    let scroller = scroll_area(ctx.ui, "plan-section-tabs", tokens);
+    let scroller = scroll_scope(
+        scroll_area(ctx.ui, "plan-section-tabs", tokens),
+        ctx.ui,
+        decision_id,
+    );
     let mut list = scroll_axis(scroller, ScrollAxis::Horizontal)
         .with_role(Role::TabList)
         .with_label("Plan sections")

@@ -5,7 +5,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, DocumentsAction, FontWeight, IconKind, Role, UiAction};
 use roger_kit::{
     button, chip_toggle, divider, label, mono_line, paragraph, rich::MarkdownView, scroll_area,
-    spacer, ButtonVariant,
+    scroll_scope, spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchDecision, OrchPlanEdit, OrchPlanReply, PlanCommand};
@@ -278,7 +278,11 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
     let tokens = ctx.tokens;
     let cards = &ctx.state.features.cards;
     let progress = cards.plan_reply_progress.get(&reply.id);
-    let mut body = scroll_area(ctx.ui, "plan-reply-body", tokens)
+    let mut body = scroll_scope(
+        scroll_area(ctx.ui, "plan-reply-body", tokens),
+        ctx.ui,
+        reply.id.as_str(),
+    )
         .with_label(reply.title.as_str())
         .with_style(
             LayoutStyle::column()
