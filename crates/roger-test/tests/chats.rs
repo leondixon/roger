@@ -1,15 +1,18 @@
 use roger_core::{
     ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, Modifiers,
     Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer, ThemeMode, UiAction,
-    ViewMode,
+    UiCommand, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
-    ApiCommand, ApiResponse, AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand,
-    ChatReply, OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion,
-    OrchStandaloneChat, OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask,
-    OrchTaskBlocker, OrchTaskMessage, OrchTaskStatus, PlanCommand, Project, SettingsCommand,
-    StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, ThreadCatchUp,
+    ApiCommand, ApiResponse, ArtifactCommand, ArtifactReply, ArtifactSideChatResponse,
+    AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand, ChatReply,
+    CreateArtifactSideChatBody, OrchArtifact, OrchArtifactSideChat, OrchDecision,
+    OrchDecisionOption, OrchDecisionQuestion, OrchPlanSideChat, OrchStandaloneChat,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
+    OrchTaskMessage, OrchTaskStatus, PlanCommand, PlanReply, PlanSideChatResponse, Project,
+    SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget,
+    ThreadCatchUp,
 };
 use roger_state::features::cards::catch_up::CardCatchUpEntry;
 use roger_state::{AppState, BackendEffect};
@@ -556,6 +559,16 @@ fn text_picked_from_a_chat_opens_a_side_chat_with_the_highlighted_excerpt() {
             },
         ))),
     );
+    let expected_standalone = roger_state::fields::chat_field(&StreamTarget::StandaloneChat {
+        chat_id: "side-1".into(),
+    });
+    let focused_standalone = harness.state_mut().take_effects().into_iter().any(|effect| {
+        matches!(
+            effect,
+            BackendEffect::Ui(UiCommand::Focus { ref id }) if *id == expected_standalone
+        )
+    });
+    assert!(focused_standalone);
     frame(&mut harness);
     assert_eq!(
         harness.state().active_standalone_chat_id.as_deref(),
@@ -624,14 +637,76 @@ fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
     pick_words(&mut harness, "Add a flush");
     shoot(&mut harness, "selection-plan");
     click(&mut harness, "selection-side-chat");
-    let side_chat = harness.take_effects().into_iter().any(|effect| {
-        matches!(effect, BackendEffect::Api(command) if matches!(
-            *command,
-            ApiCommand::Plan(PlanCommand::CreateSideChat { ref decision_id, .. })
-                if decision_id == "plan-1"
-        ))
+    let side_chat_cmd = harness
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command)
+                if matches!(
+                    *command,
+                    ApiCommand::Plan(PlanCommand::CreateSideChat { ref decision_id, .. })
+                        if decision_id == "plan-1"
+                ) =>
+            {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .expect("clicking Side chat emits PlanCommand::CreateSideChat");
+    harness.state_mut().apply_response(
+        &side_chat_cmd,
+        ApiResponse::Plan(PlanReply::CreateSideChat(Box::new(PlanSideChatResponse {
+            side_chat: OrchPlanSideChat {
+                id: "ps-1".into(),
+                decision_id: "plan-1".into(),
+                task_id: "task-7".into(),
+                status: "open".into(),
+                title: "Add a flush".into(),
+                highlight_text: "Add a flush".into(),
+                ..Default::default()
+            },
+        }))),
+    );
+    let expected_plan = roger_state::fields::chat_field(&StreamTarget::PlanSideChat {
+        chat_id: "ps-1".into(),
     });
-    assert!(side_chat);
+    let focused_plan = harness.state_mut().take_effects().into_iter().any(|effect| {
+        matches!(
+            effect,
+            BackendEffect::Ui(UiCommand::Focus { ref id }) if *id == expected_plan
+        )
+    });
+    assert!(focused_plan);
+
+    let artifact_cmd = ApiCommand::Artifact(ArtifactCommand::CreateSideChat {
+        artifact_id: "spec-1".into(),
+        body: CreateArtifactSideChatBody::default(),
+    });
+    harness.state_mut().apply_response(
+        &artifact_cmd,
+        ApiResponse::Artifact(ArtifactReply::CreateSideChat(Box::new(
+            ArtifactSideChatResponse {
+                side_chat: OrchArtifactSideChat {
+                    id: "as-1".into(),
+                    artifact_id: "spec-1".into(),
+                    task_id: "task-7".into(),
+                    status: "open".into(),
+                    title: "Spec note".into(),
+                    ..Default::default()
+                },
+            },
+        ))),
+    );
+    let expected_artifact = roger_state::fields::chat_field(&StreamTarget::ArtifactSideChat {
+        chat_id: "as-1".into(),
+    });
+    let focused_artifact = harness.state_mut().take_effects().into_iter().any(|effect| {
+        matches!(
+            effect,
+            BackendEffect::Ui(UiCommand::Focus { ref id }) if *id == expected_artifact
+        )
+    });
+    assert!(focused_artifact);
 
     let mut harness = with_a_plan();
     pick_words(&mut harness, "Add a flush");
