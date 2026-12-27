@@ -898,6 +898,83 @@ fn unlisted_model_label(
     (label, brand)
 }
 
+fn split_agent_model(value: &str) -> (Option<&str>, &str) {
+    match value.trim().split_once("::") {
+        Some((agent, id)) => (non_empty(agent), id.trim()),
+        None => (None, value.trim()),
+    }
+}
+
+pub fn strip_effort_label_suffix(label: &str) -> String {
+    let trimmed = label.trim_end();
+    let Some(open) = trimmed.strip_suffix(')').and_then(|t| t.rfind('(')) else {
+        return trimmed.to_string();
+    };
+    let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+    let is_effort = EffortLevel::ALL.iter().any(|e| {
+        inner.eq_ignore_ascii_case(e.label()) || inner.eq_ignore_ascii_case(e.as_str())
+    });
+    if is_effort {
+        trimmed[..open].trim_end().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideChatEffortOption {
+    pub effort: EffortLevel,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideChatEffortPicker {
+    pub current: EffortLevel,
+    pub options: Vec<SideChatEffortOption>,
+}
+
+pub fn resolve_side_chat_effort_picker(
+    current_value: &str,
+    default_agent: &str,
+    default_model: &str,
+    fast_agent: &str,
+    fast_model: &str,
+    families: &[ModelFamily],
+) -> Option<SideChatEffortPicker> {
+    let value = current_value.trim();
+    let (agent_hint, model_id) = if value.is_empty() {
+        (non_empty(default_agent), default_model.trim())
+    } else if value.eq_ignore_ascii_case("fast") {
+        (non_empty(fast_agent), fast_model.trim())
+    } else {
+        split_agent_model(value)
+    };
+    if model_id.is_empty() {
+        return None;
+    }
+    let family = find_family_for_model(model_id, families, agent_hint)?;
+    if family.supported_efforts.len() <= 1 {
+        return None;
+    }
+    let resolved_agent = family
+        .agent_id
+        .as_deref()
+        .and_then(non_empty)
+        .or(agent_hint)
+        .unwrap_or(ANTIGRAVITY_AGENT);
+    let current = resolve_effort_for_model(model_id, Some(family), EffortLevel::Medium)
+        .map_or(EffortLevel::Medium, |v| v.id);
+    let options = family
+        .supported_efforts
+        .iter()
+        .map(|variant| SideChatEffortOption {
+            effort: variant.id,
+            value: format!("{resolved_agent}::{}", variant.model_id),
+        })
+        .collect();
+    Some(SideChatEffortPicker { current, options })
+}
+
 pub fn build_side_chat_model_options(
     families: &[ModelFamily],
     task_model_label: &str,
@@ -926,6 +1003,20 @@ pub fn build_side_chat_model_options(
         add(preset("fast", "Fast", fast_model_label));
     }
 
+    let current = current_value.trim();
+    let (current_agent, current_model) = if current.is_empty() || current.eq_ignore_ascii_case("fast")
+    {
+        (None, "")
+    } else {
+        split_agent_model(current)
+    };
+    let current_family = (!current_model.is_empty())
+        .then(|| find_family_for_model(current_model, families, current_agent))
+        .flatten();
+    let desired_effort = current_family
+        .and_then(|family| resolve_effort_for_model(current_model, Some(family), EffortLevel::Medium))
+        .map_or(EffortLevel::Medium, |v| v.id);
+
     for family in families {
         let agent_id = family
             .agent_id
@@ -938,24 +1029,23 @@ pub fn build_side_chat_model_options(
             ModelBrand::Gemini => ModelOptionGroup::Gemini,
             ModelBrand::Grok | ModelBrand::Default => ModelOptionGroup::Other,
         };
-        let option = |model_id: &str, label: String| SideChatModelOption {
-            value: format!("{agent_id}::{model_id}"),
-            label,
+        let is_current_family = current_family.is_some_and(|matched| matched.key == family.key);
+        let value = if is_current_family && !current.is_empty() {
+            current.to_string()
+        } else {
+            let model_id = resolve_model_for_effort(family, desired_effort);
+            format!("{agent_id}::{model_id}")
+        };
+        add(SideChatModelOption {
+            value,
+            label: family.label.clone(),
             subtitle: None,
             group,
             brand,
-        };
-        for variant in &family.supported_efforts {
-            let label = format!("{} ({})", family.label, variant.id.label());
-            add(option(&variant.model_id, label));
-        }
-        if family.supported_efforts.is_empty() {
-            add(option(&family.fallback_model_id, family.label.clone()));
-        }
+        });
     }
 
-    let current = current_value.trim();
-    if !current.is_empty() {
+    if !current.is_empty() && current_family.is_none() {
         let (label, brand) = unlisted_model_label(current, provider_models);
         add(SideChatModelOption {
             value: current.to_string(),

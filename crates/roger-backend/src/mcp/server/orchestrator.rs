@@ -1624,6 +1624,8 @@ fn slot_choice_mut(choices: &mut fallback::TierChoices, slot: RoutingSlot) -> &m
         RoutingSlot::Hardest => &mut choices.hardest,
         RoutingSlot::Build3d => &mut choices.build_3d,
         RoutingSlot::Design3d => &mut choices.design_3d,
+        RoutingSlot::Chat => &mut choices.chat,
+        RoutingSlot::ChatFast => &mut choices.chat_fast,
     }
 }
 
@@ -1639,6 +1641,8 @@ fn fallback_slot_mut(
         RoutingSlot::Hardest => &mut profile.hardest,
         RoutingSlot::Build3d => &mut profile.build_3d,
         RoutingSlot::Design3d => &mut profile.design_3d,
+        RoutingSlot::Chat => &mut profile.chat,
+        RoutingSlot::ChatFast => &mut profile.chat_fast,
     }
 }
 
@@ -1854,6 +1858,14 @@ fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
                     patch.orchestration_3d_design_agent = Some(after_choice.agent.clone());
                     patch.orchestration_3d_design_model = Some(after_choice.model.clone());
                 }
+                RoutingSlot::Chat => {
+                    patch.orchestration_chat_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_chat_model = Some(after_choice.model.clone());
+                }
+                RoutingSlot::ChatFast => {
+                    patch.orchestration_chat_fast_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_chat_fast_model = Some(after_choice.model.clone());
+                }
             }
         }
     }
@@ -1985,6 +1997,8 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                 hardest: choices.hardest,
                 build_3d: choices.build_3d,
                 design_3d: choices.design_3d,
+                chat: choices.chat,
+                chat_fast: choices.chat_fast,
             };
             custom.push(preset.clone());
             preset
@@ -2027,6 +2041,8 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     hardest: existing.hardest,
                     build_3d: existing.build_3d,
                     design_3d: existing.design_3d,
+                    chat: existing.chat,
+                    chat_fast: existing.chat_fast,
                 };
                 if let Err(e) = apply_slots_override(&mut choices, slots_val) {
                     return ToolOutput::err(e);
@@ -2041,6 +2057,8 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     hardest: choices.hardest,
                     build_3d: choices.build_3d,
                     design_3d: choices.design_3d,
+                    chat: choices.chat,
+                    chat_fast: choices.chat_fast,
                 }
             } else if let Some(new_name) = renamed {
                 ModelPreset {
@@ -2058,6 +2076,8 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     hardest: current.hardest.clone(),
                     build_3d: current.build_3d.clone(),
                     design_3d: current.design_3d.clone(),
+                    chat: current.chat.clone(),
+                    chat_fast: current.chat_fast.clone(),
                 }
             };
             custom[idx] = updated_preset.clone();

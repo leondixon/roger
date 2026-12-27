@@ -896,6 +896,8 @@ fn demo_settings() -> AppSettings {
     let hardest = bind(RoutingSlot::Hardest);
     let build_3d = bind(RoutingSlot::Build3d);
     let design_3d = bind(RoutingSlot::Design3d);
+    let chat = bind(RoutingSlot::Chat);
+    let chat_fast = bind(RoutingSlot::ChatFast);
     AppSettings {
         orchestration_dispatch_agent: dispatch.agent.to_string(),
         orchestration_dispatch_model: dispatch.model.to_string(),
@@ -911,6 +913,10 @@ fn demo_settings() -> AppSettings {
         orchestration_3d_build_model: build_3d.model.to_string(),
         orchestration_3d_design_agent: design_3d.agent.to_string(),
         orchestration_3d_design_model: design_3d.model.to_string(),
+        orchestration_chat_agent: chat.agent.to_string(),
+        orchestration_chat_model: chat.model.to_string(),
+        orchestration_chat_fast_agent: chat_fast.agent.to_string(),
+        orchestration_chat_fast_model: chat_fast.model.to_string(),
         ..AppSettings::default()
     }
 }

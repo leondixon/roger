@@ -47,6 +47,8 @@ fn tier_copy(tier: TierId) -> (&'static str, &'static str) {
             "3D Design",
             "3D rigs, biomechanics, topology budget, and export design.",
         ),
+        TierId::Chat => ("Chat", "Default model for standalone chats."),
+        TierId::ChatFast => ("Chat Fast", "Fast model option for quick chat replies."),
     }
 }
 

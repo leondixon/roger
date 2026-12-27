@@ -18,6 +18,10 @@ pub struct TierChoices {
     pub build_3d: TierChoice,
     #[serde(default, rename = "3d_design")]
     pub design_3d: TierChoice,
+    #[serde(default)]
+    pub chat: TierChoice,
+    #[serde(default)]
+    pub chat_fast: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

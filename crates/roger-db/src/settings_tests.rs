@@ -210,6 +210,10 @@ fn routing_slot_settings_default_save_and_reload() {
     assert_eq!(defaults.orchestration_3d_build_model, "opus-medium");
     assert_eq!(defaults.orchestration_3d_design_agent, "claude");
     assert_eq!(defaults.orchestration_3d_design_model, "opus-high");
+    assert_eq!(defaults.orchestration_chat_agent, "claude");
+    assert_eq!(defaults.orchestration_chat_model, "sonnet-medium");
+    assert_eq!(defaults.orchestration_chat_fast_agent, "claude");
+    assert_eq!(defaults.orchestration_chat_fast_model, "sonnet-low");
 
     db.with_conn(|conn| {
         conn.execute(
@@ -237,12 +241,18 @@ fn routing_slot_settings_default_save_and_reload() {
         orchestration_3d_build_model: Some(" neon-medium ".into()),
         orchestration_3d_design_agent: Some(" agy ".into()),
         orchestration_3d_design_model: Some(" neon-high ".into()),
+        orchestration_chat_agent: Some(" agy ".into()),
+        orchestration_chat_model: Some(" gemini-4-neon-medium ".into()),
+        orchestration_chat_fast_agent: Some(" agy ".into()),
+        orchestration_chat_fast_model: Some(" gemini-helium-medium ".into()),
         ..Default::default()
     })
     .unwrap();
     db.patch_settings(PatchSettingsReq {
         orchestration_3d_build_model: Some("  ".into()),
         orchestration_3d_design_model: Some("  ".into()),
+        orchestration_chat_model: Some("  ".into()),
+        orchestration_chat_fast_model: Some("  ".into()),
         theme: Some("dark".into()),
         ..Default::default()
     })
@@ -263,6 +273,10 @@ fn routing_slot_settings_default_save_and_reload() {
     assert_eq!(reopened.orchestration_3d_build_model, "neon-medium");
     assert_eq!(reopened.orchestration_3d_design_agent, "agy");
     assert_eq!(reopened.orchestration_3d_design_model, "neon-high");
+    assert_eq!(reopened.orchestration_chat_agent, "agy");
+    assert_eq!(reopened.orchestration_chat_model, "gemini-4-neon-medium");
+    assert_eq!(reopened.orchestration_chat_fast_agent, "agy");
+    assert_eq!(reopened.orchestration_chat_fast_model, "gemini-helium-medium");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -286,6 +300,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", " opus-high "),
             build_3d: choice(" claude ", " opus-medium "),
             design_3d: choice(" claude ", " opus-high "),
+            chat: choice(" claude ", " sonnet-medium "),
+            chat_fast: choice(" claude ", " sonnet-low "),
         },
         ModelPreset {
             id: "   ".to_string(),
@@ -297,6 +313,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus"),
             build_3d: choice("claude", "opus"),
             design_3d: choice("claude", "opus"),
+            chat: choice("claude", "opus"),
+            chat_fast: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-name".to_string(),
@@ -308,6 +326,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus"),
             build_3d: choice("claude", "opus"),
             design_3d: choice("claude", "opus"),
+            chat: choice("claude", "opus"),
+            chat_fast: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-agent".to_string(),
@@ -319,6 +339,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus"),
             build_3d: choice("claude", "opus"),
             design_3d: choice("claude", "opus"),
+            chat: choice("claude", "opus"),
+            chat_fast: choice("claude", "opus"),
         },
         ModelPreset {
             id: "empty-model".to_string(),
@@ -330,6 +352,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus"),
             build_3d: choice("claude", "opus"),
             design_3d: choice("claude", "opus"),
+            chat: choice("claude", "opus"),
+            chat_fast: choice("claude", "opus"),
         },
         ModelPreset {
             id: "preset-a".to_string(),
@@ -341,6 +365,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus"),
             build_3d: choice("claude", "opus"),
             design_3d: choice("claude", "opus"),
+            chat: choice("claude", "opus"),
+            chat_fast: choice("claude", "opus"),
         },
         ModelPreset {
             id: "preset-b".to_string(),
@@ -352,6 +378,8 @@ fn test_patch_settings_round_trips_model_presets() {
             hardest: choice("claude", "opus-high"),
             build_3d: choice("claude", "opus-medium"),
             design_3d: choice("claude", "opus-high"),
+            chat: choice("antigravity", "gemini-4-neon-medium"),
+            chat_fast: choice("antigravity", "gemini-helium-medium"),
         },
     ];
 
@@ -380,6 +408,8 @@ fn test_patch_settings_round_trips_model_presets() {
                 hardest: choice("claude", "opus-high"),
                 build_3d: choice("claude", "opus-medium"),
                 design_3d: choice("claude", "opus-high"),
+                chat: choice("claude", "sonnet-medium"),
+                chat_fast: choice("claude", "sonnet-low"),
             },
             ModelPreset {
                 id: "preset-b".to_string(),
@@ -391,6 +421,8 @@ fn test_patch_settings_round_trips_model_presets() {
                 hardest: choice("claude", "opus-high"),
                 build_3d: choice("claude", "opus-medium"),
                 design_3d: choice("claude", "opus-high"),
+                chat: choice("antigravity", "gemini-4-neon-medium"),
+                chat_fast: choice("antigravity", "gemini-helium-medium"),
             },
         ]
     );

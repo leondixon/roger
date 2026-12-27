@@ -84,6 +84,8 @@ fn build_choices(
         hardest: resolve(RoutingSlot::Hardest),
         build_3d: resolve(RoutingSlot::Build3d),
         design_3d: resolve(RoutingSlot::Design3d),
+        chat: resolve(RoutingSlot::Chat),
+        chat_fast: resolve(RoutingSlot::ChatFast),
     }
 }
 
@@ -162,6 +164,8 @@ pub fn custom_presets(saved: &[ModelPreset]) -> Vec<ResolvedPreset> {
                     hardest: normalized.hardest,
                     build_3d: normalized.build_3d,
                     design_3d: normalized.design_3d,
+                    chat: normalized.chat,
+                    chat_fast: normalized.chat_fast,
                 },
             })
         })

@@ -680,13 +680,20 @@ pub(super) fn resolve_side_chat_target(
     if let Some(raw) = model_override.map(str::trim).filter(|s| !s.is_empty()) {
         if raw.eq_ignore_ascii_case("fast") {
             let choices = fallback::effective_choices(db);
-            let easy_same = choices.easy.agent == task.agent_id && choices.easy.model == task.model;
-            let dispatch_diff =
-                choices.dispatch.agent != task.agent_id || choices.dispatch.model != task.model;
-            let chosen = if easy_same && dispatch_diff {
-                choices.dispatch
+            let fast = if !choices.chat_fast.agent.trim().is_empty()
+                && !choices.chat_fast.model.trim().is_empty()
+            {
+                choices.chat_fast
             } else {
                 choices.easy
+            };
+            let fast_same = fast.agent == task.agent_id && fast.model == task.model;
+            let dispatch_diff =
+                choices.dispatch.agent != task.agent_id || choices.dispatch.model != task.model;
+            let chosen = if fast_same && dispatch_diff {
+                choices.dispatch
+            } else {
+                fast
             };
             return (chosen.agent, chosen.model);
         }

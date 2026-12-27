@@ -644,6 +644,9 @@ fn migrate_legacy_fallback_profile(raw: &serde_json::Value) -> serde_json::Value
         out.insert("3d_build".to_string(), c.clone());
         out.insert("3d_design".to_string(), c);
     }
+    if let Some(c) = migrate_legacy_choice(obj.get("chat"), false) {
+        out.insert("chat".to_string(), c);
+    }
     serde_json::Value::Object(out)
 }
 
@@ -670,6 +673,9 @@ fn migrate_legacy_preset(raw: &serde_json::Value) -> Option<serde_json::Value> {
     let build_3d = migrate_legacy_choice(obj.get("modeling_3d"), false)
         .unwrap_or_else(|| hard.clone());
     let design_3d = derived_hardest_choice(Some(&build_3d)).unwrap_or_else(|| build_3d.clone());
+    let chat = migrate_legacy_choice(obj.get("chat"), false).unwrap_or_else(|| medium.clone());
+    let chat_fast =
+        migrate_legacy_choice(obj.get("chat_fast"), false).unwrap_or_else(|| easy.clone());
     Some(serde_json::json!({
         "id": id,
         "name": name,
@@ -680,6 +686,8 @@ fn migrate_legacy_preset(raw: &serde_json::Value) -> Option<serde_json::Value> {
         "hardest": hardest,
         "3d_build": build_3d,
         "3d_design": design_3d,
+        "chat": chat,
+        "chat_fast": chat_fast,
     }))
 }
 
@@ -849,8 +857,6 @@ pub(super) fn migrate_two_layer_routing_v1(conn: &Connection) -> Result<(), Stri
                     "orchestration_build_writers",
                     "orchestration_sub_agent",
                     "orchestration_sub_model",
-                    "orchestration_chat_agent",
-                    "orchestration_chat_model",
                     "orchestration_modeling_3d_agent",
                     "orchestration_modeling_3d_model",
                 ] {

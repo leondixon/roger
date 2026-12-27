@@ -1,7 +1,7 @@
 use super::attachments::attachment_strip;
 use super::editing::action;
 use super::markdown;
-use crate::features::chats::{brand_logo, interrupted};
+use crate::features::chats::{brand_logo, interrupted, side_chat_effort_controls};
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::inspector::header::xs_icon_button;
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
@@ -21,7 +21,7 @@ use roger_protocol::{
 use roger_state::fields::chat_field;
 use roger_state::logic::integrations::models::{
     build_side_chat_model_options, build_unified_model_families, format_task_model_label,
-    resolve_side_chat_model_display,
+    resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
 };
 use roger_state::logic::plan::artifact_side_chats::{
     active_artifact_edit_count, format_quote_chip_label, group_artifact_edits_by_message,
@@ -374,12 +374,31 @@ pub(crate) fn model_picker(
         }
     };
     let task_label = named(task_model, "Default");
-    let sub_model = state
-        .settings
-        .as_ref()
-        .map_or("", |settings| settings.orchestration_easy_model.trim());
+    let (fast_agent, sub_model) = state.settings.as_ref().map_or(("", ""), |settings| {
+        let chat_fast = settings.orchestration_chat_fast_model.trim();
+        if chat_fast.is_empty() {
+            (
+                settings.orchestration_easy_agent.trim(),
+                settings.orchestration_easy_model.trim(),
+            )
+        } else {
+            (settings.orchestration_chat_fast_agent.trim(), chat_fast)
+        }
+    });
+    let families = build_unified_model_families(
+        models,
+        &state.agents,
+        state.features.settings.integrations.as_ref(),
+    );
+    let effort_picker =
+        resolve_side_chat_effort_picker(current, "", task_model, fast_agent, sub_model, &families);
     let fast_label = named(sub_model, "Sub model");
     let display = resolve_side_chat_model_display(current, &[], &task_label, &fast_label, models);
+    let model_label = if effort_picker.is_some() {
+        strip_effort_label_suffix(&display.label)
+    } else {
+        display.label.clone()
+    };
     let id = format!("{prefix}-button");
     let tokens = ctx.tokens;
     let hovered = !disabled && ctx.is_hovered(&id);
@@ -420,7 +439,7 @@ pub(crate) fn model_picker(
             CursorKind::Pointer
         });
     button = button.children(brand_logo(display.brand, 12.0, tokens));
-    button = button.child(label(display.label, tokens.size_xs, FontWeight::Medium, fg));
+    button = button.child(label(model_label, tokens.size_xs, FontWeight::Medium, fg));
     if let Some(tag) = display.tag {
         button = button.child(label(
             tag,
@@ -436,12 +455,21 @@ pub(crate) fn model_picker(
     let mut row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
         .child(button);
+    if let Some(picker) = &effort_picker {
+        let effort_button = format!("{prefix}-effort-button");
+        let effort_menu = format!("{prefix}-effort-menu");
+        let effort_prefix = format!("{prefix}-effort");
+        row = row.children(side_chat_effort_controls(
+            ctx,
+            &effort_button,
+            &effort_menu,
+            &effort_prefix,
+            picker,
+            disabled,
+            |value| pick(Some(value)),
+        ));
+    }
     if ctx.ui.popovers.anchor(prefix).is_some() {
-        let families = build_unified_model_families(
-            models,
-            &state.agents,
-            state.features.settings.integrations.as_ref(),
-        );
         let items = build_side_chat_model_options(
             &families,
             &task_label,
