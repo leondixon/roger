@@ -676,7 +676,7 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
     let shell = Element::column(Role::Region)
         .with_test_id("design-frame")
         .with_style(shell_style)
-        .with_background(Color::WHITE)
+        .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .with_motion("design:frame-width", target_w, target_w, 160, Ease::Out)

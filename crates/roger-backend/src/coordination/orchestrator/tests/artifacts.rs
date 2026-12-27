@@ -1259,3 +1259,104 @@ async fn unified_artifact_editing_revisions_annotations_and_design_preview_work(
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn design_preview_injects_bridge_outside_template_and_script_body_tags() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Multi-variant template preview".into(),
+            goal: "Verify bridge script stays outside template blocks".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let template_doc = r#"<template data-variant="Option A">
+<!DOCTYPE html>
+<html><head><style>body{background:#111;color:#eee}</style></head><body><div id="a">A</div></body></html>
+</template>
+<template data-variant="Option B">
+<!DOCTYPE html>
+<html><head><style>body{background:#111;color:#eee}</style></head><body><div id="b">B</div></body></html>
+</template>"#;
+    let template_art = store::create_artifact(
+        &state.db,
+        CreateOrchArtifactParams {
+            task_id: task.id.clone(),
+            decision_id: None,
+            kind: "design".into(),
+            title: "Template variants".into(),
+            path: None,
+            content: Some(template_doc.into()),
+            metadata: None,
+        },
+    )
+    .unwrap();
+
+    let template_preview = client
+        .get(format!(
+            "{base}/api/orchestrator/artifacts/{}/preview",
+            template_art.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let last_template_close = template_preview.rfind("</template>").unwrap();
+    let bridge_pos = template_preview
+        .find("<script data-roger-design-bridge>")
+        .unwrap();
+    assert!(
+        bridge_pos > last_template_close,
+        "bridge script was injected inside a <template>: {template_preview}"
+    );
+
+    let tricky_doc = r#"<!DOCTYPE html><html><body>
+<template data-variant="One"><html><body><p>One</p></body></html></template>
+<script>const decoy = "</body>";</script>
+<!-- </body> -->
+<main>Real content</main>
+</body></html>"#;
+    let tricky_art = store::create_artifact(
+        &state.db,
+        CreateOrchArtifactParams {
+            task_id: task.id.clone(),
+            decision_id: None,
+            kind: "design".into(),
+            title: "Decoy body tags".into(),
+            path: None,
+            content: Some(tricky_doc.into()),
+            metadata: None,
+        },
+    )
+    .unwrap();
+
+    let tricky_preview = client
+        .get(format!(
+            "{base}/api/orchestrator/artifacts/{}/preview",
+            tricky_art.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let main_close = tricky_preview.find("</main>").unwrap();
+    let outer_body_close = tricky_preview.rfind("</body>").unwrap();
+    let tricky_bridge = tricky_preview
+        .find("<script data-roger-design-bridge>")
+        .unwrap();
+    assert!(
+        tricky_bridge > main_close && tricky_bridge < outer_body_close,
+        "bridge script should sit right before outer </body>: {tricky_preview}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+

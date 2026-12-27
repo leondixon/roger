@@ -137,9 +137,20 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
   pinLayer.setAttribute('data-roger-bridge-ui', 'true');
   pinLayer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2147483643;';
 
+  function ensureBody() {{
+    if (document.body) return document.body;
+    if (document.documentElement) {{
+      var b = document.createElement('body');
+      document.documentElement.appendChild(b);
+      return b;
+    }}
+    return null;
+  }}
+
   function ensureUiMounted() {{
-    if (!document.body) return;
-    if (!uiRoot.parentNode) document.body.appendChild(uiRoot);
+    var body = ensureBody();
+    if (!body) return;
+    if (!uiRoot.parentNode) body.appendChild(uiRoot);
     if (!hoverBox.parentNode) uiRoot.appendChild(hoverBox);
     if (!hoverLabel.parentNode) uiRoot.appendChild(hoverLabel);
     if (!pinLayer.parentNode) uiRoot.appendChild(pinLayer);
@@ -171,7 +182,7 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
     if (mount) return mount;
     mount = document.createElement('div');
     mount.id = 'roger-variant-mount';
-    var body = document.body;
+    var body = ensureBody();
     if (body) {{
       body.insertBefore(mount, body.firstChild);
     }}
@@ -196,7 +207,7 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
     activeVariantId = target.id;
     var mount = getOrCreateMount();
     mount.innerHTML = '';
-    var frag = target.tpl.content.cloneNode(true);
+    var frag = document.importNode(target.tpl.content, true);
     mount.appendChild(frag);
     ensureUiMounted();
     renderPins();
@@ -581,7 +592,9 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
 
   function boot() {{
     ensureUiMounted();
-    mountVariant(cfg.variant || null);
+    try {{
+      mountVariant(cfg.variant || null);
+    }} catch (_) {{}}
     setMode(mode);
     post('roger:ready', {{
       variants: variants.map(function(v) {{ return {{ id: v.id, label: v.label }}; }}),
@@ -600,16 +613,119 @@ fn build_design_bridge_script(nonce: &str, variant: Option<&str>, mode: Option<&
 }
 
 
+fn skip_tag_end(bytes: &[u8], mut i: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'>' => return i + 1,
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn is_tag_boundary(b: Option<u8>) -> bool {
+    matches!(
+        b,
+        Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+    )
+}
+
+fn starts_with_tag(bytes: &[u8], pos: usize, closing: bool, name: &[u8]) -> bool {
+    let prefix = if closing { 2 } else { 1 };
+    if bytes.get(pos) != Some(&b'<') {
+        return false;
+    }
+    if closing && bytes.get(pos + 1) != Some(&b'/') {
+        return false;
+    }
+    let start = pos + prefix;
+    let end = start + name.len();
+    let Some(slice) = bytes.get(start..end) else {
+        return false;
+    };
+    slice.eq_ignore_ascii_case(name) && is_tag_boundary(bytes.get(end).copied())
+}
+
+fn find_raw_text_close(bytes: &[u8], mut i: usize, tag: &[u8]) -> usize {
+    while i < bytes.len() {
+        if bytes[i] == b'<' && starts_with_tag(bytes, i, true, tag) {
+            return skip_tag_end(bytes, i + 2 + tag.len());
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn find_top_level_closing_tag(html: &str, target: &[u8]) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    let mut template_depth: usize = 0;
+    let mut last_match = None;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            if let Some(end) = html[i + 4..].find("-->") {
+                i = i + 4 + end + 3;
+            } else {
+                break;
+            }
+            continue;
+        }
+        if starts_with_tag(bytes, i, false, b"template") {
+            template_depth += 1;
+            i = skip_tag_end(bytes, i + 9);
+            continue;
+        }
+        if starts_with_tag(bytes, i, true, b"template") {
+            template_depth = template_depth.saturating_sub(1);
+            i = skip_tag_end(bytes, i + 10);
+            continue;
+        }
+        let raw_tag = [b"script".as_slice(), b"style", b"textarea", b"title"]
+            .into_iter()
+            .find(|tag| starts_with_tag(bytes, i, false, tag));
+        if let Some(tag) = raw_tag {
+            let body_start = skip_tag_end(bytes, i + 1 + tag.len());
+            i = find_raw_text_close(bytes, body_start, tag);
+            continue;
+        }
+        if template_depth == 0 && starts_with_tag(bytes, i, true, target) {
+            last_match = Some(i);
+            i = skip_tag_end(bytes, i + 2 + target.len());
+            continue;
+        }
+        i += 1;
+    }
+    last_match
+}
+
 pub(super) fn prepare_design_preview_html(
     raw: &str,
     variant: Option<&str>,
     nonce: Option<&str>,
     mode: Option<&str>,
 ) -> String {
-    let base_html = build_design_bundle_html(raw).unwrap_or_else(|| raw.to_string());
+    let clean_raw = raw.trim_start_matches('\u{feff}');
+    let base_html = build_design_bundle_html(clean_raw).unwrap_or_else(|| clean_raw.to_string());
     let clean_nonce = sanitize_bridge_nonce(nonce);
     let bridge = build_design_bridge_script(&clean_nonce, variant, mode);
-    if let Some(idx) = base_html.to_ascii_lowercase().rfind("</body>") {
+    let insert_at = find_top_level_closing_tag(&base_html, b"body")
+        .or_else(|| find_top_level_closing_tag(&base_html, b"html"));
+    if let Some(idx) = insert_at {
         let mut out = String::with_capacity(base_html.len() + bridge.len() + 2);
         out.push_str(&base_html[..idx]);
         out.push_str(&bridge);

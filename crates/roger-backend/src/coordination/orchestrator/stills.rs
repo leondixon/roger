@@ -31,8 +31,9 @@ pub async fn still(
     artifact: &OrchArtifact,
 ) -> Result<Vec<u8>, SafeFileError> {
     let html = artifact_html(state, artifact)?;
+    let prepared = super::artifacts::prepare_design_preview_html(&html, None, None, None);
     let mut hasher = DefaultHasher::new();
-    html.hash(&mut hasher);
+    prepared.hash(&mut hasher);
     let dir = state.db.artifact_media_dir.join(&artifact.id).join("still");
     let target = dir.join(format!("{:016x}.png", hasher.finish()));
     let internal = |e: std::io::Error| SafeFileError::Internal(format!("{}: {e}", target.display()));

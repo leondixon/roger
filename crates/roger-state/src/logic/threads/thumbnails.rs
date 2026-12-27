@@ -24,7 +24,11 @@ pub fn artifact_thumbnail_source(artifact: &OrchArtifact) -> Option<String> {
                 None
             }
         }
-        "design" | "mockup" if has_content || has_path => Some(artifact_still_path(&artifact.id)),
+        "design" | "mockup" if has_content || has_path => Some(format!(
+            "{}?v={}",
+            artifact_still_path(&artifact.id),
+            artifact.version.max(1)
+        )),
         _ => None,
     }
 }
