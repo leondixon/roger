@@ -8,6 +8,7 @@ pub mod decision_chat;
 pub mod domain_context;
 pub mod fallback;
 pub mod handoff;
+pub mod home;
 pub mod linear_blockers;
 pub mod loop_runner;
 pub mod media_snapshot;

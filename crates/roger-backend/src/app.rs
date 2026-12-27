@@ -15,6 +15,7 @@ use crate::models::ActiveStreamSnapshot;
 use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenStore};
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::agent_updates::AgentUpdateService;
+use crate::sync::SyncService;
 use crate::workspace::terminal::TerminalManager;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub port: u16,
     pub hub_identity: HubIdentity,
+    pub sync: Arc<SyncService>,
 }
 
 impl AppState {
@@ -118,6 +120,7 @@ impl AppState {
             workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
             data_dir,
             port,
+            sync: Arc::new(SyncService::new(&hub_identity.machine_id)),
             hub_identity,
         }
     }

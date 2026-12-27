@@ -613,6 +613,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("number orch_tasks tickets: {e}"))?;
     super::waits::init_table(conn)?;
+    super::home::init(conn)?;
 
     // Migrate existing orch_decisions tables that predate kind / questions_json.
     let mut dec_stmt = conn

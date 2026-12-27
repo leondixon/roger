@@ -1,0 +1,297 @@
+use super::catalog::{raise_ticket_counter, Subject};
+use crate::app::AppState;
+use crate::coordination::orchestrator::types::OrchTaskStatus;
+use crate::coordination::orchestrator::{store, OrchEvent};
+use crate::events::ServerEvent;
+use crate::ticket_prefix::generate_ticket_prefix;
+use roger_sync::{Applied, Change, Hooks, Refusal, RefusalReason, SyncError};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
+
+pub struct Arrivals;
+
+type Step<T> = Result<T, SyncError>;
+
+fn domain(message: String) -> SyncError {
+    SyncError::Domain(message)
+}
+
+impl Hooks for Arrivals {
+    fn make_room(&self, conn: &Connection, change: &Change) -> Step<()> {
+        let Some(row) = change.row.as_ref() else {
+            return Ok(());
+        };
+        match change.table.as_str() {
+            "orch_tasks" => {
+                if let Some(number) = row.get("ticket_number").and_then(Value::as_i64) {
+                    let holder: Option<String> = conn
+                        .query_row(
+                            "SELECT id FROM orch_tasks WHERE ticket_number=?1 AND id<>?2",
+                            params![number, change.id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(holder) = holder {
+                        renumber(conn, &holder, number)?;
+                    }
+                }
+                Ok(())
+            }
+            "projects" => {
+                let prefix = row.get("ticket_prefix").and_then(Value::as_str);
+                let name = row.get("name").and_then(Value::as_str);
+                let same: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT id, name FROM projects WHERE ticket_prefix=?1 AND id<>?2",
+                        params![prefix, change.id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                match (same, name) {
+                    (Some((mine, my_name)), Some(name))
+                        if my_name.trim().eq_ignore_ascii_case(name.trim()) =>
+                    {
+                        join_projects(conn, &mine, &change.id)
+                    }
+                    (Some((mine, my_name)), _) => new_prefix(conn, &mine, &my_name),
+                    (None, _) => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn keep_deleted(&self, conn: &Connection, change: &Change) -> Step<bool> {
+        if change.table != "orch_tasks" {
+            return Ok(false);
+        }
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_requests q WHERE q.task_id=?1
+                AND q.home_machine_id IS NULL AND NOT EXISTS(
+                    SELECT 1 FROM sync_request_results r WHERE r.id=q.id AND r.state<>'gone'))",
+            [&change.id],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+/// why: the hub keeps its number, so the thread that arrives second takes the next free one.
+fn renumber(conn: &Connection, task_id: &str, taken: i64) -> Step<()> {
+    let next: i64 = conn.query_row(
+        "SELECT max(?1, (SELECT COALESCE(max(ticket_number),0) FROM orch_tasks),
+                    (SELECT COALESCE(max(last),0) FROM orch_ticket_counter)) + 1",
+        [taken],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "UPDATE orch_tasks SET ticket_number=?2 WHERE id=?1",
+        params![task_id, next],
+    )?;
+    raise_ticket_counter(conn).map_err(domain)
+}
+
+fn new_prefix(conn: &Connection, id: &str, name: &str) -> Step<()> {
+    let used: HashSet<String> = conn
+        .prepare("SELECT ticket_prefix FROM projects")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let prefix = generate_ticket_prefix(name, &used, &HashSet::new());
+    conn.execute(
+        "UPDATE projects SET ticket_prefix=?2 WHERE id=?1",
+        params![id, prefix],
+    )?;
+    Ok(())
+}
+
+/// why: the same project added on two Macs must become one, keeping this Mac's folder for it.
+fn join_projects(conn: &Connection, mine: &str, theirs: &str) -> Step<()> {
+    conn.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_adopted SELECT ?2, path, default_node_id FROM projects WHERE id=?1",
+        [mine, theirs],
+    )?;
+    for table in [
+        "orch_tasks",
+        "chats",
+        "orch_standalone_chats",
+        "orch_routing_feedback",
+        "work_items",
+    ] {
+        conn.execute(
+            &format!("UPDATE {table} SET project_id=?2 WHERE project_id=?1"),
+            [mine, theirs],
+        )?;
+    }
+    conn.execute("DELETE FROM projects WHERE id=?1", [mine])?;
+    Ok(())
+}
+
+pub fn finish_joining(conn: &Connection) -> Step<()> {
+    conn.execute_batch(
+        "UPDATE projects SET path=a.path, default_node_id=a.default_node_id
+         FROM sync_adopted a WHERE a.project_id=projects.id;
+         DELETE FROM sync_adopted WHERE project_id IN (SELECT id FROM projects);",
+    )?;
+    raise_ticket_counter(conn).map_err(domain)
+}
+
+/// why: the hub's row stands, so the refused one here has to give way before it is sent again.
+pub fn give_way(conn: &Connection, refusals: &[Refusal]) -> Step<()> {
+    for refused in refusals.iter().filter(|r| r.reason == RefusalReason::Taken) {
+        match refused.table.as_str() {
+            "orch_tasks" => {
+                let number: Option<i64> = conn
+                    .query_row(
+                        "SELECT ticket_number FROM orch_tasks WHERE id=?1",
+                        [&refused.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(number) = number {
+                    renumber(conn, &refused.id, number)?;
+                }
+            }
+            "projects" => {
+                let name: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM projects WHERE id=?1",
+                        [&refused.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(name) = name {
+                    new_prefix(conn, &refused.id, &name)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// why: sent straight to the window, because publish_event would record it and write summaries again.
+pub fn announce(state: &AppState, applied: &Applied) -> Result<(), String> {
+    let send = |event| state.events.publish(ServerEvent::OrchestratorEvent(event));
+    let mut tasks = BTreeSet::new();
+    let mut later = Vec::new();
+    for change in &applied.changes {
+        match change.table.as_str() {
+            "orch_tasks" if change.row.is_none() => send(OrchEvent::TaskDeleted {
+                task_id: change.id.clone(),
+                title: String::new(),
+                merged: false,
+            }),
+            "orch_tasks" => {
+                tasks.insert(change.id.clone());
+            }
+            "orch_decisions" | "orch_artifacts" | "orch_task_messages" => later.push(change),
+            "orch_queued_messages" | "orch_task_waits" => {
+                if let Some(id) = change.row.as_ref().and_then(|r| r["task_id"].as_str()) {
+                    tasks.insert(id.to_string());
+                }
+            }
+            "orch_artifact_annotations" => {
+                let artifact = change.row.as_ref().and_then(|r| r["artifact_id"].as_str());
+                if let Some(artifact) = artifact {
+                    artifact_changed(state, artifact)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    for id in tasks {
+        if let Some(task) = store::get_task(&state.db, &id)? {
+            send(OrchEvent::TaskUpdated { task });
+        }
+    }
+    for change in later {
+        let Some(row) = &change.row else { continue };
+        let task = match row.get("task_id").and_then(Value::as_str) {
+            Some(id) => store::get_task(&state.db, id)?,
+            None => None,
+        };
+        let Some(task) = task else { continue };
+        match change.table.as_str() {
+            "orch_decisions" => {
+                let Some(decision) = store::get_decision(&state.db, &change.id)? else {
+                    continue;
+                };
+                let task_title = task.title;
+                send(if decision.status == "pending" {
+                    OrchEvent::DecisionRequested {
+                        decision,
+                        task_title,
+                        artifacts: Vec::new(),
+                    }
+                } else {
+                    OrchEvent::DecisionResolved {
+                        decision,
+                        task_title,
+                    }
+                });
+            }
+            "orch_artifacts" => artifact_changed(state, &change.id)?,
+            _ => {
+                let said = row.get("role").and_then(Value::as_str) == Some("assistant");
+                if said
+                    && !matches!(
+                        task.status,
+                        OrchTaskStatus::Running | OrchTaskStatus::Queued
+                    )
+                {
+                    send(OrchEvent::TaskTurnFinished {
+                        task_id: task.id,
+                        title: task.title,
+                        summary: task.latest_summary,
+                        assistant_message: row
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn artifact_changed(state: &AppState, id: &str) -> Result<(), String> {
+    let Some(artifact) = store::get_artifact(&state.db, id)? else {
+        return Ok(());
+    };
+    let task_title = store::get_task(&state.db, &artifact.task_id)?
+        .map(|t| t.title)
+        .unwrap_or_default();
+    state
+        .events
+        .publish(ServerEvent::OrchestratorEvent(OrchEvent::ArtifactUpdated {
+            artifact,
+            task_title,
+            by_roger: false,
+        }));
+    Ok(())
+}
+
+pub fn announce_subject(state: &AppState, subject: Subject, id: &str) -> Result<(), String> {
+    let applied = Applied {
+        changes: state
+            .db
+            .with_conn(|conn| subject.task_id(conn, id))?
+            .map(|task_id| Change {
+                table: "orch_tasks".to_string(),
+                id: task_id,
+                home: String::new(),
+                row: Some(serde_json::Map::new()),
+            })
+            .into_iter()
+            .collect(),
+        kept: Vec::new(),
+    };
+    announce(state, &applied)?;
+    if subject == Subject::Artifact {
+        artifact_changed(state, id)?;
+    }
+    Ok(())
+}

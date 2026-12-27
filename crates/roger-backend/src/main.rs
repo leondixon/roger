@@ -15,6 +15,7 @@ mod models;
 mod runtime;
 mod sandbox_mode;
 mod server;
+mod sync;
 mod setup;
 mod ticket_prefix;
 mod worker;

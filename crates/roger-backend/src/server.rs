@@ -10,7 +10,8 @@ use crate::runtime;
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::providers;
 use crate::sandbox_mode;
-use axum::Router;
+use crate::sync;
+use axum::{middleware, Extension, Router};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +32,12 @@ pub(crate) struct ServeConfig {
 pub(crate) fn build_app(state: AppState, auth_token: Arc<String>) -> Router {
     let port = state.port;
     let session_tokens = state.session_tokens.clone();
-    auth::wrap_router(build_router(state), auth_token, session_tokens, port)
+    let sync = state.sync.clone();
+    let routes = build_router(state.clone())
+        .layer(middleware::from_fn_with_state(state, sync::away_middleware))
+        .layer(Extension(auth::PreviewSigner(auth_token.clone())));
+    sync.use_routes(routes.clone());
+    auth::wrap_router(routes, auth_token, session_tokens, port)
 }
 
 async fn shutdown_signal() {
@@ -216,6 +222,9 @@ pub(crate) async fn serve(config: ServeConfig) {
     state.hub_identity.hub = hub_mode;
     if let Some(name) = hub_name {
         state.hub_identity.name = name;
+    }
+    if let Err(e) = sync::resume(&state) {
+        eprintln!("[sync] could not start: {e}");
     }
     let _hub_backups = hub_mode.then(|| hub::backup::spawn_hub_backup_task(state.data_dir.clone()));
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();

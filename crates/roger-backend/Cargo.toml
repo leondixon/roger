@@ -16,6 +16,7 @@ path = "src/bin/roger-mock-acp.rs"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +30,7 @@ ring = "0.17"
 libc = "0.2"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 reqwest.workspace = true
+roger-sync.workspace = true
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]

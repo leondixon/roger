@@ -1,0 +1,198 @@
+use super::wire::{
+    Caller, Outcome, PullAsk, PullReply, PushAsk, PushReply, Request, RunAsk, FILES_ROUTE,
+    PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
+};
+use roger_sync::Change;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use std::fmt;
+use std::time::Duration;
+
+pub const LONG_POLL: Duration = Duration::from_secs(25);
+const ANSWER: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkError {
+    Unreachable(String),
+    Refused(String),
+    NeedsUpdate(String),
+}
+
+impl LinkError {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Unreachable(text) | Self::Refused(text) | Self::NeedsUpdate(text) => text,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Link {
+    address: String,
+    token: String,
+    client: reqwest::Client,
+}
+
+impl fmt::Debug for Link {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Link")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Link {
+    pub fn new(address: &str, token: &str) -> Result<Self, String> {
+        let url = reqwest::Url::parse(address.trim())
+            .map_err(|_| "The hub address is not valid.".to_string())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("The hub address is not valid.".to_string());
+        }
+        if token.trim().is_empty() {
+            return Err("The hub token is missing.".to_string());
+        }
+        let client = reqwest::Client::builder()
+            // why: a redirect or a system proxy would hand the token to someone else.
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(4))
+            .build()
+            .map_err(|e| format!("start the hub connection: {e}"))?;
+        Ok(Self {
+            address: url.origin().ascii_serialization(),
+            token: token.trim().to_string(),
+            client,
+        })
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.address == other.address && self.token == other.token
+    }
+
+    pub fn request(
+        &self,
+        method: reqwest::Method,
+        path_and_query: &str,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path_and_query}", self.address))
+            .bearer_auth(&self.token)
+    }
+
+    async fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        timeout: Duration,
+    ) -> Result<T, LinkError> {
+        let sent = self
+            .request(reqwest::Method::POST, path)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await;
+        read(sent).await
+    }
+
+    pub async fn pull(&self, ask: &PullAsk) -> Result<PullReply, LinkError> {
+        self.post(PULL_ROUTE, ask, LONG_POLL + ANSWER).await
+    }
+
+    pub async fn push(
+        &self,
+        caller: Caller,
+        pulled: i64,
+        changes: Vec<Change>,
+    ) -> Result<PushReply, LinkError> {
+        let ask = PushAsk {
+            caller,
+            pulled,
+            changes,
+        };
+        self.post(PUSH_ROUTE, &ask, Duration::from_secs(120)).await
+    }
+
+    pub async fn run(&self, caller: Caller, request: Request) -> Result<Outcome, LinkError> {
+        self.post(RUN_ROUTE, &RunAsk { caller, request }, ANSWER)
+            .await
+    }
+
+    pub async fn has_file(&self, name: &str) -> Result<bool, LinkError> {
+        let sent = self
+            .request(reqwest::Method::HEAD, &format!("{FILES_ROUTE}/{name}"))
+            .timeout(ANSWER)
+            .send()
+            .await
+            .map_err(unreachable)?;
+        match sent.status().as_u16() {
+            200 => Ok(true),
+            404 => Ok(false),
+            other => Err(LinkError::Refused(format!("The hub answered {other}."))),
+        }
+    }
+
+    pub async fn send_file(&self, name: &str, bytes: Vec<u8>) -> Result<(), LinkError> {
+        let sent = self
+            .request(reqwest::Method::PUT, &format!("{FILES_ROUTE}/{name}"))
+            .timeout(Duration::from_secs(300))
+            .body(bytes)
+            .send()
+            .await;
+        read::<Value>(sent).await.map(|_| ())
+    }
+
+    pub async fn fetch_file(&self, name: &str) -> Result<Option<Vec<u8>>, LinkError> {
+        let got = self
+            .request(reqwest::Method::GET, &format!("{FILES_ROUTE}/{name}"))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(unreachable)?;
+        match got.status().as_u16() {
+            200 => Ok(Some(got.bytes().await.map_err(unreachable)?.to_vec())),
+            404 => Ok(None),
+            other => Err(LinkError::Refused(format!("The hub answered {other}."))),
+        }
+    }
+}
+
+fn unreachable(error: reqwest::Error) -> LinkError {
+    LinkError::Unreachable(if error.is_timeout() {
+        "It took too long to answer.".to_string()
+    } else {
+        "It can't be reached.".to_string()
+    })
+}
+
+async fn read<T: DeserializeOwned>(
+    sent: Result<reqwest::Response, reqwest::Error>,
+) -> Result<T, LinkError> {
+    let response = sent.map_err(unreachable)?;
+    let status = response.status().as_u16();
+    if response.status().is_success() {
+        return response.json().await.map_err(|e| {
+            if e.is_decode() {
+                LinkError::NeedsUpdate("The hub runs a different version of Roger.".to_string())
+            } else {
+                unreachable(e)
+            }
+        });
+    }
+    let said = response
+        .json::<Value>()
+        .await
+        .ok()
+        .and_then(|body| body["error"].as_str().map(str::to_string));
+    Err(match status {
+        401 | 403 => LinkError::Refused("The hub did not accept the token.".to_string()),
+        404 => LinkError::NeedsUpdate("Update Roger on the hub.".to_string()),
+        426 => LinkError::NeedsUpdate(said.unwrap_or_default()),
+        502..=504 => LinkError::Unreachable("It can't be reached.".to_string()),
+        _ => LinkError::Refused(said.unwrap_or_else(|| format!("The hub answered {status}."))),
+    })
+}

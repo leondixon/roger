@@ -1,0 +1,386 @@
+mod arrivals;
+mod away;
+pub mod catalog;
+pub mod clashes;
+mod files;
+mod hub_side;
+mod link;
+mod member;
+mod requests;
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+pub use away::away_middleware;
+
+use crate::app::{AppState, AuthContext};
+use crate::events::ServerEvent;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, put};
+use axum::{Extension, Json, Router};
+use catalog::CATALOG;
+use chrono::Utc;
+use link::{Link, LinkError};
+use roger_sync::{Applied, Journal};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use wire::{Asks, Caller, MachineSeen, SyncState, SyncStatus};
+
+pub struct SyncService {
+    machine: String,
+    journal: Mutex<Option<Arc<Journal>>>,
+    link: Mutex<Option<Link>>,
+    /// why: the loops of an old connection must end before a new one starts.
+    loops: Mutex<Vec<JoinHandle<()>>>,
+    status: Mutex<SyncStatus>,
+    hub_id: Mutex<Option<String>>,
+    asks: Mutex<Asks>,
+    seen: Mutex<BTreeMap<String, MachineSeen>>,
+    shared_files: Mutex<HashSet<String>>,
+    routes: OnceLock<Router>,
+    nudged: Notify,
+    pub(self) exchanging: tokio::sync::Mutex<()>,
+    pub(self) running_requests: tokio::sync::Mutex<()>,
+}
+
+fn hold<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl SyncService {
+    pub fn new(machine: &str) -> Self {
+        Self {
+            machine: machine.to_string(),
+            journal: Mutex::default(),
+            link: Mutex::default(),
+            loops: Mutex::default(),
+            status: Mutex::default(),
+            hub_id: Mutex::default(),
+            asks: Mutex::default(),
+            seen: Mutex::default(),
+            shared_files: Mutex::default(),
+            routes: OnceLock::new(),
+            nudged: Notify::new(),
+            exchanging: tokio::sync::Mutex::default(),
+            running_requests: tokio::sync::Mutex::default(),
+        }
+    }
+
+    pub fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    pub fn use_routes(&self, routes: Router) {
+        let _ = self.routes.set(routes);
+    }
+
+    fn routes(&self) -> Result<Router, String> {
+        self.routes
+            .get()
+            .cloned()
+            .ok_or_else(|| "Roger is still starting.".to_string())
+    }
+
+    fn journal(&self) -> Result<Arc<Journal>, String> {
+        hold(&self.journal)
+            .clone()
+            .ok_or_else(|| "Syncing is off.".to_string())
+    }
+
+    fn link(&self) -> Option<Link> {
+        hold(&self.link).clone()
+    }
+
+    fn hub_id(&self) -> Option<String> {
+        hold(&self.hub_id).clone()
+    }
+
+    pub fn nudge(&self) {
+        self.nudged.notify_waiters();
+    }
+
+    fn file_is_shared(&self, name: &str) -> bool {
+        hold(&self.shared_files).contains(name)
+    }
+
+    fn mark_file_shared(&self, name: String) {
+        hold(&self.shared_files).insert(name);
+    }
+
+    fn set_state(&self, state: SyncState, detail: Option<String>) {
+        let mut status = hold(&self.status);
+        status.state = state;
+        status.detail = detail;
+        if state == SyncState::UpToDate {
+            status.last_synced_at = Some(Utc::now().to_rfc3339());
+        }
+    }
+
+    fn failed(&self, error: &LinkError) {
+        let state = match error {
+            LinkError::Unreachable(_) => SyncState::Unreachable,
+            LinkError::Refused(_) => SyncState::Refused,
+            LinkError::NeedsUpdate(_) => SyncState::NeedsUpdate,
+        };
+        self.set_state(state, Some(error.text().to_string()));
+    }
+
+    fn is_reachable(&self) -> bool {
+        matches!(
+            hold(&self.status).state,
+            SyncState::UpToDate | SyncState::Syncing
+        )
+    }
+}
+
+/// why: nothing in the database watches for changes until syncing is first turned on.
+fn turn_on(state: &AppState) -> Result<Arc<Journal>, String> {
+    if let Ok(journal) = state.sync.journal() {
+        return Ok(journal);
+    }
+    let journal = state.db.with_conn(|conn| {
+        catalog::init_tables(conn)?;
+        let journal =
+            Journal::install(conn, CATALOG, state.sync.machine()).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO sync_machines(id,name) VALUES(?1,?2)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
+            [state.sync.machine(), &state.hub_identity.name],
+        )
+        .map_err(|e| format!("save this machine's name: {e}"))?;
+        Ok(Arc::new(journal))
+    })?;
+    *hold(&state.sync.journal) = Some(journal.clone());
+    Ok(journal)
+}
+
+fn was_on(state: &AppState) -> Result<bool, String> {
+    state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_state')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// why: called at start; a hub always syncs, and a member keeps noting changes until it reconnects.
+pub fn resume(state: &AppState) -> Result<(), String> {
+    if !state.hub_identity.hub && !was_on(state)? {
+        return Ok(());
+    }
+    turn_on(state)?;
+    let started = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = requests::recover_interrupted(&started).await {
+            eprintln!("[sync] could not check interrupted changes: {e}");
+        }
+        if let Err(e) = requests::run_waiting(&started).await {
+            eprintln!("[sync] could not run waiting changes: {e}");
+        }
+        loop {
+            if let Err(e) = tidy(&started) {
+                eprintln!("[sync] could not tidy old records: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+        }
+    });
+    Ok(())
+}
+
+fn tidy(state: &AppState) -> Result<(), String> {
+    let before = (Utc::now() - chrono::Duration::days(30))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    let journal = state.sync.journal()?;
+    state.db.with_conn(|conn| {
+        requests::prune(conn, &before)?;
+        journal
+            .forget_deleted_before(conn, &before)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn caller(state: &AppState, journal: &Journal) -> Result<Caller, String> {
+    Ok(Caller {
+        machine: journal.machine().to_string(),
+        name: state.hub_identity.name.clone(),
+        schema: state
+            .db
+            .with_conn(|conn| CATALOG.fingerprint(conn).map_err(|e| e.to_string()))?,
+    })
+}
+
+async fn arrived(state: &AppState, applied: &Applied) -> Result<(), String> {
+    for gone in &applied.kept {
+        clashes::removed(state, &gone.id)?;
+    }
+    let cleared = state
+        .db
+        .with_conn(|conn| requests::clear_answered(&state.sync, conn))?;
+    arrivals::announce(state, applied)?;
+    for task in cleared {
+        arrivals::announce_subject(state, catalog::Subject::Task, &task)?;
+    }
+    requests::run_waiting(state).await
+}
+
+/// why: the window lists these beside its own, and answers go back to the Mac where the agent waits.
+fn take_asks(state: &AppState, asks: Asks) {
+    let before = std::mem::replace(&mut *hold(&state.sync.asks), asks.clone());
+    for ask in &asks.permissions {
+        if !before.permissions.iter().any(|b| b.id == ask.id) {
+            state
+                .events
+                .publish(ServerEvent::PermissionRequested(ask.clone()));
+        }
+    }
+    for old in before.permissions {
+        if !asks.permissions.iter().any(|a| a.id == old.id) {
+            state.events.publish(ServerEvent::PermissionResolved {
+                id: old.id,
+                chat_id: old.chat_id,
+                outcome: "answered".to_string(),
+                option_id: None,
+            });
+        }
+    }
+    for ask in &asks.approvals {
+        if !before.approvals.iter().any(|b| b.id == ask.id) {
+            state
+                .events
+                .publish(ServerEvent::ApprovalRequested(ask.clone()));
+        }
+    }
+    for mut old in before.approvals {
+        if !asks.approvals.iter().any(|a| a.id == old.id) {
+            old.status = "approved".to_string();
+            state.events.publish(ServerEvent::ApprovalResolved(old));
+        }
+    }
+}
+
+pub fn status(state: &AppState) -> Result<SyncStatus, String> {
+    let mut status = hold(&state.sync.status).clone();
+    let Ok(journal) = state.sync.journal() else {
+        return Ok(status);
+    };
+    let (waiting, clashes) = state.db.with_conn(|conn| {
+        Ok((
+            journal.waiting(conn).map_err(|e| e.to_string())?,
+            clashes::open_clashes(conn)?,
+        ))
+    })?;
+    status.clashes = clashes;
+    status.waiting = if state.hub_identity.hub { 0 } else { waiting };
+    status.machines = hold(&state.sync.seen).values().cloned().collect();
+    if state.hub_identity.hub {
+        status.on = true;
+        status.state = SyncState::UpToDate;
+        status.hub_name = Some(state.hub_identity.name.clone());
+    } else if status.state == SyncState::UpToDate && waiting > 0 {
+        status.state = SyncState::Syncing;
+    }
+    Ok(status)
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/sync/status", get(get_status))
+        .route("/api/sync/hub", put(connect).delete(disconnect))
+        .merge(hub_side::router())
+}
+
+fn refuse(status: StatusCode, error: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": error.into() }))).into_response()
+}
+
+fn only_the_window(auth: &AuthContext) -> Result<(), Response> {
+    match auth {
+        AuthContext::UiClient => Ok(()),
+        AuthContext::AgentSession(_) => Err(refuse(
+            StatusCode::FORBIDDEN,
+            "Agents can't change how Roger syncs.",
+        )),
+    }
+}
+
+async fn get_status(State(state): State<AppState>) -> Response {
+    match status(&state) {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    address: String,
+    token: String,
+}
+
+async fn connect(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(body): Json<ConnectBody>,
+) -> Response {
+    if let Err(refused) = only_the_window(&auth) {
+        return refused;
+    }
+    if state.hub_identity.hub {
+        return refuse(StatusCode::CONFLICT, "This Roger is the hub.");
+    }
+    let link = match Link::new(&body.address, &body.token) {
+        Ok(link) => link,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
+    };
+    if let Err(e) = turn_on(&state) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    let same = state.sync.link().is_some_and(|old| old.is_same(&link));
+    if same {
+        state.sync.nudge();
+    } else {
+        stop_loops(&state.sync).await;
+        *hold(&state.sync.link) = Some(link.clone());
+        *hold(&state.sync.status) = SyncStatus {
+            on: true,
+            state: SyncState::Connecting,
+            ..SyncStatus::default()
+        };
+        *hold(&state.sync.loops) = member::start(&state, link);
+    }
+    get_status(State(state)).await
+}
+
+async fn stop_loops(sync: &SyncService) {
+    let loops = std::mem::take(&mut *hold(&sync.loops));
+    let _between_steps = sync.exchanging.lock().await;
+    for handle in loops {
+        handle.abort();
+    }
+}
+
+async fn disconnect(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+) -> Response {
+    if let Err(refused) = only_the_window(&auth) {
+        return refused;
+    }
+    if !state.hub_identity.hub {
+        stop_loops(&state.sync).await;
+        *hold(&state.sync.link) = None;
+        *hold(&state.sync.status) = SyncStatus::default();
+        take_asks(&state, Asks::default());
+    }
+    get_status(State(state)).await
+}

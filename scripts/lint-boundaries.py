@@ -35,6 +35,7 @@ ALL_BACKEND_MODULES = frozenset(
         "coordination",
         "http",
         "hub",
+        "sync",
         "main",
         "app",
         "server",
@@ -97,6 +98,17 @@ BACKEND_ALLOWED = {
             "integrations",
             "mcp",
             "worker",
+            "app",
+        }
+    ),
+    "sync": frozenset(
+        {
+            "models",
+            "events",
+            "ticket_prefix",
+            "db",
+            "llm",
+            "coordination",
             "app",
         }
     ),

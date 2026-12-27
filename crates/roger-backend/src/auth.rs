@@ -65,7 +65,7 @@ fn check_auth_token(
 
 /// why: Lets a route open its own previews without handing it the master token.
 #[derive(Clone)]
-pub(crate) struct PreviewSigner(Arc<String>);
+pub(crate) struct PreviewSigner(pub(crate) Arc<String>);
 
 impl PreviewSigner {
     pub(crate) fn sign(&self, artifact_id: &str) -> String {
