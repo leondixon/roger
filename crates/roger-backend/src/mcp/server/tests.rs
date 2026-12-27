@@ -5,7 +5,7 @@ use crate::mcp::server::{
     acp_entries_for_chat, append_acp_entries, ChatMcpProfile,
 };
 use crate::models::{ApprovalDecisionReq, ChatMessage, CreateChatReq, CreateProjectReq};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::coordination::orchestrator::types::OrchEvent;
 use serde_json::{json, Value};
 use std::collections::HashSet;

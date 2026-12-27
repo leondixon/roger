@@ -3,7 +3,7 @@
 
 use super::types::{AuthNeed, Candidate, McpSetup, SetupMode, SetupStep, SetupTest};
 use super::{catalog, edit_setup, has_values, selected, show_saved, Card, McpSetups};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::mcp::client::{ConnectError, ConnectErrorKind, ToolInfo};
 use crate::mcp::oauth::{GrantEvent, GrantSlot, GrantStatus};
 use crate::mcp::registry::{McpServerConfig, ServerSecrets, UpsertMcpServerReq};

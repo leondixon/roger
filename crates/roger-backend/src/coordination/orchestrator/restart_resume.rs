@@ -3,7 +3,7 @@ use super::bus::has_remaining_pending_gates;
 use super::store::{self, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_manager::start_or_hold;
 use super::types::{LoopPhase, OrchEvent, OrchTask, OrchTaskStatus};
-use crate::http::AppState;
+use crate::app::AppState;
 use std::collections::HashSet;
 use std::time::Duration;
 

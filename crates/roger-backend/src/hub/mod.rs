@@ -1,7 +1,7 @@
 pub mod backup;
 pub mod cli;
 
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::mcp::secrets::write_private;
 use axum::{extract::State, routing::get, Json, Router};
 use serde::{Deserialize, Serialize};

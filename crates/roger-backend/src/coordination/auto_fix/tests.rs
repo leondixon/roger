@@ -6,7 +6,7 @@ use crate::coordination::orchestrator::store::{
 };
 use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{AppSettings, CreateProjectReq};
 use crate::runtime::agent_registry::AgentRegistry;
 use base64::{engine::general_purpose::STANDARD, Engine as _};

@@ -7,7 +7,7 @@ use super::routes::{
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
 use super::types::{AfterResolve, ConflictResolution, OrchEvent, OrchTask, OrchTaskStatus};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::workspace::git_diff;
 use std::path::Path;
 

@@ -1,11 +1,10 @@
-use super::{
-    err_resp, resolve_chat_workspace, ActiveStreamEntry, AppState, AuthContext,
-    MAX_ATTACHMENT_BYTES,
-};
+use crate::app::{ActiveStreamEntry, AppState, AuthContext};
+use crate::workspace::locate::resolve_chat_workspace;
+use super::{err_resp, MAX_ATTACHMENT_BYTES};
 use crate::coordination::orchestrator::bus::resolve_orchestrator_dispatcher_agent_and_model;
 use crate::coordination::orchestrator::fallback::{self, Retarget, TurnOutcome};
 use crate::runtime::provider_limits::{self, LimitProvider};
-use crate::http::ws::ServerEvent;
+use crate::events::ServerEvent;
 use crate::models::*;
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

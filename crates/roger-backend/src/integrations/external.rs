@@ -2,7 +2,7 @@ use crate::db::Database;
 use crate::integrations::slack::{SlackState, SlackStatus};
 use crate::workspace::git_diff;
 use crate::models::{AppSettings, AttachedContextItem, BrowserScreenshot};
-use crate::http::ws::{EventHub, ServerEvent};
+use crate::events::{EventHub, ServerEvent};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

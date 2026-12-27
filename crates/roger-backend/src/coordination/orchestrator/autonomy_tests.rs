@@ -8,7 +8,7 @@ use super::store::{
 use super::types::{
     AutonomyMode, OrchDecisionOption, OrchDecisionQuestion, OrchEvent, OrchTaskStatus,
 };
-use crate::http::ws::ServerEvent;
+use crate::events::ServerEvent;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::time::Duration;

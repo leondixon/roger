@@ -8,7 +8,7 @@ use super::ticket_graph::{
     build_ticket_waves, TicketReadiness, TicketWaveCandidate, TicketWaveResponse,
 };
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::integrations::external::{ExternalIntegrations, LinearIssueScope, LinearUpdateReq};
 use crate::models::AppSettings;
 use crate::runtime::compute_monitor::{evaluate_thread_cap, AutoPauseTrigger};

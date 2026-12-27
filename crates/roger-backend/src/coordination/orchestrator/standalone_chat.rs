@@ -8,7 +8,7 @@ use super::types::{
     OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{AttachedContextItem, Attachment, ChatMessage, Project, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

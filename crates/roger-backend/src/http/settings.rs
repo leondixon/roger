@@ -1,4 +1,5 @@
-use super::{err_resp, AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
+use super::err_resp;
 use crate::coordination::orchestrator::fallback;
 use crate::models::{
     AgentStatusView, PatchSettingsReq, TestIntegrationReq, UpsertAgentReq,
@@ -266,7 +267,7 @@ async fn patch_settings(
             }
             state
                 .events
-                .publish(crate::http::ws::ServerEvent::SettingsUpdated(s.clone()));
+                .publish(crate::events::ServerEvent::SettingsUpdated(s.clone()));
             state.workers.on_hub_config_changed(state.clone());
             Json(s).into_response()
         }

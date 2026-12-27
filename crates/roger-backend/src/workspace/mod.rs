@@ -9,6 +9,7 @@
 pub mod cargo_seed;
 pub mod change_guide;
 pub mod git_diff;
+pub(crate) mod locate;
 pub mod markdown_files;
 pub mod repo_index;
 pub mod review_hunks;

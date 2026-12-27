@@ -1,7 +1,7 @@
 //! The AI pass over a rated diff: it may raise a hunk, explain it and group hunks into stories,
 //! but it can never collapse one a safety rule marked.
 
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{AppSettings, ChangeGuideResponse, HunkReview, HunkVerdict, RankingState, ReviewHunk, ReviewLevel};
 use crate::runtime::acp_transport::strip_integration_credentials;
 use crate::runtime::providers;

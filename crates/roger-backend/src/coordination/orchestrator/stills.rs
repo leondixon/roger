@@ -3,7 +3,7 @@
 
 use super::routes::{artifact_html, SafeFileError};
 use super::types::OrchArtifact;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::PreviewSigner;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

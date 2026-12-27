@@ -3,7 +3,7 @@
 use super::store;
 use super::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::integrations::external::LinearIssue;
 use axum::http::StatusCode;
 use serde::Serialize;

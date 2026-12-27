@@ -20,7 +20,7 @@ use crate::runtime::engine_errors;
 use crate::runtime::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
 use crate::runtime::providers;
 use crate::workspace::skills::{self, SkillInfo, SkillsResponse};
-use crate::http::ws::{EventHub, ServerEvent};
+use crate::events::{EventHub, ServerEvent};
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};

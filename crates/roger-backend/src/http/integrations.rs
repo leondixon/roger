@@ -1,7 +1,6 @@
-use super::{
-    err_resp, resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace,
-    AppState, AuthContext,
-};
+use crate::app::{AppState, AuthContext};
+use crate::workspace::locate::{resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace};
+use super::err_resp;
 use crate::coordination::orchestrator::slack_threads;
 use crate::integrations::approval_gate::ApprovalOutcome;
 use crate::integrations::external::{

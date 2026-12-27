@@ -8,7 +8,7 @@ use super::runner::spawn_task_turn;
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::types::{OrchTask, OrchTaskStatus};
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{
     AppSettings, PatchSettingsReq, TierFallbackProfile, TierModelChoice, UpsertAgentReq,
 };

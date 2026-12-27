@@ -2,7 +2,7 @@ use crate::coordination::orchestrator::types::{
     OrchEvent, OrchTask, ResolvedRunTarget, RunTargetSource, StartTaskTestRunReq,
     StartTaskTestRunResponse, TaskTestRun,
 };
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{sanitize_run_commands, RunCommandSpec, UpdateProjectReq};
 use crate::workspace::run_targets::resolve_task_run_targets;
 use crate::workspace::terminal::{CommandSessionParams, TerminalManager};

@@ -1,6 +1,8 @@
+mod app;
 mod coordination;
 mod creator;
 mod db;
+mod events;
 #[cfg(test)]
 mod e2e_tests;
 mod http;
@@ -17,7 +19,8 @@ mod worker;
 mod workspace;
 
 use crate::db::Database;
-use crate::http::{build_router, AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
+use crate::http::build_router;
 use crate::runtime::acp_manager::{SessionTokenInfo, SessionTokenStore};
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use crate::runtime::agent_registry::AgentRegistry;
@@ -616,7 +619,7 @@ pub(crate) async fn serve(config: ServeConfig) {
             let metric_throttled = compute_state.compute.is_metric_throttled(&settings);
             compute_state
                 .events
-                .publish(http::ws::ServerEvent::ComputeStatsUpdated(snap));
+                .publish(crate::events::ServerEvent::ComputeStatsUpdated(snap));
             let paused_one =
                 crate::coordination::orchestrator::ticket_manager::maybe_auto_pause_running_task(
                     &compute_state,

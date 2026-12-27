@@ -2,7 +2,7 @@
 
 use super::types::SetupMode;
 use super::{guard, OpenRequest};
-use crate::http::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
 use serde_json::{json, Value};
 

@@ -91,8 +91,8 @@ mod tests {
     use super::types::*;
     use super::*;
     use crate::db::Database;
-    use crate::http::ws::ServerEvent;
-    use crate::http::AppState;
+    use crate::events::ServerEvent;
+    use crate::app::AppState;
     use crate::models::{PatchSettingsReq, PermissionOption, PermissionRequestEvent};
     use crate::runtime::agent_registry::AgentRegistry;
     use axum::http::StatusCode;

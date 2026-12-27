@@ -1,4 +1,5 @@
-use crate::http::{err_resp, AppState};
+use crate::app::AppState;
+use crate::http::err_resp;
 use crate::worker::protocol::{PatchWorkerReq, WorkerPairReq, WorkerSyncConfigReq};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;

@@ -18,7 +18,7 @@ fn sample_attachment(id: &str, name: &str) -> Attachment {
     }
 }
 
-async fn wait_for_streaming(state: &crate::http::AppState, id: &str) {
+async fn wait_for_streaming(state: &crate::app::AppState, id: &str) {
     tokio::time::timeout(Duration::from_secs(15), async {
         while !state
             .orchestrator

@@ -1,8 +1,8 @@
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
-use crate::http::ws::ServerEvent;
-use crate::http::{AppState, AuthContext};
+use crate::events::ServerEvent;
+use crate::app::{AppState, AuthContext};
 use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
 use crate::models::{GitDiffResponse, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;

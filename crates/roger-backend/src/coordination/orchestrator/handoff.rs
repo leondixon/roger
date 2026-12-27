@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde_json::{json, Value};
 
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 
 use super::routes::read_artifact_text;
 use super::runner::resolve_task_workspace;

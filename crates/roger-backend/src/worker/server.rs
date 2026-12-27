@@ -1,5 +1,5 @@
 use crate::db::{Database, PersistedAcpSession};
-use crate::http::ws::{EventHub, ServerEvent};
+use crate::events::{EventHub, ServerEvent};
 use crate::mcp::registry::McpRegistry;
 use crate::models::{ChatMessage, PermissionDecisionReq, Project};
 use crate::runtime::acp_manager::{

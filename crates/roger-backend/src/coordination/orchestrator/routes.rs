@@ -43,9 +43,9 @@ use super::types::{
     TaskRunTargetsResponse,
 };
 use crate::coordination::sandbox;
-use crate::http::ws::ServerEvent;
+use crate::events::ServerEvent;
 use crate::http::workspace::stream_file_range;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{Attachment, ChangeGuideResponse, GitDiffResponse, RankingState, UpdateChatReq};
 use crate::workspace::{
     git_diff::{

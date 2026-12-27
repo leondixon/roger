@@ -1,6 +1,7 @@
-use super::{err_resp, AppState};
+use crate::app::AppState;
+use super::err_resp;
 use crate::db::ProjectWriteError;
-use crate::http::ws::ServerEvent;
+use crate::events::ServerEvent;
 use crate::models::{
     CreateProjectReq, Project, UpdateProjectReq,
 };

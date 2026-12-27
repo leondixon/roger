@@ -15,7 +15,7 @@ pub mod types;
 mod tests;
 
 use crate::coordination::orchestrator::types::OrchEvent;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::mcp::oauth::{GrantStatus, McpOAuth};
 use crate::mcp::registry::{McpRegistry, McpServerConfig, ServerSecrets};
 use backend::{Backend, Live};

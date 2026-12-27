@@ -9,8 +9,8 @@ use super::bus::{
 };
 use super::types::OrchTask;
 use crate::db::Database;
-use crate::http::ws::ServerEvent;
-use crate::http::AppState;
+use crate::events::ServerEvent;
+use crate::app::AppState;
 use crate::models::{AppSettings, TierModelChoice};
 use crate::runtime::build_team::{direct_build, BuildTeam};
 use crate::runtime::acp_manager::{AcpSessionManager, AcpStreamEvent, AcpTurnRequest};

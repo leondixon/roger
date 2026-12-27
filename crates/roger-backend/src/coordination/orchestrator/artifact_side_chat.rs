@@ -12,7 +12,7 @@ use super::types::{
 };
 use crate::db::Database;
 use crate::http::chats::write_attachment;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{Attachment, ChatMessage, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{

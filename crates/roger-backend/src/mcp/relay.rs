@@ -1,7 +1,7 @@
 //! Forwards agents' requests to remote MCP servers, adding the keys or sign-in Roger holds, so no
 //! agent process ever sees them. Also serves the page a browser sign-in returns to.
 
-use crate::http::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
 use crate::mcp::oauth::{CallbackQuery, GrantSlot};
 use crate::mcp::registry::{
     expand_env_placeholders, host_label, is_secure_url, McpServerConfig, RelayRefusal,

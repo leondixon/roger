@@ -33,8 +33,8 @@ use crate::coordination::orchestrator::types::{
     OrchEvent, OrchLoopConfig, OrchLoopState, OrchSuggestedAction, OrchTask, OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::http::ws::ServerEvent;
-use crate::http::{AppState, AuthContext};
+use crate::events::ServerEvent;
+use crate::app::{AppState, AuthContext};
 use crate::mcp::server::protocol::{
     arg_bool, arg_required_str, arg_str, arg_str_raw, arg_usize, handle_mcp_http, ToolDef,
     ToolOutput,

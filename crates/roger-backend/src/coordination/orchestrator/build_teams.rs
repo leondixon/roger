@@ -5,7 +5,7 @@ use super::turbo;
 use super::types::{compact_single_line, OrchTask, OrchTaskStatus};
 use super::waits::{self, WaitRule::Finished};
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::runtime::acp_manager::format_agy_subagent_model_name;
 use crate::runtime::build_team::{agent_for_model, BuildTeam};
 use crate::workspace::git_diff;

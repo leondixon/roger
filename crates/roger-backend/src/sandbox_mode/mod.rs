@@ -11,7 +11,7 @@ pub use guard::{check_data_dir, force_exit_after, force_exit_soon, launcher_gone
 pub use seed::{seed, SEEDED_FILE};
 pub use stand_ins::integration_urls;
 
-use crate::http::AppState;
+use crate::app::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

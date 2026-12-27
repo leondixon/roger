@@ -5,7 +5,7 @@ use super::types::{
     SetupStep, SetupTest,
 };
 use super::{catalog, choose_typed, guard, idle_index, show_saved, Card, McpSetups, SetupError};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::mcp::oauth::{GrantSlot, GrantStatus};
 use crate::mcp::registry::ServerSecrets;
 use std::collections::HashMap;

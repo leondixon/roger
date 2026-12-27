@@ -5,8 +5,8 @@ use super::types::{compact_single_line, OrchArtifact, OrchDecision, OrchEvent, O
 use crate::creator::video::storyboard::SceneLayout;
 use crate::creator::video::{render_explainer_video, RenderOptions, Storyboard};
 use crate::db::Database;
-use crate::http::ws::ServerEvent;
-use crate::http::AppState;
+use crate::events::ServerEvent;
+use crate::app::AppState;
 use crate::models::AppSettings;
 use serde_json::json;
 use std::collections::HashMap;

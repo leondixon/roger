@@ -6,7 +6,7 @@ mod repo;
 mod tests;
 mod threads;
 
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{CreateProjectReq, PatchSettingsReq};
 use chrono::Utc;
 use std::path::Path;

@@ -10,8 +10,8 @@ use crate::coordination::orchestrator::store::{
 use crate::coordination::orchestrator::types::{
     OrchDecisionOption, OrchDecisionQuestion, OrchSuggestedAction, OrchTaskStatus,
 };
-use crate::http::ws::ServerEvent;
-use crate::http::AppState;
+use crate::events::ServerEvent;
+use crate::app::AppState;
 use crate::models::{PermissionOption, PermissionRequestEvent};
 use crate::workspace::git_diff;
 use chrono::{Duration, Utc};

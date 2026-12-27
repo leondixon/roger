@@ -11,7 +11,7 @@ use super::types::{
     OrchPlanEdit, OrchPlanQuestionUpdate, OrchPlanSideChat, OrchPlanSideChatEdit, OrchTask,
 };
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{Attachment, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use axum::{
@@ -1557,7 +1557,8 @@ mod tests {
         CreateOrchArtifactParams, CreateOrchDecisionParams, CreateOrchTaskParams,
     };
     use crate::coordination::orchestrator::types::OrchDecisionOption;
-    use crate::http::{build_router, AppState};
+    use crate::app::AppState;
+    use crate::http::build_router;
     use crate::runtime::agent_registry::AgentRegistry;
     use serde_json::Value;
     use tokio::net::TcpListener;

@@ -1,4 +1,4 @@
-use crate::http::ws::{EventHub, ServerEvent};
+use crate::events::{EventHub, ServerEvent};
 use crate::integrations::external::augmented_path_os;
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use base64::{engine::general_purpose::STANDARD, Engine as _};

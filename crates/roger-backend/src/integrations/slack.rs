@@ -2,7 +2,7 @@
 //! approval-ready posting.
 
 use crate::db::Database;
-use crate::http::ws::EventHub;
+use crate::events::EventHub;
 use crate::integrations::approval_gate::{ApprovalGate, ApprovalOutcome};
 use crate::integrations::external::ExternalIntegrations;
 use crate::models::AppSettings;
@@ -2189,7 +2189,7 @@ pub mod test_stub {
 mod tests {
     use super::test_stub::{spawn, Stub};
     use super::*;
-    use crate::http::AppState;
+    use crate::app::AppState;
     use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord, CreateChatReq};
     use crate::runtime::agent_registry::AgentRegistry;
     use tokio::task::JoinHandle;

@@ -6,7 +6,7 @@ use super::types::{
     compact_single_line, OrchActivityStep, OrchActivitySummary, OrchArtifact, OrchDecision,
     OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{AppSettings, ToolCallRecord};
 use crate::runtime::providers;
 use chrono::{SecondsFormat, Utc};

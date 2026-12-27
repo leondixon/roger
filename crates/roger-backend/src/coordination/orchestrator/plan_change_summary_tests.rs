@@ -3,7 +3,8 @@ use super::plan_change_summary::{
 };
 use super::store::{self, CreateOrchArtifactParams, CreateOrchTaskParams};
 use crate::db::Database;
-use crate::http::{build_router, AppState};
+use crate::app::AppState;
+use crate::http::build_router;
 use crate::runtime::agent_registry::AgentRegistry;
 use reqwest::StatusCode;
 use serde_json::{json, Value};

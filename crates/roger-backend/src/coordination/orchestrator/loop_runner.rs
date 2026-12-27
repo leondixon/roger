@@ -9,7 +9,7 @@ use super::types::{
     OrchLoopCheckResult, OrchLoopConfig, OrchLoopState, OrchTask, OrchTaskStatus,
     MAX_LOOP_ITERATIONS,
 };
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::Attachment;
 use crate::runtime::build_slots;
 use crate::runtime::process_tree::{self, ProcessSnapshot};

@@ -3,7 +3,7 @@
 
 use super::types::SetupStep;
 use super::{McpSetups, OpenRequest, SetupError};
-use crate::http::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},

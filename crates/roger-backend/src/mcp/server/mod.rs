@@ -4,7 +4,7 @@ pub mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::http::AppState;
+use crate::app::AppState;
 use axum::{
     routing::post,
     Router,

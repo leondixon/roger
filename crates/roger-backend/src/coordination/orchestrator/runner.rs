@@ -10,7 +10,7 @@ use super::types::{
     OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::db::Database;
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::models::{AppSettings, Attachment, ChatMessage, Project, ToolCallRecord};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use crate::workspace::git_diff;
@@ -2517,7 +2517,7 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let db = crate::db::Database::open(&tmp).unwrap();
         let agents = AgentRegistry::open(&tmp).unwrap();
-        let state = crate::http::AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+        let state = crate::app::AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
         let proj = state
             .db
             .create_project(CreateProjectReq {

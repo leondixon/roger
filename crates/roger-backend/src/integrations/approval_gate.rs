@@ -1,7 +1,7 @@
 use crate::coordination::orchestrator::turbo;
 use crate::db::Database;
 use crate::models::{ApprovalDecisionReq, ApprovalRequestRecord};
-use crate::http::ws::{EventHub, ServerEvent};
+use crate::events::{EventHub, ServerEvent};
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::HashMap;

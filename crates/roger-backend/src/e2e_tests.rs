@@ -6,8 +6,8 @@ use crate::models::{
     ActiveStreamSnapshot, AppSettings, AttachedContextItem, ChatMessage, CreateChatReq,
     CreateProjectReq, PermissionDecisionReq,
 };
-use crate::http::AppState;
-use crate::http::ws::ServerEvent;
+use crate::app::AppState;
+use crate::events::ServerEvent;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1487,7 +1487,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         state.agents.clone(),
         state.mcp.clone(),
         crate::runtime::acp_manager::SessionTokenStore::new(),
-        crate::http::ws::EventHub::new(),
+        crate::events::EventHub::new(),
         state.port,
     );
 
@@ -1553,7 +1553,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         state.agents.clone(),
         state.mcp.clone(),
         crate::runtime::acp_manager::SessionTokenStore::new(),
-        crate::http::ws::EventHub::new(),
+        crate::events::EventHub::new(),
         state.port,
     );
     let (tx3, mut rx3) = mpsc::channel::<AcpStreamEvent>(64);
@@ -1971,7 +1971,7 @@ async fn test_non_sse_chat_send_202_409_ws_broadcast_and_mcp_roundtrip() {
         let (tx, _rx) = oneshot::channel::<()>();
         state.active_streams.lock().await.insert(
             chat_id.clone(),
-            crate::http::ActiveStreamEntry {
+            crate::app::ActiveStreamEntry {
                 stream_id: "synthetic-stream".into(),
                 cancel_tx: Some(tx),
                 snapshot: ActiveStreamSnapshot {

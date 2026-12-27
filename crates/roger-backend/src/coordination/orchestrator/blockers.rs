@@ -14,7 +14,7 @@ use super::types::{
     compact_single_line, AfterResolve, OrchEvent, OrchTask, OrchTaskBlocker, OrchTaskStatus,
 };
 use super::waits::{self, WaitRule::Settled};
-use crate::http::AppState;
+use crate::app::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
 use std::collections::HashSet;

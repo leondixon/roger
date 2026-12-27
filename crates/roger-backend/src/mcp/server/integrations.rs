@@ -5,7 +5,7 @@ use crate::mcp::server::protocol::{
     arg_required_str, arg_str, arg_str_any, arg_str_or_num, arg_str_raw, arg_usize,
     handle_mcp_http, ToolDef, ToolOutput,
 };
-use crate::http::{AppState, AuthContext};
+use crate::app::{AppState, AuthContext};
 use axum::{
     body::Bytes,
     extract::{Extension, State},
