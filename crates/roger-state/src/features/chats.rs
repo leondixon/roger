@@ -46,6 +46,15 @@ pub struct LiveReply {
     stopped: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuoteSource {
+    pub text: String,
+    pub region: Option<String>,
+    pub decision_id: Option<String>,
+    pub artifact_id: Option<String>,
+    pub heading: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatsState {
@@ -67,6 +76,10 @@ pub struct ChatsState {
     pub(crate) opening_reply: Option<String>,
     pub skills: Vec<SkillInfo>,
     pub screenshots: Vec<BrowserScreenshot>,
+    #[serde(skip)]
+    pub quote_sources: HashMap<String, QuoteSource>,
+    #[serde(skip)]
+    pub highlighted_quote: Option<String>,
 }
 
 impl ChatsState {
@@ -203,7 +216,19 @@ impl AppState {
                 return self.send_standalone(chat_id, starter);
             }
             ChatsAction::StartThread { chat_id } => return self.start_thread_from_chat(&chat_id),
-            ChatsAction::Quote { field, text, at } => return self.quote_passage(field, &text, at),
+            ChatsAction::Quote {
+                field,
+                text,
+                at,
+                region,
+            } => return self.quote_passage(field, &text, at, region),
+            ChatsAction::JumpToQuote {
+                quote,
+                region,
+                decision_id,
+                artifact_id,
+                heading,
+            } => return self.jump_to_quote(quote, region, decision_id, artifact_id, heading),
             ChatsAction::SideChatOnPassage { decision_id, text } => {
                 return self.side_chat_on_passage(decision_id, &text);
             }

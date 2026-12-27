@@ -81,6 +81,9 @@ pub enum TestStep {
     ShiftClick {
         test_id: String,
     },
+    CmdClick {
+        test_id: String,
+    },
     Hover {
         test_id: String,
     },
@@ -612,6 +615,29 @@ impl<R: ViewRenderer> TestHarness<R> {
         Ok([down, up].into_iter().flatten().flatten().last())
     }
 
+    pub fn cmd_click_test_id(&mut self, test_id: &str) -> Result<Option<UiAction>> {
+        let point = self.point_on(test_id)?;
+        self.cmd_click_point(point)
+    }
+
+    pub fn cmd_click_point(&mut self, point: Point) -> Result<Option<UiAction>> {
+        self.ui_time += 1.0;
+        self.send(InputEvent::PointerMove(point))?;
+        let down = self.send(InputEvent::PointerDown {
+            point,
+            button: PointerButton::Primary,
+            modifiers: Modifiers {
+                cmd: true,
+                ..Modifiers::default()
+            },
+        })?;
+        let up = self.send(InputEvent::PointerUp {
+            point,
+            button: PointerButton::Primary,
+        })?;
+        Ok([down, up].into_iter().flatten().flatten().last())
+    }
+
     pub fn click_point(&mut self, point: Point) -> Result<Option<UiAction>> {
         self.ui_time += 1.0;
         Ok(self.click_at(point)?.pop())
@@ -804,6 +830,10 @@ impl<R: ViewRenderer> TestHarness<R> {
                 TestStep::ShiftClick { test_id } => {
                     self.shift_click_test_id(test_id)
                         .with_context(|| format!("step {index} (shift_click '{test_id}') failed"))?;
+                }
+                TestStep::CmdClick { test_id } => {
+                    self.cmd_click_test_id(test_id)
+                        .with_context(|| format!("step {index} (cmd_click '{test_id}') failed"))?;
                 }
                 TestStep::Drag { from, to } => {
                     self.drag(from, to)
@@ -1239,6 +1269,7 @@ mod tests {
                         test_id: Some("autonomous-btn".to_string()),
                         bounds: btn_bounds,
                         action: Some(UiAction::ToggleAutonomous),
+                        cmd_action: None,
                         focusable: true,
                         cursor: CursorKind::Pointer,
                     },
@@ -1247,6 +1278,7 @@ mod tests {
                         test_id: Some("composer-input".to_string()),
                         bounds: input_bounds,
                         action: Some(UiAction::FocusComposer),
+                        cmd_action: None,
                         focusable: true,
                         cursor: CursorKind::Text,
                     },
@@ -1255,6 +1287,7 @@ mod tests {
                         test_id: Some("first-task".to_string()),
                         bounds: task_bounds,
                         action: Some(UiAction::SelectTask(first_task_id)),
+                        cmd_action: None,
                         focusable: true,
                         cursor: CursorKind::Pointer,
                     },

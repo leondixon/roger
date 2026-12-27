@@ -932,7 +932,7 @@ impl AppState {
         self.set_success_toast(format!("Sent {count} {noun} to thread"));
     }
 
-    fn show_passage(
+    pub(crate) fn show_passage(
         &mut self,
         artifact_id: String,
         text: String,

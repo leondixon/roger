@@ -672,6 +672,9 @@ pub fn markdown_virtual(
             top -= 2.0;
         }
         normalize_artifact_markdown(&mut el, tokens);
+        if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
+            roger_kit::rich::highlight_text(&mut el, &[quote], tokens.warning.with_alpha(0.24));
+        }
         Element::row(Role::ListItem)
             .with_style(
                 LayoutStyle::row()

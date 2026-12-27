@@ -1,8 +1,8 @@
 use crate::rich_edit::{InlineStyle, RichDoc};
 use crate::Interaction;
 use roger_core::{
-    EditorLine, EditorRegion, EditorSpan, FontKind, KeyCode, Modifiers, Point, ResolvedTokens,
-    Secrecy, SubmitKey, TextAlign, TextMeasurer, TextStyle, UiAction,
+    EditorLine, EditorRegion, EditorSpan, EditorSpanAction, FontKind, KeyCode, Modifiers, Point,
+    ResolvedTokens, Secrecy, SubmitKey, TextAlign, TextMeasurer, TextStyle, UiAction,
 };
 use roger_layout::editor::{drawn_offsets, line_align_offset, line_of, wrap_lines, x_in_line};
 use roger_layout::{EditorSpec, Element, LayoutStyle};
@@ -1096,6 +1096,7 @@ pub struct FieldProps<'a> {
     pub submit_key: SubmitKey,
     pub on_submit: Option<UiAction>,
     pub spans: Vec<EditorSpan>,
+    pub cmd_actions: Vec<EditorSpanAction>,
     pub catch_all: bool,
     pub secrecy: Secrecy,
     pub spellcheck: bool,
@@ -1113,6 +1114,7 @@ impl Default for FieldProps<'_> {
             submit_key: SubmitKey::Enter,
             on_submit: None,
             spans: Vec::new(),
+            cmd_actions: Vec::new(),
             catch_all: false,
             secrecy: Secrecy::Open,
             spellcheck: false,
@@ -1139,6 +1141,11 @@ pub fn text_field(
     // why: spans were computed on the committed text and would be shifted by composed text.
     let spans = if marked.is_none() {
         props.spans
+    } else {
+        Vec::new()
+    };
+    let cmd_actions = if marked.is_none() {
+        props.cmd_actions
     } else {
         Vec::new()
     };
@@ -1172,6 +1179,7 @@ pub fn text_field(
             selection_color: tokens.accent_color.with_alpha(0.35),
             caret_color: tokens.accent_color,
             spans,
+            cmd_actions,
             blocks: Vec::new(),
             supports_formatting: false,
             slack_people: Vec::new(),
@@ -1253,6 +1261,7 @@ pub fn slack_text_field(
             selection_color: tokens.accent_color.with_alpha(0.35),
             caret_color: tokens.accent_color,
             spans,
+            cmd_actions: Vec::new(),
             blocks,
             supports_formatting: true,
             slack_people: people

@@ -143,6 +143,10 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     ) {
         return area;
     }
+    let mut rendered = markdown(ctx, task, key, source);
+    if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
+        roger_kit::rich::highlight_text(&mut rendered, &[quote], ctx.tokens.warning.with_alpha(0.24));
+    }
     let page = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -150,7 +154,7 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
                 .max_w(READING_WIDTH)
                 .shrink(0.0),
         )
-        .child(markdown(ctx, task, key, source))
+        .child(rendered)
         .selection_region(selection::region(artifact));
     let mut area = scroll_area(ctx.ui, &id, ctx.tokens).child(page);
     area.style.flex_grow = 1.0;

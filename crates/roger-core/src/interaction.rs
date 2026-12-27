@@ -214,6 +214,8 @@ pub struct EditorRegion {
     pub visual_lines: Vec<EditorVisualLine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slack_people: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cmd_actions: Vec<EditorSpanAction>,
     pub caret: Rect,
     /// why: blinking the caret must not need a layout.
     pub caret_command: Option<usize>,
@@ -296,11 +298,20 @@ pub struct Gestures {
     pub on_context: Option<UiAction>,
     pub on_double_click: Option<UiAction>,
     pub on_shift_click: Option<UiAction>,
+    #[serde(default)]
+    pub on_cmd_click: Option<UiAction>,
     pub drag: Option<String>,
     pub accepts: Option<String>,
     pub accepts_files: bool,
     pub zooms: bool,
     pub tooltip: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditorSpanAction {
+    pub start: usize,
+    pub end: usize,
+    pub action: UiAction,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

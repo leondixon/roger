@@ -194,6 +194,7 @@ fn walk_and_emit<'a>(
                 } else {
                     element.action.clone()
                 },
+                cmd_action: None,
                 focusable: element.focusable && !element.disabled,
                 cursor: element.cursor,
             });
@@ -549,12 +550,16 @@ fn emit_span_actions(
     ctx: &mut EmitContext<'_>,
     child_ids: &mut Vec<NodeId>,
 ) {
-    if text.spans.iter().all(|s| s.action.is_none() && s.hover.is_none()) {
+    if text
+        .spans
+        .iter()
+        .all(|s| s.action.is_none() && s.cmd_action.is_none() && s.hover.is_none())
+    {
         return;
     }
     let layout = ctx.measurer.layout_rich(text, Some(bounds.width));
     for (idx, span) in text.spans.iter().enumerate() {
-        if span.action.is_none() && span.hover.is_none() {
+        if span.action.is_none() && span.cmd_action.is_none() && span.hover.is_none() {
             continue;
         }
         let rects: Vec<Rect> = layout
@@ -606,6 +611,7 @@ fn emit_span_actions(
                     test_id: test_id.clone(),
                     bounds: visible,
                     action: span.action.clone(),
+                    cmd_action: span.cmd_action.clone(),
                     focusable: span.action.is_some(),
                     cursor: if span.action.is_some() {
                         CursorKind::Pointer

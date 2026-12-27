@@ -1,11 +1,13 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, DocumentsAction, Edges, FontKind, FontWeight, IconKind, MdEvent,
-    NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan, TextStyle,
-    UiAction,
+    BlockBreak, Border, ChatsAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    MdEvent, NativeAction, ObjectFit, Role, Selectable, ShellAction, Size, TextAlign, TextSpan,
+    TextStyle, UiAction,
 };
-use roger_kit::rich::reference_hover;
-use roger_kit::{label, paragraph, rich::MarkdownView, scroll_area, stick_to_end, virtual_list};
+use roger_kit::rich::{highlight_text, reference_hover};
+use roger_kit::{
+    label, paragraph, rich::MarkdownView, scroll_area, stick_to_end, virtual_list_around,
+};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{format_tool_activity, Attachment, ToolCallRecord};
 use roger_state::features::chats::LiveReply;
@@ -13,6 +15,7 @@ use roger_state::logic::plan::decision_chat::streaming_body;
 use roger_state::logic::integrations::linear_mentions::{
     issue_preview, tokenize_composer_text, RichSegmentKind,
 };
+use roger_state::DeckCardKind;
 
 const SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
@@ -113,7 +116,18 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
     };
     let count = entry_count + tail.len();
     let marks = crate::features::status_chips::status_marks(ctx);
-    let mut list = virtual_list(ctx.ui, &props.id, count, 180.0, ctx.tokens, |index| {
+    let focus_row = ctx
+        .ui
+        .pending_reveal_texts(&props.id)
+        .and_then(|texts| find_matching_entry(&props.entries, texts));
+    let mut list = virtual_list_around(
+        ctx.ui,
+        &props.id,
+        count,
+        180.0,
+        focus_row,
+        ctx.tokens,
+        |index| {
         let row = if index < entry_count {
             Row::Entry(index)
         } else {
@@ -205,7 +219,7 @@ fn message(
             column = column.child(attachments(ctx, entry.attachments));
         }
         if !entry.content.is_empty() {
-            column = column.child(bubble(ctx, &key, entry.content));
+            column = column.child(bubble(ctx, props, &key, entry.content));
         }
         return column;
     }
@@ -218,7 +232,7 @@ fn message(
         column = column.child(lookups(ctx, entry.tool_calls.len()));
     }
     if !entry.content.is_empty() {
-        column = column.child(markdown(
+        let mut rendered = markdown(
             ctx,
             &key,
             entry.content,
@@ -226,7 +240,11 @@ fn message(
             props.task_id,
             props.chat_id,
             marks,
-        ));
+        );
+        if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
+            highlight_text(&mut rendered, &[quote], ctx.tokens.warning.with_alpha(0.24));
+        }
+        column = column.child(rendered);
     }
     if !entry.attachments.is_empty() {
         column = column.child(attachments(ctx, entry.attachments));
@@ -241,7 +259,7 @@ fn prompt(ctx: &RenderCtx<'_>, props: &Transcript<'_>, text: &str) -> Element {
     let key = format!("{}-pending", props.id);
     user_column(props.kind, "Your message")
         .with_test_id(key.clone())
-        .child(bubble(ctx, &key, text))
+        .child(bubble(ctx, props, &key, text))
 }
 
 fn streaming(
@@ -308,7 +326,41 @@ fn markdown(
     }
 }
 
-fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
+fn find_matching_entry(entries: &[Entry<'_>], texts: &[String]) -> Option<usize> {
+    let tidy = |text: &str| {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ").to_lowercase()
+    };
+    fn strip_quote(text: &str) -> &str {
+        let trimmed = text.trim();
+        let trimmed = trimmed
+            .strip_prefix('“')
+            .and_then(|rest| rest.strip_suffix('”'))
+            .unwrap_or(trimmed);
+        trimmed.trim_end_matches('…').trim_end_matches("...").trim()
+    }
+    let needles: Vec<String> = texts
+        .iter()
+        .map(|text| tidy(strip_quote(text.trim().lines().next().unwrap_or_default())))
+        .filter(|needle| !needle.is_empty())
+        .collect();
+    needles
+        .iter()
+        .find_map(|needle| {
+            entries
+                .iter()
+                .position(|entry| !entry.user && tidy(entry.content).contains(needle))
+        })
+        .or_else(|| {
+            needles.iter().find_map(|needle| {
+                entries
+                    .iter()
+                    .position(|entry| tidy(entry.content).contains(needle))
+            })
+        })
+}
+
+fn bubble(ctx: &RenderCtx<'_>, props: &Transcript<'_>, key: &str, text: &str) -> Element {
     let tokens = ctx.tokens;
     let style = TextStyle {
         font: FontKind::Sans,
@@ -366,16 +418,40 @@ fn bubble(ctx: &RenderCtx<'_>, key: &str, text: &str) -> Element {
                     weight: FontWeight::Medium,
                     ..span
                 },
-                RichSegmentKind::Quote(_) => TextSpan {
-                    color: tokens.text_secondary,
-                    chip: Some(roger_core::SpanChip {
-                        fill: tokens.bg_surface_hover,
-                        border: None,
-                        radius: 5.0,
-                        pad_x: 4.0,
-                    }),
-                    ..span
-                },
+                RichSegmentKind::Quote(_) => {
+                    let plan_decision = ctx
+                        .state
+                        .selected_deck_card()
+                        .filter(|card| card.kind == DeckCardKind::Plan)
+                        .and_then(|card| card.decision_id);
+                    let jump_region = if plan_decision.is_some() {
+                        ctx.state
+                            .selected_deck_card()
+                            .map(|card| super::card_passage_region(&card.id))
+                    } else {
+                        Some(props.id.clone())
+                    };
+                    TextSpan {
+                        color: tokens.text_secondary,
+                        chip: Some(roger_core::SpanChip {
+                            fill: tokens.bg_surface_hover,
+                            border: None,
+                            radius: 5.0,
+                            pad_x: 4.0,
+                        }),
+                        cmd_action: Some(
+                            ChatsAction::JumpToQuote {
+                                quote: segment.text.to_string(),
+                                region: jump_region,
+                                decision_id: plan_decision,
+                                artifact_id: None,
+                                heading: None,
+                            }
+                            .into(),
+                        ),
+                        ..span
+                    }
+                }
                 RichSegmentKind::Link(url) => TextSpan {
                     color: tokens.accent_text,
                     underline: true,

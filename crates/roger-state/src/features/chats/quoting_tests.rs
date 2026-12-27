@@ -11,6 +11,7 @@ fn quote(state: &mut AppState, field: &str, text: &str, at: Option<(usize, usize
         field: field.to_string(),
         text: text.to_string(),
         at,
+        region: None,
     };
     assert!(state.apply_action(action.into()).is_none());
 }
@@ -169,4 +170,94 @@ fn the_toolbar_answers_to_its_keys_only_while_it_is_up() {
         Some(UiAction::Ui(UiCommand::Focus { id })) if id == "selection-quote"
     ));
     state.take_effects();
+}
+
+#[test]
+fn jumping_to_a_plan_quote_switches_section_highlights_and_scrolls() {
+    let mut state = live();
+    let mut decision = pending_plan();
+    decision.title = "Checkout Plan".into();
+    state.decisions = vec![decision];
+    state.artifacts = vec![roger_protocol::OrchArtifact {
+        id: "art_plan".into(),
+        task_id: "t1".into(),
+        decision_id: Some("d1".into()),
+        kind: "spec".into(),
+        content: Some(
+            "## Overview\n\nIntro details.\n\n## Refunds\n\nRound at the end of the sale.\n".into(),
+        ),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state.take_effects();
+
+    let quote_action = ChatsAction::Quote {
+        field: "note:d1".into(),
+        text: "Round at the end of the sale.".into(),
+        at: None,
+        region: Some("card-passage:decision:d1".into()),
+    };
+    assert!(state.apply_action(quote_action.into()).is_none());
+    state.take_effects();
+
+    let jump = ChatsAction::JumpToQuote {
+        quote: "“Round at the end of the sale.”".into(),
+        region: None,
+        decision_id: Some("d1".into()),
+        artifact_id: None,
+        heading: None,
+    };
+    let effect = state.apply_action(jump.into());
+    assert!(matches!(
+        effect,
+        Some(BackendEffect::Ui(UiCommand::ScrollToText { ref region, ref texts }))
+            if region == "card-passage:decision:d1"
+                && texts.iter().any(|t| t.contains("Round at the end of the sale"))
+    ));
+    let view = state
+        .features
+        .cards
+        .plan_view
+        .as_ref()
+        .expect("plan view loaded");
+    let open = state.plan_open_section("d1", view).expect("open section");
+    let refunds_id = view
+        .sections
+        .iter()
+        .find(|s| s.heading == "Refunds")
+        .expect("refunds section")
+        .id
+        .clone();
+    assert_eq!(open, refunds_id);
+    assert_eq!(
+        state.features.chats.highlighted_quote.as_deref(),
+        Some("Round at the end of the sale.")
+    );
+}
+
+#[test]
+fn jumping_to_an_artifact_quote_opens_read_mode_and_scrolls() {
+    let mut state = live();
+    let jump = ChatsAction::JumpToQuote {
+        quote: "Larger refunds go back to the card.".into(),
+        region: None,
+        decision_id: None,
+        artifact_id: Some("brief".into()),
+        heading: Some("Refund policy".into()),
+    };
+    let effect = state.apply_action(jump.into());
+    assert_eq!(
+        effect,
+        Some(BackendEffect::Ui(UiCommand::ScrollToText {
+            region: "artifact-passage-brief".into(),
+            texts: vec![
+                "Larger refunds go back to the card.".into(),
+                "Refund policy".into(),
+            ],
+        }))
+    );
+    assert_eq!(
+        state.features.chats.highlighted_quote.as_deref(),
+        Some("Larger refunds go back to the card.")
+    );
 }

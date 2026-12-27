@@ -763,6 +763,7 @@ impl AppState {
             .find(|chat| Some(&chat.id) == shown)
             .map(|chat| chat.highlight_text.as_str());
         open.chain(side_chat)
+            .chain(chats.highlighted_quote.as_deref())
             .filter(|quote| !quote.trim().is_empty())
             .collect()
     }

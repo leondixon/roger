@@ -49,6 +49,8 @@ pub struct TextSpan {
     #[serde(default)]
     pub pill: Option<SpanPill>,
     pub action: Option<UiAction>,
+    #[serde(default)]
+    pub cmd_action: Option<UiAction>,
     pub href: Option<String>,
     pub hover: Option<String>,
 }
@@ -67,6 +69,7 @@ impl TextSpan {
             chip: None,
             pill: None,
             action: None,
+            cmd_action: None,
             href: None,
             hover: None,
         }

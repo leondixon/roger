@@ -321,6 +321,18 @@ fn conversation(ctx: &RenderCtx<'_>, reply: &OrchPlanReply) -> Element {
         .with_label(format!("View {heading} in plan"));
         body = body.child(
             Element::column(Role::Region)
+                .with_test_id(format!("plan-reply-quote-{index}"))
+                .with_tooltip("⌘+Click to jump to section")
+                .on_cmd_click(
+                    roger_core::ChatsAction::JumpToQuote {
+                        quote: quote.text.clone(),
+                        region: None,
+                        decision_id: Some(reply.decision_id.clone()),
+                        artifact_id: None,
+                        heading: quote.section_heading.clone(),
+                    }
+                    .into(),
+                )
                 .with_style(LayoutStyle::column().w_full().px(10.0).gap(2.0).shrink(0.0))
                 .child(label(heading, 11.0, FontWeight::Medium, tokens.text_muted))
                 .child(paragraph(

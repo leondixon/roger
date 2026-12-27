@@ -54,6 +54,19 @@ pub enum ChatsAction {
         field: String,
         text: String,
         at: Option<(usize, usize)>,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    JumpToQuote {
+        quote: String,
+        #[serde(default)]
+        region: Option<String>,
+        #[serde(default)]
+        decision_id: Option<String>,
+        #[serde(default)]
+        artifact_id: Option<String>,
+        #[serde(default)]
+        heading: Option<String>,
     },
     SideChatOnPassage {
         decision_id: String,
