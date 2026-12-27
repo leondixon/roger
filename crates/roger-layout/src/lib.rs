@@ -450,12 +450,22 @@ impl Element {
     }
 
     pub fn ellipsis(mut self) -> Self {
-        if let ElementKind::Text { style, .. } = &mut self.kind {
-            style.wrap = false;
-            self.style.ellipsis = true;
-            self.style.min_width = Dim::Px(0.0);
-            self.style.max_width = Dim::Percent(100.0);
-            self.style.flex_shrink = 1.0;
+        match &mut self.kind {
+            ElementKind::Text { style, .. } => {
+                style.wrap = false;
+                self.style.ellipsis = true;
+                self.style.min_width = Dim::Px(0.0);
+                self.style.max_width = Dim::Percent(100.0);
+                self.style.flex_shrink = 1.0;
+            }
+            ElementKind::RichText { text, .. } => {
+                Arc::make_mut(text).wrap = false;
+                self.style.ellipsis = true;
+                self.style.min_width = Dim::Px(0.0);
+                self.style.max_width = Dim::Percent(100.0);
+                self.style.flex_shrink = 1.0;
+            }
+            _ => {}
         }
         self
     }
@@ -1098,6 +1108,7 @@ fn walk_and_emit<'a>(
         active_clip
     };
 
+    let mut shown_rich: Option<Arc<RichText>> = None;
     match &element.kind {
         ElementKind::Box | ElementKind::Web { .. } => {}
         ElementKind::Editor(spec) => {
@@ -1133,11 +1144,17 @@ fn walk_and_emit<'a>(
             }
         }
         ElementKind::RichText { text, select } => {
+            let shown = if element.style.ellipsis {
+                cut_rich_to_width(text, content_bounds.width, ctx.measurer)
+            } else {
+                Arc::clone(text)
+            };
             ctx.paint_list.push(PaintCommand::RichText {
                 bounds: content_bounds,
-                text: Arc::clone(text),
+                text: Arc::clone(&shown),
                 select: select.clone(),
             });
+            shown_rich = Some(shown);
         }
         ElementKind::Image { source, fit, .. } => {
             ctx.paint_list.push(PaintCommand::Image {
@@ -1221,7 +1238,7 @@ fn walk_and_emit<'a>(
     let offset = scrolled.as_ref().map_or(Point::default(), |s| s.0);
 
     let mut child_ids = Vec::with_capacity(element.children.len());
-    if let ElementKind::RichText { text, .. } = &element.kind {
+    if let Some(text) = shown_rich.as_ref() {
         emit_span_actions(text, content_bounds, child_clip, to_screen, ctx, &mut child_ids);
     }
     let (child_origin, child_to_screen) = match element.transform {
@@ -1785,6 +1802,92 @@ pub fn cut_to_width(
     let cut = |end: usize| format!("{}…", line[..end].trim_end());
     let kept = ends.partition_point(|&end| fits(&cut(end)));
     cut(ends[kept.saturating_sub(1)])
+}
+
+fn cut_rich_to_width(
+    rich: &Arc<RichText>,
+    width: f32,
+    measurer: &dyn TextMeasurer,
+) -> Arc<RichText> {
+    let has_newline = rich.spans.iter().any(|s| s.text.contains('\n'));
+    if !has_newline && measurer.layout_rich(rich, None).width <= width + 0.5 {
+        return Arc::clone(rich);
+    }
+    let mut first_line: Vec<(usize, &str)> = Vec::new();
+    for (idx, span) in rich.spans.iter().enumerate() {
+        if let Some(nl) = span.text.find('\n') {
+            if nl > 0 {
+                first_line.push((idx, &span.text[..nl]));
+            }
+            break;
+        }
+        first_line.push((idx, span.text.as_str()));
+    }
+    let mut cuts: Vec<(usize, usize)> = vec![(0, 0)];
+    for &(span_idx, slice) in &first_line {
+        for (at, g) in slice.grapheme_indices(true) {
+            cuts.push((span_idx, at + g.len()));
+        }
+    }
+    let build = |limit: (usize, usize)| -> RichText {
+        let mut spans = Vec::new();
+        for &(span_idx, slice) in &first_line {
+            if span_idx < limit.0 {
+                let mut span = rich.spans[span_idx].clone();
+                span.text = slice.to_string();
+                spans.push(span);
+            } else if span_idx == limit.0 {
+                let prefix = &slice[..limit.1.min(slice.len())];
+                if !prefix.is_empty() {
+                    let mut span = rich.spans[span_idx].clone();
+                    span.text = prefix.to_string();
+                    spans.push(span);
+                }
+                break;
+            }
+        }
+        while let Some(last) = spans.last_mut() {
+            let trimmed = last.text.trim_end();
+            if trimmed.is_empty() {
+                spans.pop();
+            } else {
+                if trimmed.len() != last.text.len() {
+                    last.text.truncate(trimmed.len());
+                }
+                break;
+            }
+        }
+        if let Some(last) = spans.last_mut() {
+            last.text.push('…');
+        } else {
+            let mut span = rich.spans.first().cloned().unwrap_or_else(|| {
+                roger_core::TextSpan::new(
+                    "…",
+                    &TextStyle {
+                        font: roger_core::FontKind::Sans,
+                        size: rich.size,
+                        weight: rich.weight,
+                        line_height: rich.line_height,
+                        color: Color::WHITE,
+                        align: rich.align,
+                        wrap: false,
+                    },
+                )
+            });
+            span.text = "…".into();
+            spans.push(span);
+        }
+        RichText {
+            spans,
+            wrap: false,
+            ..(**rich).clone()
+        }
+    };
+    let kept = cuts.partition_point(|&limit| {
+        let candidate = build(limit);
+        measurer.layout_rich(&candidate, None).width <= width + 0.5
+    });
+    Arc::new(build(cuts[kept.saturating_sub(1)]))
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
@@ -2412,5 +2515,40 @@ mod tests {
             _ => None,
         });
         assert_eq!(angle, Some(-std::f32::consts::FRAC_PI_2));
+    }
+
+    #[test]
+    fn rich_text_ellipsis_truncates_and_preserves_leading_span_style() {
+        let style = TextStyle {
+            size: 11.0,
+            wrap: false,
+            ..TextStyle::default()
+        };
+        let mut key_span = roger_core::TextSpan::new("ENG-101", &style);
+        key_span.color = Color::rgb(0.5, 0.6, 1.0);
+        let rest_span = roger_core::TextSpan::new(
+            ": Unify multi-currency VAT rounding across receipt printer",
+            &style,
+        );
+        let mut el = Element::rich_text(RichText::new(&style, vec![key_span, rest_span])).ellipsis();
+        el.style.max_width = Dim::Px(140.0);
+        let root = Element::row(Role::Window)
+            .with_style(LayoutStyle::row().w(400.0).h(40.0))
+            .child(el);
+        let frame = compute_frame(&root, Size::new(400.0, 40.0), &ApproxTextMeasurer);
+        let painted = frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                PaintCommand::RichText { text, .. } => Some(text),
+                _ => None,
+            })
+            .expect("painted rich text");
+        assert_eq!(painted.spans[0].text, "ENG-101");
+        assert_eq!(painted.spans[0].color, Color::rgb(0.5, 0.6, 1.0));
+        let plain = painted.plain_text();
+        assert!(plain.ends_with('…'), "expected ellipsis, got {plain:?}");
+        assert!(plain.len() < 40, "expected truncated text, got {plain:?}");
     }
 }

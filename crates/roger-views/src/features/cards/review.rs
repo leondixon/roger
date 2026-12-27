@@ -5,7 +5,7 @@ mod run;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
-use crate::features::status_chips::{relations_strip, status_marks};
+use crate::features::status_chips::{relations_strip, status_linked_text, status_marks};
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{
@@ -24,7 +24,8 @@ use roger_protocol::{OrchSuggestedAction, OrchTask, OrchTaskStatus};
 use roger_state::features::review::{
     review_draft, review_field, ReviewBusy, ReviewCard, ReviewFacts,
 };
-use roger_state::features::status_chips::reference_segments;
+use roger_state::logic::integrations::linear_issue_links::split_status_refs;
+use roger_state::logic::threads::status_ref_text::is_thread_ref;
 use roger_state::logic::review::followup::{
     read_only_primary_action, CardBusy, PrimaryAction, ReadOnlyCard, SuggestedActionKind,
 };
@@ -307,9 +308,22 @@ impl Card<'_, '_> {
         if let Some(key) = assigned_issue_key(task) {
             let width = measure_head_text(key, FontKind::Sans, 11.0, FontWeight::SemiBold);
             items.push(HeadItem::new(
-                label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
-                    .with_style(LayoutStyle::default().shrink(0.0))
-                    .with_tooltip(format!("This thread is assigned {key}")),
+                crate::features::status_chips::issue_linked_text(
+                    ctx,
+                    key,
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.3,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                    false,
+                )
+                .with_style(LayoutStyle::default().shrink(0.0))
+                .with_tooltip(format!("This thread is assigned {key}")),
                 width,
             ));
         } else {
@@ -643,48 +657,76 @@ impl Card<'_, '_> {
             wrap: true,
         };
         let marks = status_marks(self.ctx);
-        let pieces = runs.iter().flat_map(|run| {
-            reference_segments(&run.text)
-                .into_iter()
-                .map(move |segment| (run, segment))
-        });
-        let spans = pieces
-            .map(|(run, (text, reference))| {
-                let mut span = TextSpan::new(strip_status_refs(text).into_owned(), &base);
+        let workspace = self.ctx.state.features.linear.workspace.as_ref();
+        let mut spans = Vec::new();
+        for run in runs {
+            if run.code {
+                let mut span = TextSpan::new(strip_status_refs(&run.text).into_owned(), &base);
                 if run.bold {
                     span.weight = FontWeight::SemiBold;
                 }
-                if run.code {
-                    span.font = FontKind::Mono;
-                    span.size = size - 1.5;
-                    span.color = tokens.text_strong;
-                    span.chip = Some(SpanChip {
-                        fill: tokens.bg_selected,
-                        border: Some(Border::new(1.0, tokens.border_subtle)),
-                        radius: 5.0,
-                        pad_x: 5.0,
-                    });
+                span.font = FontKind::Mono;
+                span.size = size - 1.5;
+                span.color = tokens.text_strong;
+                span.chip = Some(SpanChip {
+                    fill: tokens.bg_selected,
+                    border: Some(Border::new(1.0, tokens.border_subtle)),
+                    radius: 5.0,
+                    pad_x: 5.0,
+                });
+                spans.push(span);
+                continue;
+            }
+            for segment in split_status_refs(&run.text, workspace) {
+                let mut span = TextSpan::new(segment.text.as_str(), &base);
+                if run.bold {
+                    span.weight = FontWeight::SemiBold;
                 }
-                let mark =
-                    reference.and_then(|reference| Some((reference, marks(reference, text)?)));
-                if let Some((reference, mark)) = mark {
-                    let gone = mark.gone;
-                    roger_kit::rich::apply_status_mark(&mut span, mark, tokens);
-                    span.hover = Some(reference_hover(reference));
-                    if !gone {
+                if let Some(reference) = segment.status_ref {
+                    if let Some(mark) = marks(&reference, &segment.text) {
+                        let gone = mark.gone;
+                        roger_kit::rich::apply_status_mark(&mut span, mark, tokens);
+                        span.hover = Some(reference_hover(&reference));
+                        if !gone {
+                            span.action = Some(
+                                DocumentsAction::Event {
+                                    document: format!("review-outcome:{}", self.task.id),
+                                    task_id: Some(self.id()),
+                                    event: MdEvent::OpenStatus(reference),
+                                }
+                                .into(),
+                            );
+                        }
+                    } else if !is_thread_ref(&reference) {
+                        if let Some(url) = self.ctx.state.reference_url(&reference) {
+                            span.color = tokens.accent_text;
+                            span.hover = Some(reference_hover(&reference));
+                            span.action = Some(UiAction::Native(
+                                roger_core::NativeAction::OpenExternal(url.clone()),
+                            ));
+                            span.href = Some(url);
+                        }
+                    }
+                } else if let Some(artifact) = segment.artifact {
+                    if let Some(resolved) = self
+                        .ctx
+                        .state
+                        .resolve_artifact_target(&artifact, Some(self.task.id.as_str()))
+                    {
+                        span.color = tokens.accent_text;
                         span.action = Some(
                             DocumentsAction::Event {
                                 document: format!("review-outcome:{}", self.task.id),
                                 task_id: Some(self.id()),
-                                event: MdEvent::OpenStatus(reference.to_string()),
+                                event: MdEvent::OpenArtifact(resolved.id.clone()),
                             }
                             .into(),
                         );
                     }
                 }
-                span
-            })
-            .collect();
+                spans.push(span);
+            }
+        }
         Element::rich_text(roger_core::RichText::new(&base, spans))
     }
 
@@ -887,7 +929,21 @@ impl Card<'_, '_> {
                     .child(open),
             );
         } else if let Some(text) = action.description.as_deref().filter(|d| !d.is_empty()) {
-            copy = copy.child(paragraph(text, 11.0, tokens.text_secondary, 1.4));
+            copy = copy.child(status_linked_text(
+                ctx,
+                &self.task.id,
+                text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.4,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+                true,
+            ));
         }
         let error = self.state.and_then(|c| c.start_errors.get(&action.id));
         if let Some(error) = error.filter(|_| !locked) {

@@ -77,14 +77,25 @@ pub(crate) fn tag(text: impl Into<String>, ink: Color, background: Color) -> Ele
         .with_label(text.clone())
         .with_style(
             LayoutStyle::row()
-                .px(5.0)
-                .h(14.0)
+                .px(4.0)
+                .h(12.6)
                 .align(Align::Center)
                 .shrink(0.0),
         )
         .with_background(background)
         .with_radius(999.0)
-        .child(label(text, 9.5, FontWeight::Medium, ink))
+        .child(Element::text(
+            text,
+            roger_core::TextStyle {
+                font: roger_core::FontKind::Sans,
+                size: 9.0,
+                weight: FontWeight::Medium,
+                line_height: 1.4,
+                color: ink,
+                align: roger_core::TextAlign::Left,
+                wrap: false,
+            },
+        ))
 }
 
 struct Press<'a> {

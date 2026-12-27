@@ -233,10 +233,12 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
                 .into(),
             )
         };
+        let no_status = |_: &str, _: &str| None;
         let mut markdown = MarkdownView::new(&key);
         markdown.size = 12.0;
         markdown.line_height = 1.45;
         markdown.gap = 5.0;
+        markdown.statuses = Some(&no_status);
         markdown.events = Some(&events);
         markdown.state = Some(&view);
         parts.push(markdown.view(&shown.description, tokens));

@@ -597,11 +597,20 @@ impl<'a> Results<'a> {
                     &sub.latest_summary,
                     Some(&sub.id),
                 ))
-                .child(prose(
-                    self.describe(sub),
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
+                .child(crate::features::status_chips::status_linked_text(
+                    self.ctx,
+                    &sub.id,
+                    &self.describe(sub),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.45,
+                        color: tokens.text_secondary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
+                    false,
                 ))
                 .child(hstack(0.0).child(self.open_button(sub, true)));
             if let Some(files) = self.files(&sub.id, &format!("Files from {name}"), false) {
@@ -1104,7 +1113,9 @@ pub fn build_results_card(
                     Some(&task.id),
                 ));
             } else if !decision.question.is_empty() {
-                intro = intro.child(Element::text(
+                intro = intro.child(crate::features::status_chips::status_linked_text(
+                    ctx,
+                    &task.id,
                     &decision.question,
                     TextStyle {
                         font: FontKind::Sans,
@@ -1115,6 +1126,7 @@ pub fn build_results_card(
                         align: TextAlign::Left,
                         wrap: true,
                     },
+                    false,
                 ));
             }
             content = content.child(intro).child(results.grid());

@@ -1179,4 +1179,37 @@ mod tests {
             assert_eq!(patch, json!({ "ticket_manager_autopilot": on }));
         }
     }
+
+    #[test]
+    fn external_status_fetches_or_clears_the_linear_workspace() {
+        let mut state = live();
+        let mut configured = roger_protocol::ExternalIntegrationsStatus::default();
+        configured.linear.configured = true;
+        state.apply_response(
+            &ApiCommand::Settings(SettingsCommand::ExternalStatus {}),
+            ApiResponse::Settings(roger_protocol::SettingsReply::ExternalStatus(Box::new(
+                configured,
+            ))),
+        );
+        assert_eq!(sent(&state.take_effects()), [LinearCommand::Workspace {}]);
+
+        answer(
+            &mut state,
+            LinearCommand::Workspace {},
+            LinearReply::Workspace(Box::new(LinearWorkspace {
+                url_key: "acme".into(),
+                team_keys: vec!["ENG".into()],
+            })),
+        );
+        assert!(state.features.linear.workspace.is_some());
+
+        let unconfigured = roger_protocol::ExternalIntegrationsStatus::default();
+        state.apply_response(
+            &ApiCommand::Settings(SettingsCommand::ExternalStatus {}),
+            ApiResponse::Settings(roger_protocol::SettingsReply::ExternalStatus(Box::new(
+                unconfigured,
+            ))),
+        );
+        assert!(state.features.linear.workspace.is_none());
+    }
 }

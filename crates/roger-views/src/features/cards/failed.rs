@@ -33,8 +33,21 @@ pub fn build_failed_card(
     let mut details: Vec<Element> = Vec::new();
     if let Some(key) = assigned_issue_key(task) {
         details.push(
-            label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
-                .with_tooltip(format!("This thread is assigned {key}")),
+            crate::features::status_chips::issue_linked_text(
+                ctx,
+                key,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+                false,
+            )
+            .with_tooltip(format!("This thread is assigned {key}")),
         );
     } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
         details.push(

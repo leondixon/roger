@@ -74,7 +74,10 @@ impl AppState {
                 let name = agent.map_or_else(|| id.clone(), |a| a.name.clone());
                 self.set_success_toast(format!("Deleted agent {name}"));
             }
-            (SettingsCommand::Patch { .. }, SettingsReply::Patch(settings)) => {
+            (SettingsCommand::Patch { patch }, SettingsReply::Patch(settings)) => {
+                if patch.get("linear_api_key").is_some() {
+                    self.features.linear.workspace = None;
+                }
                 if !self.features.settings.draft.saving_credentials {
                     return;
                 }

@@ -1,4 +1,4 @@
-use crate::logic::integrations::linear_issue_links::issue_url;
+use crate::logic::integrations::linear_issue_links::{issue_url, split_status_refs};
 use crate::logic::integrations::linear_mentions::linear_context_item;
 use crate::logic::integrations::linear_relations::{
     extract_linear_blocking_relations, BlockingRelations,
@@ -11,7 +11,9 @@ use crate::logic::threads::ticket_status::{
     linear_ticket_status, ticket_status_label, TicketStatus,
 };
 use crate::AppState;
-use roger_protocol::{AttachedContextItem, StatusRefFound, StatusRefItem, StatusRefTone};
+use roger_protocol::{
+    AttachedContextItem, LinearWorkspace, StatusRefFound, StatusRefItem, StatusRefTone,
+};
 use std::collections::BTreeSet;
 
 const LINK: &str = "](status:";
@@ -53,10 +55,120 @@ pub fn reference_segments(text: &str) -> Vec<(&str, Option<&str>)> {
     segments
 }
 
-fn mentioned(text: &str) -> impl Iterator<Item = &str> {
-    reference_segments(text)
-        .into_iter()
-        .filter_map(|(_, reference)| reference)
+fn fence_marker(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.trim_start();
+    let first = trimmed.as_bytes().first().copied()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first).count();
+    (count >= 3).then_some((first, count))
+}
+
+fn plain_markdown_chunks(text: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut buf = String::new();
+    for line in text.lines() {
+        if let Some((ch, min_len)) = fence {
+            let trimmed = line.trim_start();
+            let count = trimmed.bytes().take_while(|&b| b == ch).count();
+            if count >= min_len && trimmed[count..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some((ch, len)) = fence_marker(line) {
+            if ch != b'`' || !line.trim_start()[len..].contains('`') {
+                if !buf.is_empty() {
+                    chunks.push(std::mem::take(&mut buf));
+                }
+                fence = Some((ch, len));
+                continue;
+            }
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                let after = i + ticks;
+                if let Some(close_rel) = find_closing_ticks(&line[after..], ticks) {
+                    if !buf.is_empty() {
+                        chunks.push(std::mem::take(&mut buf));
+                    }
+                    i = after + close_rel + ticks;
+                    continue;
+                }
+                buf.push_str(&line[i..after]);
+                i = after;
+                continue;
+            }
+            if bytes[i] == b'[' {
+                if let Some(skip_len) = external_md_link_len(&line[i..]) {
+                    if !buf.is_empty() {
+                        chunks.push(std::mem::take(&mut buf));
+                    }
+                    i += skip_len;
+                    continue;
+                }
+            }
+            let ch = line[i..].chars().next().unwrap();
+            buf.push(ch);
+            i += ch.len_utf8();
+        }
+        buf.push('\n');
+    }
+    if !buf.is_empty() {
+        chunks.push(buf);
+    }
+    chunks
+}
+
+fn find_closing_ticks(text: &str, ticks: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let count = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+            if count == ticks {
+                return Some(i);
+            }
+            i += count;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn external_md_link_len(text: &str) -> Option<usize> {
+    let body = text.strip_prefix('[')?;
+    let close_bracket = body.find(']')?;
+    let after = body[close_bracket..].strip_prefix("](")?;
+    let close_paren = after.find(')')?;
+    let dest = after[..close_paren].trim();
+    if dest.starts_with("status:") || dest.starts_with("artifact:") {
+        return None;
+    }
+    Some(1 + close_bracket + 2 + close_paren + 1)
+}
+
+fn collect_mentioned(
+    text: &str,
+    workspace: Option<&LinearWorkspace>,
+    out: &mut BTreeSet<String>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    for chunk in plain_markdown_chunks(text) {
+        for segment in split_status_refs(&chunk, workspace) {
+            if let Some(reference) = segment.status_ref {
+                out.insert(reference);
+            }
+        }
+    }
 }
 
 impl AppState {
@@ -161,6 +273,7 @@ impl AppState {
 
     fn shown_references(&self) -> BTreeSet<String> {
         let mut shown = BTreeSet::new();
+        let workspace = self.features.linear.workspace.as_ref();
         let cards = self.deck_cards();
         let card = cards.get(self.selected_deck_index.min(cards.len().saturating_sub(1)));
         let ids = [
@@ -183,6 +296,8 @@ impl AppState {
                 sub.id == task.id || sub.parent_task_id.as_deref() == Some(task.id.as_str())
             });
             let mut texts: Vec<&str> = threads.map(|sub| sub.latest_summary.as_str()).collect();
+            texts.push(&task.goal);
+            texts.extend(task.block_note.as_deref());
             for action in &task.suggested_actions {
                 texts.push(&action.label);
                 texts.extend(action.description.as_deref());
@@ -195,14 +310,73 @@ impl AppState {
                     texts.push(&option.label);
                     texts.extend(option.description.as_deref());
                 }
+                if let Some(artifact) = self.plan_artifact(&decision.id, &task.id) {
+                    texts.extend(self.artifact_text(&artifact.id));
+                }
+                for message in self.decision_chats.get(&decision.id).into_iter().flatten() {
+                    texts.push(&message.content);
+                }
+                for side_chat in self
+                    .features
+                    .chats
+                    .plan_side_chats
+                    .iter()
+                    .filter(|chat| chat.decision_id == decision.id)
+                {
+                    texts.extend(side_chat.messages.iter().map(|m| m.content.as_str()));
+                }
+                for reply in self
+                    .features
+                    .cards
+                    .plan_replies
+                    .iter()
+                    .filter(|reply| reply.decision_id == decision.id)
+                {
+                    texts.extend(reply.messages.iter().map(|m| m.content.as_str()));
+                }
             }
-            shown.extend(texts.into_iter().flat_map(mentioned).map(str::to_string));
+            for text in texts {
+                collect_mentioned(text, workspace, &mut shown);
+            }
             for message in self.task_messages.get(&task.id).into_iter().flatten() {
-                shown.extend(mentioned(&message.content).map(str::to_string));
+                collect_mentioned(&message.content, workspace, &mut shown);
+            }
+        }
+        if let Some(view) = &self.features.cards.plan_view {
+            collect_mentioned(view.text(), workspace, &mut shown);
+            for section in &view.sections {
+                collect_mentioned(&section.body, workspace, &mut shown);
+                if let Some(prev) = section.previous_body.as_deref() {
+                    collect_mentioned(prev, workspace, &mut shown);
+                }
+            }
+        }
+        if let Some(card) = card.filter(|c| c.kind == crate::DeckCardKind::Reply) {
+            if let Some(reply) = self
+                .features
+                .cards
+                .reply_cards
+                .iter()
+                .find(|r| r.id == card.id)
+            {
+                for turn in &reply.turns {
+                    collect_mentioned(&turn.prompt_text, workspace, &mut shown);
+                    collect_mentioned(&turn.reply_content, workspace, &mut shown);
+                }
+            }
+        }
+        if let Some(artifact_id) = self.features.artifacts.open.as_deref() {
+            if let Some(text) = self.artifact_text(artifact_id) {
+                collect_mentioned(text, workspace, &mut shown);
+            }
+        }
+        if let Some(file) = self.features.files.content.as_ref() {
+            if let Some(text) = file.content.as_deref() {
+                collect_mentioned(text, workspace, &mut shown);
             }
         }
         for message in &self.features.chats.messages {
-            shown.extend(mentioned(&message.content).map(str::to_string));
+            collect_mentioned(&message.content, workspace, &mut shown);
         }
         shown
     }
@@ -290,5 +464,72 @@ mod tests {
             format!("{effect:?}").contains(&format!("{wanted:?}"))
         });
         assert!(asked);
+    }
+
+    #[test]
+    fn bare_issue_keys_are_batched_once_and_code_or_unknown_teams_are_ignored() {
+        let mut state = live();
+        state.features.linear.workspace = Some(LinearWorkspace {
+            url_key: "acme".into(),
+            team_keys: vec!["ENG".into(), "DES".into()],
+        });
+        state.features.chats.messages = vec![ChatMessage {
+            content: "Unblocks ENG-102 and DES-301, not UTF-8, `ENG-999`, [ENG-888](https://example.com), or:\n```\nENG-777\n```".into(),
+            ..Default::default()
+        }];
+        state.tick(1_000);
+        let status_refs = |state: &mut AppState| -> Vec<Vec<String>> {
+            state
+                .take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    crate::BackendEffect::Api(cmd) => match *cmd {
+                        roger_protocol::ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
+                            Some(refs)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            status_refs(&mut state),
+            vec![vec!["DES-301".to_string(), "ENG-102".to_string()]]
+        );
+        state.tick(2_000);
+        assert!(status_refs(&mut state).is_empty());
+    }
+
+    #[test]
+    fn more_than_fifty_bare_issue_keys_are_split_into_batches_of_fifty() {
+        let mut state = live();
+        state.features.linear.workspace = Some(LinearWorkspace {
+            url_key: "acme".into(),
+            team_keys: vec!["ENG".into()],
+        });
+        let content = (1..=65)
+            .map(|n| format!("ENG-{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        state.features.chats.messages = vec![ChatMessage {
+            content,
+            ..Default::default()
+        }];
+        state.tick(1_000);
+        let sizes: Vec<usize> = state
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::BackendEffect::Api(cmd) => match *cmd {
+                    roger_protocol::ApiCommand::Linear(LinearCommand::StatusRefs { refs }) => {
+                        Some(refs.len())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, vec![50, 15]);
     }
 }

@@ -33,10 +33,21 @@ pub fn build_blocked_card(
     let id = task.id.as_str();
 
     let details: Vec<Element> = if let Some(key) = assigned_issue_key(task) {
-        vec![
-            label(key, 11.0, FontWeight::SemiBold, tokens.text_primary)
-                .with_tooltip(format!("This thread is assigned {key}")),
-        ]
+        vec![crate::features::status_chips::issue_linked_text(
+            ctx,
+            key,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+            false,
+        )
+        .with_tooltip(format!("This thread is assigned {key}"))]
     } else if let Some(ticket_id) = internal_ticket_id(task, &ctx.state.ticket_prefixes()) {
         vec![
             Element::text(
