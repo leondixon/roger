@@ -258,7 +258,8 @@ fn close_button(ctx: &RenderCtx<'_>) -> Element {
         .child(Element::icon(IconKind::X, fg, 14.0))
 }
 
-fn ticket_chip(text: String, assigned: bool, tokens: &ResolvedTokens) -> Element {
+fn ticket_chip(ctx: &RenderCtx<'_>, text: String, assigned: bool) -> Element {
+    let tokens = ctx.tokens;
     let style = TextStyle {
         font: if assigned {
             FontKind::Sans
@@ -280,9 +281,20 @@ fn ticket_chip(text: String, assigned: bool, tokens: &ResolvedTokens) -> Element
         align: TextAlign::Left,
         wrap: false,
     };
+    let tip = if assigned {
+        format!("This thread is assigned {text}")
+    } else {
+        "Internal ticket".to_string()
+    };
+    let inner = if assigned {
+        crate::features::status_chips::issue_linked_text(ctx, &text, style, false)
+    } else {
+        Element::text(text.clone(), style)
+    };
     Element::row(Role::Badge)
         .with_test_id("inspector-ticket-key")
-        .with_label(text.clone())
+        .with_label(text)
+        .with_tooltip(tip)
         .with_style(
             LayoutStyle::row()
                 .padding(Edges::xy(6.0, 1.0))
@@ -292,7 +304,7 @@ fn ticket_chip(text: String, assigned: bool, tokens: &ResolvedTokens) -> Element
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_sm)
-        .child(Element::text(text, style))
+        .child(inner)
 }
 
 fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -308,11 +320,13 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else {
         ""
     };
-    let title = match state.features.inspector.runs.get(&task.id) {
-        Some(run) if state.inspector_tab == InspectorTab::Run => {
-            format!("Run to test · {}", run.label)
+    let title = if state.inspector_tab == InspectorTab::Run {
+        match state.features.inspector.runs.get(&task.id) {
+            Some(run) => format!("Run to test · {}", run.label),
+            None => format!("Run to test · {base_title}"),
         }
-        _ => format!("{prefix}{base_title}"),
+    } else {
+        format!("{prefix}{base_title}")
     };
     let mut row = Element::row(Role::Region).with_style(
         LayoutStyle::row()
@@ -428,23 +442,27 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
         .collect();
     if let Some(key) = assigned_issue_key(task) {
-        row = row.child(ticket_chip(key.to_string(), true, tokens));
+        row = row.child(ticket_chip(ctx, key.to_string(), true));
     } else if let Some(key) = internal_ticket_id(task, &prefixes) {
-        row = row.child(ticket_chip(key, false, tokens));
+        row = row.child(ticket_chip(ctx, key, false));
     }
     for source in &task.source_task_ids {
         let id = format!("inspector-source-chip-{source}");
-        row = row.child(small_button(
-            ctx,
-            &id,
-            format!("From {}", state.format_source_thread_ref(source)),
-            ButtonVariant::Secondary,
-            None,
-            UiAction::OpenInspector {
-                task_id: source.clone(),
-                tab: InspectorTab::Activity,
-            },
-        ));
+        let source_ref = state.format_source_thread_ref(source);
+        row = row.child(
+            small_button(
+                ctx,
+                &id,
+                format!("From {source_ref}"),
+                ButtonVariant::Secondary,
+                None,
+                UiAction::OpenInspector {
+                    task_id: source.clone(),
+                    tab: InspectorTab::Activity,
+                },
+            )
+            .with_tooltip(format!("Open source thread {source_ref}")),
+        );
     }
     row
 }
@@ -621,7 +639,9 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 IconKind::ListChecks,
             ));
     }
-    if state.features.inspector.runs.contains_key(&task.id) {
+    if state.features.inspector.runs.contains_key(&task.id)
+        || state.inspector_tab == InspectorTab::Run
+    {
         list = list.child(view(
             InspectorTab::Run,
             "inspector-tab-run",
@@ -658,16 +678,25 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tab = tab.then_some(state.inspector_tab);
     if tab == Some(InspectorTab::Activity) {
         let (text, tone) = status_badge(task);
+        let loading = [false, true].into_iter().any(|refresh| {
+            state.is_loading(roger_protocol::TaskCommand::ActivitySummary {
+                task_id: task.id.clone(),
+                refresh,
+            })
+        });
         row = row
             .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
-            .child(xs_icon_button(
-                ctx,
-                "inspector-refresh-activity",
-                "Refresh activity summary",
-                IconKind::Refresh,
-                12.0,
-                InspectorAction::RefreshActivity(task.id.clone()).into(),
-            ));
+            .child(
+                xs_icon_button(
+                    ctx,
+                    "inspector-refresh-activity",
+                    "Refresh activity summary",
+                    IconKind::Refresh,
+                    12.0,
+                    InspectorAction::RefreshActivity(task.id.clone()).into(),
+                )
+                .with_disabled(loading),
+            );
     }
 
     if tab == Some(InspectorTab::Impact) {
@@ -709,6 +738,8 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
 
     if tab == Some(InspectorTab::Artifacts) {
         row = row.children(crate::features::artifacts::header_actions(ctx, task));
+    } else if matches!(tab, Some(InspectorTab::Diff | InspectorTab::ReviewGuide)) {
+        row = row.children(crate::features::artifacts::export_actions(ctx, task));
     }
 
     if state.can_action_in_repo(task) {

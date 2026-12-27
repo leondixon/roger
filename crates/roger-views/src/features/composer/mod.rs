@@ -44,6 +44,15 @@ impl Composer<'_> {
         !self.value.trim().is_empty() || self.extras(ctx).is_some_and(|e| *e != Default::default())
     }
 
+    fn uploading(&self, ctx: &RenderCtx<'_>) -> bool {
+        self.extras(ctx).is_some_and(|extras| {
+            extras
+                .attachments
+                .iter()
+                .any(|file| matches!(file.state, UploadState::Uploading))
+        })
+    }
+
     fn files_ready(&self, ctx: &RenderCtx<'_>) -> bool {
         self.extras(ctx).is_none_or(|extras| {
             let mut files = extras.attachments.iter();
@@ -154,13 +163,14 @@ pub fn attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
         28.0,
         pick.into(),
     )
-    .with_tooltip("Attach files or images")
+    .with_tooltip("Attach files or images (⌘U)")
 }
 
 pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let has_content = props.has_content(ctx);
-    if let Some(stop) = props.stop.as_ref().filter(|_| !has_content) {
+    let uploading = props.uploading(ctx);
+    if let Some(stop) = props.stop.as_ref().filter(|_| !has_content && !uploading) {
         let id = format!("{}-stop", prefix(props));
         return Element::row(Role::Button)
             .with_test_id(id)

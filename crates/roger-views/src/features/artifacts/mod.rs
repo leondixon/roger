@@ -125,6 +125,13 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     actions
 }
 
+pub fn export_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
+    let Some(artifact) = ctx.state.effective_artifact(&task.id) else {
+        return Vec::new();
+    };
+    export::file_actions(ctx, artifact)
+}
+
 pub fn rail_toggle(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let artifacts = ctx.state.artifacts_for_task(&task.id);
     if artifacts.is_empty() {

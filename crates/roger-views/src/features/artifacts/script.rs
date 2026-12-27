@@ -202,16 +202,39 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, script: &ScriptRun) -> 
         );
     }
     if !running && !script.starting && exit_code == Some(0) {
+        let (ok_bg, ok_border, ok_fg) = Tone::Success.colors(tokens);
+        let hovered = ctx.is_hovered("script-done");
         bar = bar.child(
-            small_button(
-                ctx,
-                "script-done",
-                "Done — back to card",
-                ButtonVariant::Secondary,
-                Some(IconKind::Check),
-                UiAction::CloseInspector,
-            )
-            .with_tooltip("Return to Decision Card to confirm your choice"),
+            Element::row(Role::Button)
+                .with_test_id("script-done")
+                .with_label("Done — back to card")
+                .with_tooltip("Return to Decision Card to confirm your choice")
+                .with_style(
+                    LayoutStyle::row()
+                        .h(26.0)
+                        .px(9.0)
+                        .gap(5.0)
+                        .shrink(0.0)
+                        .align(Align::Center),
+                )
+                .with_background(if hovered {
+                    ok_bg.with_alpha(0.26)
+                } else {
+                    ok_bg
+                })
+                .with_border(roger_core::Border::new(1.0, ok_border))
+                .with_radius(tokens.radius_sm)
+                .with_action(UiAction::CloseInspector)
+                .with_focusable(true)
+                .with_focused(ctx.is_focused("script-done"))
+                .with_cursor(roger_core::CursorKind::Pointer)
+                .child(Element::icon(IconKind::Check, ok_fg, 12.0))
+                .child(roger_kit::label(
+                    "Done — back to card",
+                    tokens.size_xs,
+                    roger_core::FontWeight::Medium,
+                    ok_fg,
+                )),
         );
     }
     bar.child(

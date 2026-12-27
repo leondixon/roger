@@ -310,7 +310,11 @@ fn row(
         })
         .child(head);
     if let Some(summary) = revision.summary.as_deref().filter(|s| !s.is_empty()) {
-        row = row.child(wrapped(summary, tokens.size_2xs, tokens.text_secondary));
+        row = row.child(wrapped(
+            roger_state::logic::threads::status_ref_text::strip_status_refs(summary),
+            tokens.size_2xs,
+            tokens.text_secondary,
+        ));
     }
     if current {
         return row;
@@ -412,14 +416,14 @@ pub fn comparison(
     let mut bold_v1 = TextSpan::new(format!("v{}", compared.version), &base_style);
     bold_v1.weight = FontWeight::SemiBold;
     bold_v1.color = tokens.text_strong;
-    let mut bold_v2 = TextSpan::new(format!("v{}", artifact.version), &base_style);
+    let current_ver = artifact.version.max(1);
+    let mut bold_v2 = TextSpan::new(format!("v{current_ver}"), &base_style);
     bold_v2.weight = FontWeight::SemiBold;
     bold_v2.color = tokens.text_strong;
     let title_text = format!(
-        "Comparing v{} ({}) → v{}",
+        "Comparing v{} ({}) → v{current_ver}",
         compared.version,
         author(compared.by_user),
-        artifact.version
     );
     let title = Element::rich_text(RichText::new(
         &base_style,

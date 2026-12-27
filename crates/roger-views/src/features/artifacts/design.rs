@@ -641,6 +641,11 @@ fn pin_form(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: &DesignView) -> 
     let pin = view.pin.as_ref()?;
     let field = pin_field(&artifact.id);
     let draft = pin_draft(&artifact.id);
+    let quote_text = if !pin.element_label.is_empty() {
+        pin.element_label.clone()
+    } else {
+        pin.selector.clone()
+    };
     let head = row("Pinned element")
         .child(label(
             &pin.element_label,
@@ -650,6 +655,22 @@ fn pin_form(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: &DesignView) -> 
         ))
         .child(mono_line(&pin.selector, tokens.size_xs, tokens.text_muted))
         .child(roger_kit::spacer())
+        .child(
+            small_button(
+                ctx,
+                "design-pin-side-chat",
+                "Quote in side chat",
+                ButtonVariant::Ghost,
+                Some(IconKind::MessageSquare),
+                ArtifactsAction::Document(DocumentAction::DiscussPassage {
+                    artifact_id: artifact.id.clone(),
+                    text: quote_text,
+                    heading: None,
+                })
+                .into(),
+            )
+            .with_tooltip("Quote this element in side chat"),
+        )
         .child(small_button(
             ctx,
             "design-pin-cancel",

@@ -194,6 +194,12 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
     list.style.flex_grow = 1.0;
     list.style.gap = 6.0;
     list.style.padding = Edges::all(8.0);
+    let pin_numbers: std::collections::HashMap<&str, usize> = comments
+        .iter()
+        .filter(|comment| comment.kind == "pin" && comment.status != "resolved")
+        .enumerate()
+        .map(|(index, comment)| (comment.id.as_str(), index + 1))
+        .collect();
     if shown.is_empty() {
         let empty = match filter {
             CommentFilter::Open => "No open annotations yet.",
@@ -229,7 +235,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         list = list.children(
             shown
                 .into_iter()
-                .map(|comment| card(ctx, artifact, comment)),
+                .map(|comment| card(ctx, artifact, comment, pin_numbers.get(comment.id.as_str()).copied())),
         );
     }
     let mut inner = Element::column(Role::Region)
@@ -244,7 +250,37 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         .child(roger_kit::divider(tokens))
         .child(tabs)
         .child(roger_kit::divider(tokens));
-    if ctx.state.is_markdown_artifact(&artifact.id) && mode(ctx, artifact) == DocMode::Read {
+    if roger_state::logic::threads::design_canvas::is_design_kind(&artifact.kind) {
+        let annotate = ctx
+            .state
+            .design_view(&artifact.id)
+            .is_some_and(|view| view.annotate);
+        let hint_color = if annotate {
+            amber(tokens.theme)
+        } else {
+            tokens.text_muted
+        };
+        let hint_bg = if annotate {
+            hint_color.with_alpha(0.10)
+        } else {
+            tokens.bg_surface
+        };
+        let text = if annotate {
+            "Click any element in the prototype to drop a numbered pin."
+        } else {
+            "Switch to Annotate mode to drop spatial pins directly on elements."
+        };
+        let hint = Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .shrink(0.0)
+                    .padding(Edges::xy(12.0, 7.0)),
+            )
+            .with_background(hint_bg)
+            .child(roger_kit::paragraph(text, tokens.size_xs, hint_color, 1.4));
+        inner = inner.child(hint).child(roger_kit::divider(tokens));
+    } else if ctx.state.is_markdown_artifact(&artifact.id) && mode(ctx, artifact) == DocMode::Read {
         let hint_color = amber(tokens.theme);
         let hint = Element::column(Role::Region)
             .with_style(
@@ -305,7 +341,12 @@ fn target(comment: &OrchArtifactAnnotation) -> String {
     parts.join(" · ")
 }
 
-fn card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, comment: &OrchArtifactAnnotation) -> Element {
+fn card(
+    ctx: &RenderCtx<'_>,
+    artifact: &OrchArtifact,
+    comment: &OrchArtifactAnnotation,
+    pin_number: Option<usize>,
+) -> Element {
     let tokens = ctx.tokens;
     let documents = &ctx.state.features.artifacts.documents;
     let id = &comment.id;
@@ -320,7 +361,30 @@ fn card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, comment: &OrchArtifactAnno
     let mut head = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
     if comment.kind == "pin" {
-        head = head.child(Element::icon(IconKind::MapPin, tokens.text_muted, 12.0));
+        if let Some(number) = pin_number {
+            head = head.child(
+                Element::row(Role::Badge)
+                    .with_label(format!("Pin {number}"))
+                    .with_style(
+                        LayoutStyle::row()
+                            .w(18.0)
+                            .h(18.0)
+                            .shrink(0.0)
+                            .align(Align::Center)
+                            .justify(Justify::Center),
+                    )
+                    .with_background(amber(tokens.theme))
+                    .with_radius(9.0)
+                    .child(label(
+                        number.to_string(),
+                        10.0,
+                        FontWeight::Bold,
+                        Color::WHITE,
+                    )),
+            );
+        } else {
+            head = head.child(Element::icon(IconKind::MapPin, tokens.text_muted, 12.0));
+        }
     }
     let head = head
         .child(Element::text(
@@ -391,7 +455,11 @@ fn card(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, comment: &OrchArtifactAnno
         }
         card = card.children(attachments(ctx, &test_id_of(id), &comment.attachments));
     }
-    card.child(card_foot(ctx, comment, editing))
+    let mut card = card.child(card_foot(ctx, artifact, comment, editing));
+    if comment.status == "resolved" {
+        card = card.with_effects(0.65, 0.0, 0.0);
+    }
+    card
 }
 
 fn test_id_of(comment_id: &str) -> String {
@@ -411,7 +479,12 @@ pub fn quoted(ctx: &RenderCtx<'_>, quote: &str) -> Element {
         ))
 }
 
-fn card_foot(ctx: &RenderCtx<'_>, comment: &OrchArtifactAnnotation, editing: bool) -> Element {
+fn card_foot(
+    ctx: &RenderCtx<'_>,
+    artifact: &OrchArtifact,
+    comment: &OrchArtifactAnnotation,
+    editing: bool,
+) -> Element {
     let tokens = ctx.tokens;
     let id = &comment.id;
     let (status, status_color) = match comment.status.as_str() {
@@ -427,6 +500,23 @@ fn card_foot(ctx: &RenderCtx<'_>, comment: &OrchArtifactAnnotation, editing: boo
         icon_button(ctx, &format!("comment-{id}-{name}"), text, icon, action)
     };
     if !editing {
+        let quote_text = comment
+            .quote
+            .clone()
+            .filter(|q| !q.is_empty())
+            .unwrap_or_else(|| comment.body.clone());
+        if !quote_text.is_empty() {
+            row = row.child(button(
+                "quote-side-chat",
+                "Quote in side chat",
+                IconKind::MessageSquare,
+                action(DocumentAction::DiscussPassage {
+                    artifact_id: artifact.id.clone(),
+                    text: quote_text,
+                    heading: comment.heading.clone(),
+                }),
+            ));
+        }
         row = row.child(button(
             "edit",
             "Edit annotation",
@@ -479,7 +569,8 @@ fn edit_box(ctx: &RenderCtx<'_>) -> Element {
         },
         tokens,
     )
-    .with_label("Edit annotation");
+    .with_label("Edit annotation")
+    .on_escape(action(DocumentAction::CancelCommentEdit));
     let buttons = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
         .child(roger_kit::spacer())

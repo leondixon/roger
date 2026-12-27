@@ -175,7 +175,14 @@ impl Card<'_, '_> {
                 .align(Align::Center)
                 .shrink(0.0),
         );
-        if self.task.project_id.is_some() {
+        if target.trusted {
+            foot = foot.child(label(
+                "Trusted repo command",
+                11.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            ));
+        } else if self.task.project_id.is_some() {
             let toggle = UiAction::from(RunToTestAction::ToggleRemember(task_id.clone()));
             let icon = remember.then_some(IconKind::Check);
             let text = "Save to repo settings (one-click next time)";
