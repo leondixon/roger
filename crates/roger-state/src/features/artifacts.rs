@@ -42,6 +42,9 @@ impl AppState {
     pub(crate) fn apply_artifacts(&mut self, action: ArtifactsAction) -> Option<BackendEffect> {
         match action {
             ArtifactsAction::Open(artifact_id) => {
+                if self.features.artifacts.open.as_deref() != Some(artifact_id.as_str()) {
+                    self.features.files.zoom = None;
+                }
                 self.features.artifacts.open = Some(artifact_id.clone());
                 self.load_document(&artifact_id);
                 self.enqueue(ArtifactCommand::Annotations {

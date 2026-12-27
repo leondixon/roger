@@ -1,18 +1,14 @@
-use super::{editing, json_viewer, lines, table_viewer};
+use super::{editing, json_viewer, lines, media, table_viewer};
 use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, DocumentsAction, Edges, FileBackdrop, FileCopy, FilesAction, FontWeight,
-    IconKind, ImageZoom, MdEvent, NativeAction, ObjectFit, Role, ScrollAxis, ShellAction, Size,
-    UiAction, WebAuth, WebContent,
+    Border, DocumentsAction, Edges, FileCopy, FilesAction, FontWeight, IconKind, MdEvent,
+    NativeAction, Role, UiAction, WebAuth, WebContent,
 };
-use roger_kit::{
-    badge, label, pannable, rich::MarkdownView, scroll_area, scroll_axis, ButtonVariant, Tone,
-};
+use roger_kit::{badge, label, rich::MarkdownView, scroll_area, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    chat_file_path, task_image_path, Attachment, ChatCommand, FileViewerContent, OrchTask,
-    ReviewCommand,
+    chat_file_path, task_image_path, ChatCommand, FileViewerContent, OrchTask, ReviewCommand,
 };
 use roger_state::features::files::{is_markdown_path, FILE_LINES};
 use roger_state::features::inspector::OpenFile;
@@ -74,7 +70,7 @@ fn thread_file(
 ) -> Vec<Element> {
     if is_image_path(&open.path) {
         let source = task_image_path(task_id, &open.path);
-        return vec![picture(ctx, &source, &open.path, None)];
+        return vec![picture(ctx, &source, &open.path, None, task.is_some())];
     }
     let Some(file) = &open.file else {
         let command = ReviewCommand::ReadFile {
@@ -324,7 +320,7 @@ fn markdown_body(
 fn rich(ctx: &RenderCtx<'_>, file: &FileViewerContent) -> Element {
     let files = &ctx.state.features.files;
     match file.viewer_kind.as_str() {
-        "image" | "svg" => picture(ctx, &file.raw_url, &file.name, Some(file)),
+        "image" | "svg" => picture(ctx, &file.raw_url, &file.name, Some(file), false),
         "html" => match &file.content {
             Some(html) => page(ctx, file, html),
             None => binary(ctx, file, NO_PREVIEW),
@@ -356,218 +352,31 @@ fn picture(
     source: &str,
     name: &str,
     file: Option<&FileViewerContent>,
+    has_followup: bool,
 ) -> Element {
-    let tokens = ctx.tokens;
-    let backdrop = ctx.state.features.files.backdrop;
-    let lightbox = ShellAction::OpenLightbox {
-        images: vec![Attachment {
-            id: source.to_string(),
-            filename: name.to_string(),
-            original_name: name.to_string(),
-            mime: file.map_or_else(|| "image/png".to_string(), |file| file.mime.clone()),
-            url: source.to_string(),
-            is_image: true,
-            ..Default::default()
-        }],
-        index: 0,
+    let rail_w = if has_followup && ctx.state.features.artifacts.rail {
+        284.0
+    } else {
+        0.0
     };
-    let files = &ctx.state.features.files;
-    let natural = files.image_size(source);
-    let zoom = files.zoom;
-    let mut controls = bar().with_label("Image controls");
-    let step = |test_id: &str, text: &str, icon: Option<IconKind>, name: &str, to: ImageZoom, pressed: bool| {
-        let variant = if pressed {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        };
-        small_button(
-            ctx,
-            test_id,
-            text,
-            variant,
-            icon,
-            FilesAction::Zoom(to).into(),
-        )
-        .with_label(name)
-        .with_selected(pressed)
-        .with_tooltip(name.to_string())
-    };
-    let level = zoom.map_or_else(|| "Fit".to_string(), |percent| format!("{percent}%"));
-    controls = controls
-        .child(step("file-zoom-out", "", Some(IconKind::ZoomOut), "Zoom out", ImageZoom::Out, false))
-        .child(
-            text_line(level, tokens.size_xs, tokens.text_secondary)
-                .with_test_id("file-zoom-level"),
-        )
-        .child(step("file-zoom-in", "", Some(IconKind::ZoomIn), "Zoom in", ImageZoom::In, false))
-        .child(step(
-            "file-zoom-fit",
-            "Fit",
-            Some(IconKind::Maximize),
-            "Fit image to panel",
-            ImageZoom::Fit,
-            zoom.is_none(),
-        ))
-        .child(step(
-            "file-zoom-actual",
-            "100%",
-            Some(IconKind::Scan),
-            "Actual pixel size (100%)",
-            ImageZoom::Actual,
-            zoom == Some(100),
-        ));
-    for (test_id, text, choice) in [
-        ("file-backdrop-dark", "Dark", FileBackdrop::Dark),
-        ("file-backdrop-light", "Light", FileBackdrop::Light),
-    ] {
-        let active = backdrop == choice;
-        let next = if active { FileBackdrop::Theme } else { choice };
-        let variant = if active {
-            ButtonVariant::Secondary
-        } else {
-            ButtonVariant::Ghost
-        };
-        controls = controls.child(
-            small_button(
-                ctx,
-                test_id,
-                text,
-                variant,
-                None,
-                FilesAction::SetBackdrop(next).into(),
-            )
-            .with_selected(active)
-            .with_tooltip(format!("{text} background")),
-        );
-    }
-    controls = controls.child(roger_kit::spacer());
-    if let Some(natural) = natural {
-        let dimensions = format!("{} × {}", natural.width, natural.height);
-        controls = controls.child(badge(dimensions, Tone::Muted, tokens).with_test_id("file-dimensions"));
-    }
-    if file.is_some_and(|file| file.viewer_kind == "image") {
-        let copy = NativeAction::CopyImage {
-            url: source.to_string(),
-        };
-        controls = controls.child(
-            small_button(
-                ctx,
-                "file-copy-image",
-                "Copy",
-                ButtonVariant::Ghost,
-                Some(IconKind::Copy),
-                UiAction::Native(copy),
-            )
-            .with_label("Copy image"),
-        );
-    }
-    controls = controls.child(
-        small_button(
-            ctx,
-            "file-fullscreen",
-            "Fullscreen",
-            ButtonVariant::Ghost,
-            Some(IconKind::Maximize2),
-            lightbox.clone().into(),
-        )
-        .with_label("Open image fullscreen"),
-    );
-    let stage = match (natural, zoom) {
-        (Some(natural), Some(percent)) => zoomed(ctx, source, name, natural, percent),
-        (Some(natural), None) => {
-            let avail_w = (ctx.viewport.width - 32.0).max(1.0);
-            let avail_h = (ctx.viewport.height - 160.0).max(1.0);
-            let fit = (avail_w / natural.width.max(1.0))
-                .min(avail_h / natural.height.max(1.0))
-                .min(1.0);
-            let shown = Size::new(
-                (natural.width * fit).round().max(1.0),
-                (natural.height * fit).round().max(1.0),
-            );
-            let image = Element::image(source, shown, ObjectFit::Contain)
-                .with_test_id("file-image")
-                .with_label(format!("Image preview of {name}"))
-                .with_style(
-                    LayoutStyle::default()
-                        .w(shown.width)
-                        .h(shown.height)
-                        .shrink(0.0),
-                )
-                .with_focusable(true)
-                .with_action(lightbox.into());
-            Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .grow(1.0)
-                        .w_full()
-                        .min_h(0.0)
-                        .padding(Edges::all(16.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .clip(),
-                )
-                .child(image)
-        }
-        (None, _) => {
-            let image = Element::image(source, Size::new(1.0, 1.0), ObjectFit::Contain)
-                .with_test_id("file-image")
-                .with_label(format!("Image preview of {name}"))
-                .with_style(LayoutStyle::default().w(1.0).h(1.0).shrink(0.0))
-                .with_focusable(true)
-                .with_action(lightbox.into());
-            Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .grow(1.0)
-                        .w_full()
-                        .min_h(0.0)
-                        .padding(Edges::all(16.0))
-                        .align(Align::Center)
-                        .justify(Justify::Center)
-                        .clip(),
-                )
-                .child(image)
-        }
-    };
-    let background = match backdrop {
-        FileBackdrop::Theme => tokens.bg_surface,
-        FileBackdrop::Dark => Color::BLACK,
-        FileBackdrop::Light => Color::WHITE,
-    };
-    fill()
-        .child(controls)
-        .child(stage.with_background(background))
-}
-
-fn zoomed(ctx: &RenderCtx<'_>, source: &str, name: &str, natural: Size, percent: u16) -> Element {
-    let scale = f32::from(percent) / 100.0;
-    let (width, height) = (
-        (natural.width * scale).round(),
-        (natural.height * scale).round(),
-    );
-    let image = Element::image(source, natural, ObjectFit::Contain)
-        .with_test_id("file-image")
-        .with_label(format!("Image preview of {name}"))
-        .with_style(LayoutStyle::default().w(width).h(height).shrink(0.0));
-    let mut sheet = Element::column(Role::Region)
-        .with_test_id("file-sheet")
-        .with_style(
-            LayoutStyle::column()
-                .w(width + 32.0)
-                .h(height + 32.0)
-                .shrink(0.0)
-                .align(Align::Center)
-                .justify(Justify::Center),
-        )
-        .child(image);
-    sheet.style.min_width = Dim::Percent(100.0);
-    sheet.style.min_height = Dim::Percent(100.0);
-    let area = scroll_area(ctx.ui, "file-stage", ctx.tokens).child(pannable(sheet, "file-stage"));
-    let mut area = scroll_axis(area, ScrollAxis::Both);
-    area.style.flex_grow = 1.0;
-    area.style.width = Dim::Percent(100.0);
-    area
+    let chrome_h = if has_followup { 210.0 } else { 170.0 };
+    media::picture(
+        ctx,
+        &media::PictureSpec {
+            prefix: "file",
+            source,
+            name,
+            mime: file.map_or("image/png", |file| file.mime.as_str()),
+            attachment_id: source,
+            image_label: format!("Image preview of {name}"),
+            copy_url: file
+                .is_some_and(|file| file.viewer_kind == "image")
+                .then_some(source),
+            rounded: false,
+            avail_w: (ctx.viewport.width - rail_w - 32.0).max(1.0),
+            avail_h: (ctx.viewport.height - chrome_h).max(1.0),
+        },
+    )
 }
 
 fn backend_url(ctx: &RenderCtx<'_>, path: &str) -> String {

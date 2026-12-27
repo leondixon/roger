@@ -402,15 +402,16 @@ fn by_kind(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> Ele
         media::video(ctx, artifact)
     } else if artifact.kind == "image" {
         let groups = group_artifact_versions(ctx.state.artifacts_for_task(&task.id));
-        let compared = groups
+        let group = groups
             .iter()
-            .find(|group| group.versions.iter().any(|v| v.id == artifact.id))
-            .and_then(|group| image_compare::active_compare(ctx, &group.versions));
+            .find(|group| group.versions.iter().any(|v| v.id == artifact.id));
+        let has_version_tabs = group.is_some_and(|g| g.versions.len() >= 2);
+        let compared = group.and_then(|g| image_compare::active_compare(ctx, &g.versions));
         match compared {
             Some((before, after, v_before, v_after, state)) => {
                 image_compare::build(ctx, before, after, v_before, v_after, state)
             }
-            None => media::image(ctx, artifact),
+            None => media::image(ctx, task, artifact, has_version_tabs),
         }
     } else if artifact.kind == "url" {
         media::link(ctx, task, artifact)
