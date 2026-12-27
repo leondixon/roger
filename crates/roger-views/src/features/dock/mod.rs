@@ -44,7 +44,7 @@ pub(super) fn sidebar_row_hover(tokens: &ResolvedTokens) -> Color {
     }
 }
 
-pub(super) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
+pub(crate) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
     let step = 8.0 * std::f32::consts::SQRT_2;
     let span = height + 8.0;
     let mut commands = Vec::new();
@@ -66,6 +66,7 @@ pub(super) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
                 .pos_absolute(AbsoluteInset::new(Some(1.0), Some(1.0), Some(1.0), Some(1.0)))
                 .clip(),
         )
+        .with_radius(5.0)
         .child(
             Element::drawing(commands)
                 .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),

@@ -1,74 +1,150 @@
-use super::icon_button;
+use crate::features::dock::diagonal_hatch;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, ComposerAction, CursorKind, DocumentsAction, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, LayerKind, NativeAction, PixelSpriteKind, Role, Shadow, ShellAction,
-    TextAlign, TextStyle, UiAction,
+    IconKind, InspectorTab, LayerKind, NativeAction, ObjectFit, PixelSpriteKind, Role, Shadow,
+    ShellAction, Size, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::rich::MarkdownView;
 use roger_kit::{
     divider, label, mono_line, paragraph, preview_enter, quiet_scroll_area, spacer, tone_colors,
     Tone,
 };
-use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
+use roger_layout::{AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_protocol::{AttachedContextItem, Attachment, OrchTaskStatus, StatusRefTone};
 use roger_state::features::composer::{PendingAttachment, UploadState};
 use roger_state::logic::integrations::linear_mentions::preview_from_context_item;
 use roger_state::logic::threads::artifacts::group_artifact_versions;
-use roger_state::logic::threads::thread_context::{extract_thread_preview, ThreadContextOptions};
+use roger_state::logic::threads::thread_context::{
+    extract_thread_preview, ThreadContextOptions, ThreadPreview,
+};
 use roger_state::logic::threads::ticket_status::{
     linear_ticket_status, original_status_name, ticket_status_label,
 };
 
-fn group(name: &str, chips: impl Iterator<Item = Element>) -> Element {
-    Element::container(Role::List)
-        .with_label(name)
-        .with_style(LayoutStyle::grid(2).gap(6.0))
-        .children(chips)
+fn blend(base: Color, top: Color, alpha: f32) -> Color {
+    let inv = 1.0 - alpha;
+    Color::rgba(
+        base.r * inv + top.r * alpha,
+        base.g * inv + top.g * alpha,
+        base.b * inv + top.b * alpha,
+        1.0,
+    )
 }
 
-fn chip(ctx: &RenderCtx<'_>, id: &str, icon: IconKind, title: &str, detail: &str) -> Element {
-    let tokens = ctx.tokens;
-    let mut chip = Element::row(Role::ListItem)
-        .with_test_id(id)
-        .with_label(title)
-        .with_style(
-            LayoutStyle::row()
-                .h(28.0)
-                .min_w(0.0)
-                .padding(Edges::new(2.0, 4.0, 2.0, 8.0))
-                .gap(6.0)
-                .align(Align::Center)
-                .clip(),
-        )
-        .with_background(tokens.bg_surface)
-        .with_border(Border::new(1.0, tokens.border_subtle))
-        .with_radius(tokens.radius_md)
-        .child(Element::icon(icon, tokens.text_muted, 12.0))
-        .child(
-            Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .clip(),
-                )
-                .child(label(title, 11.5, FontWeight::Medium, tokens.text_primary))
-                .child(label(detail, 11.0, FontWeight::Regular, tokens.text_muted)),
-        );
-    if ctx.is_hovered(id) {
-        chip = chip.with_background(tokens.bg_surface_hover);
+fn pulse_alpha(ctx: &RenderCtx<'_>) -> f32 {
+    if ctx.ui.motion.reduced {
+        return 1.0;
     }
-    chip
+    let phase = (ctx.time_sec / 1.8) * std::f32::consts::TAU;
+    0.675 + 0.325 * phase.cos()
 }
 
-fn opens(chip: Element, action: UiAction) -> Element {
-    chip.with_action(action)
+fn chip_strip(name: &str, items: Vec<(Element, f32)>) -> Element {
+    const MAX_ROW_WIDTH: f32 = 540.0;
+    let mut rows: Vec<Vec<Element>> = Vec::new();
+    let mut current: Vec<Element> = Vec::new();
+    let mut row_w = 0.0_f32;
+    for (el, est_w) in items {
+        let gap = if current.is_empty() { 0.0 } else { 6.0 };
+        if !current.is_empty() && row_w + gap + est_w > MAX_ROW_WIDTH {
+            rows.push(std::mem::take(&mut current));
+            row_w = 0.0;
+        }
+        row_w += if current.is_empty() { est_w } else { 6.0 + est_w };
+        current.push(el);
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    if rows.len() == 1 {
+        let row = rows.pop().unwrap_or_default();
+        return Element::row(Role::List)
+            .with_label(name)
+            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+            .children(row);
+    }
+    Element::column(Role::List)
+        .with_label(name)
+        .with_style(LayoutStyle::column().w_full().gap(6.0))
+        .children(rows.into_iter().map(|row| {
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
+                .children(row)
+        }))
+}
+
+fn chip_remove_button(
+    ctx: &RenderCtx<'_>,
+    id: &str,
+    name: &str,
+    idle_color: Color,
+    hover_color: Color,
+    action: UiAction,
+) -> Element {
+    let hovered = ctx.is_hovered(id) || ctx.is_focused(id);
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(name)
+        .with_action(action)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w(12.0)
+                .h(12.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(
+            IconKind::X,
+            if hovered { hover_color } else { idle_color },
+            12.0,
+        ))
+}
+
+fn thread_corner_brackets(accent: Color) -> [Element; 4] {
+    let bar = |inset: AbsoluteInset, w: f32, h: f32| {
+        Element::container(Role::Region)
+            .with_style(LayoutStyle::default().pos_absolute(inset).w(w).h(h))
+            .with_background(accent)
+    };
+    [
+        bar(AbsoluteInset::tl(0.0, 0.0), 5.0, 1.5),
+        bar(AbsoluteInset::tl(0.0, 0.0), 1.5, 5.0),
+        bar(AbsoluteInset::br(0.0, 0.0), 5.0, 1.5),
+        bar(AbsoluteInset::br(0.0, 0.0), 1.5, 5.0),
+    ]
+}
+
+fn resolve_thread_preview(ctx: &RenderCtx<'_>, item: &AttachedContextItem) -> ThreadPreview {
+    let state = ctx.state;
+    let task = state.task_by_id(&item.ref_id);
+    let project = task
+        .and_then(|task| task.project_id.as_deref())
+        .and_then(|id| state.projects.iter().find(|p| p.id == id));
+    let artifacts = state.artifacts.iter().filter(|a| a.task_id == item.ref_id);
+    let pending = state
+        .decisions
+        .iter()
+        .filter(|d| d.task_id == item.ref_id && d.status == "pending");
+    let crew_identity = task.and_then(|t| {
+        let threads = state.dock_threads();
+        state.crew_identities(&threads).get(&t.id).copied()
+    });
+    let options = ThreadContextOptions {
+        project_name: project.map(|project| project.name.as_str()),
+        crew_identity,
+        pending_decisions: task.map(|_| pending.count() as u64),
+        artifact_count: task.map(|_| group_artifact_versions(artifacts).len() as u64),
+        live_activity: task.and_then(|task| {
+            let live = state.live_activity.get(&task.id);
+            live.or(task.current_activity.as_ref()).map(String::as_str)
+        }),
+    };
+    extract_thread_preview(item, task, &options)
 }
 
 fn preview_shell(
@@ -121,24 +197,27 @@ fn preview_shell(
     preview_enter(ctx.ui, &id, panel)
 }
 
-fn pill_badge(text: &str, icon: Option<IconKind>, tone: Tone, outline: bool, tokens: &roger_core::ResolvedTokens) -> Element {
-    let (bg, border, fg) = tone_colors(tone, tokens);
+fn pill_badge(
+    text: &str,
+    icon: Option<IconKind>,
+    tone: Tone,
+    _outline: bool,
+    pill: bool,
+    tokens: &roger_core::ResolvedTokens,
+) -> Element {
+    let (bg, _, fg) = tone_colors(tone, tokens);
     let mut el = Element::row(Role::Badge)
         .with_label(text)
         .with_style(
             LayoutStyle::row()
                 .h(16.0)
-                .px(6.0)
+                .px(5.0)
                 .gap(3.0)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(if outline { Color::TRANSPARENT } else { bg })
-        .with_border(Border::new(
-            1.0,
-            if outline { border } else { Color::TRANSPARENT },
-        ))
-        .with_radius(999.0);
+        .with_background(bg)
+        .with_radius(if pill { 999.0 } else { 4.0 });
     if let Some(icon) = icon {
         el = el.child(Element::icon(icon, fg, 9.0));
     }
@@ -147,31 +226,7 @@ fn pill_badge(text: &str, icon: Option<IconKind>, tone: Tone, outline: bool, tok
 
 fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
     let tokens = ctx.tokens;
-    let state = ctx.state;
-    let task = state.task_by_id(&item.ref_id);
-    let project = task
-        .and_then(|task| task.project_id.as_deref())
-        .and_then(|id| state.projects.iter().find(|p| p.id == id));
-    let artifacts = state.artifacts.iter().filter(|a| a.task_id == item.ref_id);
-    let pending = state
-        .decisions
-        .iter()
-        .filter(|d| d.task_id == item.ref_id && d.status == "pending");
-    let crew_identity = task.and_then(|t| {
-        let threads = state.dock_threads();
-        state.crew_identities(&threads).get(&t.id).copied()
-    });
-    let options = ThreadContextOptions {
-        project_name: project.map(|project| project.name.as_str()),
-        crew_identity,
-        pending_decisions: task.map(|_| pending.count() as u64),
-        artifact_count: task.map(|_| group_artifact_versions(artifacts).len() as u64),
-        live_activity: task.and_then(|task| {
-            let live = state.live_activity.get(&task.id);
-            live.or(task.current_activity.as_ref()).map(String::as_str)
-        }),
-    };
-    let thread = extract_thread_preview(item, task, &options);
+    let thread = resolve_thread_preview(ctx, item);
     let accent = Color::parse_css(&thread.accent).unwrap_or(tokens.accent_text);
 
     let tone = match thread.status_tone {
@@ -216,18 +271,29 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                 )),
         );
     } else {
-        meta = meta.child(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
-                .with_background(accent)
-                .with_radius(3.5),
-        );
+        let mut dot = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+            .with_background(accent)
+            .with_radius(3.5);
+        if thread.status_tone == StatusRefTone::Live {
+            dot = dot
+                .with_shadow(Shadow {
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    blur: 6.0,
+                    spread: 0.0,
+                    color: accent,
+                })
+                .with_effects(pulse_alpha(ctx), 0.0, 0.0);
+        }
+        meta = meta.child(dot);
     }
     meta = meta.child(pill_badge(
         thread.status_label,
         thread.merge_queued.then_some(IconKind::GitMerge),
         tone,
         false,
+        true,
         tokens,
     ));
     if let Some(bot) = thread.bot {
@@ -239,7 +305,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                         .align(Align::Center)
                         .shrink(0.0),
                 )
-                .with_background(accent.with_alpha(0.14))
+                .with_background(blend(tokens.bg_surface, accent, 0.14))
                 .with_border(Border::new(1.0, accent.with_alpha(0.52)))
                 .with_radius(3.0)
                 .child(Element::text(
@@ -268,6 +334,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             Some(IconKind::AlertTriangle),
             Tone::Warning,
             true,
+            false,
             tokens,
         ));
     }
@@ -291,7 +358,13 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
     if thread.project_name.is_some() || thread.branch.is_some() {
         let repo_chip = thread.project_name.as_ref().map(|name| {
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).min_w(0.0))
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(0.0),
+                )
                 .child(Element::icon(IconKind::FolderGit2, tokens.text_secondary, 11.0))
                 .child(label(name.as_str(), 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
         });
@@ -301,12 +374,18 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                 .child(Element::icon(IconKind::GitBranch, tokens.text_muted, 11.0))
                 .child(mono_line(branch.as_str(), 10.5, tokens.text_muted).ellipsis())
         });
-        let combined_len = thread.project_name.as_ref().map_or(0, String::len)
-            + thread.branch.as_ref().map_or(0, String::len);
-        if combined_len > 38 && repo_chip.is_some() && branch_chip.is_some() {
+        let fits_one_line = match (thread.project_name.as_deref(), thread.branch.as_deref()) {
+            (Some(name), Some(branch)) => {
+                let repo_w = 15.0 + name.chars().count() as f32 * 5.5;
+                let branch_w = 15.0 + branch.chars().count() as f32 * 6.32;
+                repo_w + 8.0 + branch_w <= 296.0
+            }
+            _ => true,
+        };
+        if !fits_one_line && repo_chip.is_some() && branch_chip.is_some() {
             lines.push(
                 Element::column(Role::Region)
-                    .with_style(LayoutStyle::column().w_full().gap(4.0).min_w(0.0))
+                    .with_style(LayoutStyle::column().w_full().gap(8.0).min_w(0.0))
                     .children(repo_chip)
                     .children(branch_chip),
             );
@@ -502,7 +581,7 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
         } else {
             Tone::Neutral
         };
-        meta = meta.child(pill_badge(&issue.priority, None, tone, true, tokens));
+        meta = meta.child(pill_badge(&issue.priority, None, tone, true, false, tokens));
     }
 
     let title = Element::text(
@@ -637,47 +716,269 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
     )
 }
 
-fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) -> Element {
+fn thread_context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) -> (Element, f32) {
+    let tokens = ctx.tokens;
     let id = format!("context-{}", item.id);
-    let icon = match item.kind.as_str() {
-        "thread" => IconKind::Activity,
-        "linear" => IconKind::Linear,
-        "slack" | "side_chat" | "quote" => IconKind::MessageSquare,
-        "diff" => IconKind::GitBranch,
-        _ => IconKind::FileText,
-    };
-    let thread = item.kind == "thread";
-    let remove = ComposerAction::RemoveContext {
-        draft: draft.to_string(),
-        id: item.id.clone(),
-    };
-    let remove_name = if thread {
-        format!("Remove thread context {}", item.title)
+    let remove_id = format!("{id}-remove");
+    let thread = resolve_thread_preview(ctx, item);
+    let accent = Color::parse_css(&thread.accent).unwrap_or(tokens.accent_text);
+    let active = ctx.is_hovered(&id)
+        || ctx.is_focused(&id)
+        || ctx.is_hovered(&remove_id)
+        || ctx.is_focused(&remove_id);
+
+    let indicator_child = if let (Some(bot), Some(palette)) = (thread.bot, thread.palette) {
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w(22.0)
+                    .h(22.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_background(Color::from_rgba8(0x15, 0x16, 0x19, 0xff))
+            .with_border(Border::new(1.0, accent.with_alpha(0.75)))
+            .with_radius(11.0)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 6.0,
+                spread: 0.0,
+                color: accent.with_alpha(0.42),
+            })
+            .child(Element::pixel_art(
+                PixelSpriteKind::CrewSprite {
+                    bot: bot as u8,
+                    palette: palette as u8,
+                    face: crate::features::dock::robot_face_for_task(
+                        thread.status,
+                        false,
+                        false,
+                    ),
+                    tick: crate::features::dock::robot_tick(ctx),
+                    calm: false,
+                    centered: true,
+                    reduced: ctx.ui.motion.reduced,
+                },
+                16.0,
+            ))
     } else {
-        format!("Remove context {}", item.title)
+        let mut dot = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+            .with_background(accent)
+            .with_radius(3.0)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 6.0,
+                spread: 0.0,
+                color: accent.with_alpha(0.65),
+            });
+        if thread.status_tone == StatusRefTone::Live {
+            dot = dot.with_effects(pulse_alpha(ctx), 0.0, 0.0);
+        }
+        dot
     };
-    let remove = icon_button(
-        ctx,
-        &format!("{id}-remove"),
-        &remove_name,
-        IconKind::X,
-        20.0,
-        remove.into(),
-    );
-    let mut body = chip(ctx, &id, icon, &item.title, &item.subtitle).child(remove);
-    if thread {
-        let open = UiAction::OpenInspector {
+
+    let indicator = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(15.0)
+                .h(15.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(indicator_child);
+
+    let title_el = Element::text(
+        thread.title.clone(),
+        TextStyle {
+            font: FontKind::Sans,
+            size: 11.0,
+            weight: FontWeight::Medium,
+            line_height: 1.45,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+    .ellipsis();
+
+    let mut main = Element::row(Role::Button)
+        .with_test_id(id.clone())
+        .with_label(format!("Inspect thread {}", thread.title))
+        .with_action(UiAction::OpenInspector {
             task_id: item.ref_id.clone(),
             tab: InspectorTab::Activity,
-        };
-        body = opens(body, open).with_label(format!("Inspect thread {}", item.title));
-    } else if let Some(url) = item.url.clone() {
-        body = opens(body, UiAction::Native(NativeAction::OpenExternal(url)));
+        })
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .min_w(0.0)
+                .max_w(230.0)
+                .align(Align::Center),
+        )
+        .with_radius(3.0)
+        .child(indicator)
+        .child(title_el);
+    if let Some(card) = hover_preview(ctx, &id, item) {
+        main = main.child(card);
     }
-    match hover_preview(ctx, &id, item) {
-        Some(card) => body.child(card),
-        None => body,
+
+    let remove = chip_remove_button(
+        ctx,
+        &remove_id,
+        &format!("Remove thread context {}", item.title),
+        tokens.text_secondary,
+        tokens.text_strong,
+        ComposerAction::RemoveContext {
+            draft: draft.to_string(),
+            id: item.id.clone(),
+        }
+        .into(),
+    );
+
+    let chip = Element::row(Role::ListItem)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(5.0, 2.0))
+                .gap(6.0)
+                .max_w(280.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(blend(tokens.bg_chat, accent, 0.117))
+        .with_border(Border::new(
+            1.0,
+            accent.with_alpha(if active { 0.82 } else { 0.58 }),
+        ))
+        .with_radius(tokens.radius_sm)
+        .with_shadow(Shadow {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            blur: if active { 14.0 } else { 10.0 },
+            spread: 0.0,
+            color: accent.with_alpha(if active { 0.28 } else { 0.18 }),
+        })
+        .child(diagonal_hatch(280.0, 26.0, accent.with_alpha(0.125)))
+        .child(main)
+        .child(remove)
+        .children(thread_corner_brackets(accent));
+    let est_w = (thread.title.len() as f32 * 6.5 + 56.0).min(280.0);
+    (chip, est_w)
+}
+
+fn context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextItem) -> (Element, f32) {
+    if item.kind == "thread" {
+        return thread_context_chip(ctx, draft, item);
     }
+    let tokens = ctx.tokens;
+    let id = format!("context-{}", item.id);
+    let remove_id = format!("{id}-remove");
+    let icon = match item.kind.as_str() {
+        "linear" => IconKind::Ticket,
+        "slack" => IconKind::Hash,
+        "diff" => IconKind::GitBranch,
+        "quote" => IconKind::Quote,
+        "side_chat" => IconKind::MessagesSquare,
+        "doc_comments" => IconKind::MessageSquareText,
+        _ => IconKind::FileText,
+    };
+    let wide = matches!(item.kind.as_str(), "quote" | "side_chat" | "doc_comments");
+    let max_w = if wide { 340.0 } else { 260.0 };
+
+    let mut info = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(5.0).min_w(0.0).align(Align::Center))
+        .child(
+            Element::text(
+                item.title.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.35,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
+    if !item.subtitle.is_empty() {
+        info = info.child(
+            Element::text(
+                item.subtitle.clone(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.35,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        );
+    }
+
+    let interactive = item.kind == "linear" || item.url.is_some();
+    if interactive {
+        info = info
+            .with_role(Role::Button)
+            .with_test_id(id.clone())
+            .with_label(if item.kind == "linear" {
+                format!("Preview Linear issue {}", item.title)
+            } else {
+                item.title.clone()
+            })
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_radius(4.0);
+        if let Some(url) = item.url.clone() {
+            info = info.with_action(UiAction::Native(NativeAction::OpenExternal(url)));
+        }
+        if let Some(card) = hover_preview(ctx, &id, item) {
+            info = info.child(card);
+        }
+    }
+
+    let remove = chip_remove_button(
+        ctx,
+        &remove_id,
+        &format!("Remove context {}", item.title),
+        tokens.text_muted,
+        tokens.text_primary,
+        ComposerAction::RemoveContext {
+            draft: draft.to_string(),
+            id: item.id.clone(),
+        }
+        .into(),
+    );
+
+    let mut chip = Element::row(Role::ListItem)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(8.0, 4.0))
+                .gap(6.0)
+                .max_w(max_w)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.accent_soft)
+        .with_radius(9.0)
+        .child(Element::icon(icon, tokens.accent_text, 12.0))
+        .child(info)
+        .child(remove);
+    if !interactive {
+        chip = chip.with_test_id(id).with_label(item.title.clone());
+    }
+    let est_w = ((item.title.len() + item.subtitle.len()) as f32 * 6.8 + 58.0).min(max_w);
+    (chip, est_w)
 }
 
 pub fn hover_preview(
@@ -700,49 +1001,141 @@ fn file_chip(
     draft: &str,
     file: &PendingAttachment,
     images: &[Attachment],
-) -> Element {
+) -> (Element, f32) {
+    let tokens = ctx.tokens;
     let id = format!("attachment-{}", file.key);
-    let (icon, detail) = match &file.state {
-        UploadState::Uploading => (IconKind::Paperclip, "Uploading…".to_string()),
-        UploadState::Failed(error) => (IconKind::AlertTriangle, format!("Upload failed: {error}")),
-        UploadState::Ready(_) => (IconKind::Paperclip, String::new()),
+    let uploading = matches!(file.state, UploadState::Uploading);
+    let failed = matches!(file.state, UploadState::Failed(_));
+    let fg = if failed {
+        tokens.danger
+    } else {
+        tokens.text_primary
     };
-    let mut body = chip(ctx, &id, icon, &file.name, &detail);
-    if let UploadState::Ready(ready) = &file.state {
-        if let Some(index) = images.iter().position(|image| image.id == ready.id) {
-            let open = ShellAction::OpenLightbox {
-                images: images.to_vec(),
-                index,
-            };
-            body = opens(body, open.into()).with_label(format!("Open {}", file.name));
-        }
+    let bg = if failed {
+        tokens.danger.with_alpha(0.10)
+    } else {
+        tokens.bg_surface_hover
+    };
+
+    let ready_image = match &file.state {
+        UploadState::Ready(ready) if ready.is_image => Some(ready),
+        _ => None,
+    };
+
+    let name_el = Element::text(
+        file.name.clone(),
+        TextStyle {
+            font: FontKind::Sans,
+            size: 12.0,
+            weight: FontWeight::Regular,
+            line_height: 1.35,
+            color: fg,
+            align: TextAlign::Left,
+            wrap: false,
+        },
+    )
+    .ellipsis()
+    .with_style(LayoutStyle::default().max_w(140.0));
+
+    let mut chip = Element::row(Role::ListItem)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(8.0, 4.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_radius(8.0);
+    if uploading {
+        chip = chip.with_effects(0.72, 0.0, 0.0);
     }
-    if matches!(file.state, UploadState::Failed(_)) {
+
+    if let Some(ready) = ready_image {
+        let thumb = Element::image(ready.url.clone(), Size::new(22.0, 22.0), ObjectFit::Cover)
+            .with_style(LayoutStyle::default().w(22.0).h(22.0).shrink(0.0))
+            .with_radius(4.0);
+        let mut open_btn = Element::row(Role::Button)
+            .with_test_id(id.clone())
+            .with_label(format!("Open {}", file.name))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
+            .with_radius(4.0)
+            .child(thumb)
+            .child(name_el);
+        if let Some(index) = images.iter().position(|image| image.id == ready.id) {
+            open_btn = open_btn.with_action(
+                ShellAction::OpenLightbox {
+                    images: images.to_vec(),
+                    index,
+                }
+                .into(),
+            );
+        }
+        chip = chip.child(open_btn);
+    } else {
+        let lead = if failed {
+            Element::icon(IconKind::AlertCircle, tokens.danger, 12.0)
+        } else if uploading {
+            Element::icon(IconKind::Loader2, tokens.text_primary, 12.0)
+        } else {
+            Element::icon(IconKind::Paperclip, tokens.text_primary, 12.0)
+        };
+        chip = chip
+            .with_test_id(id.clone())
+            .with_label(file.name.clone())
+            .child(lead)
+            .child(name_el);
+    }
+
+    if failed {
+        let retry_id = format!("{id}-retry");
+        let retry_hovered = ctx.is_hovered(&retry_id);
         let retry = ComposerAction::RetryUpload {
             draft: draft.to_string(),
             key: file.key.clone(),
         };
-        body = body.child(icon_button(
-            ctx,
-            &format!("{id}-retry"),
-            &format!("Retry uploading {}", file.name),
-            IconKind::Refresh,
-            20.0,
-            retry.into(),
-        ));
+        chip = chip.child(
+            Element::row(Role::Button)
+                .with_test_id(retry_id)
+                .with_label(format!("Retry uploading {}", file.name))
+                .with_tooltip("Retry upload")
+                .with_action(retry.into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(6.0, 1.0))
+                        .gap(3.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(if retry_hovered {
+                    tokens.danger.with_alpha(0.16)
+                } else {
+                    tokens.danger.with_alpha(0.12)
+                })
+                .with_radius(6.0)
+                .child(Element::icon(IconKind::RotateCcw, tokens.danger, 11.0))
+                .child(label("Retry", 11.0, FontWeight::SemiBold, tokens.danger)),
+        );
     }
-    let remove = ComposerAction::RemoveAttachment {
-        draft: draft.to_string(),
-        key: file.key.clone(),
-    };
-    body.child(icon_button(
+
+    chip = chip.child(chip_remove_button(
         ctx,
         &format!("{id}-remove"),
         &format!("Remove {}", file.name),
-        IconKind::X,
-        20.0,
-        remove.into(),
-    ))
+        tokens.text_muted,
+        tokens.text_primary,
+        ComposerAction::RemoveAttachment {
+            draft: draft.to_string(),
+            key: file.key.clone(),
+        }
+        .into(),
+    ));
+    let est_w = (file.name.len() as f32 * 6.8 + if failed { 112.0 } else { 58.0 }).min(240.0);
+    (chip, est_w)
 }
 
 pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
@@ -752,10 +1145,18 @@ pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
     }
     let mut tray = Element::column(Role::Region)
         .with_test_id(format!("tray-{draft}"))
-        .with_style(LayoutStyle::column().gap(6.0).px(4.0));
+        .with_style(
+            LayoutStyle::column()
+                .gap(6.0)
+                .padding(Edges::new(0.0, 4.0, 2.0, 4.0)),
+        );
     if !extras.context.is_empty() {
-        let chips = extras.context.iter().map(|i| context_chip(ctx, draft, i));
-        tray = tray.child(group("Attached context items", chips));
+        let chips: Vec<_> = extras
+            .context
+            .iter()
+            .map(|i| context_chip(ctx, draft, i))
+            .collect();
+        tray = tray.child(chip_strip("Attached context items", chips));
     }
     if !extras.attachments.is_empty() {
         let images: Vec<Attachment> = extras
@@ -766,9 +1167,12 @@ pub fn tray(ctx: &RenderCtx<'_>, draft: &str) -> Option<Element> {
                 _ => None,
             })
             .collect();
-        let chips = extras.attachments.iter();
-        let chips = chips.map(|file| file_chip(ctx, draft, file, &images));
-        tray = tray.child(group("Pending attachments", chips));
+        let chips: Vec<_> = extras
+            .attachments
+            .iter()
+            .map(|file| file_chip(ctx, draft, file, &images))
+            .collect();
+        tray = tray.child(chip_strip("Pending attachments", chips));
     }
     Some(tray)
 }
