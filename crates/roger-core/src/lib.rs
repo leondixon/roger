@@ -430,7 +430,7 @@ impl TextMeasurer for ApproxTextMeasurer {
             FontKind::Mono => style.size * 0.60,
             FontKind::Sans => style.size * 0.54,
         };
-        let line_h = (style.size * style.line_height).ceil();
+        let line_h = (style.size * style.line_height).max(1.0);
         if text.is_empty() {
             return TextMetrics {
                 width: 0.0,

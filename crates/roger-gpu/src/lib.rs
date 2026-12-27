@@ -685,7 +685,7 @@ impl UiRenderer {
             BatchBind::Image(texture.bind_group.clone()),
         ));
         self.instances.push(QuadInstance {
-            bounds: rect.to_array().map(|v| v * scale),
+            bounds: snap_rect_px(rect, scale),
             clip_rect: clip,
             corner_radii: [radii.tl, radii.tr, radii.br, radii.bl].map(|r| r * scale),
             bg_color: [1.0; 4],
@@ -706,16 +706,16 @@ impl UiRenderer {
     ) {
         let layout = rasterizer.layout_rich_glyphs(text, bounds.width);
         let to_px = |r: Rect| {
-            [
-                (bounds.x + r.x) * scale,
-                (bounds.y + r.y) * scale,
-                r.width * scale,
-                r.height * scale,
-            ]
+            snap_rect_px(
+                Rect::new(bounds.x + r.x, bounds.y + r.y, r.width, r.height),
+                scale,
+            )
         };
         for b in &layout.boxes {
             if let Some(chip) = text.spans[b.span as usize].chip {
-                let border = chip.border.map(|b| (b.width * scale, b.color));
+                let border = chip
+                    .border
+                    .map(|b| ((b.width * scale).round().max(1.0), b.color));
                 self.instances.push(box_quad(
                     to_px(b.rect),
                     chip.radius * scale,
@@ -800,10 +800,10 @@ impl UiRenderer {
             let current_clip = *self.clip_stack.last().unwrap_or(&[0.0, 0.0, phys_w, phys_h]);
             match cmd {
                 PaintCommand::PushClip { bounds } => {
-                    let bx0 = bounds.x * scale;
-                    let by0 = bounds.y * scale;
-                    let bx1 = (bounds.x + bounds.width) * scale;
-                    let by1 = (bounds.y + bounds.height) * scale;
+                    let bx0 = (bounds.x * scale).round();
+                    let by0 = (bounds.y * scale).round();
+                    let bx1 = ((bounds.x + bounds.width) * scale).round();
+                    let by1 = ((bounds.y + bounds.height) * scale).round();
                     let x0 = current_clip[0].max(bx0);
                     let y0 = current_clip[1].max(by0);
                     let x1 = (current_clip[0] + current_clip[2]).min(bx1);
@@ -849,7 +849,7 @@ impl UiRenderer {
 
                     let (border_w, border_col) = match border {
                         Some(b) if b.width > 0.0 && b.color.a > 0.0 => {
-                            (b.width * scale, b.color.to_array())
+                            ((b.width * scale).round().max(1.0), b.color.to_array())
                         }
                         _ => (0.0, [0.0; 4]),
                     };
@@ -861,12 +861,7 @@ impl UiRenderer {
                             && radii.br == 0.0
                             && radii.bl == 0.0;
                         self.instances.push(QuadInstance {
-                            bounds: [
-                                bounds.x * scale,
-                                bounds.y * scale,
-                                bounds.width * scale,
-                                bounds.height * scale,
-                            ],
+                            bounds: snap_rect_px(*bounds, scale),
                             clip_rect: current_clip,
                             corner_radii: [
                                 radii.tl * scale,
@@ -1185,6 +1180,24 @@ fn fit_image(bounds: Rect, aspect: f32, fit: ObjectFit) -> (Rect, [f32; 4]) {
             (bounds, [x, y, x + u, y + v])
         }
     }
+}
+
+fn snap_rect_px(bounds: Rect, scale: f32) -> [f32; 4] {
+    let x0 = (bounds.x * scale).round();
+    let y0 = (bounds.y * scale).round();
+    let x1 = ((bounds.x + bounds.width) * scale).round();
+    let y1 = ((bounds.y + bounds.height) * scale).round();
+    let w = if bounds.width > 0.0 {
+        (x1 - x0).max(1.0)
+    } else {
+        0.0
+    };
+    let h = if bounds.height > 0.0 {
+        (y1 - y0).max(1.0)
+    } else {
+        0.0
+    };
+    [x0, y0, w, h]
 }
 
 fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
@@ -2110,5 +2123,65 @@ mod tests {
         assert_eq!(pixel_at(&rgba, w, 5, 62)[..3], [255, 0, 0]);
         assert_eq!(pixel_at(&rgba, w, 75, 75)[..3], [0, 0, 0]);
         assert!(offscreen.images_mut().has_failed("/etc/passwd"));
+    }
+
+    #[test]
+    fn fractional_hairline_snaps_crisply_without_blur() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![PaintCommand::Rect {
+                bounds: Rect::new(4.0, 10.375, 40.0, 1.0),
+                radii: CornerRadii::zero(),
+                fill: Color::WHITE,
+                border: None,
+                shadow: None,
+            }],
+            1.0,
+        );
+        assert_eq!(pixel_at(&rgba, w, 20, 9)[0], 0);
+        assert_eq!(pixel_at(&rgba, w, 20, 10)[0], 255);
+        assert_eq!(pixel_at(&rgba, w, 20, 11)[0], 0);
+    }
+
+    #[test]
+    fn opacity_group_composites_overlapping_shapes_without_bleed() {
+        let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
+        let surface = Color::from_rgba8(236, 238, 242, 255);
+        let track = Color::from_rgba8(217, 221, 229, 255);
+        let thumb = Color::from_rgba8(79, 83, 90, 255);
+        let (w, rgba) = draw(
+            &mut offscreen,
+            vec![
+                PaintCommand::Rect {
+                    bounds: Rect::new(0.0, 0.0, 80.0, 40.0),
+                    radii: CornerRadii::zero(),
+                    fill: surface,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::PushOpacity(0.5),
+                PaintCommand::Rect {
+                    bounds: Rect::new(10.0, 10.0, 32.0, 18.0),
+                    radii: CornerRadii::all(9.0),
+                    fill: track,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::Rect {
+                    bounds: Rect::new(13.0, 13.0, 12.0, 12.0),
+                    radii: CornerRadii::all(6.0),
+                    fill: thumb,
+                    border: None,
+                    shadow: None,
+                },
+                PaintCommand::PopOpacity,
+            ],
+            1.0,
+        );
+        let px = pixel_at(&rgba, w, 19, 19);
+        assert!((i32::from(px[0]) - 157).abs() <= 1, "thumb red {:?}", px);
+        assert!((i32::from(px[1]) - 160).abs() <= 1, "thumb green {:?}", px);
+        assert!((i32::from(px[2]) - 166).abs() <= 1, "thumb blue {:?}", px);
     }
 }

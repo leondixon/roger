@@ -1504,6 +1504,7 @@ fn layout_tree<'a>(
     measurer: &dyn TextMeasurer,
 ) -> (taffy::TaffyTree<LeafMeasure<'a>>, LayoutNode) {
     let mut tree: taffy::TaffyTree<LeafMeasure<'a>> = taffy::TaffyTree::new();
+    tree.disable_rounding();
     let root_node = build_taffy_tree(&mut tree, root, false);
     if size.is_some() || max_height.is_some() {
         let mut style = tree
@@ -2276,6 +2277,32 @@ mod tests {
             _ => None,
         });
         assert_eq!(bounds, Some(Rect::new(0.0, 0.0, 100.0, 50.0)));
+    }
+
+    #[test]
+    fn fractional_text_heights_accumulate_without_per_row_drift() {
+        let style = TextStyle {
+            size: 9.5,
+            line_height: 1.25,
+            wrap: false,
+            ..TextStyle::default()
+        };
+        let mut list = Element::column(Role::List)
+            .with_test_id("list")
+            .with_style(LayoutStyle::column().w(200.0));
+        for i in 0..12 {
+            list = list.child(
+                Element::text(format!("row {i}"), style.clone()).with_test_id(format!("row-{i}")),
+            );
+        }
+        let root = Element::container(Role::Window)
+            .with_style(LayoutStyle::column().w(200.0).h(300.0).align(Align::Start))
+            .child(list);
+        let frame = compute_frame(&root, Size::new(200.0, 300.0), &ApproxTextMeasurer);
+        let list_bounds = frame.ui_tree.find_by_test_id("list").unwrap().bounds;
+        assert!((list_bounds.height - 142.5).abs() < 0.01, "got {}", list_bounds.height);
+        let last_bounds = frame.ui_tree.find_by_test_id("row-11").unwrap().bounds;
+        assert!((last_bounds.y - 130.625).abs() < 0.01, "got {}", last_bounds.y);
     }
 
     #[test]
