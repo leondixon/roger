@@ -305,6 +305,17 @@ impl AppState {
                 self.enqueue(ReviewCommand::Guide { task_id });
             }
             InspectorTab::Run => {
+                if let Some(terminal_id) = self
+                    .features
+                    .inspector
+                    .runs
+                    .get(&task_id)
+                    .map(|run| run.terminal_id.clone())
+                {
+                    let id = crate::features::terminal::terminal_screen_id(&terminal_id);
+                    self.pending_effects
+                        .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
+                }
                 self.apply_inspector(InspectorAction::LoadRun(task_id))
                     .into_iter()
                     .for_each(|effect| self.pending_effects.push(effect));
@@ -333,8 +344,24 @@ impl AppState {
             self.features.inspector.runs.remove(&task_id);
             return;
         };
-        self.open_terminal(&run.terminal_id);
-        self.features.inspector.runs.insert(task_id, run);
+        let terminal_id = run.terminal_id.clone();
+        let exited = run.status != "running";
+        let exit_code = run.exit_code;
+        self.open_terminal(&terminal_id);
+        if exited {
+            if let Some(session) = self.features.terminal.sessions.get_mut(&terminal_id) {
+                session.exited = true;
+                session.exit_code = session.exit_code.or(exit_code);
+            }
+        }
+        self.features.inspector.runs.insert(task_id.clone(), run);
+        if self.inspector_task_id.as_deref() == Some(task_id.as_str())
+            && self.inspector_tab == InspectorTab::Run
+        {
+            let id = crate::features::terminal::terminal_screen_id(&terminal_id);
+            self.pending_effects
+                .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
+        }
     }
 }
 
