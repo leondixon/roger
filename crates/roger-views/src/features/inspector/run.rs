@@ -193,7 +193,7 @@ fn back_to_card(ctx: &RenderCtx<'_>) -> Element {
         "run-back",
         "Back to card",
         ButtonVariant::Secondary,
-        Some(IconKind::ChevronLeft),
+        Some(IconKind::ArrowLeft),
         UiAction::CloseInspector,
     )
 }

@@ -328,6 +328,12 @@ fn rail_item(
         .child(meta)
 }
 
+pub fn side_chat_pane(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let artifact = ctx.state.effective_artifact(&task.id)?;
+    let shown = ctx.state.shown_side_chat(&artifact.id)?;
+    Some(chat::pane(ctx, task, artifact, shown))
+}
+
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let body = Element::column(Role::TabPanel)
         .with_test_id("inspector-artifact-body")
@@ -368,7 +374,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 .align(Align::Stretch),
         )
         .child(content)
-        .children(document::side_panel(ctx, task, artifact));
+        .children(document::comments_panel(ctx, artifact));
     body.with_label(artifact.title.clone())
         .child(row)
         .children(revisions::history(ctx, artifact))

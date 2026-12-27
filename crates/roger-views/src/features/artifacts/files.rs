@@ -180,9 +180,13 @@ fn copy_button(
     small_button(
         ctx,
         test_id,
-        if copied { "Copied ✓" } else { text },
+        if copied { "Copied" } else { text },
         ButtonVariant::Ghost,
-        None,
+        Some(if copied {
+            IconKind::Check
+        } else {
+            IconKind::Copy
+        }),
         FilesAction::Copy(what).into(),
     )
     .with_label(name)
@@ -338,7 +342,7 @@ fn picture(
     let natural = files.image_size(source);
     let zoom = files.zoom;
     let mut controls = bar().with_label("Image controls");
-    let step = |test_id: &str, text: &str, name: &str, to: ImageZoom, pressed: bool| {
+    let step = |test_id: &str, text: &str, icon: Option<IconKind>, name: &str, to: ImageZoom, pressed: bool| {
         let variant = if pressed {
             ButtonVariant::Secondary
         } else {
@@ -349,7 +353,7 @@ fn picture(
             test_id,
             text,
             variant,
-            None,
+            icon,
             FilesAction::Zoom(to).into(),
         )
         .with_label(name)
@@ -358,15 +362,16 @@ fn picture(
     };
     let level = zoom.map_or_else(|| "Fit".to_string(), |percent| format!("{percent}%"));
     controls = controls
-        .child(step("file-zoom-out", "−", "Zoom out", ImageZoom::Out, false))
+        .child(step("file-zoom-out", "", Some(IconKind::ZoomOut), "Zoom out", ImageZoom::Out, false))
         .child(
             text_line(level, tokens.size_xs, tokens.text_secondary)
                 .with_test_id("file-zoom-level"),
         )
-        .child(step("file-zoom-in", "+", "Zoom in", ImageZoom::In, false))
+        .child(step("file-zoom-in", "", Some(IconKind::ZoomIn), "Zoom in", ImageZoom::In, false))
         .child(step(
             "file-zoom-fit",
             "Fit",
+            Some(IconKind::Maximize),
             "Fit image to panel",
             ImageZoom::Fit,
             zoom.is_none(),
@@ -374,6 +379,7 @@ fn picture(
         .child(step(
             "file-zoom-actual",
             "100%",
+            Some(IconKind::Scan),
             "Actual pixel size (100%)",
             ImageZoom::Actual,
             zoom == Some(100),
@@ -417,7 +423,7 @@ fn picture(
                 "file-copy-image",
                 "Copy",
                 ButtonVariant::Ghost,
-                None,
+                Some(IconKind::Copy),
                 UiAction::Native(copy),
             )
             .with_label("Copy image"),
@@ -429,7 +435,7 @@ fn picture(
             "file-fullscreen",
             "Fullscreen",
             ButtonVariant::Ghost,
-            None,
+            Some(IconKind::Maximize2),
             lightbox.clone().into(),
         )
         .with_label("Open image fullscreen"),

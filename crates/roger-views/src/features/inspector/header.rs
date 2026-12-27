@@ -126,7 +126,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
                 .align(Align::Center),
         );
     if let Some(task) = task {
-        let show_meta = shows_diff_stats(ctx.state) && ctx.viewport.width > 1120.0;
+        let show_meta = shows_diff_stats(ctx.state);
         row = row
             .child(identity(ctx, task))
             .child(sep(tokens))
@@ -443,21 +443,22 @@ fn tabs(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
     let area = scroll_area(ctx.ui, "inspector-tabs", tokens);
-    let mut style = LayoutStyle::row()
+    let style = LayoutStyle::row()
         .grow(1.0)
+        .w(0.0)
         .min_w(96.0)
         .gap(4.0)
         .padding(Edges::xy(0.0, 5.0))
         .align(Align::Center)
         .clip();
-    if !(shows_diff_stats(state) && ctx.viewport.width > 1120.0) {
-        style = style.w(0.0);
-    }
     let mut list = scroll_axis(area, ScrollAxis::Horizontal)
         .with_role(Role::TabList)
         .with_label("Thread views and artifacts")
         .with_style(style)
         .arrow_navigation(true);
+    if let Some(scroll) = list.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
 
     let view = |tab: InspectorTab, test_id: &str, text: &str, icon: IconKind| {
         tab_button(

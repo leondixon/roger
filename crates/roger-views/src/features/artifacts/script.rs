@@ -31,9 +31,13 @@ pub fn header_actions(
             small_button(
                 ctx,
                 "script-copy-content",
-                if copied { "Copied ✓" } else { "Copy" },
+                if copied { "Copied" } else { "Copy" },
                 ButtonVariant::Ghost,
-                None,
+                Some(if copied {
+                    IconKind::Check
+                } else {
+                    IconKind::Copy
+                }),
                 ScriptsAction::CopyContent(artifact.id.clone()).into(),
             )
             .with_label("Copy script content")

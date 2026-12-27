@@ -20,13 +20,9 @@ pub fn header_actions(
     actions
 }
 
-pub fn side_panel(
-    ctx: &RenderCtx<'_>,
-    task: &OrchTask,
-    artifact: &OrchArtifact,
-) -> Option<Element> {
-    if let Some(shown) = ctx.state.shown_side_chat(&artifact.id) {
-        return Some(chat::pane(ctx, task, artifact, shown));
+pub fn comments_panel(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
+    if ctx.state.shown_side_chat(&artifact.id).is_some() {
+        return None;
     }
     let commentable =
         !matches!(artifact.kind.as_str(), "image" | "url") && !is_video_artifact(artifact);

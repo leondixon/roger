@@ -46,7 +46,7 @@ pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 LayoutStyle::column()
                     .w_full()
                     .shrink(0.0)
-                    .padding(Edges::new(10.0, 20.0, 0.0, 20.0)),
+                    .padding(Edges::new(12.0, 20.0, 0.0, 20.0)),
             )
             .with_background(ctx.tokens.bg_chat)
             .child(banner(
@@ -697,7 +697,7 @@ fn tool_row(ctx: &RenderCtx<'_>, call: &ToolCallRecord) -> Element {
         )
         .with_background(tokens.bg_surface)
         .with_radius(tokens.radius_sm)
-        .child(Element::icon(IconKind::Terminal, tokens.text_muted, 11.0))
+        .child(Element::icon(IconKind::Wrench, tokens.text_muted, 11.0))
         .child(flexible(mono_line(
             call.title.clone(),
             tokens.size_2xs,
@@ -1091,11 +1091,13 @@ fn merge_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             Tone::Warning,
             "Push to origin failed",
             task.merge_push_error.as_deref().unwrap_or_default(),
-            vec![button(
+            vec![small_button(
+                ctx,
                 "inspector-retry-push",
                 "Retry push",
                 ButtonVariant::Primary,
-                InspectorAction::RetryPush(task.id.clone()),
+                Some(IconKind::Upload),
+                InspectorAction::RetryPush(task.id.clone()).into(),
             )],
         ),
         Notice::Ready => notice_of(

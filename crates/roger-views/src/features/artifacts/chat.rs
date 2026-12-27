@@ -66,34 +66,74 @@ pub fn branch_bar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Elemen
     let base = ctx.state.features.artifacts.documents.view_base;
     let count = active_artifact_edit_count(chat);
     let edits = if count == 1 { "edit" } else { "edits" };
+    let (warn_bg, warn_border, _) = Tone::Warning.colors(tokens);
+    let toggle_id = "artifact-branch-view";
+    let toggle_hovered = ctx.is_hovered(toggle_id);
+    let toggle = Element::row(Role::Button)
+        .with_test_id(toggle_id)
+        .with_label(if base { "Back to branch" } else { "View base" })
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 1.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if toggle_hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .with_action(action(DocumentAction::ViewBase(!base)))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .child(label(
+            if base { "Back to branch" } else { "View base" },
+            tokens.size_2xs,
+            FontWeight::Medium,
+            if toggle_hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_primary
+            },
+        ));
+    let pill = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::new(3.0, 4.0, 3.0, 9.0))
+                .gap(7.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(warn_bg)
+        .with_border(Border::new(1.0, warn_border))
+        .with_radius(999.0)
+        .child(status_dot(Tone::Warning, 6.0, tokens))
+        .child(label(
+            format!("Branch · {count} live {edits}"),
+            tokens.size_2xs,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ))
+        .child(toggle);
     Some(
-        Element::row(Role::Region)
+        Element::column(Role::Region)
             .with_test_id("artifact-branch")
             .with_label("Side chat branch")
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .shrink(0.0)
-                    .px(12.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .align(Align::Center),
+            .with_style(LayoutStyle::column().w_full().shrink(0.0))
+            .with_background(tokens.bg_surface)
+            .child(
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(14.0, 6.0))
+                            .align(Align::Center),
+                    )
+                    .child(pill),
             )
-            .with_background(tokens.accent_soft)
-            .child(text_line(
-                format!("Branch · {count} live {edits}"),
-                tokens.size_xs,
-                tokens.accent_text,
-            ))
-            .child(roger_kit::spacer())
-            .child(small_button(
-                ctx,
-                "artifact-branch-view",
-                if base { "Back to branch" } else { "View base" },
-                ButtonVariant::Ghost,
-                None,
-                action(DocumentAction::ViewBase(!base)),
-            )),
+            .child(roger_kit::divider(tokens)),
     )
 }
 
@@ -138,19 +178,22 @@ pub fn pane(
     let left_border = Element::container(Role::Separator)
         .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
         .with_background(tokens.border_subtle);
+    let narrow = ctx.viewport.width <= 780.0;
+    let mut pane_style = if narrow {
+        LayoutStyle::row().w_full().h_full().grow(1.0).clip()
+    } else {
+        LayoutStyle::row().w(width).h_full().shrink(0.0).clip()
+    };
+    pane_style.min_width = roger_layout::Dim::Px(0.0);
     let mut pane = Element::row(Role::Region)
         .with_test_id("artifact-chat")
         .with_label(format!("Artifact side chat: {}", chat.title))
-        .with_style(
-            LayoutStyle::row()
-                .w(width)
-                .h_full()
-                .shrink(0.0)
-                .clip(),
-        )
-        .with_background(tokens.bg_surface)
-        .child(left_border)
-        .child(inner);
+        .with_style(pane_style)
+        .with_background(tokens.bg_surface);
+    if !narrow {
+        pane = pane.child(left_border);
+    }
+    pane = pane.child(inner);
     pane.interact_mut().escape = Some(action(DocumentAction::CloseSideChat(artifact.id.clone())));
     pane
 }
@@ -267,7 +310,7 @@ fn tabs(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, shown: &OrchArtifactSideCh
             ctx,
             "artifact-chat-back",
             "Back to artifact",
-            IconKind::ChevronLeft,
+            IconKind::ArrowLeft,
             action(DocumentAction::CloseSideChat(artifact.id.clone())),
         ));
     }
@@ -781,13 +824,18 @@ fn receipt(
         .child(roger_kit::spacer());
     if chat.status == "open" {
         let text = if edit.undone { "Redo" } else { "Undo" };
+        let icon = if edit.undone {
+            IconKind::Redo2
+        } else {
+            IconKind::Undo2
+        };
         row = row.child(
             small_button(
                 ctx,
                 &format!("artifact-edit-{}-toggle", edit.id),
                 text,
                 ButtonVariant::Ghost,
-                None,
+                Some(icon),
                 action(DocumentAction::UndoEdit {
                     artifact_id: artifact.id.clone(),
                     chat_id: chat.id.clone(),
@@ -855,27 +903,38 @@ fn input(
     } else {
         "Ask a question about this artifact…"
     };
+    let focused = ctx.is_focused(&field);
+    let mut box_el = composer(
+        ctx,
+        &Composer {
+            field: &field,
+            draft: &draft,
+            value,
+            placeholder,
+            lines: 1..=6,
+            submit: action(DocumentAction::SendSideChat {
+                artifact_id: artifact.id.clone(),
+                chat_id: chat.id.clone(),
+            }),
+            send_label: "Send",
+            stop,
+            catch_all: false,
+        },
+    )
+    .with_label(format!("Side chat message for {}", chat.title))
+    .with_radius(tokens.radius_md)
+    .with_border(Border::new(
+        1.0,
+        if focused {
+            tokens.accent_border
+        } else {
+            tokens.border_subtle
+        },
+    ));
+    box_el.style.padding = Edges::xy(9.0, 6.0);
+    box_el.style.min_height = roger_layout::Dim::Auto;
     column
-        .child(
-            composer(
-                ctx,
-                &Composer {
-                    field: &field,
-                    draft: &draft,
-                    value,
-                    placeholder,
-                    lines: 1..=6,
-                    submit: action(DocumentAction::SendSideChat {
-                        artifact_id: artifact.id.clone(),
-                        chat_id: chat.id.clone(),
-                    }),
-                    send_label: "Send",
-                    stop,
-                    catch_all: false,
-                },
-            )
-            .with_label(format!("Side chat message for {}", chat.title)),
-        )
+        .child(box_el)
         .child(model_row(ctx, task, artifact, chat))
 }
 
