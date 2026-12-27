@@ -41,7 +41,7 @@ fn credentials(view: &View<'_>) -> Element {
     let mut card = view
         .card("credentials-card")
         .child(view.card_header(IconKind::KeyRound, "API credentials", Vec::new()))
-        .child(view.detail(
+        .child(view.card_detail(
             "Stored locally in Roger settings and never exposed to agent subprocesses. Environment variables LINEAR_API_KEY and SLACK_USER_TOKEN also work as fallbacks.",
         ));
     let mut rows = Vec::new();
@@ -61,7 +61,7 @@ fn credentials(view: &View<'_>) -> Element {
         if bot_only {
             slack_row = column(6.0)
                 .child(slack_row)
-                .child(view.detail(
+                .child(view.card_detail(
                     "Your saved bot token keeps working until you add your own user token.",
                 ));
         }

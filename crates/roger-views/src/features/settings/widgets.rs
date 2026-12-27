@@ -229,11 +229,22 @@ impl View<'_> {
     }
 
     pub fn text(&self, text: &str, size: f32, weight: FontWeight, color: Color) -> Element {
+        self.text_lh(text, size, weight, 1.4, color)
+    }
+
+    pub fn text_lh(
+        &self,
+        text: &str,
+        size: f32,
+        weight: FontWeight,
+        line_height: f32,
+        color: Color,
+    ) -> Element {
         let style = TextStyle {
             font: FontKind::Sans,
             size,
             weight,
-            line_height: 1.4,
+            line_height,
             color,
             align: TextAlign::Left,
             wrap: true,
@@ -259,11 +270,15 @@ impl View<'_> {
     }
 
     pub fn title(&self, text: &str) -> Element {
-        self.text(text, 13.0, FontWeight::Medium, self.tokens.text_strong)
+        self.text_lh(text, 13.0, FontWeight::Medium, 1.45, self.tokens.text_strong)
     }
 
     pub fn detail(&self, text: &str) -> Element {
-        self.text(text, 12.0, FontWeight::Regular, self.tokens.text_secondary)
+        self.text_lh(text, 12.0, FontWeight::Regular, 1.4, self.tokens.text_secondary)
+    }
+
+    pub fn card_detail(&self, text: &str) -> Element {
+        self.text_lh(text, 12.0, FontWeight::Regular, 1.45, self.tokens.text_secondary)
     }
 
     pub fn muted(&self, text: &str) -> Element {
@@ -1307,7 +1322,7 @@ impl View<'_> {
     pub fn card_header(&self, icon: IconKind, title: &str, actions: Vec<Element>) -> Element {
         self.card_header_titled(
             icon,
-            self.text(title, 13.5, FontWeight::SemiBold, self.tokens.text_strong),
+            self.text_lh(title, 13.5, FontWeight::SemiBold, 1.45, self.tokens.text_strong),
             Vec::new(),
             actions,
         )
@@ -1428,7 +1443,7 @@ impl View<'_> {
                 font: FontKind::Sans,
                 size: 13.0,
                 weight: FontWeight::SemiBold,
-                line_height: 1.4,
+                line_height: 1.45,
                 color: self.tokens.text_primary,
                 align: TextAlign::Center,
                 wrap: true,

@@ -325,7 +325,7 @@ fn server_card(view: &View<'_>, server: &McpServerConfig) -> Element {
         ));
     }
     if !server.description.is_empty() {
-        card = card.child(view.detail(&server.description));
+        card = card.child(view.card_detail(&server.description));
     }
     card = card.child(
         row(8.0)
