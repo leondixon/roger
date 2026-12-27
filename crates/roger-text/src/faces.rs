@@ -44,6 +44,7 @@ const FACE_COUNT: usize = FACE_PATHS.len();
 static FACES: [OnceLock<Option<Face>>; FACE_COUNT] = [const { OnceLock::new() }; FACE_COUNT];
 
 const TEXT_OPSZ: f32 = 17.0;
+const BODY_LETTER_SPACING: f32 = -0.143;
 
 pub(crate) struct Face {
     data: &'static [u8],
@@ -51,6 +52,7 @@ pub(crate) struct Face {
     key: CacheKey,
     shaping: harfrust::Font,
     upem: f32,
+    letter_spacing: f32,
     has_weight_axis: bool,
     coords: [Vec<NormalizedCoord>; 4],
     instances: RwLock<HashMap<(u8, u16), Arc<harfrust::Font>>>,
@@ -109,12 +111,18 @@ impl Face {
             make_coords(FontWeight::SemiBold),
             make_coords(FontWeight::Bold),
         ];
+        let letter_spacing = if path.contains("SFNS") {
+            BODY_LETTER_SPACING
+        } else {
+            0.0
+        };
         Some(Self {
             data,
             offset: font.offset,
             key: font.key,
             shaping,
             upem,
+            letter_spacing,
             has_weight_axis,
             coords,
             instances: RwLock::new(HashMap::new()),
@@ -239,6 +247,18 @@ impl Face {
                             advances[ci] += adv;
                         }
                     }
+                    if self.letter_spacing != 0.0 {
+                        for (rel, ch) in slice.char_indices() {
+                            if ch != '\n' && ch != '\r' {
+                                if let Ok(ci) = char_by_byte.binary_search(&(seg_start + rel)) {
+                                    if advances[ci] > 0.0 {
+                                        advances[ci] =
+                                            (advances[ci] + self.letter_spacing).max(0.0);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if seg_end < text.len() {
@@ -307,16 +327,27 @@ impl Face {
         )
         .expect("direction is set and the buffer holds unshaped text");
         let k = size / self.upem;
-        buffer
-            .glyph_infos()
+        let infos = buffer.glyph_infos();
+        let positions = buffer.glyph_positions();
+        infos
             .iter()
-            .zip(buffer.glyph_positions())
-            .map(|(info, pos)| ShapedGlyph {
-                glyph: info.glyph_id as u16,
-                cluster: info.cluster,
-                advance: pos.x_advance as f32 * k,
-                dx: pos.x_offset as f32 * k,
-                dy: -pos.y_offset as f32 * k,
+            .zip(positions)
+            .enumerate()
+            .map(|(idx, (info, pos))| {
+                let next_same = infos.get(idx + 1).is_some_and(|n| n.cluster == info.cluster);
+                let raw = pos.x_advance as f32 * k;
+                let advance = if !next_same && raw > 0.0 {
+                    (raw + self.letter_spacing).max(0.0)
+                } else {
+                    raw
+                };
+                ShapedGlyph {
+                    glyph: info.glyph_id as u16,
+                    cluster: info.cluster,
+                    advance,
+                    dx: pos.x_offset as f32 * k,
+                    dy: -pos.y_offset as f32 * k,
+                }
             })
             .collect()
     }
