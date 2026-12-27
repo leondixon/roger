@@ -1851,10 +1851,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 )
                 .with_tooltip("Next card (→)"),
             );
-        if matches!(
-            ctx.state.canvas_style,
-            CanvasStyle::Orbit25 | CanvasStyle::Orbit25Light
-        ) {
+        if orbit_backdrop {
             arrows = arrows.child(
                 deck_arrow_button(
                     "deck-put-away",
