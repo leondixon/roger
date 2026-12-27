@@ -2514,6 +2514,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
     if let Some(summary) = summary_text.filter(|_| !ctx.state.connection.is_demo()) {
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.0,
             line_height: 1.55,
             statuses: Some(&marks),
@@ -2699,6 +2700,7 @@ fn build_plan_step_doc(ctx: &RenderCtx<'_>, card: &DeckCard) -> Element {
             .unwrap_or(card.summary.as_str());
         let marks = crate::features::status_chips::status_marks(ctx);
         let markdown = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.5,
             line_height: 1.45,
             statuses: Some(&marks),
@@ -2888,6 +2890,7 @@ fn build_plan_step_decision(
                 let marks = crate::features::status_chips::status_marks(ctx);
                 let excerpt_key = format!("plan-excerpt-{}-{}", dec.id, section.id);
                 let md = MarkdownView {
+                    options: crate::features::status_chips::md_options(ctx),
                     size: 12.0,
                     line_height: 1.55,
                     statuses: Some(&marks),
@@ -3211,6 +3214,7 @@ fn build_decision_card(
     if !summary_src.trim().is_empty() {
         let marks = crate::features::status_chips::status_marks(ctx);
         let summary = MarkdownView {
+            options: crate::features::status_chips::md_options(ctx),
             size: 13.5,
             line_height: 1.45,
             statuses: Some(&marks),
