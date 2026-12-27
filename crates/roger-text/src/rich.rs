@@ -3,8 +3,8 @@
 use crate::faces;
 use crate::font::{hash_text, FontEngine, MAX_TEXT_CACHE_ENTRIES};
 use roger_core::{
-    FaceGlyph, FontKind, FontWeight, Rect, RichCluster, RichGlyph, RichLayout, RichLine, RichText, SpanBox,
-    TextAlign, TextSpan,
+    FaceGlyph, FontKind, FontWeight, PillLead, Rect, RichCluster, RichGlyph, RichLayout, RichLine,
+    RichText, SpanBox, TextAlign, TextSpan,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -74,9 +74,22 @@ fn rich_key(text: &RichText) -> u64 {
             | u64::from(s.action.is_some()) << 1
             | u64::from(s.chip.is_some()));
         mix(s.chip.map_or(0, |c| u64::from(c.pad_x.to_bits())));
+        if let Some(pill) = &s.pill {
+            mix(1);
+            mix(hash_text(&pill.suffix));
+            mix(u64::from(pill.suffix_size.to_bits()) << 32 | u64::from(pill.height.to_bits()));
+            let lead_bits = match pill.lead {
+                None => 0u64,
+                Some(PillLead::Icon { size, .. }) => 1u64 << 32 | u64::from(size.to_bits()),
+                Some(PillLead::Dot { size, .. }) => 2u64 << 32 | u64::from(size.to_bits()),
+            };
+            mix(lead_bits);
+        }
     }
     h
 }
+
+const PILL_GAP: f32 = 5.0;
 
 fn has_rtl(text: &str) -> bool {
     text.chars().any(|c| {
@@ -139,6 +152,22 @@ impl FontEngine {
         layout
     }
 
+    fn measure_plain_width(&self, text: &str, font: FontKind, weight: FontWeight, size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        if let Some(face) = self.primary_face(font) {
+            return face.char_advances(text, weight, size).into_iter().sum();
+        }
+        let mut total = 0.0f32;
+        let mut prev = None;
+        for ch in text.chars() {
+            total += self.measure_char_step(ch, prev, font, weight, size, 1.0);
+            prev = Some(ch);
+        }
+        total
+    }
+
     fn shape_rich(&self, text: &RichText, plain: &str) -> Shaped {
         let bidi = has_rtl(plain).then(|| BidiInfo::new(plain, None));
         let level_at = |i: usize| bidi.as_ref().map_or(Level::ltr(), |b| b.levels[i]);
@@ -146,18 +175,42 @@ impl FontEngine {
             clusters: Vec::with_capacity(plain.len()),
             glyphs: Vec::with_capacity(plain.len()),
         };
+        let mut atomic_spans: Vec<Range<usize>> = Vec::new();
 
         let mut base = 0usize;
         for (idx, span) in text.spans.iter().enumerate() {
             let first = out.clusters.len();
             self.shape_span(span, idx as u32, base, &level_at, &mut out);
-            if let Some(chip) = span.chip {
-                if out.clusters.len() > first {
-                    out.clusters[first].pad_left = chip.pad_x;
-                    out.clusters[first].advance += chip.pad_x;
-                    let last = out.clusters.len() - 1;
-                    out.clusters[last].advance += chip.pad_x;
+            let pad_x = span.chip.map_or(0.0, |c| c.pad_x);
+            let lead_w = span.pill.as_ref().and_then(|p| p.lead).map_or(0.0, |lead| {
+                let side = match lead {
+                    PillLead::Icon { size, .. } | PillLead::Dot { size, .. } => size,
+                };
+                side + PILL_GAP
+            });
+            let suffix_w = span.pill.as_ref().map_or(0.0, |pill| {
+                if pill.suffix.is_empty() {
+                    0.0
+                } else {
+                    PILL_GAP
+                        + self.measure_plain_width(
+                            &pill.suffix,
+                            FontKind::Sans,
+                            FontWeight::Medium,
+                            pill.suffix_size,
+                        )
                 }
+            });
+            let left_extra = pad_x + lead_w;
+            let right_extra = pad_x + suffix_w;
+            if out.clusters.len() > first && (left_extra > 0.0 || right_extra > 0.0) {
+                out.clusters[first].pad_left = left_extra;
+                out.clusters[first].advance += left_extra;
+                let last = out.clusters.len() - 1;
+                out.clusters[last].advance += right_extra;
+            }
+            if span.pill.is_some() && out.clusters.len() > first + 1 {
+                atomic_spans.push(first..out.clusters.len() - 1);
             }
             base += span.text.len();
         }
@@ -176,6 +229,13 @@ impl FontEngine {
                     BreakOpportunity::Mandatory => Break::Mandatory,
                     BreakOpportunity::Allowed => Break::Allowed,
                 };
+            }
+        }
+        for range in atomic_spans {
+            for cluster in &mut out.clusters[range] {
+                if cluster.brk == Break::Allowed {
+                    cluster.brk = Break::None;
+                }
             }
         }
         out
@@ -322,23 +382,39 @@ impl FontEngine {
             for i in visual_order(clusters) {
                 let c = &clusters[i];
                 let span = &text.spans[c.span as usize];
+                let glyph_baseline = if let Some(pill) = &span.pill {
+                    let pill_top = top + (line_h - pill.height) * 0.5;
+                    pill_top + self.baseline_in_line(span.font, span.size, pill.height)
+                } else {
+                    baseline
+                };
                 for g in &shaped.glyphs[c.glyphs.clone()] {
                     layout.glyphs.push(RichGlyph {
                         ch: g.ch,
                         shaped: g.shaped,
                         span: c.span,
                         x: x + c.pad_left + g.dx,
-                        y: baseline + g.dy,
+                        y: glyph_baseline + g.dy,
                     });
                 }
-                if span.chip.is_some() || span.underline || span.strike || span.action.is_some() {
-                    let (a, d) = self.vertical_metrics(span.font, span.size);
-                    let grow = if span.chip.is_some() { 1.0 } else { 0.0 };
-                    let rect = Rect::new(x, baseline - a - grow, c.advance, a - d + grow * 2.0);
+                if span.chip.is_some()
+                    || span.pill.is_some()
+                    || span.underline
+                    || span.strike
+                    || span.action.is_some()
+                {
+                    let rect = if let Some(pill) = &span.pill {
+                        let pill_top = top + (line_h - pill.height) * 0.5;
+                        Rect::new(x, pill_top, c.advance, pill.height)
+                    } else {
+                        let (a, d) = self.vertical_metrics(span.font, span.size);
+                        let grow = if span.chip.is_some() { 1.0 } else { 0.0 };
+                        Rect::new(x, baseline - a - grow, c.advance, a - d + grow * 2.0)
+                    };
                     match layout.boxes.last_mut() {
                         Some(b)
                             if b.span == c.span
-                                && b.baseline == baseline
+                                && (b.baseline - glyph_baseline).abs() < 0.01
                                 && (b.rect.right() - x).abs() < 0.01 =>
                         {
                             b.rect.width += c.advance;
@@ -346,7 +422,7 @@ impl FontEngine {
                         _ => layout.boxes.push(SpanBox {
                             span: c.span,
                             rect,
-                            baseline,
+                            baseline: glyph_baseline,
                         }),
                     }
                 }
@@ -658,5 +734,73 @@ mod tests {
         let bold = RichText::new(&style, vec![bold]);
         let width = |t: &RichText| engine.layout_rich(t, None).lines[0].width;
         assert_eq!(width(&regular), width(&bold));
+    }
+
+    #[test]
+    fn status_pill_reserves_lead_and_suffix_width_and_stays_unbroken() {
+        use roger_core::{IconKind, PillLead, SpanPill};
+        let engine = FontEngine::new();
+        let style = TextStyle {
+            size: 14.0,
+            line_height: 1.62,
+            ..TextStyle::default()
+        };
+        let plain = RichText::new(
+            &style,
+            vec![TextSpan {
+                size: 12.5,
+                weight: FontWeight::Medium,
+                ..TextSpan::new("RETD-28", &style)
+            }],
+        );
+        let pill_span = TextSpan {
+            size: 12.5,
+            weight: FontWeight::Medium,
+            chip: Some(SpanChip {
+                fill: Color::TRANSPARENT,
+                border: None,
+                radius: 6.0,
+                pad_x: 7.0,
+            }),
+            pill: Some(SpanPill {
+                lead: Some(PillLead::Icon {
+                    kind: IconKind::TicketTodo,
+                    color: Color::WHITE,
+                    size: 13.0,
+                }),
+                suffix: "Todo".into(),
+                suffix_color: Color::WHITE,
+                suffix_size: 11.5,
+                height: 21.0,
+            }),
+            ..TextSpan::new("RETD-28", &style)
+        };
+        let pill_only = RichText::new(&style, vec![pill_span.clone()]);
+        let plain_l = engine.layout_rich(&plain, None);
+        let pill_l = engine.layout_rich(&pill_only, None);
+        assert_eq!(pill_l.boxes.len(), 1);
+        assert!((pill_l.boxes[0].rect.height - 21.0).abs() < 0.01);
+        assert!(
+            pill_l.boxes[0].rect.width > plain_l.lines[0].width + 7.0 + 13.0 + 5.0 + 5.0 + 7.0,
+            "pill box width {} should include padding, icon and suffix",
+            pill_l.boxes[0].rect.width
+        );
+        assert!(
+            (pill_l.glyphs[0].x - (7.0 + 13.0 + 5.0)).abs() < 0.01,
+            "key text should start after pad_x + icon + gap, got {}",
+            pill_l.glyphs[0].x
+        );
+
+        let wrapped = RichText::new(
+            &style,
+            vec![
+                TextSpan::new("Prefix words ", &style),
+                pill_span,
+                TextSpan::new(" trailing.", &style),
+            ],
+        );
+        let wrapped_l = engine.layout_rich(&wrapped, Some(pill_l.boxes[0].rect.width + 20.0));
+        let pill_boxes: Vec<_> = wrapped_l.boxes.iter().filter(|b| b.span == 1).collect();
+        assert_eq!(pill_boxes.len(), 1, "status pill must stay on one line");
     }
 }

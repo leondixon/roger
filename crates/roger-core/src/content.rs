@@ -1,5 +1,5 @@
 use crate::{
-    Border, Color, FontKind, FontWeight, Point, Rect, TextAlign, TextStyle,
+    Border, Color, FontKind, FontWeight, IconKind, Point, Rect, TextAlign, TextStyle,
     UiAction,
 };
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,28 @@ pub struct SpanChip {
     pub pad_x: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum PillLead {
+    Icon {
+        kind: IconKind,
+        color: Color,
+        size: f32,
+    },
+    Dot {
+        color: Color,
+        size: f32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpanPill {
+    pub lead: Option<PillLead>,
+    pub suffix: String,
+    pub suffix_color: Color,
+    pub suffix_size: f32,
+    pub height: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextSpan {
     pub text: String,
@@ -24,6 +46,8 @@ pub struct TextSpan {
     pub underline: bool,
     pub strike: bool,
     pub chip: Option<SpanChip>,
+    #[serde(default)]
+    pub pill: Option<SpanPill>,
     pub action: Option<UiAction>,
     pub href: Option<String>,
     pub hover: Option<String>,
@@ -41,6 +65,7 @@ impl TextSpan {
             underline: false,
             strike: false,
             chip: None,
+            pill: None,
             action: None,
             href: None,
             hover: None,

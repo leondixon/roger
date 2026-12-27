@@ -712,7 +712,8 @@ impl UiRenderer {
             )
         };
         for b in &layout.boxes {
-            if let Some(chip) = text.spans[b.span as usize].chip {
+            let span = &text.spans[b.span as usize];
+            if let Some(chip) = span.chip {
                 let rect = to_px(b.rect);
                 let radius = chip.radius * scale;
                 let dashed = chip.border.filter(|b| {
@@ -728,6 +729,92 @@ impl UiRenderer {
                 if let Some(b) = dashed {
                     let bw = (b.width * scale).round().max(1.0);
                     emit_dashed_border(&mut self.instances, clip, rect, [radius; 4], bw, b.color);
+                }
+            }
+            if let Some(pill) = &span.pill {
+                let pad_x = span.chip.map_or(0.0, |c| c.pad_x);
+                if let Some(lead) = pill.lead {
+                    match lead {
+                        roger_core::PillLead::Icon { kind, color, size } => {
+                            let side = (size * scale).round().clamp(4.0, 256.0);
+                            if let Some(cached) = self.atlas.get_or_insert_icon(
+                                queue,
+                                kind,
+                                side as u16,
+                                icons::rasterize_icon,
+                            ) {
+                                let ox = (bounds.x + b.rect.x + pad_x) * scale;
+                                let oy = (bounds.y + b.rect.y + (b.rect.height - size) * 0.5)
+                                    * scale;
+                                self.instances.push(glyph_quad(
+                                    &cached,
+                                    [ox, oy],
+                                    clip,
+                                    color.to_array(),
+                                ));
+                            }
+                        }
+                        roger_core::PillLead::Dot { color, size } => {
+                            let dot = Rect::new(
+                                b.rect.x + pad_x,
+                                b.rect.y + (b.rect.height - size) * 0.5,
+                                size,
+                                size,
+                            );
+                            let rect = to_px(dot);
+                            self.instances.push(box_quad(
+                                rect,
+                                size * 0.5 * scale,
+                                color,
+                                None,
+                                clip,
+                            ));
+                        }
+                    }
+                }
+                if !pill.suffix.is_empty() {
+                    let suffix_style = roger_core::TextStyle {
+                        font: roger_core::FontKind::Sans,
+                        size: pill.suffix_size,
+                        weight: roger_core::FontWeight::Medium,
+                        line_height: 1.0,
+                        color: pill.suffix_color,
+                        align: roger_core::TextAlign::Left,
+                        wrap: false,
+                    };
+                    let suffix_rt = RichText::new(
+                        &suffix_style,
+                        vec![roger_core::TextSpan::new(pill.suffix.as_str(), &suffix_style)],
+                    );
+                    let suffix_layout = rasterizer.layout_rich_glyphs(&suffix_rt, f32::INFINITY);
+                    let suffix_w = suffix_layout
+                        .lines
+                        .first()
+                        .map_or(suffix_layout.width, |l| l.width);
+                    let suffix_base = suffix_layout
+                        .glyphs
+                        .first()
+                        .map_or(pill.suffix_size, |g| g.y);
+                    let sx = bounds.x + b.rect.right() - pad_x - suffix_w;
+                    let sy = bounds.y + b.baseline - suffix_base;
+                    for glyph in &suffix_layout.glyphs {
+                        let key = GlyphKey {
+                            ch: glyph.ch,
+                            font: roger_core::FontKind::Sans,
+                            weight: roger_core::FontWeight::Medium,
+                            px_size: (pill.suffix_size * scale).round().clamp(8.0, 256.0) as u16,
+                            shaped: glyph.shaped,
+                        };
+                        if let Some(cached) = self.atlas.get_or_insert(queue, key, rasterizer) {
+                            let origin = [(sx + glyph.x) * scale, (sy + glyph.y) * scale];
+                            self.instances.push(glyph_quad(
+                                &cached,
+                                origin,
+                                clip,
+                                pill.suffix_color.to_array(),
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -2349,5 +2436,138 @@ mod tests {
         let bl1 = quad_sum(&rgba1, w1, 10, 26);
         assert!(tr0 < bl0, "unrotated Loader2 gap should be in top-right: tr={tr0} bl={bl0}");
         assert!(bl1 < tr1, "180-deg rotated Loader2 gap should be in bottom-left: tr={tr1} bl={bl1}");
+    }
+
+    #[test]
+    fn inline_status_pill_draws_border_icon_key_and_suffix() {
+        struct PillRasterizer;
+        impl GlyphRasterizer for PillRasterizer {
+            fn layout_text(
+                &self,
+                text: &str,
+                style: &TextStyle,
+                bounds: Rect,
+                scale_factor: f32,
+            ) -> Vec<PositionedGlyph> {
+                TestBlockRasterizer.layout_text(text, style, bounds, scale_factor)
+            }
+            fn layout_rich_glyphs(&self, text: &RichText, _max_width: f32) -> Arc<roger_core::RichLayout> {
+                let mut x = 0.0f32;
+                let mut glyphs = Vec::new();
+                let mut boxes = Vec::new();
+                let line_h = text.line_height_px();
+                for (i, span) in text.spans.iter().enumerate() {
+                    let start_x = x;
+                    let pad = span.chip.map_or(0.0, |c| c.pad_x);
+                    let lead = span.pill.as_ref().and_then(|p| p.lead).map_or(0.0, |l| match l {
+                        roger_core::PillLead::Icon { size, .. }
+                        | roger_core::PillLead::Dot { size, .. } => size + 5.0,
+                    });
+                    let suffix = span.pill.as_ref().map_or(0.0, |p| {
+                        if p.suffix.is_empty() {
+                            0.0
+                        } else {
+                            5.0 + p.suffix.len() as f32 * p.suffix_size * 0.65
+                        }
+                    });
+                    x += pad + lead;
+                    for ch in span.text.chars() {
+                        glyphs.push(roger_core::RichGlyph {
+                            ch,
+                            shaped: None,
+                            span: i as u32,
+                            x,
+                            y: span.size,
+                        });
+                        x += span.size * 0.65;
+                    }
+                    x += suffix + pad;
+                    if let Some(pill) = &span.pill {
+                        boxes.push(roger_core::SpanBox {
+                            span: i as u32,
+                            rect: Rect::new(start_x, (line_h - pill.height) * 0.5, x - start_x, pill.height),
+                            baseline: span.size,
+                        });
+                    }
+                }
+                Arc::new(roger_core::RichLayout {
+                    width: x,
+                    height: line_h,
+                    line_height: line_h,
+                    lines: vec![roger_core::RichLine {
+                        range: 0..text.plain_text().len(),
+                        top: 0.0,
+                        width: x,
+                        clusters: Vec::new(),
+                    }],
+                    glyphs,
+                    boxes,
+                })
+            }
+            fn rasterize_glyph(
+                &self,
+                ch: char,
+                font: FontKind,
+                weight: FontWeight,
+                px_size: u16,
+            ) -> Option<RasterizedGlyph> {
+                TestBlockRasterizer.rasterize_glyph(ch, font, weight, px_size)
+            }
+        }
+
+        let mut offscreen = OffscreenRenderer::new().expect("offscreen");
+        let bg = Color::rgb(0.06, 0.06, 0.07);
+        let border = Color::rgb(0.45, 0.45, 0.50);
+        let accent = Color::rgb(0.25, 0.72, 0.95);
+        let style = TextStyle {
+            size: 14.0,
+            line_height: 1.62,
+            color: Color::WHITE,
+            ..TextStyle::default()
+        };
+        let span = roger_core::TextSpan {
+            size: 12.5,
+            weight: FontWeight::Medium,
+            color: Color::WHITE,
+            chip: Some(roger_core::SpanChip {
+                fill: Color::TRANSPARENT,
+                border: Some(Border::new(1.0, border)),
+                radius: 6.0,
+                pad_x: 7.0,
+            }),
+            pill: Some(roger_core::SpanPill {
+                lead: Some(roger_core::PillLead::Icon {
+                    kind: IconKind::TicketInProgress,
+                    color: accent,
+                    size: 13.0,
+                }),
+                suffix: "In progress".into(),
+                suffix_color: accent,
+                suffix_size: 11.5,
+                height: 21.0,
+            }),
+            ..roger_core::TextSpan::new("RETD-28", &style)
+        };
+        let rich = RichText::new(&style, vec![span]);
+        let mut list = PaintList::default();
+        list.push(PaintCommand::RichText {
+            bounds: Rect::new(10.0, 10.0, 240.0, 30.0),
+            text: std::sync::Arc::new(rich),
+            select: None,
+        });
+        let (w, _h, rgba) = offscreen
+            .render_rgba(&list, &PillRasterizer, Size::new(260.0, 50.0), 1.0, bg)
+            .expect("render");
+
+        let has_blue_in = |x0: u32, x1: u32| -> bool {
+            (10..34).any(|y| {
+                (x0..x1).any(|x| {
+                    let px = pixel_at(&rgba, w, x, y);
+                    px[2] > 140 && i32::from(px[2]) > i32::from(px[0]) + 40
+                })
+            })
+        };
+        assert!(has_blue_in(16, 34), "leading ticket icon should render on the left");
+        assert!(has_blue_in(85, 220), "trailing status suffix should render on the right");
     }
 }

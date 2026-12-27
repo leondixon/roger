@@ -153,7 +153,7 @@ mod tests {
         state.composer_text = "Ship native UI".to_string();
         let bundle = TokenBundle::embedded();
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         for theme in [ThemeMode::Dark, ThemeMode::Light] {
             let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
@@ -300,7 +300,7 @@ mod tests {
         let bundle = TokenBundle::embedded();
         let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         state.apply_action(UiAction::SelectDeckIndex(0));
         let decision_frame = render_view(
@@ -555,7 +555,7 @@ mod tests {
         state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
         let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Graphite);
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         for card in state.deck_cards() {
             state.apply_action(UiAction::DismissDeckCard(card.id));
@@ -594,7 +594,7 @@ mod tests {
         let mut state = AppState::demo();
         let bundle = TokenBundle::embedded();
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         state.apply_action(UiAction::OpenSettings(roger_core::SettingsSection::General));
         for section in roger_core::SettingsSection::ALL {
@@ -769,7 +769,7 @@ mod tests {
 
         let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         // Launcher repo popover includes "No repo (Research)"
         state.apply_action(UiAction::ToggleRepoPopover);
@@ -886,7 +886,7 @@ mod tests {
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
         let engine = FontEngine::new();
-        let viewport = Size::new(1280.0, 820.0);
+        let viewport = Size::new(1320.0, 820.0);
 
         // Hidden when disabled or clean.
         let clean_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
@@ -1059,5 +1059,94 @@ mod tests {
         assert_eq!(fade.ms, 140);
         assert_eq!(fade.from, 0.0);
         assert_eq!(fade.target, 1.0);
+    }
+
+    #[test]
+    fn markdown_issue_key_renders_inline_status_pill_and_title_shows_accent_key() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.features.linear.workspace = Some(roger_protocol::LinearWorkspace {
+            url_key: "acme".into(),
+            team_keys: vec!["RETD".into()],
+            ..Default::default()
+        });
+        state.linear_issues.push(roger_protocol::LinearAssignedIssue {
+            id: "iss_28".into(),
+            identifier: "RETD-28".into(),
+            title: "Plan the late fee".into(),
+            state: roger_protocol::LinearIssueState {
+                name: "In Progress".into(),
+                state_type: "started".into(),
+                ..Default::default()
+            },
+            url: "https://linear.app/acme/issue/RETD-28".into(),
+            ..Default::default()
+        });
+        let cards = state.deck_cards();
+        let idx = cards
+            .iter()
+            .position(|c| c.kind == roger_state::DeckCardKind::Plan)
+            .expect("demo plan card");
+        state.selected_deck_index = idx;
+        let active = cards[idx].clone();
+        if let Some(task) = state.tasks.iter_mut().find(|t| t.id == active.task_id) {
+            task.title = "Fix RETD-28 flow".into();
+        }
+        if let Some(dec_id) = active.decision_id.as_deref() {
+            if let Some(decision) = state.decisions.iter_mut().find(|d| d.id == dec_id) {
+                decision.title = "Review RETD-28 plan".into();
+                decision.summary = "Depends on RETD-28 before launch.".into();
+            }
+        }
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1440.0, 900.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+
+        let mut saw_pill = false;
+        let mut saw_accent_title = false;
+        let mut debug_spans = Vec::new();
+        for cmd in &frame.paint_list.commands {
+            if let roger_core::PaintCommand::RichText { text, .. } = cmd {
+                for span in &text.spans {
+                    if span.text.contains("RETD-28") {
+                        debug_spans.push((span.text.clone(), span.pill.is_some(), span.color == tokens.accent_text));
+                    }
+                    if span.text == "RETD-28" && span.pill.is_some() {
+                        let pill = span.pill.as_ref().unwrap();
+                        assert_eq!(pill.suffix, "In progress");
+                        assert!(matches!(
+                            pill.lead,
+                            Some(roger_core::PillLead::Icon {
+                                kind: roger_core::IconKind::TicketInProgress,
+                                ..
+                            })
+                        ));
+                        saw_pill = true;
+                    }
+                    if span.text == "RETD-28"
+                        && span.pill.is_none()
+                        && span.color == tokens.accent_text
+                    {
+                        saw_accent_title = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_pill, "markdown issue key should render as inline status pill; active={:?} spans={:?}", active.kind, debug_spans);
+        assert!(
+            saw_accent_title,
+            "title containing issue key should render key in accent"
+        );
     }
 }

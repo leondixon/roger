@@ -9,8 +9,9 @@ pub mod web;
 
 pub use features::*;
 pub use content::{
-    BlockBreak, FaceGlyph, ObjectFit, PathSegment, RichCluster, RichGlyph, RichLayout, RichLine,
-    RichText, Selectable, SpanBox, SpanChip, Stroke, TextSpan, Transform, VectorPath,
+    BlockBreak, FaceGlyph, ObjectFit, PathSegment, PillLead, RichCluster, RichGlyph, RichLayout,
+    RichLine, RichText, Selectable, SpanBox, SpanChip, SpanPill, Stroke, TextSpan, Transform,
+    VectorPath,
 };
 pub use document::{MdEvent, MdViewState};
 pub use image_diff::{decode_image_diff_source, encode_image_diff_source, IMAGE_DIFF_PREFIX};

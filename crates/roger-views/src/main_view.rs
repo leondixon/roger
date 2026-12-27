@@ -55,6 +55,19 @@ impl<'a> RenderCtx<'a> {
 }
 
 pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
+    let issues = ctx
+        .state
+        .features
+        .linear
+        .workspace
+        .as_ref()
+        .filter(|ws| !ws.url_key.is_empty() && !ws.team_keys.is_empty())
+        .map(|ws| (ws.url_key.as_str(), ws.team_keys.as_slice()));
+    let marks = crate::features::status_chips::status_marks(ctx);
+    roger_kit::rich::with_markdown_defaults(issues, Some(&marks), || build_main_view_inner(ctx))
+}
+
+fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
 
     let mut root = Element::column(Role::Window)
@@ -68,8 +81,11 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     if ctx.state.inspector_open() {
         let shown = ctx.ui.motion.value("inspector-open", 0.0);
+        let mut inspector = crate::features::inspector::build(ctx);
+        let thread = ctx.state.inspector_task_id.as_deref().unwrap_or("");
+        crate::features::status_chips::chip_references(ctx, thread, &mut inspector, false);
         root = root.child(
-            crate::features::inspector::build(ctx)
+            inspector
                 .with_motion("inspector-open", 0.0, 1.0, 140, Ease::Out)
                 .with_effects(shown, 0.0, 0.0),
         );
@@ -83,6 +99,7 @@ pub fn build_main_view(ctx: &RenderCtx<'_>) -> Element {
 
     root = root.children(crate::features::shell::toast_stack(ctx));
     root = root.children(crate::features::chats::selection_toolbar(ctx));
+    root = root.children(crate::features::status_chips::inline_preview(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))
 }
@@ -312,7 +329,6 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     frame = frame.children(crate::features::linear::elements(ctx));
 
     frame = frame.children(crate::features::dock::readout(ctx));
-    frame = frame.children(crate::features::status_chips::inline_preview(ctx));
 
 
     if ctx.state.repos_popover_open {
@@ -1892,7 +1908,20 @@ fn build_card_head(
 
     let is_issue_key = task.and_then(assigned_issue_key).is_some();
     let ticket_el = if is_issue_key {
-        label(ticket, 11.0, FontWeight::SemiBold, tokens.text_primary)
+        crate::features::status_chips::issue_linked_text(
+            ctx,
+            &ticket,
+            TextStyle {
+                font: FontKind::Sans,
+                size: 11.0,
+                weight: FontWeight::SemiBold,
+                line_height: 1.3,
+                color: tokens.text_primary,
+                align: TextAlign::Left,
+                wrap: false,
+            },
+            false,
+        )
     } else {
         Element::text(
             ticket,
@@ -1964,12 +1993,21 @@ fn build_card_head(
             ));
         }
     } else {
+        let title_text = task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str());
         line1 = line1.child(
-            label(
-                task.map(|t| t.title.as_str()).unwrap_or(card.title.as_str()),
-                11.0,
-                FontWeight::Medium,
-                tokens.text_primary,
+            crate::features::status_chips::issue_linked_text(
+                ctx,
+                title_text,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+                false,
             )
             .ellipsis(),
         );
