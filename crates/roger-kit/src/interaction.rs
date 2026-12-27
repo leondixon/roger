@@ -842,6 +842,16 @@ impl Interaction {
         self.selection.release();
     }
 
+    fn blur_text(&mut self) -> bool {
+        if !self.text_focused {
+            return false;
+        }
+        self.leave_editor();
+        self.focus.focused_test_id = None;
+        self.text_focused = false;
+        true
+    }
+
     fn leave_editor(&mut self) {
         let Some(id) = self.focus.focused_test_id.clone() else {
             return;
@@ -1345,6 +1355,17 @@ impl Interaction {
                 // why: the press decides where focus goes next, so it must not be returned.
                 if layer.takes_focus {
                     self.returns.retain(|(id, _)| *id != layer.id);
+                    if self
+                        .focus
+                        .focused_test_id
+                        .as_deref()
+                        .and_then(|id| f.stop(id))
+                        .is_some_and(|s| focus::within(f, layer, s.node))
+                    {
+                        self.leave_editor();
+                        self.focus.focused_test_id = None;
+                        self.text_focused = false;
+                    }
                 }
                 self.run(action, frame);
                 closed = true;
@@ -1420,9 +1441,16 @@ impl Interaction {
                 .iter()
                 .any(|l| l.kind != LayerKind::Modal && focus::within(f, l, h.node_id))
         });
+        let in_passive_overlay = hit.is_some_and(|h| {
+            let f = &frame.interaction;
+            f.layers.iter().any(|l| {
+                !l.takes_focus && l.kind != LayerKind::Modal && focus::within(f, l, h.node_id)
+            })
+        });
         let Some(hit) = hit else {
             self.selection.clear();
-            return dismissed;
+            let blurred = self.blur_text();
+            return dismissed || blurred;
         };
         if let Some(capture) = grab_thumb(frame, hit, p) {
             self.capture = Some(capture);
@@ -1435,7 +1463,7 @@ impl Interaction {
             .and_then(|g| g.gestures.on_double_click.clone())
             .filter(|_| count == 2);
 
-        if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
+        let took_focus = if let Some(id) = hit.test_id.as_deref().filter(|_| hit.focusable) {
             let was_focused = self.has_focus(id);
             self.set_focus(frame, id);
             if frame.interaction.editor(id).is_some() {
@@ -1460,7 +1488,10 @@ impl Interaction {
                 }
                 return true;
             }
-        }
+            true
+        } else {
+            false
+        };
 
         let shifted = modifiers
             .shift
@@ -1484,11 +1515,7 @@ impl Interaction {
                 .selection
                 .press(p, hit, count, modifiers.shift, frame, host.measurer)
         {
-            if self.text_focused {
-                self.leave_editor();
-                self.focus.focused_test_id = None;
-                self.text_focused = false;
-            }
+            self.blur_text();
             self.capture = Some(Capture::Text);
             return true;
         }
@@ -1496,6 +1523,11 @@ impl Interaction {
         if !in_overlay {
             self.selection.clear();
         }
+        let focuses_current = matches!(
+            hit.action.as_ref(),
+            Some(UiAction::Ui(UiCommand::Focus { id })) if self.has_focus(id)
+        ) || matches!(hit.action.as_ref(), Some(UiAction::FocusInput(_)));
+        let blurred = !took_focus && !in_passive_overlay && !focuses_current && self.blur_text();
         self.pressed_test_id = hit.test_id.clone();
         self.capture = Some(Capture::Press {
             id: hit.test_id.clone(),
@@ -1504,7 +1536,7 @@ impl Interaction {
             drag,
             double,
         });
-        wanted || dismissed
+        wanted || dismissed || blurred
     }
 
     /// why: a context menu acts on the selection, so that has to be what is under the pointer.
