@@ -173,11 +173,10 @@ fn sanitize_id(raw: &str) -> String {
     for ch in raw.trim().chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
             out.push(ch);
-        } else if ch.is_whitespace() || ch == '/' || ch == ':' {
-            if !out.ends_with('-') && !out.is_empty() {
+        } else if (ch.is_whitespace() || ch == '/' || ch == ':')
+            && !out.ends_with('-') && !out.is_empty() {
                 out.push('-');
             }
-        }
     }
     out.trim_matches('-').to_string()
 }
@@ -325,13 +324,12 @@ fn validate_and_normalize(req: UpsertMcpServerReq) -> Result<McpServerConfig, St
                 return Err("Command is required for stdio MCP servers".to_string());
             }
         }
-        "http" | "sse" => {
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
+        "http" | "sse"
+            if !(url.starts_with("http://") || url.starts_with("https://")) => {
                 return Err(
                     "URL must start with http:// or https:// for HTTP/SSE MCP servers".to_string(),
                 );
             }
-        }
         _ => {}
     }
 
@@ -592,13 +590,15 @@ pub fn parse_mcp_json_payload(payload: &Value) -> Result<Vec<UpsertMcpServerReq>
     Ok(reqs)
 }
 
+type WorkspaceCache = HashMap<PathBuf, (Instant, Arc<WorkspaceRepo>)>;
+
 #[derive(Clone)]
 pub struct McpRegistry {
     path: PathBuf,
     servers: Arc<RwLock<Vec<McpServerConfig>>>,
     version: Arc<AtomicU64>,
     secrets: SecretStore,
-    workspaces: Arc<Mutex<HashMap<PathBuf, (Instant, Arc<WorkspaceRepo>)>>>,
+    workspaces: Arc<Mutex<WorkspaceCache>>,
     trust_path: PathBuf,
     /// Workspace root -> trusted? Absent means the user hasn't been asked yet.
     trust: Arc<RwLock<HashMap<String, bool>>>,

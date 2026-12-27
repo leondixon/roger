@@ -577,7 +577,7 @@ mod tests {
         let t = test_db();
         let done = |status, rule: WaitRule, merged: bool, closed: bool| {
             let (waiting, id) = (t.thread("Waiting"), t.thread("A"));
-            add_waits(&t.db, &waiting, &[id.clone()], rule).unwrap();
+            add_waits(&t.db, &waiting, std::slice::from_ref(&id), rule).unwrap();
             t.patch(
                 &id,
                 UpdateOrchTaskParams {
@@ -618,10 +618,10 @@ mod tests {
     fn adding_is_all_or_nothing() {
         let t = test_db();
         let (a, b, c, d) = (t.thread("A"), t.thread("B"), t.thread("C"), t.thread("D"));
-        add_waits(&t.db, &a, &[b.clone()], Settled).unwrap();
-        add_waits(&t.db, &b, &[c.clone()], Finished).unwrap();
+        add_waits(&t.db, &a, std::slice::from_ref(&b), Settled).unwrap();
+        add_waits(&t.db, &b, std::slice::from_ref(&c), Finished).unwrap();
 
-        assert!(add_waits(&t.db, &a, &[a.clone()], Settled).is_err());
+        assert!(add_waits(&t.db, &a, std::slice::from_ref(&a), Settled).is_err());
         let err = add_waits(&t.db, &c, &[d.clone(), a.clone()], Settled).unwrap_err();
         assert_eq!(err, "“A” is already waiting for “C”");
         t.status(&b, OrchTaskStatus::Cancelled);
@@ -630,8 +630,8 @@ mod tests {
         assert!(t.outcomes(&c, Settled).is_empty());
 
         // A released wait no longer makes a loop.
-        assert_eq!(mark_done(&t.db, &b, Settled).unwrap(), [a.clone()]);
-        add_waits(&t.db, &c, &[a.clone()], Settled).unwrap();
+        assert_eq!(mark_done(&t.db, &b, Settled).unwrap(), std::slice::from_ref(&a));
+        add_waits(&t.db, &c, std::slice::from_ref(&a), Settled).unwrap();
     }
 
     #[test]
@@ -652,7 +652,7 @@ mod tests {
         );
         assert!(open_waits(&t.db, Settled).unwrap().is_empty());
 
-        add_waits(&t.db, &waiting, &[b.clone()], Settled).unwrap();
+        add_waits(&t.db, &waiting, std::slice::from_ref(&b), Settled).unwrap();
         assert_eq!(waits_on(&t.db, &b, Settled).unwrap().len(), 1);
         clear_released(&t.db, &waiting, Settled).unwrap();
         assert_eq!(t.outcomes(&waiting, Settled), [("B".into(), None)]);

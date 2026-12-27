@@ -1,4 +1,4 @@
-use super::{import_legacy_prefs, UiPrefs};
+use super::UiPrefs;
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::Path;
@@ -30,31 +30,11 @@ pub fn read_prefs(data_dir: &Path) -> Result<Option<UiPrefs>> {
 
 /// why: fails only when saved preferences cannot be read, so they are never overwritten.
 pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
-    let mut prefs = read_prefs(data_dir)?.unwrap_or_default();
-    if prefs.legacy_import.is_some() {
-        return Ok(OpenedPrefs {
-            prefs,
-            notice: None,
-        });
-    }
-    let imported = import_legacy_prefs(data_dir, &prefs)
-        .and_then(|outcome| save_prefs(data_dir, &outcome.prefs).map(|()| outcome));
-    let notice = match imported {
-        Ok(outcome) => {
-            prefs = outcome.prefs;
-            outcome.message.map(|message| {
-                if outcome.incomplete {
-                    Notice::Error(message)
-                } else {
-                    Notice::Info(message)
-                }
-            })
-        }
-        Err(error) => Some(Notice::Error(format!(
-            "Couldn't bring over your settings from the old app. Roger will try again next time it starts: {error:#}"
-        ))),
-    };
-    Ok(OpenedPrefs { prefs, notice })
+    let prefs = read_prefs(data_dir)?.unwrap_or_default();
+    Ok(OpenedPrefs {
+        prefs,
+        notice: None,
+    })
 }
 
 /// why: replaces the file in one step, so a crash leaves either the old or the new preferences.
@@ -103,11 +83,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_mac_has_nothing_to_bring_over() {
+    fn a_fresh_mac_starts_with_default_preferences() {
         let dir = tempfile::tempdir().unwrap();
         let opened = open_prefs(dir.path()).unwrap();
         assert!(opened.notice.is_none());
-        assert_eq!(opened.prefs.legacy_import.unwrap().origin, None);
-        assert!(dir.path().join(PREFS_FILE).exists());
+        assert_eq!(opened.prefs, UiPrefs::default());
     }
 }

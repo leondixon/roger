@@ -441,13 +441,14 @@ pub fn build_captions(words: &[TimedWord]) -> Vec<CaptionSegment> {
 
         let mut char_len = 0usize;
         let mut chosen = end;
-        for j in i..end {
-            if j > i {
+        for (offset, item) in words[i..end].iter().enumerate() {
+            let j = i + offset;
+            if offset > 0 {
                 char_len += 1;
             }
-            char_len += words[j].word.len();
-            let count = j - i + 1;
-            let w = &words[j].word;
+            let w = &item.word;
+            char_len += w.len();
+            let count = offset + 1;
             let hard_punct = w.ends_with('.') || w.ends_with('?') || w.ends_with('!');
             let soft_punct = w.ends_with(',') || w.ends_with(';') || w.ends_with(':');
             if count >= 4 && hard_punct {

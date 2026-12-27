@@ -343,7 +343,7 @@ fn strip_unclosed_paired_marker(text: &str, marker: &str) -> String {
         i += 1;
     }
 
-    if positions.len() % 2 == 0 {
+    if positions.len().is_multiple_of(2) {
         return text.to_string();
     }
 

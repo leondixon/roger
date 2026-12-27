@@ -80,7 +80,7 @@ async fn store_crud_hydration_attachments_and_ordering() {
 
         let att = sample_attachment("att_1", "notes.txt");
         let first =
-            store::enqueue_task_message(&f.state.db, &task.id, "First note", &[att.clone()])
+            store::enqueue_task_message(&f.state.db, &task.id, "First note", std::slice::from_ref(&att))
                 .unwrap();
         let second =
             store::enqueue_task_message(&f.state.db, &task.id, "Second note", &[]).unwrap();

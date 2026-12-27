@@ -455,7 +455,7 @@ impl Default for TextStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextMetrics {
     pub width: f32,
     pub height: f32,
@@ -1505,7 +1505,7 @@ pub enum KeyCode {
     Char(char),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
     PointerMove(Point),
     PointerDown {
@@ -1690,8 +1690,7 @@ pub struct DevBackendStatus {
     pub last_reloaded_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevBackendUpdateDisplay {
     pub state: DevBackendState,
     pub busy: bool,

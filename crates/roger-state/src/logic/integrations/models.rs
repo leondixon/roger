@@ -72,13 +72,13 @@ const DEFAULT_CLAUDE_EFFORTS: [EffortLevel; 5] = [
     EffortLevel::Max,
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortVariant {
     pub id: EffortLevel,
     pub model_id: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelFamily {
     pub key: String,
     pub label: String,

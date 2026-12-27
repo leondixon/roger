@@ -423,7 +423,7 @@ impl OrchestratorCoordinator {
             })
             .map(|(task_id, entry)| (task_id.clone(), entry.started_at))
             .collect();
-        candidates.sort_by(|a, b| b.1.cmp(&a.1));
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
         candidates
     }
 

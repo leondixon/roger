@@ -98,15 +98,11 @@ impl Issue {
         let inverse_relations: Vec<Value> = all
             .iter()
             .flat_map(|other| {
-                other.relations.iter().filter_map(|r| {
-                    (r.other == self.number).then(|| {
-                        json!({
+                other.relations.iter().filter(|&r| r.other == self.number).map(|r| json!({
                             "id": format!("inv-{}", r.id),
                             "type": r.kind,
                             "issue": issue_ref(other.number)
-                        })
-                    })
-                })
+                        }))
             })
             .collect();
         let children: Vec<Value> = self
@@ -177,12 +173,12 @@ impl Issue {
                 "title" => contains(&self.title, wanted),
                 "state" => contains(self.state, &wanted["name"]),
                 "number" => {
-                    wanted["eq"].as_u64().map_or(true, |n| self.number == n)
-                        && wanted["gte"].as_u64().map_or(true, |n| self.number >= n)
-                        && wanted["lt"].as_u64().map_or(true, |n| self.number < n)
+                    wanted["eq"].as_u64().is_none_or(|n| self.number == n)
+                        && wanted["gte"].as_u64().is_none_or(|n| self.number >= n)
+                        && wanted["lt"].as_u64().is_none_or(|n| self.number < n)
                         && wanted["in"]
                             .as_array()
-                            .map_or(true, |all| all.contains(&json!(self.number)))
+                            .is_none_or(|all| all.contains(&json!(self.number)))
                 }
                 _ => false,
             }

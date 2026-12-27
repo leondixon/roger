@@ -9,12 +9,11 @@ use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{McpCardAction, ResultsAction};
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const CHAT_CARD_ID: &str = "standalone_chat";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeckCardKind {
     Chat,
     Reply,
@@ -63,7 +62,7 @@ impl DeckCardKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeckAsk {
     pub parent_id: String,
     pub waiting: Vec<(String, DeckCardKind)>,
@@ -71,7 +70,7 @@ pub struct DeckAsk {
 
 type Entry = (u8, i64, String, String, DeckCard);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeckCard {
     pub id: String,
     pub kind: DeckCardKind,

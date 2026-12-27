@@ -180,13 +180,13 @@ fn opaque_bounds(command: &PaintCommand) -> Option<Rect> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebEvent {
     pub surface_id: String,
     pub kind: WebEventKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebEventKind {
     Loaded,
     Failed(String),
@@ -196,7 +196,7 @@ pub enum WebEventKind {
     Left(PageExit),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageExit {
     Next,
     Previous,

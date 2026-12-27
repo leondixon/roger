@@ -20,3 +20,6 @@ roger-protocol.workspace = true
 roger-kit.workspace = true
 roger-layout.workspace = true
 roger-views.workspace = true
+
+[lints]
+workspace = true

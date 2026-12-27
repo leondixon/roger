@@ -326,7 +326,7 @@ impl TaskTestRunner {
         let out_run_id = run_id.clone();
         let out_early = early.clone();
         let out_tail = output_tail.clone();
-        let on_output: Arc<dyn Fn(&[u8]) + Send + Sync> = Arc::new(move |chunk: &[u8]| {
+        let on_output: crate::workspace::terminal::TerminalOutputCallback = Arc::new(move |chunk: &[u8]| {
             let text = if let Ok(mut tail) = out_tail.lock() {
                 tail.extend_from_slice(chunk);
                 if tail.len() > OUTPUT_TAIL_BYTES {

@@ -13,3 +13,6 @@ roger-layout.workspace = true
 roger-state.workspace = true
 roger-kit.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

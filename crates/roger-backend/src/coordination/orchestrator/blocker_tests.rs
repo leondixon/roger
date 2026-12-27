@@ -162,7 +162,7 @@ async fn a_card_returns_once_every_blocker_is_merged_closed_cancelled_or_discard
         ] {
             f.set_status(&failing.id, open);
             blockers::sweep(&f.state, false).await;
-            assert_eq!(f.waiting_for(&card.id), [failing.id.clone()], "{open:?}");
+            assert_eq!(f.waiting_for(&card.id), std::slice::from_ref(&failing.id), "{open:?}");
         }
 
         assert_eq!(f.accept(&failing.id, None).await.0, 200);
@@ -265,7 +265,7 @@ async fn a_paused_thread_starts_with_the_results_and_the_note() {
 
         assert_eq!(f.unblock(&task.id, Some(&[&other.id])).await.0, 200);
         f.stays_quiet(&task.id).await;
-        assert_eq!(f.waiting_for(&task.id), [blocker.id.clone()]);
+        assert_eq!(f.waiting_for(&task.id), std::slice::from_ref(&blocker.id));
 
         f.set_status(&blocker.id, OrchTaskStatus::Completed);
         assert_eq!(f.accept(&blocker.id, None).await.0, 200);
@@ -483,7 +483,7 @@ async fn a_restart_keeps_holds_and_catches_up_on_missed_endings() {
 
         blockers::sweep(&f.state, true).await;
         assert!(f.first_prompt(&free.id).await.contains("): cancelled"));
-        assert_eq!(f.waiting_for(&held.id), [open.id.clone()]);
+        assert_eq!(f.waiting_for(&held.id), std::slice::from_ref(&open.id));
         f.stays_quiet(&held.id).await;
         f.stays_quiet(&cut_off.id).await;
     })

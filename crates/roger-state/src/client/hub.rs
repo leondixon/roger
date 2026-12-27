@@ -1,7 +1,6 @@
 use super::BackendClient;
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use roger_protocol::{HubInfo, SyncHubConfig, SyncStatus};
-use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use url::{Host, Url};
@@ -17,7 +16,7 @@ pub enum SyncApiOutcome {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubProbeOutcome {
     Connected(HubInfo),
     NotAHub { name: String },

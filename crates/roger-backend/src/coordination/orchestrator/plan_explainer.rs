@@ -1372,8 +1372,10 @@ mod tests {
     #[test]
     fn initial_plan_only_gate_and_artifact_dedupe() {
         let db = Database::open_in_memory().unwrap();
-        let mut settings = AppSettings::default();
-        settings.auto_generate_plan_explainer_video = true;
+        let mut settings = AppSettings {
+            auto_generate_plan_explainer_video: true,
+            ..Default::default()
+        };
 
         let task = store::create_task(
             &db,
@@ -1488,8 +1490,10 @@ mod tests {
     #[test]
     fn research_task_auto_generate_gate_and_dedupe() {
         let db = Database::open_in_memory().unwrap();
-        let mut settings = AppSettings::default();
-        settings.auto_generate_plan_explainer_video = true;
+        let mut settings = AppSettings {
+            auto_generate_plan_explainer_video: true,
+            ..Default::default()
+        };
 
         let research = store::create_task(
             &db,

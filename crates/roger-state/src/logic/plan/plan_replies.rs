@@ -9,10 +9,9 @@ use roger_protocol::{
     Attachment, OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchPlanQuote,
     OrchPlanReply,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlanDraft {
     pub note: String,
     pub quotes: Vec<OrchPlanQuote>,

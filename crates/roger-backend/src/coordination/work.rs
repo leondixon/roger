@@ -52,8 +52,7 @@ pub fn extract_linear_keys(text: &str) -> Vec<String> {
                         let is_lower_branch = prefix_raw
                             .bytes()
                             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                            && prefix_len >= 2
-                            && prefix_len <= 5
+                            && (2..=5).contains(&prefix_len)
                             && num_len >= 2;
                         let prefix_upper = prefix_raw.to_ascii_uppercase();
                         let ignored = IGNORED_PREFIXES

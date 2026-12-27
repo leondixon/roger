@@ -1,6 +1,5 @@
 pub use roger_core::TestResultsFilter;
 use roger_protocol::OrchArtifact;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -8,7 +7,7 @@ use std::fmt::Write;
 const MAX_JSON_SUITE_DEPTH: usize = 32;
 const MAX_PROMPT_FAILURES: usize = 50;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestResultsFormat {
     Json,
     JunitXml,
@@ -16,7 +15,7 @@ pub enum TestResultsFormat {
     Unparsed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TestCaseStatus {
     Passed,
     Failed,
@@ -24,7 +23,7 @@ pub enum TestCaseStatus {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
     pub id: usize,
     pub name: String,
@@ -37,7 +36,7 @@ pub struct TestCase {
     pub output: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TestCounts {
     pub passed: usize,
     pub failed: usize,
@@ -86,7 +85,7 @@ impl DeclaredCounts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestOutcome {
     Passed,
     Failed,
@@ -95,7 +94,7 @@ pub enum TestOutcome {
     Unparsed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTestResults {
     pub format: TestResultsFormat,
     pub suite: Option<String>,

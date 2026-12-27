@@ -1103,7 +1103,7 @@ mod tests {
         let ended = GrantStatus::Failed {
             message: "Your sign-in to 127.0.0.1 has ended. Sign in again.".into(),
         };
-        assert_eq!(drain(&mut events), [ended.clone()]);
+        assert_eq!(drain(&mut events), std::slice::from_ref(&ended));
         assert_eq!(oauth.status(&slot).await, ended);
         assert_eq!(store.get("mcp/api/oauth").unwrap(), None);
     }

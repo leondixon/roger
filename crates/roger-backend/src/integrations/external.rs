@@ -2532,7 +2532,7 @@ pub mod test_stub {
             "labels": { "nodes": [{ "name": "website" }] },
             "comments": { "nodes": [] }
         });
-        let all_issues = vec![issue.clone(), abc_642.clone(), abc_644.clone()];
+        let all_issues = [issue.clone(), abc_642.clone(), abc_644.clone()];
 
         fn issue_matches_filter(node: &Value, filter: &Value) -> bool {
             let Some(obj) = filter.as_object() else {

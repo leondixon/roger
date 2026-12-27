@@ -1,8 +1,6 @@
 use crate::logic::threads::thread_blocking::{block_candidates, is_thread_blocked, suggest_block};
 use roger_protocol::OrchTask;
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HoldRequest {
     added: Vec<String>,
     removed: Vec<String>,

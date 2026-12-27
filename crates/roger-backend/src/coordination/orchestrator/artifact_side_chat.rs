@@ -1166,7 +1166,7 @@ pub(super) async fn api_apply_side_chat(
                 },
             ) {
                 Ok(Some(updated_art)) => {
-                    if let (Some(ref path), Some(ref text)) =
+                    if let (Some(path), Some(text)) =
                         (artifact.path.as_ref(), updated_art.content.as_ref())
                     {
                         let settings = state.db.get_settings().unwrap_or_default();

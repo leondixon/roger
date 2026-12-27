@@ -1,7 +1,5 @@
-mod legacy_import;
 mod store;
 
-pub use legacy_import::{import_legacy_prefs, ImportOutcome};
 pub use store::{open_prefs, read_prefs, save_prefs, Notice, OpenedPrefs, PREFS_FILE};
 
 use crate::approvals::ApprovalRule;
@@ -16,11 +14,7 @@ pub const PREFS_VERSION: u32 = 1;
 #[serde(default)]
 pub struct UiPrefs {
     pub version: u32,
-    /// why: set once the Electron app's preferences are copied, so they are never read again.
-    pub legacy_import: Option<LegacyImport>,
     pub approvals: Vec<ApprovalRule>,
-    /// why: rules removed here before the copy was made, which the copy must leave out.
-    pub revoked_before_import: Vec<RevokedRule>,
     pub shortcuts: Vec<ShortcutBinding>,
     pub plain_view: bool,
     pub canvas_view: Option<String>,
@@ -51,9 +45,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             version: PREFS_VERSION,
-            legacy_import: None,
             approvals: Vec::new(),
-            revoked_before_import: Vec::new(),
             shortcuts: Vec::new(),
             plain_view: false,
             canvas_view: None,
@@ -74,21 +66,6 @@ impl Default for UiPrefs {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LegacyImport {
-    pub origin: Option<String>,
-    pub rules: usize,
-    pub skipped: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RevokedRule {
-    pub project_id: String,
-    /// why: `None` covers every rule in the project.
-    pub tool_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LinearPanePrefs {
     pub pane_collapsed: bool,
@@ -102,24 +79,13 @@ impl UiPrefs {
         let Some(index) = self.approvals.iter().position(|rule| rule.id == id) else {
             return false;
         };
-        let rule = self.approvals.remove(index);
-        self.remember_revoked(rule.project_id, Some(rule.tool_key));
+        self.approvals.remove(index);
         true
     }
 
     pub fn revoke_project(&mut self, project_id: &str) -> usize {
         let before = self.approvals.len();
         self.approvals.retain(|rule| rule.project_id != project_id);
-        self.remember_revoked(project_id.to_string(), None);
         before - self.approvals.len()
-    }
-
-    fn remember_revoked(&mut self, project_id: String, tool_key: Option<String>) {
-        if self.legacy_import.is_none() {
-            self.revoked_before_import.push(RevokedRule {
-                project_id,
-                tool_key,
-            });
-        }
     }
 }

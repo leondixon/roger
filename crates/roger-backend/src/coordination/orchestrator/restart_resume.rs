@@ -360,7 +360,7 @@ mod tests {
         let quit = f.thread(OrchTaskStatus::Running);
         let reloaded = f.thread(OrchTaskStatus::Running);
         let claimed =
-            claim_interrupted_threads(&f.state, &[reloaded.clone()], &[quit.clone()]).await;
+            claim_interrupted_threads(&f.state, std::slice::from_ref(&reloaded), std::slice::from_ref(&quit)).await;
         assert_eq!(claimed.ids, vec![reloaded]);
         assert!(f.get(&crashed).auto_resumed_at.is_none());
         assert!(f.get(&quit).auto_resumed_at.is_none());
@@ -388,7 +388,7 @@ mod tests {
         f.resumed_minutes_ago(&old, RESUME_WINDOW_MINUTES + 1, MAX_RESUMES_IN_A_ROW);
         let reloaded = f.thread(OrchTaskStatus::Running);
         f.resumed_minutes_ago(&reloaded, 1, MAX_RESUMES_IN_A_ROW);
-        let claimed = claim_interrupted_threads(&f.state, &[reloaded.clone()], &[]).await;
+        let claimed = claim_interrupted_threads(&f.state, std::slice::from_ref(&reloaded), &[]).await;
         assert_eq!(claimed.id_set(), HashSet::from([old.clone(), reloaded.clone()]));
         assert_eq!(f.get(&old).auto_resume_count, 1);
         assert_eq!(f.get(&reloaded).auto_resume_count, MAX_RESUMES_IN_A_ROW);

@@ -645,6 +645,7 @@ fn first_meaningful_sentence(raw: &str, max_chars: usize) -> Option<String> {
 /// Clean plain-English deterministic fallback when Helium / AI CLI is unavailable or the thread
 /// has just started with no dialogue yet. Groups raw tool calls into readable milestones instead
 /// of dumping raw tool invocations.
+#[allow(clippy::too_many_arguments)]
 pub fn build_deterministic_summary(
     task: &OrchTask,
     messages: &[OrchTaskMessage],
@@ -1140,7 +1141,7 @@ async fn run_summarizer_with_test_support(
         }
         // In unit tests without an explicit test hook, never invoke real host CLIs or network APIs.
         let _ = (workspace, settings);
-        return None;
+        None
     }
     #[cfg(not(test))]
     {

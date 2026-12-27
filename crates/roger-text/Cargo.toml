@@ -16,3 +16,6 @@ unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 fancy-regex.workspace = true
+
+[lints]
+workspace = true

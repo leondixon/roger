@@ -121,7 +121,7 @@ Nothing is uploaded. To release, attach the last three to a GitHub release tagge
 ## Verification & Benchmarks
 
 ```bash
-cargo clippy --workspace --exclude roger-backend --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p roger-backend --bins  # the sandbox tests start the real program
 cargo test --workspace
 cargo run --release -p roger-app -- --demo --bench

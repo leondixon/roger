@@ -1,7 +1,6 @@
 use super::test_results::parse_test_results;
 use super::text::{fold_accents, starts_with_ci, utf16_prefix};
 use roger_protocol::OrchArtifact;
-use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -240,8 +239,7 @@ pub fn can_open_artifact_file(path: &str) -> bool {
 
 pub const ACTION_FEEDBACK_MS: i64 = 1600;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", content = "message", rename_all = "snake_case")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ActionState {
     #[default]
     Idle,
@@ -257,7 +255,7 @@ pub enum ActionOutcome {
     Failed(String),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActionFeedback {
     state: ActionState,
     reverts_at: Option<i64>,

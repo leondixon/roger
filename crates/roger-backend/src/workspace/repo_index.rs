@@ -530,7 +530,7 @@ fn title_case_segment(seg: &str) -> String {
         "infra" | "deploy" | ".github" => "Infrastructure".to_string(),
         "devtools" => "Devtools".to_string(),
         other => other
-            .split(|c: char| c == '-' || c == '_' || c == '.' || c == '/')
+            .split(['-', '_', '.', '/'])
             .filter(|s| !s.is_empty())
             .map(title_case_word)
             .collect::<Vec<_>>()
@@ -956,7 +956,7 @@ fn extract_context_map_hints(root: &Path) -> HashMap<String, String> {
         }
         // Also index by the leading domain title before `(` or `,`
         let title_part = head
-            .split(|c| c == '(' || c == ',')
+            .split(['(', ','])
             .next()
             .unwrap_or("")
             .trim();
@@ -1085,11 +1085,10 @@ fn collect_submodules_for_globs(globs: &[String], files: &[String]) -> Vec<RepoS
         for f in files {
             let mut best_pref: Option<&String> = None;
             for p in &prefixes {
-                if f == p || f.starts_with(&format!("{p}/")) {
-                    if best_pref.is_none_or(|cur| p.len() > cur.len()) {
+                if (f == p || f.starts_with(&format!("{p}/")))
+                    && best_pref.is_none_or(|cur| p.len() > cur.len()) {
                         best_pref = Some(p);
                     }
-                }
             }
             if let Some(p) = best_pref {
                 let segs: Vec<&str> = p.split('/').collect();
@@ -1782,7 +1781,7 @@ fn discover_app_domains(
                     if let Some(src_children) = sub_dirs.get(container_base) {
                         let mut transport_globs = Vec::new();
                         let mut platform_globs = Vec::new();
-                        for (sib, _) in src_children {
+                        for sib in src_children.keys() {
                             if sib == &key {
                                 continue;
                             }
@@ -2777,18 +2776,20 @@ fn compute_structural_hash(
         .collect::<String>()
 }
 
-fn build_monorepo_index_parts(
-    repo_path: &Path,
-    files: &[String],
-    workspaces: Vec<DiscoveredWorkspace>,
-) -> (
+type MonorepoIndexParts = (
     Vec<RepoAppNode>,
     Vec<RepoAppEdge>,
     Vec<RepoDomainNode>,
     HashMap<String, Vec<String>>,
     HashSet<String>,
     HashMap<String, String>,
-) {
+);
+
+fn build_monorepo_index_parts(
+    repo_path: &Path,
+    files: &[String],
+    workspaces: Vec<DiscoveredWorkspace>,
+) -> MonorepoIndexParts {
     let context_hints = extract_context_map_hints(repo_path);
 
     let mut primary_apps: Vec<&DiscoveredWorkspace> = Vec::new();

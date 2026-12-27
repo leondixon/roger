@@ -372,7 +372,7 @@ async fn ending_a_thread_does_not_start_one_that_waits_on_another_mac() {
     book.connect(&hub).await;
     arrives(&book, &blocker).await;
     arrives(&hub, &waiter).await;
-    blockers::block(&book.state, &waiter, &[blocker.clone()], None)
+    blockers::block(&book.state, &waiter, std::slice::from_ref(&blocker), None)
         .await
         .unwrap();
     until("the hold on the hub", || async {

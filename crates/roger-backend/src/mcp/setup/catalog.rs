@@ -688,17 +688,14 @@ fn header_inputs(headers: &[Variable]) -> Option<Vec<SetupInput>> {
         if authorization && field.description.to_lowercase().contains("bearer") {
             field.prefix = "Bearer ".into();
         }
-        match header.value.as_deref().filter(|v| !v.is_empty()) {
-            Some(value) => match value.split_once('{') {
-                Some((prefix, rest)) if rest.ends_with('}') && !prefix.contains('}') => {
-                    field.prefix = prefix.to_string();
-                }
-                // A fixed header value has nowhere to go on a card.
-                _ if header.is_required => return None,
-                _ => continue,
-            },
-            None => {}
-        }
+        if let Some(value) = header.value.as_deref().filter(|v| !v.is_empty()) { match value.split_once('{') {
+            Some((prefix, rest)) if rest.ends_with('}') && !prefix.contains('}') => {
+                field.prefix = prefix.to_string();
+            }
+            // A fixed header value has nowhere to go on a card.
+            _ if header.is_required => return None,
+            _ => continue,
+        } }
         inputs.push(field);
     }
     Some(inputs)

@@ -75,9 +75,7 @@ pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::type
     if let Some(repo) = task.worktree_path.as_deref().and_then(primary_repo_of_worktree) {
         return Some(repo);
     }
-    if task.project_id.is_none() {
-        return None;
-    }
+    task.project_id.as_ref()?;
     let settings = state.db.get_settings().unwrap_or_default();
     let cfg_dir = settings.antigravity_working_dir.trim();
     if !cfg_dir.is_empty() {

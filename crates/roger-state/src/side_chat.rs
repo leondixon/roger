@@ -1,7 +1,8 @@
 use crate::logic::plan::standalone_chats;
 use roger_protocol::{AgentStatusView, OrchStandaloneChat, OrchStandaloneChatStatus};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

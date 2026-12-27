@@ -366,7 +366,7 @@ impl BoundedOutputBuffer {
         }
     }
 
-    fn into_string_lossy(&self) -> String {
+    fn to_string_lossy(&self) -> String {
         let slice = if self.bytes.len() > MAX_CAPTURE_BYTES {
             &self.bytes[self.bytes.len() - MAX_CAPTURE_BYTES..]
         } else {
@@ -495,7 +495,7 @@ async fn run_shell_verify(
             }
             let raw_output = output_buf
                 .lock()
-                .map(|b| b.into_string_lossy())
+                .map(|b| b.to_string_lossy())
                 .unwrap_or_default();
             let output_tail = truncate_output_tail(&raw_output, MAX_OUTPUT_TAIL_BYTES);
             let passed = status.success();
@@ -538,7 +538,7 @@ async fn run_shell_verify(
             }
             let mut raw_output = output_buf
                 .lock()
-                .map(|b| b.into_string_lossy())
+                .map(|b| b.to_string_lossy())
                 .unwrap_or_default();
             if !raw_output.is_empty() && !raw_output.ends_with('\n') {
                 raw_output.push('\n');

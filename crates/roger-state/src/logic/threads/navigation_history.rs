@@ -1,10 +1,10 @@
-use serde::{Deserialize, Serialize};
 
 pub const MAX_HISTORY_ENTRIES: usize = 100;
 pub const NAV_DEDUP_MS: i64 = 120;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NavDirection {
     Back,
     Forward,

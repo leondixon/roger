@@ -57,6 +57,8 @@ pub struct CreateTerminalReq {
     pub rows: Option<u16>,
 }
 
+pub type TerminalOutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 pub struct CommandSessionParams {
     pub chat_id: Option<String>,
     pub cwd: Option<String>,
@@ -64,7 +66,7 @@ pub struct CommandSessionParams {
     pub env: Vec<(String, String)>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
-    pub on_output: Option<Arc<dyn Fn(&[u8]) + Send + Sync>>,
+    pub on_output: Option<TerminalOutputCallback>,
     pub on_exit: Option<Arc<dyn Fn(Option<i32>) + Send + Sync>>,
 }
 
@@ -235,6 +237,7 @@ fn resolve_cwd(requested: Option<&str>) -> String {
 }
 
 fn set_cloexec(fd: RawFd) {
+    // SAFETY: `fd` is an open file descriptor owned by this process; `fcntl(F_GETFD/F_SETFD)` only updates FD_CLOEXEC.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFD);
         if flags >= 0 {
@@ -250,6 +253,7 @@ fn set_pty_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), String> {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // SAFETY: `fd` is an open PTY fd and `&ws` is a valid `libc::winsize` pointer for `TIOCSWINSZ`.
     let rc = unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) };
     if rc != 0 {
         return Err(format!(
@@ -264,6 +268,7 @@ fn set_pty_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), String> {
 // or a timer can't tell: prompt themes can draw a prompt before startup files finish.
 fn pty_left_canonical_mode(master_fd: RawFd) -> bool {
     let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `termios` is initialized by `tcgetattr` whenever it returns 0 before `assume_init` is called.
     unsafe {
         libc::tcgetattr(master_fd, termios.as_mut_ptr()) == 0
             && termios.assume_init().c_lflag & libc::ICANON == 0
@@ -299,6 +304,7 @@ fn spawn_pty_process(
         ws_ypixel: 0,
     };
 
+    // SAFETY: `master_fd`, `slave_fd`, and `ws` are valid writable stack pointers for `openpty`.
     let rc = unsafe {
         libc::openpty(
             &mut master_fd,
@@ -318,9 +324,11 @@ fn spawn_pty_process(
     set_cloexec(master_fd);
     set_cloexec(slave_fd);
 
+    // SAFETY: `master_fd` was just opened by `openpty` and is valid to duplicate.
     let read_fd = unsafe { libc::dup(master_fd) };
     if read_fd < 0 {
         let err = std::io::Error::last_os_error();
+        // SAFETY: `master_fd` and `slave_fd` are uniquely owned open fds being cleaned up on error.
         unsafe {
             libc::close(master_fd);
             libc::close(slave_fd);
@@ -335,6 +343,7 @@ fn spawn_pty_process(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
+    // SAFETY: `pre_exec` closure only calls async-signal-safe libc syscalls (`setsid`, `ioctl`, `dup2`, `close`).
     unsafe {
         cmd.pre_exec(move || {
             if libc::setsid() < 0 {
@@ -365,6 +374,7 @@ fn spawn_pty_process(
     let child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            // SAFETY: Spawn failed, so all three PTY fds remain uniquely owned by this function.
             unsafe {
                 libc::close(master_fd);
                 libc::close(read_fd);
@@ -375,6 +385,7 @@ fn spawn_pty_process(
     };
 
     // Parent no longer needs the slave end; closing it ensures EOF on master when child exits.
+    // SAFETY: `slave_fd` is owned by the parent and not wrapped in any other RAII handle.
     unsafe {
         libc::close(slave_fd);
     }
@@ -553,7 +564,9 @@ impl TerminalManager {
 
         let (master_fd, read_fd, mut child) = spawn_pty_shell(&cwd, cols, rows)?;
         let child_pid = child.id();
+        // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell`.
         let mut read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
@@ -693,6 +706,7 @@ impl TerminalManager {
     /// Spawns a dedicated interactive PTY running a shell script directly under its interpreter,
     /// preserving controlling TTY semantics for `read -s` prompts and delivering the exact exit code
     /// via `ServerEvent::TerminalExit`. Cleans up `temp_script_path` automatically on exit/teardown.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_script_session(
         &self,
         chat_id: Option<String>,
@@ -727,7 +741,9 @@ impl TerminalManager {
             }
         };
         let child_pid = child.id();
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_script`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_script`.
         let mut read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
@@ -823,7 +839,9 @@ impl TerminalManager {
         let (master_fd, read_fd, mut child) =
             spawn_pty_command(&resolved_cwd, &command, &params.env, cols, rows)?;
         let child_pid = child.id();
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_command`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_command`.
         let mut read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
@@ -1006,6 +1024,7 @@ impl TerminalManager {
         if pid > 0 && was_running {
             let snapshot =
                 crate::runtime::process_tree::snapshot_descendants(&[pid as u32]).await;
+            // SAFETY: `pid > 0` is the session leader's PID from `setsid`; signaling `-pid` targets only its process group.
             unsafe {
                 libc::kill(-pid, libc::SIGINT);
             }
@@ -1015,6 +1034,7 @@ impl TerminalManager {
                     .lock()
                     .ok()
                     .is_some_and(|g| g.info.status != "running");
+                // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
                 let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
                 if exited && group_gone {
                     break;
@@ -1022,8 +1042,10 @@ impl TerminalManager {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
 
+            // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
             let group_alive = unsafe { libc::kill(-pid, 0) == 0 };
             if group_alive {
+                // SAFETY: `pid > 0` is the spawned child/process group leader being terminated.
                 unsafe {
                     libc::kill(-pid, libc::SIGTERM);
                     libc::kill(pid, libc::SIGTERM);
@@ -1034,6 +1056,7 @@ impl TerminalManager {
                         .lock()
                         .ok()
                         .is_some_and(|g| g.info.status != "running");
+                    // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
                     let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
                     if exited && group_gone {
                         break;
@@ -1042,7 +1065,9 @@ impl TerminalManager {
                 }
             }
 
+            // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
             if unsafe { libc::kill(-pid, 0) == 0 } {
+                // SAFETY: `pid > 0` is the spawned child/process group leader being force-killed after SIGTERM grace.
                 unsafe {
                     libc::kill(-pid, libc::SIGKILL);
                     libc::kill(pid, libc::SIGKILL);
@@ -1069,6 +1094,7 @@ impl TerminalManager {
             let pid = guard.child_pid as libc::pid_t;
             guard.write_file = None;
             if pid > 0 && guard.info.status == "running" {
+                // SAFETY: `pid > 0` is the spawned child/process group leader being shut down.
                 unsafe {
                     libc::kill(-pid, libc::SIGHUP);
                     libc::kill(pid, libc::SIGTERM);
@@ -1391,7 +1417,9 @@ fi
         let started = std::time::Instant::now();
         let (master_fd, read_fd, mut child) =
             spawn_pty_process(cmd, 80, 24, "zsh").expect("spawn zsh");
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_process`.
         let master = unsafe { File::from_raw_fd(master_fd) };
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_process`.
         let mut output = unsafe { File::from_raw_fd(read_fd) };
         // zsh waits for pending output to drain before it changes the tty mode.
         let drain = std::thread::spawn(move || {
@@ -1406,6 +1434,7 @@ fi
             std::thread::sleep(Duration::from_millis(10));
         }
 
+        // SAFETY: `child.id()` is the spawned test zsh session leader's PID.
         unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
         child.wait().expect("reap zsh");
         drain.join().expect("join drain thread");

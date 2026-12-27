@@ -33,7 +33,7 @@ pub enum NativeAction {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NativeEvent {
     FilesPicked(Vec<PickedFile>),
     DirectoryPicked(String),
@@ -49,8 +49,7 @@ pub enum NativeEvent {
     Web(WebEvent),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedFile {
     pub path: String,
     pub name: String,
