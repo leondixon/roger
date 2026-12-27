@@ -311,8 +311,10 @@ mod tests {
     }
 
     fn collect_row_alignments(el: &Element, out: &mut Vec<TextAlign>) {
-        if let ElementKind::Text { style, .. } = &el.kind {
-            out.push(style.align);
+        match &el.kind {
+            ElementKind::Text { style, .. } => out.push(style.align),
+            ElementKind::RichText { text, .. } => out.push(text.align),
+            _ => {}
         }
         for child in &el.children {
             collect_row_alignments(child, out);

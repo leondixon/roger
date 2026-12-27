@@ -1,8 +1,8 @@
 use super::plan_replies::markdown;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Role,
-    ScrollAxis, TextAlign, TextStyle, UiAction,
+    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
+    Role, ScrollAxis, Selectable, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::rich::highlight_text;
 use roger_kit::{
@@ -616,7 +616,7 @@ fn section_text(
     }
 }
 
-fn heading(ctx: &RenderCtx<'_>, section: &PlanDisplaySection) -> Element {
+fn heading(ctx: &RenderCtx<'_>, artifact_id: &str, section: &PlanDisplaySection) -> Element {
     label(
         section_name(section),
         14.0,
@@ -624,6 +624,11 @@ fn heading(ctx: &RenderCtx<'_>, section: &PlanDisplaySection) -> Element {
         ctx.tokens.text_strong,
     )
     .with_letter_spacing_em(-0.012)
+    .with_selectable(Selectable {
+        key: format!("plan-heading:{artifact_id}:{}", section.id),
+        brk: BlockBreak::Paragraph,
+        ..Selectable::default()
+    })
     .with_role(Role::Heading)
 }
 
@@ -659,7 +664,9 @@ fn compared(
     let before = section.previous_body.as_deref();
     let before = before.filter(|_| section.status != PlanSectionStatus::Added);
     let after = (section.status != PlanSectionStatus::Removed).then_some(section.body.as_str());
-    column().child(heading(ctx, section)).child(
+    column()
+        .child(heading(ctx, &view.artifact_id, section))
+        .child(
         Element::row(Role::Region)
             .with_style(LayoutStyle::row().w_full().gap(8.0).shrink(0.0))
             .child(cell(
@@ -754,7 +761,7 @@ pub(crate) fn plan_sections(
                             .gap(8.0)
                             .shrink(0.0),
                     )
-                    .child(heading(ctx, section));
+                    .child(heading(ctx, &view.artifact_id, section));
                 if has_links {
                     sec_head = sec_head.child(spacer()).child(
                         Element::row(Role::Region)

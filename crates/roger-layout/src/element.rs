@@ -2,8 +2,8 @@ use crate::interact::{EditorSpec, Interact};
 use crate::style::{Dim, LayoutStyle};
 use roger_core::{
     Border, Color, CornerRadii, CursorKind, IconKind, NativeAction, ObjectFit, OrbitSceneParams,
-    PaintCommand, PixelSpriteKind, RichText, Role, Selectable, Shadow, Size, TextStyle, Transform,
-    UiAction, WebContent,
+    PaintCommand, PixelSpriteKind, RichText, Role, Selectable, Shadow, Size, TextSpan, TextStyle,
+    Transform, UiAction, WebContent,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -196,9 +196,20 @@ impl Element {
     }
 
     pub fn with_selectable(mut self, selectable: Selectable) -> Self {
-        if let ElementKind::RichText { select, .. } = &mut self.kind {
-            *select = Some(Arc::new(selectable));
-            self.cursor = CursorKind::Text;
+        match &mut self.kind {
+            ElementKind::RichText { select, .. } => {
+                *select = Some(Arc::new(selectable));
+                self.cursor = CursorKind::Text;
+            }
+            ElementKind::Text { text, style } => {
+                let rich = RichText::new(style, vec![TextSpan::new(text.as_str(), style)]);
+                self.kind = ElementKind::RichText {
+                    text: Arc::new(rich),
+                    select: Some(Arc::new(selectable)),
+                };
+                self.cursor = CursorKind::Text;
+            }
+            _ => {}
         }
         self
     }

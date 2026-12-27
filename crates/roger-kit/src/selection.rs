@@ -333,7 +333,12 @@ impl PageSelection {
             return false;
         };
         area.remember(&map, frame);
-        let Some(point) = map.hit(p) else {
+        let point = if extending {
+            map.hit(p)
+        } else {
+            map.hit_near(p)
+        };
+        let Some(point) = point else {
             return false;
         };
         area.unit = unit;

@@ -1,6 +1,7 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle, UiAction,
+    BlockBreak, Color, Edges, FontKind, FontWeight, IconKind, Role, Selectable, TextAlign,
+    TextStyle, UiAction,
 };
 use roger_kit::{button, label, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -87,7 +88,13 @@ pub fn banner(
         ));
     }
     if !message.is_empty() {
-        words = words.child(wrapped(message, tokens.size_base, tokens.text_primary));
+        words = words.child(
+            wrapped(message, tokens.size_base, tokens.text_primary).with_selectable(Selectable {
+                key: format!("banner-msg:{test_id}"),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            }),
+        );
     }
     let mut row = Element::row(Role::Alert)
         .with_test_id(test_id)
