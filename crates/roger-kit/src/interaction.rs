@@ -556,12 +556,18 @@ impl Interaction {
         measurer: &dyn TextMeasurer,
         p: Point,
     ) -> Option<(String, Range<usize>)> {
-        let id = frame.hit_test(p)?.test_id.as_deref()?;
+        let hit = frame.hit_test(p).filter(|h| h.focusable)?;
+        let id = hit.test_id.as_deref()?;
         let region = frame.interaction.editor(id)?;
+        if !region.spellcheck || self.editors.get(id).is_some_and(EditorState::is_composing) {
+            return None;
+        }
         let text = &region.display_text;
-        let (at, _) = Geometry::new(text, region, measurer).offset_at(p);
-        let found = self.misspelled(id, text);
-        let &(start, end) = found.iter().find(|(from, to)| (*from..=*to).contains(&at))?;
+        let geo = Geometry::new(text, region, measurer);
+        let &(start, end) = self
+            .misspelled(id, text)
+            .iter()
+            .find(|&&(from, to)| geo.range_contains(from..to, p))?;
         Some((id.to_string(), start..end))
     }
 
@@ -1419,7 +1425,10 @@ impl Interaction {
             let found = action.is_some();
             if let Some(action) = action {
                 self.run(action, frame);
-            } else if let Some(id) = hit.and_then(|h| h.test_id.as_deref()) {
+            } else if let Some(id) = hit
+                .filter(|h| h.focusable)
+                .and_then(|h| h.test_id.as_deref())
+            {
                 self.aim_at_text(id, p, host);
             }
             return found || dismissed;

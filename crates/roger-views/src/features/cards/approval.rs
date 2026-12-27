@@ -246,6 +246,7 @@ impl Card<'_> {
                 lines: field.lines,
                 submit_key,
                 on_submit: field.submit,
+                spellcheck: field.name != APPROVAL_SEARCH,
                 ..FieldProps::default()
             },
             tokens,
@@ -675,6 +676,7 @@ impl Card<'_> {
                     lines: 7..=max_lines,
                     submit_key: SubmitKey::CmdEnter,
                     on_submit: None,
+                    spellcheck: true,
                     ..FieldProps::default()
                 },
                 tokens,

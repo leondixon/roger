@@ -1731,6 +1731,43 @@ fn misspelled_words_are_underlined_and_found_under_the_pointer_but_never_in_secr
     };
     assert_eq!(found(5.0), Some(("text".to_string(), 0..4)));
     assert_eq!(found(60.0), None);
+
+    d.app.text = "fix aoe".into();
+    d.wait(0.0);
+    d.ui.set_misspelled("text", "fix aoe", vec![(4, 7)]);
+    d.wait(0.0);
+    let trailing = d.bounds("text");
+    assert_eq!(
+        d.ui.misspelling_at(
+            &d.frame,
+            &ApproxTextMeasurer,
+            Point::new(trailing.x + 36.0, trailing.y + trailing.height * 0.5)
+        ),
+        Some(("text".to_string(), 4..7))
+    );
+    assert_eq!(
+        d.ui.misspelling_at(
+            &d.frame,
+            &ApproxTextMeasurer,
+            Point::new(trailing.x + 220.0, trailing.y + trailing.height * 0.5)
+        ),
+        None
+    );
+
+    d.ui.command(
+        UiCommand::InsertText {
+            id: "text".to_string(),
+            text: "are".to_string(),
+            range: Some((4, 7)),
+        },
+        &d.frame,
+    );
+    for action in d.ui.take_actions() {
+        if let UiAction::InputChanged { text, .. } = action {
+            d.app.text = text;
+        }
+    }
+    assert_eq!(d.app.text, "fix are");
 }
 
 fn preview_view(_app: &App, ui: &Interaction, _tokens: &ResolvedTokens) -> Element {

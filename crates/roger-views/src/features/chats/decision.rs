@@ -724,6 +724,7 @@ fn edit_box(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str) -> Element {
             lines: 3..=6,
             submit_key: SubmitKey::CmdEnter,
             on_submit: Some(apply_action(pane, message_id, OutcomeApply::Smart)),
+            spellcheck: true,
             ..FieldProps::default()
         },
         tokens,
