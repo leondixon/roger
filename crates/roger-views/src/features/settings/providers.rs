@@ -35,7 +35,7 @@ const PROVIDERS: [Provider; 2] = [
         entry: "provider-antigravity",
         integration: "antigravity",
         agent: "agy",
-        bin: "Antigravity",
+        bin: "agy",
         login: "agy acp --login",
         path_field: field::ANTIGRAVITY_PATH,
         permission_key: "antigravity_permission_mode",
@@ -46,7 +46,7 @@ const PROVIDERS: [Provider; 2] = [
         entry: "provider-claude",
         integration: "claude_code",
         agent: "claude",
-        bin: "Claude Code",
+        bin: "claude",
         login: "claude auth login",
         path_field: field::CLAUDE_PATH,
         permission_key: "claude_permission_mode",
@@ -574,10 +574,16 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         }
         None => expected_model.map(short).unwrap_or_default(),
     };
+    let from_tip = item.actual_model.clone();
+    let to_tip = item
+        .expected_model
+        .clone()
+        .unwrap_or_else(|| to.clone());
     let mut route_label = format!("{from} → {to}");
     let mut route_row = row(5.0)
         .child(
             Element::row(Role::Badge)
+                .with_tooltip(from_tip)
                 .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
                 .with_background(tokens.bg_surface_hover)
                 .with_border(Border::new(1.0, tokens.border_subtle))
@@ -587,6 +593,7 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
         .child(label("→", 11.0, FontWeight::Regular, tokens.text_muted))
         .child(
             Element::row(Role::Badge)
+                .with_tooltip(to_tip)
                 .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
                 .with_background(tokens.accent_soft)
                 .with_border(Border::new(1.0, tokens.accent_border))
@@ -623,12 +630,31 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
     };
     let mut text = fill(4.0)
         .child(route_row)
-        .child(view.text(prompt, 12.0, FontWeight::Medium, tokens.text_primary));
+        .child(
+            view.text(prompt, 12.0, FontWeight::Medium, tokens.text_primary)
+                .with_tooltip(prompt.to_string()),
+        );
     if !item.reason.is_empty() {
         text = text.child(view.detail(&format!("“{}”", item.reason)));
     }
+    let row_id = format!("refinement-{}", item.id);
+    let hovered = view.ctx.ui.is_hovered(&row_id);
+    let deleting = view.state.is_loading(TaskCommand::DeleteRoutingFeedback {
+        id: item.id.clone(),
+    });
+    let mut del_btn = view.danger_icon_button(
+        &format!("refinement-delete-{}", item.id),
+        &format!("Delete routing refinement for {}", item.task_title),
+        IconKind::Trash2,
+        run(TaskCommand::DeleteRoutingFeedback {
+            id: item.id.clone(),
+        }),
+    );
+    if deleting {
+        del_btn = del_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
     row(10.0)
-        .with_test_id(format!("refinement-{}", item.id))
+        .with_test_id(row_id)
         .with_label(route_label)
         .with_style(
             LayoutStyle::row()
@@ -639,17 +665,17 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
                 .shrink(0.0),
         )
         .with_background(slot_bg(tokens))
-        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_border(Border::new(
+            1.0,
+            if hovered {
+                tokens.border_medium
+            } else {
+                tokens.border_subtle
+            },
+        ))
         .with_radius(tokens.radius_md)
         .child(text)
-        .child(view.danger_icon_button(
-            &format!("refinement-delete-{}", item.id),
-            &format!("Delete routing refinement for {}", item.task_title),
-            IconKind::Trash2,
-            run(TaskCommand::DeleteRoutingFeedback {
-                id: item.id.clone(),
-            }),
-        ))
+        .child(del_btn)
 }
 
 fn refinements(view: &View<'_>) -> Element {
@@ -686,30 +712,41 @@ fn refinements(view: &View<'_>) -> Element {
         .child(count_pill)
         .child(spacer());
     if !items.is_empty() {
+        let clearing = view.state.is_loading(TaskCommand::ClearRoutingFeedback {});
         if view.confirming("clear-refinements") {
+            let mut confirm_btn = view.button_xs(
+                "refinements-clear-confirm",
+                if clearing { "Clearing…" } else { "Confirm clear" },
+                ButtonVariant::Danger,
+                None,
+                SettingsAction::ClearRoutingFeedback,
+            );
+            if clearing {
+                confirm_btn = confirm_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+            }
             head = head
-                .child(view.button_xs(
-                    "refinements-clear-cancel",
-                    "Cancel",
+                .child(
+                    view.button_xs(
+                        "refinements-clear-cancel",
+                        "Cancel",
+                        ButtonVariant::Ghost,
+                        None,
+                        SettingsAction::Confirm(None),
+                    )
+                    .with_disabled(clearing),
+                )
+                .child(confirm_btn);
+        } else {
+            head = head.child(
+                view.button_xs(
+                    "refinements-clear",
+                    "Clear all",
                     ButtonVariant::Ghost,
                     None,
-                    SettingsAction::Confirm(None),
-                ))
-                .child(view.button_xs(
-                    "refinements-clear-confirm",
-                    "Confirm clear",
-                    ButtonVariant::Danger,
-                    None,
-                    SettingsAction::ClearRoutingFeedback,
-                ));
-        } else {
-            head = head.child(view.button_xs(
-                "refinements-clear",
-                "Clear all",
-                ButtonVariant::Ghost,
-                None,
-                SettingsAction::Confirm(Some("clear-refinements".to_string())),
-            ));
+                    SettingsAction::Confirm(Some("clear-refinements".to_string())),
+                )
+                .with_disabled(clearing),
+            );
         }
     }
     let mut block = column(8.0)

@@ -1,5 +1,5 @@
 use super::widgets::{column, fill, row, BtnSize, Field, View};
-use super::{focus, run, Section};
+use super::{run, Section};
 use roger_core::{IconKind, Secrecy, SettingsAction, UiAction};
 use roger_kit::{ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
@@ -153,7 +153,7 @@ fn connect(view: &View<'_>, id: &str, text: &str, target: &str) -> Element {
         text,
         ButtonVariant::Secondary,
         None,
-        focus(target),
+        SettingsAction::FocusSetting(target.to_string()),
     )
 }
 
@@ -172,12 +172,15 @@ fn statuses(view: &View<'_>) -> Element {
     if let Some(error) = view.state.load_error(command.clone()) {
         block = block.child(view.error(error));
     }
-    let Some(status) = &view.state.features.settings.external else {
-        if view.state.is_loading(command) {
-            block = block.child(view.muted("Checking…"));
-        }
-        return block;
-    };
+    let default_status = roger_protocol::ExternalIntegrationsStatus::default();
+    let loading = view.state.features.settings.external.is_none() && view.state.is_loading(command);
+    let status = view
+        .state
+        .features
+        .settings
+        .external
+        .as_ref()
+        .unwrap_or(&default_status);
 
     let linear = status.linear.configured;
     let linear_row = service(
@@ -185,19 +188,23 @@ fn statuses(view: &View<'_>) -> Element {
         "linear",
         "Linear",
         "Issue search, detail lookup, comments, and updates.",
-        if linear {
+        if loading {
+            (Tone::Neutral, "Checking…")
+        } else if linear {
             (Tone::Success, "Configured")
         } else {
             (Tone::Neutral, "Not configured")
         },
-        (!linear).then(|| connect(view, "linear-connect", "Connect", field::LINEAR_KEY)),
+        (!linear && !loading).then(|| connect(view, "linear-connect", "Connect", field::LINEAR_KEY)),
         None,
     );
 
     let slack = &status.slack;
     let error = slack.error.as_deref().filter(|e| !e.is_empty());
     let account = slack_label(slack);
-    let badge = if error.is_some() {
+    let badge = if loading {
+        (Tone::Neutral, "Checking…")
+    } else if error.is_some() {
         (Tone::Danger, "Not connected")
     } else if let Some(account) = &account {
         (Tone::Success, account.as_str())
@@ -217,13 +224,13 @@ fn statuses(view: &View<'_>) -> Element {
         "Slack",
         "Channels and DMs, history and threads, and posting.",
         badge,
-        (error.is_some() || !slack.configured)
+        (!loading && (error.is_some() || !slack.configured))
             .then(|| connect(view, "slack-connect", text, field::SLACK_TOKEN)),
         error.map(|e| view.status(e, view.tokens.danger)),
     );
 
     let browser = &status.browser;
-    let install = (!browser.playwright_available).then(|| {
+    let install = (!loading && !browser.playwright_available).then(|| {
         let command = SettingsCommand::InstallBrowser {};
         if browser.installing || view.state.is_loading(command.clone()) {
             view.disabled_button("playwright-install", "Installing…", ButtonVariant::Secondary)
@@ -242,7 +249,9 @@ fn statuses(view: &View<'_>) -> Element {
         "browser",
         "Browser (Playwright)",
         "Headless page capture and screenshot gallery.",
-        if browser.playwright_available {
+        if loading {
+            (Tone::Neutral, "Checking…")
+        } else if browser.playwright_available {
             (Tone::Success, "Playwright ready")
         } else {
             (Tone::Neutral, "Fallback mode")

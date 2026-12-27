@@ -221,13 +221,9 @@ fn rule_row(view: &View<'_>, rule: &ApprovalRule, since: &str) -> Element {
                         .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).clip())
                         .child(view.pill_badge(kind, Tone::Neutral, true))
                         .child(
-                            label(
-                                &rule.tool_key,
-                                11.0,
-                                FontWeight::Regular,
-                                tokens.text_secondary,
-                            )
-                            .ellipsis(),
+                            roger_kit::mono_line(&rule.tool_key, 11.0, tokens.text_secondary)
+                                .with_tooltip(rule.tool_key.clone())
+                                .ellipsis(),
                         )
                         .child(label("·", 11.0, FontWeight::Regular, tokens.text_muted))
                         .child(label(

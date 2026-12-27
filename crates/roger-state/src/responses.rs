@@ -141,8 +141,12 @@ impl AppState {
                     let known = &mut self.features.settings.routing_feedback;
                     known.retain(|feedback| feedback.id != *id);
                 }
+                self.set_success_toast("Removed routing refinement");
             }
-            TaskReply::ClearRoutingFeedback(_) => self.features.settings.routing_feedback.clear(),
+            TaskReply::ClearRoutingFeedback(_) => {
+                self.features.settings.routing_feedback.clear();
+                self.set_success_toast("Cleared all routing refinements");
+            }
         }
     }
 
@@ -606,7 +610,7 @@ impl AppState {
                 }
             }
             McpReply::Import(reply) => {
-                self.set_success_toast(format!("Imported {}", counted(reply.count, "server")));
+                self.set_success_toast(format!("Imported {}", counted(reply.count, "MCP server")));
                 self.mcp_servers = reply.servers;
             }
             McpReply::Discover(found) => {

@@ -142,7 +142,7 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
             tokens,
         ));
     if view.search.searching() {
-        card = card.on_escape(clear_search());
+        card = card.on_escape(roger_core::SettingsAction::FocusSetting(SEARCH.to_string()).into());
     }
     card
 }
@@ -449,8 +449,4 @@ fn content(view: &View<'_>) -> Element {
 
 pub(crate) fn run(command: impl Into<roger_protocol::ApiCommand>) -> UiAction {
     UiAction::Run(Box::new(command.into()))
-}
-
-pub(crate) fn focus(id: &str) -> UiAction {
-    UiAction::Ui(UiCommand::Focus { id: id.to_string() })
 }

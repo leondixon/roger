@@ -62,7 +62,7 @@ fn recorder_button(
         .child(label(prompt, 12.0, FontWeight::Medium, tokens.text_strong))
         .child(view.kbd("Esc", true));
     if let Some(suffix) = suffix {
-        rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_primary));
+        rec = rec.child(label(suffix, 12.0, FontWeight::Regular, tokens.text_muted));
     }
     rec
 }
@@ -101,7 +101,7 @@ fn custom(view: &View<'_>) -> Element {
                     12.5,
                     FontWeight::Regular,
                     1.45,
-                    tokens.text_primary,
+                    tokens.text_muted,
                 )),
         );
     } else {
@@ -126,6 +126,7 @@ fn custom(view: &View<'_>) -> Element {
                         command.label(),
                         SettingsAction::SetShortcutCommand(name.clone()).into(),
                     )
+                    .hint(command.description())
                     .checked(command == new.command)
                 })
                 .collect()
@@ -193,7 +194,7 @@ fn custom(view: &View<'_>) -> Element {
                     "Click to record…",
                     12.0,
                     FontWeight::Regular,
-                    tokens.text_primary,
+                    tokens.text_muted,
                 ));
             if hovered {
                 trigger = trigger.with_background(tokens.bg_surface_hover);
@@ -298,6 +299,7 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
                     each.label(),
                     save(each, shortcut.enabled).into(),
                 )
+                .hint(each.description())
                 .checked(each == command)
             })
             .collect()
@@ -364,7 +366,7 @@ fn binding(view: &View<'_>, shortcut: &ShortcutBinding) -> Element {
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_md)
-        .child(Element::icon(IconKind::Keyboard, tokens.text_primary, 13.0))
+        .child(Element::icon(IconKind::Command, tokens.text_muted, 13.0))
         .child(view.select(&select, "Action for shortcut", action, commands))
         .child(spacer())
         .child(keys_el)
@@ -422,7 +424,7 @@ fn builtin(view: &View<'_>) -> Element {
                             size: 11.5,
                             weight: FontWeight::Regular,
                             line_height: 1.45,
-                            color: tokens.text_primary,
+                            color: tokens.text_muted,
                             align: TextAlign::Left,
                             wrap: false,
                         },

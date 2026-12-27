@@ -24,7 +24,7 @@ use roger_core::{
 use roger_protocol::{
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
-    IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, McpSignInStatus,
+    IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot,
     OrchRoutingFeedback, ProviderLimitsStatus, SettingsCommand, TaskCommand, WorkerCommand,
     WorkerSyncOutcome, WorkspaceTrust,
 };
@@ -212,6 +212,10 @@ impl AppState {
                 self.save_cli_paths();
                 self.save_numbers();
             }
+            SettingsAction::FocusSetting(id) => {
+                self.settings_search_text.clear();
+                return Some(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
+            }
         }
         None
     }
@@ -270,9 +274,14 @@ impl AppState {
             || self.is_loading(SettingsCommand::CreateAgent {
                 body: Default::default(),
             })
+            || self.is_loading(SettingsCommand::DeleteAgent { id: String::new() })
             || self.is_loading(McpCommand::CreateServer {
                 body: Default::default(),
             })
+            || self.is_loading(McpCommand::Import {
+                payload: Default::default(),
+            })
+            || self.is_loading(McpCommand::DeleteServer { id: String::new() })
     }
 
     pub fn saving_credentials(&self) -> bool {
@@ -419,11 +428,8 @@ impl AppState {
         if self.poll_due("agent-updates", AGENT_UPDATES_POLL_MS) {
             self.enqueue(SettingsCommand::AgentUpdates { refresh: false });
         }
-        let servers = &self.features.settings.mcp_sign_ins.servers;
-        let signing_in = servers
-            .iter()
-            .any(|server| server.status == McpSignInStatus::SigningIn);
-        if signing_in && self.poll_due("mcp-sign-ins", SIGN_IN_POLL_MS) {
+        let has_workspace = self.features.settings.mcp_sign_ins.workspace_dir.is_some();
+        if has_workspace && self.poll_due("mcp-sign-ins", SIGN_IN_POLL_MS) {
             self.enqueue(McpCommand::SignIns {});
         }
     }

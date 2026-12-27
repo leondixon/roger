@@ -373,9 +373,8 @@ impl AppState {
             return;
         }
         let rules = &mut self.features.cards.session_rules;
-        let before = rules.len();
         rules.retain(|rule| rule.project_id != project_id);
-        let mut count = before - rules.len();
+        let mut count = 0usize;
         self.edit_prefs(|prefs| count += prefs.revoke_project(project_id));
         let name = self
             .project_name_for(Some(project_id))
