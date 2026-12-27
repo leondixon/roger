@@ -2,7 +2,7 @@ use crate::features::composer::{attach_button, field, menus, send, surface_id, t
 use crate::main_view::RenderCtx;
 use roger_core::{Border, CardsAction, Edges, Role, UiAction, UiCommand};
 use roger_layout::{Align, Element, ElementKind, LayoutStyle};
-use roger_state::features::cards::decision_draft_key;
+use roger_state::features::cards::{decision_draft_key, decision_question_draft_key};
 use roger_state::fields::{note_field, step_note_field};
 
 pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
@@ -177,7 +177,7 @@ pub(crate) fn step_note(
     placeholder: &str,
 ) -> Element {
     let field = step_note_field(decision_id, question_id);
-    let draft = decision_draft_key(decision_id);
+    let draft = decision_question_draft_key(decision_id, question_id);
     let props = Composer {
         field: &field,
         draft: &draft,

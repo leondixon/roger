@@ -17,6 +17,7 @@ pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
 pub(crate) use settle::OnSuccess;
 
+use crate::features::composer::UploadState;
 use crate::fields::plan_reply_field;
 use crate::approvals::ApprovalRule;
 use crate::decisions::PlanStage;
@@ -442,6 +443,37 @@ impl AppState {
         out
     }
 
+    pub fn question_attachments(&self, decision_id: &str, question_id: &str) -> Vec<Attachment> {
+        self.ready_attachments(&decision_question_draft_key(decision_id, question_id))
+    }
+
+    pub fn question_failed_attachments(&self, decision_id: &str, question_id: &str) -> usize {
+        self.features
+            .composer
+            .extras
+            .get(&decision_question_draft_key(decision_id, question_id))
+            .map_or(0, |extras| {
+                extras
+                    .attachments
+                    .iter()
+                    .filter(|item| matches!(item.state, UploadState::Failed(_)))
+                    .count()
+            })
+    }
+
+    pub fn plan_files_by_question(&self, decision: &OrchDecision) -> HashMap<String, Vec<Attachment>> {
+        if !is_plan_decision(decision) {
+            return HashMap::new();
+        }
+        plan_questions(decision)
+            .into_iter()
+            .filter_map(|question| {
+                let files = self.question_attachments(&decision.id, &question.id);
+                (!files.is_empty()).then(|| (question.id.clone(), files))
+            })
+            .collect()
+    }
+
     pub fn queued_section_notes_count(&self, decision: &OrchDecision) -> usize {
         if !is_plan_decision(decision) {
             return 0;
@@ -451,16 +483,17 @@ impl AppState {
             return 0;
         }
         let draft = self.plan_draft_view(decision);
-        unsent_decision_notes(&questions, &draft, &HashMap::new()).len()
+        let files = self.plan_files_by_question(decision);
+        unsent_decision_notes(&questions, &draft, &files).len()
     }
 
     pub fn unanswered_question(&self, decision_id: &str) -> Option<usize> {
         let decision = self.decision_by_id(decision_id)?;
         let answers = self.answers(decision_id);
-        decision
-            .questions
-            .iter()
-            .position(|question| !is_question_step_valid(question, answers.get(&question.id), &[]))
+        decision.questions.iter().position(|question| {
+            let files = self.question_attachments(decision_id, &question.id);
+            !is_question_step_valid(question, answers.get(&question.id), &files)
+        })
     }
 
     pub fn use_plan_build_model(&self, decision_id: &str) -> bool {
@@ -639,6 +672,7 @@ impl AppState {
         } else {
             HashMap::new()
         };
+        let files_by_question = self.plan_files_by_question(decision);
         let answer = if is_plan || !decision.questions.is_empty() {
             let own_words = [custom, note]
                 .into_iter()
@@ -657,7 +691,7 @@ impl AppState {
                 discourse: &own_words,
                 selected_option_label: option.map(|option| option.label.as_str()),
                 section_headings: &section_headings,
-                files: &HashMap::new(),
+                files: &files_by_question,
             })
         } else {
             let lead = option.map_or(custom, |option| option.label.as_str());
@@ -675,12 +709,30 @@ impl AppState {
         } else {
             None
         };
+        let mut seen = HashSet::new();
+        let mut attachments = Vec::new();
+        if is_plan {
+            for question in plan_questions(decision) {
+                if let Some(files) = files_by_question.get(&question.id) {
+                    for file in files {
+                        if seen.insert(file.id.clone()) {
+                            attachments.push(file.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for file in self.ready_attachments(&decision_draft_key(&decision.id)) {
+            if seen.insert(file.id.clone()) {
+                attachments.push(file);
+            }
+        }
         Ok(ResolveDecisionBody {
             answer: Some(answer),
             option_id: option.map(|option| option.id.clone()),
             action: is_plan.then(|| action.as_str().to_string()),
             resume: Some(true),
-            attachments: self.ready_attachments(&decision_draft_key(&decision.id)),
+            attachments,
             model: build_model.as_ref().map(|choice| choice.model.clone()),
             agent_id: build_model.map(|choice| choice.agent),
         })
@@ -695,10 +747,12 @@ impl AppState {
         }
         self.features.cards.drafts.remove(decision_id);
         self.selected_options.remove(decision_id);
+        let root_key = decision_draft_key(decision_id);
+        let question_prefix = format!("{root_key}:");
         self.features
             .composer
             .extras
-            .remove(&decision_draft_key(decision_id));
+            .retain(|key, _| key != &root_key && !key.starts_with(&question_prefix));
     }
 
     pub fn plan_highlight_quotes<'a>(&'a self, decision_id: &'a str) -> Vec<&'a str> {
@@ -836,4 +890,8 @@ impl AppState {
 
 pub fn decision_draft_key(decision_id: &str) -> String {
     format!("decision:{decision_id}")
+}
+
+pub fn decision_question_draft_key(decision_id: &str, question_id: &str) -> String {
+    format!("decision:{decision_id}:{question_id}")
 }

@@ -1,11 +1,15 @@
-use crate::features::cards::{decision_draft_key, DecisionDraft, OnSuccess};
+use crate::features::cards::{
+    decision_draft_key, decision_question_draft_key, DecisionDraft, OnSuccess,
+};
 use crate::features::chats::UNSAVED_PREFIX;
+use crate::features::composer::UploadState;
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAction, PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_replies::{
     active_plan_quotes, carry_over_plan_draft, create_plan_draft, find_previous_plan_decision,
-    mark_decision_notes_sent, route_plan_send, PlanDraft, PlanSend, PlanSendRoute,
+    mark_decision_files_sent, mark_decision_notes_sent, plan_file_moves, route_plan_send,
+    PlanDraft, PlanSend, PlanSendRoute,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
@@ -309,7 +313,17 @@ impl AppState {
             self.set_error_toast_no_autofix("That decision is no longer waiting");
             return None;
         };
-        if let Some(blocker) = self.attachments_blocker(&decision_draft_key(decision_id)) {
+        let blocker = self
+            .attachments_blocker(&decision_draft_key(decision_id))
+            .or_else(|| {
+                plan_questions(&decision).into_iter().find_map(|question| {
+                    self.attachments_blocker(&decision_question_draft_key(
+                        decision_id,
+                        &question.id,
+                    ))
+                })
+            });
+        if let Some(blocker) = blocker {
             self.set_warning_toast(blocker);
             return None;
         }
@@ -477,12 +491,38 @@ impl AppState {
             self.clear_decision_draft(decision_id);
         } else if is_plan_decision(&decision) && !approve {
             let mut view = self.plan_draft_view(&decision);
+            let files_by_question = self.plan_files_by_question(&decision);
             let questions = plan_questions(&decision);
             mark_decision_notes_sent(&questions, &mut view);
+            mark_decision_files_sent(&questions, &mut view, &files_by_question);
+            let custom_ids: std::collections::HashSet<String> = questions
+                .iter()
+                .filter(|q| {
+                    view.answers
+                        .get(&q.id)
+                        .is_some_and(|answer| answer.is_custom())
+                })
+                .map(|q| q.id.clone())
+                .collect();
             let draft = self.draft_mut(decision_id);
             draft.note.clear();
             draft.quotes.clear();
             draft.sent_notes = view.sent_notes;
+            draft.sent_files = view.sent_files;
+            for question in questions {
+                if custom_ids.contains(&question.id) {
+                    continue;
+                }
+                let key = decision_question_draft_key(decision_id, &question.id);
+                if let Some(extras) = self.features.composer.extras.get_mut(&key) {
+                    extras
+                        .attachments
+                        .retain(|item| !matches!(item.state, UploadState::Ready(_)));
+                    if extras.attachments.is_empty() && extras.context.is_empty() {
+                        self.features.composer.extras.remove(&key);
+                    }
+                }
+            }
         }
         self.plan_step = 0;
         self.features.cards.return_to_decision_step = None;
@@ -563,6 +603,19 @@ impl AppState {
         let extras = &mut self.features.composer.extras;
         if let Some(files) = extras.remove(&decision_draft_key(&previous.id)) {
             extras.insert(decision_draft_key(&next.id), files);
+        }
+        for moved in plan_file_moves(&previous, next) {
+            let Some(from_q) = moved.from.strip_prefix(&format!("orch-dec:{}:", previous.id)) else {
+                continue;
+            };
+            let Some(to_q) = moved.to.strip_prefix(&format!("orch-dec:{}:", next.id)) else {
+                continue;
+            };
+            let from_key = decision_question_draft_key(&previous.id, from_q);
+            let to_key = decision_question_draft_key(&next.id, to_q);
+            if let Some(files) = extras.remove(&from_key) {
+                extras.insert(to_key, files);
+            }
         }
     }
 

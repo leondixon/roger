@@ -3193,7 +3193,11 @@ fn build_plan_step_decision(
             .state
             .step_note_value(&dec.id, question_id)
             .trim()
-            .is_empty();
+            .is_empty()
+            || !ctx
+                .state
+                .question_attachments(&dec.id, question_id)
+                .is_empty();
 
         let mut eyebrow = Element::row(Role::Region)
             .with_style(
@@ -3558,12 +3562,20 @@ fn build_plan_step_approve(
             .child(divider(tokens));
         for (index, question) in plan_questions(dec).into_iter().enumerate() {
             let answer = answers.get(&question.id);
+            let q_files = ctx.state.question_attachments(&dec.id, &question.id);
+            let failed_files = ctx.state.question_failed_attachments(&dec.id, &question.id);
             let option = answer.and_then(|a| question.options.iter().find(|o| o.id == a.option_id));
             let chosen = option
                 .map(|option| option.label.as_str())
                 .or_else(|| answer.map(|a| a.custom_text.trim()))
                 .filter(|text| !text.is_empty())
-                .unwrap_or("Not answered yet");
+                .unwrap_or_else(|| {
+                    if !q_files.is_empty() {
+                        "See attached files"
+                    } else {
+                        "Not answered yet"
+                    }
+                });
             let heading = question
                 .section_heading
                 .as_deref()
@@ -3633,6 +3645,37 @@ fn build_plan_step_approve(
                         color: tokens.warning,
                         align: TextAlign::Left,
                         wrap: true,
+                    },
+                ));
+            }
+            if !q_files.is_empty() {
+                let count = q_files.len();
+                let noun = if count == 1 { "file" } else { "files" };
+                settled_row = settled_row.child(Element::text(
+                    format!("{count} {noun}"),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.4,
+                        color: tokens.text_muted,
+                        align: TextAlign::Left,
+                        wrap: false,
+                    },
+                ));
+            }
+            if failed_files > 0 {
+                let noun = if failed_files == 1 { "file" } else { "files" };
+                settled_row = settled_row.child(Element::text(
+                    format!("{failed_files} {noun} failed to upload"),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::Regular,
+                        line_height: 1.4,
+                        color: tokens.danger,
+                        align: TextAlign::Left,
+                        wrap: false,
                     },
                 ));
             }
