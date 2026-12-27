@@ -605,9 +605,16 @@ impl RogerAppHandler {
                 return;
             }
         }
+        let was_inspector_open = self.state.inspector_open();
         self.state.tick(now_ms());
         if let Some(effect) = self.state.apply_action(action) {
             self.perform(effect);
+        }
+        if was_inspector_open && !self.state.inspector_open() && self.state.connection.is_live() {
+            roger_text::clear_caches();
+            roger_views::clear_caches();
+            self.fonts.clear_cache();
+            release_malloc_pressure();
         }
         if let Some(message) = self.state.take_quick_submission() {
             self.native_requests
@@ -1661,6 +1668,20 @@ fn button_navigation(button: MouseButton) -> Option<ShellAction> {
         _ => None,
     }
 }
+
+#[cfg(target_os = "macos")]
+fn release_malloc_pressure() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: passing null asks libmalloc to release unused pages across all default zones.
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_malloc_pressure() {}
 
 pub fn run_gui(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
     native::run(opts, native)

@@ -26,11 +26,18 @@ fn text_sig(text: &str) -> (usize, u64) {
     (bytes.len(), h.finish())
 }
 
+static LINE_CACHE: LazyLock<Mutex<VecDeque<((usize, u64), Arc<Vec<usize>>)>>> =
+    LazyLock::new(Mutex::default);
+
+pub(crate) fn clear_cache() {
+    if let Ok(mut cache) = LINE_CACHE.lock() {
+        cache.clear();
+    }
+}
+
 fn line_starts(text: &str) -> Arc<Vec<usize>> {
-    static CACHE: LazyLock<Mutex<VecDeque<((usize, u64), Arc<Vec<usize>>)>>> =
-        LazyLock::new(Mutex::default);
     let sig = text_sig(text);
-    if let Ok(cache) = CACHE.lock() {
+    if let Ok(cache) = LINE_CACHE.lock() {
         if let Some((_, starts)) = cache.iter().find(|(k, _)| *k == sig) {
             return Arc::clone(starts);
         }
@@ -43,7 +50,7 @@ fn line_starts(text: &str) -> Arc<Vec<usize>> {
         }
     }
     let starts = Arc::new(starts);
-    if let Ok(mut cache) = CACHE.lock() {
+    if let Ok(mut cache) = LINE_CACHE.lock() {
         if cache.len() >= LINE_CACHE_MAX {
             cache.pop_front();
         }

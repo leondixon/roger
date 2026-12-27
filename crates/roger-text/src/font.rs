@@ -56,7 +56,7 @@ const MONO_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
 ];
 
-pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 4096;
+pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 1024;
 
 type GlyphCacheKey = (char, FontKind, FontWeight, u16);
 

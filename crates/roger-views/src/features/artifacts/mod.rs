@@ -632,9 +632,17 @@ pub fn markdown_virtual(
     Some(area)
 }
 
+static ARTIFACT_FONT_ENGINE: OnceLock<FontEngine> = OnceLock::new();
+
 fn font_engine() -> &'static FontEngine {
-    static ENGINE: OnceLock<FontEngine> = OnceLock::new();
-    ENGINE.get_or_init(FontEngine::new)
+    ARTIFACT_FONT_ENGINE.get_or_init(FontEngine::new)
+}
+
+pub(crate) fn clear_caches() {
+    lines::clear_cache();
+    if let Some(engine) = ARTIFACT_FONT_ENGINE.get() {
+        engine.clear_cache();
+    }
 }
 
 fn normalize_artifact_markdown(el: &mut Element, tokens: &ResolvedTokens) {

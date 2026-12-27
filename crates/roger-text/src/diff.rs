@@ -192,17 +192,25 @@ const MAX_WORD_TOKENS: usize = 260;
 const MAX_WORD_LINE_LEN: usize = 600;
 const MIN_SIMILARITY: f32 = 0.18;
 
+#[derive(Default)]
+struct DiffCache {
+    entries: HashMap<String, Arc<Vec<DiffRow>>>,
+    bytes: usize,
+}
+
+static DIFF_CACHE: LazyLock<Mutex<DiffCache>> = LazyLock::new(Mutex::default);
+
+pub fn clear_cache() {
+    let mut cache = DIFF_CACHE.lock();
+    cache.entries.clear();
+    cache.bytes = 0;
+}
+
 pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
-    #[derive(Default)]
-    struct DiffCache {
-        entries: HashMap<String, Arc<Vec<DiffRow>>>,
-        bytes: usize,
-    }
-    static CACHE: LazyLock<Mutex<DiffCache>> = LazyLock::new(Mutex::default);
     const CACHE_MAX: usize = 8;
     const CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-    let cache = CACHE.lock();
+    let cache = DIFF_CACHE.lock();
     if let Some(hit) = cache.entries.get(unified) {
         return hit.clone();
     }
@@ -238,7 +246,7 @@ pub fn prepare_diff(unified: &str) -> Arc<Vec<DiffRow>> {
         .collect();
     mark_changed_words(&mut rows);
     let rows = Arc::new(rows);
-    let mut cache = CACHE.lock();
+    let mut cache = DIFF_CACHE.lock();
     if cache.entries.len() >= CACHE_MAX || cache.bytes + unified.len() > CACHE_MAX_BYTES {
         cache.entries.clear();
         cache.bytes = 0;

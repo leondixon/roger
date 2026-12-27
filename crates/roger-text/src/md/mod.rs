@@ -228,6 +228,11 @@ impl ParseCache {
 
 static CACHE: LazyLock<Mutex<ParseCache>> = LazyLock::new(Mutex::default);
 
+pub fn clear_cache() {
+    let mut cache = CACHE.lock();
+    *cache = ParseCache::default();
+}
+
 /// why: a custom image resolver bypasses the cache because its answers can change.
 pub fn parse_cached(input: &str, opts: &MdOptions) -> Arc<Vec<Block>> {
     if opts.resolve_image.is_some() {
