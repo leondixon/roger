@@ -458,7 +458,18 @@ impl Pane<'_, '_> {
             .with_background(tokens.bg_surface)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(tokens.radius_md)
-            .child(label(title, 11.0, FontWeight::Medium, tokens.text_primary));
+            .child(Element::text(
+                title,
+                roger_core::TextStyle {
+                    font: roger_core::FontKind::Sans,
+                    size: 11.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.45,
+                    color: tokens.text_primary,
+                    align: roger_core::TextAlign::Left,
+                    wrap: false,
+                },
+            ));
         if let Some(detail) = detail {
             card = card.child(paragraph(detail, 11.0, tokens.text_secondary, 1.45));
         }

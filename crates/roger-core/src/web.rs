@@ -174,7 +174,9 @@ fn opaque_bounds(command: &PaintCommand) -> Option<Rect> {
         | PaintCommand::PushClip { .. }
         | PaintCommand::PopClip
         | PaintCommand::PushTransform(_)
-        | PaintCommand::PopTransform => None,
+        | PaintCommand::PopTransform
+        | PaintCommand::PushOpacity(_)
+        | PaintCommand::PopOpacity => None,
     }
 }
 

@@ -1313,8 +1313,30 @@ fn walk_and_emit<'a>(
         ctx.paint_list.push(PaintCommand::PopClip);
     }
     if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
-        for command in &mut ctx.paint_list.commands[first_command..] {
-            fade(command, effects.opacity.max(0.0));
+        let opacity = effects.opacity.max(0.0);
+        let draws = ctx.paint_list.commands[first_command..]
+            .iter()
+            .filter(|cmd| {
+                !matches!(
+                    cmd,
+                    PaintCommand::PushClip { .. }
+                        | PaintCommand::PopClip
+                        | PaintCommand::PushTransform(_)
+                        | PaintCommand::PopTransform
+                        | PaintCommand::PushOpacity(_)
+                        | PaintCommand::PopOpacity
+                )
+            })
+            .count();
+        if opacity <= 0.0 || draws <= 1 {
+            for command in &mut ctx.paint_list.commands[first_command..] {
+                fade(command, opacity);
+            }
+        } else {
+            ctx.paint_list
+                .commands
+                .insert(first_command, PaintCommand::PushOpacity(opacity));
+            ctx.paint_list.push(PaintCommand::PopOpacity);
         }
     }
 

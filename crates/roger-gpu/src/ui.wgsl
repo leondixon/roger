@@ -189,6 +189,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     if HAS_CONTENT && kind > 6.5 {
+        if in.params.y > 0.5 {
+            let texel = textureSampleLevel(image_tex, image_sampler, in.uv, 0.0);
+            let out_a = texel.a * in.bg_color.a;
+            if out_a <= 0.001 {
+                discard;
+            }
+            let rgb = texel.rgb / max(texel.a, 0.0001);
+            return vec4<f32>(rgb, out_a);
+        }
         let image_half = in.bounds.zw * 0.5;
         let edge = sd_rounded_box(in.pos - in.bounds.xy - image_half, image_half, in.corner_radii);
         let texel = textureSampleLevel(image_tex, image_sampler, in.uv, in.params.x);

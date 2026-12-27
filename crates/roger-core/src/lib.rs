@@ -912,6 +912,8 @@ pub enum PaintCommand {
     },
     PushTransform(Transform),
     PopTransform,
+    PushOpacity(f32),
+    PopOpacity,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

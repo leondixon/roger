@@ -1515,7 +1515,7 @@ fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
     } else {
         0.0
     };
-    let left_dock_w = if crate::features::linear::pane_shown(ctx) {
+    let left_dock_w = if crate::features::linear::pane_inline(ctx) {
         264.0
     } else {
         0.0
@@ -3641,8 +3641,13 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
 
     let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
     if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
+        let top = if crate::features::composer::launcher::has_echo(ctx) {
+            4.0
+        } else {
+            28.0
+        };
         launcher.style.inset = None;
-        launcher.style.margin = Edges::new(0.0, 0.0, 10.0, pill_left);
+        launcher.style.margin = Edges::new(top, 0.0, 10.0, pill_left);
     }
     launcher
 }

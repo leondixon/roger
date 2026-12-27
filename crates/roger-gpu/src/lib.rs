@@ -118,6 +118,27 @@ impl GpuDevice {
     }
 }
 
+struct GroupLayer {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+}
+
+enum BatchBind {
+    Image(wgpu::BindGroup),
+    Group(usize),
+    Blank,
+}
+
+struct PassSegment {
+    target: Option<usize>,
+    clear: bool,
+    start: u32,
+    end: u32,
+}
+
 pub struct UiRenderer {
     shader: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -140,7 +161,10 @@ pub struct UiRenderer {
     instance_capacity: usize,
     atlas: GlyphAtlas,
     images: ImageStore,
-    image_batches: Vec<(u32, wgpu::BindGroup)>,
+    image_batches: Vec<(u32, BatchBind)>,
+    group_layers: Vec<GroupLayer>,
+    max_group_depth: usize,
+    pass_segments: Vec<PassSegment>,
     transform_stack: Vec<Transform>,
     instances: Vec<QuadInstance>,
     clip_stack: Vec<[f32; 4]>,
@@ -279,6 +303,9 @@ impl UiRenderer {
             atlas,
             images,
             image_batches: Vec::new(),
+            group_layers: Vec::new(),
+            max_group_depth: 0,
+            pass_segments: Vec::new(),
             transform_stack: Vec::new(),
             instances: Vec::with_capacity(INITIAL_INSTANCE_CAPACITY),
             clip_stack: Vec::with_capacity(16),
@@ -445,6 +472,7 @@ impl UiRenderer {
 
         self.ensure_pipeline(device, target_format, false);
         self.ensure_pipeline(device, target_format, self.has_content);
+        self.ensure_group_layers(device, w, h, target_format);
 
         let clear = color_to_wgpu(clear_color, is_srgb);
 
@@ -481,15 +509,30 @@ impl UiRenderer {
             }
         }
 
-        {
+        let pipeline = &self.pipelines[&(target_format, self.has_content)];
+        let mut batch_cursor = 0usize;
+        for seg in &self.pass_segments {
+            let target_view = match seg.target {
+                None => view,
+                Some(depth) => &self.group_layers[depth].view,
+            };
+            let load = if seg.clear {
+                wgpu::LoadOp::Clear(if seg.target.is_none() {
+                    clear
+                } else {
+                    wgpu::Color::TRANSPARENT
+                })
+            } else {
+                wgpu::LoadOp::Load
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("roger_ui_render_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: target_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -499,23 +542,61 @@ impl UiRenderer {
                 multiview_mask: None,
             });
 
-            if !self.instances.is_empty() {
-                let pipeline = &self.pipelines[&(target_format, self.has_content)];
+            if seg.end > seg.start {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_bind_group(1, self.images.blank(), &[]);
                 pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
-                let mut start = 0;
-                for (first, bind_group) in &self.image_batches {
-                    pass.draw(0..6, start..*first);
-                    pass.set_bind_group(1, bind_group, &[]);
-                    start = *first;
+                let mut start = seg.start;
+                while batch_cursor < self.image_batches.len()
+                    && self.image_batches[batch_cursor].0 < seg.start
+                {
+                    batch_cursor += 1;
                 }
-                pass.draw(0..6, start..self.instances.len() as u32);
+                while batch_cursor < self.image_batches.len()
+                    && self.image_batches[batch_cursor].0 < seg.end
+                {
+                    let (first, bind) = &self.image_batches[batch_cursor];
+                    if *first > start {
+                        pass.draw(0..6, start..*first);
+                    }
+                    let bg = match bind {
+                        BatchBind::Image(bg) => bg,
+                        BatchBind::Group(depth) => &self.group_layers[*depth].bind_group,
+                        BatchBind::Blank => self.images.blank(),
+                    };
+                    pass.set_bind_group(1, bg, &[]);
+                    start = *first;
+                    batch_cursor += 1;
+                }
+                if seg.end > start {
+                    pass.draw(0..6, start..seg.end);
+                }
             }
         }
 
         queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn ensure_group_layers(
+        &mut self,
+        device: &wgpu::Device,
+        w: u32,
+        h: u32,
+        format: wgpu::TextureFormat,
+    ) {
+        if self.max_group_depth == 0 {
+            return;
+        }
+        for layer in &mut self.group_layers {
+            if layer.size != (w, h) || layer.format != format {
+                *layer = create_group_layer(device, &self.images, w, h, format);
+            }
+        }
+        while self.group_layers.len() < self.max_group_depth {
+            self.group_layers
+                .push(create_group_layer(device, &self.images, w, h, format));
+        }
     }
 
     fn ensure_pipeline(
@@ -599,8 +680,10 @@ impl UiRenderer {
         let shown = (rect.width * scale / (uv_rect[2] - uv_rect[0]))
             .max(rect.height * scale / (uv_rect[3] - uv_rect[1]) * (tw / th));
         let lod = (tw / shown).log2().max(0.0);
-        self.image_batches
-            .push((self.instances.len() as u32, texture.bind_group.clone()));
+        self.image_batches.push((
+            self.instances.len() as u32,
+            BatchBind::Image(texture.bind_group.clone()),
+        ));
         self.instances.push(QuadInstance {
             bounds: rect.to_array().map(|v| v * scale),
             clip_rect: clip,
@@ -693,9 +776,15 @@ impl UiRenderer {
     ) {
         self.instances.clear();
         self.image_batches.clear();
+        self.pass_segments.clear();
+        self.max_group_depth = 0;
         self.transform_stack.clear();
         self.clip_stack.clear();
         self.clip_stack.push([0.0, 0.0, phys_w, phys_h]);
+
+        let mut group_stack: Vec<(usize, f32, bool)> = Vec::new();
+        let mut main_cleared = false;
+        let mut seg_start = 0u32;
 
         let root_scale = scale;
         for cmd in &paint_list.commands {
@@ -881,6 +970,65 @@ impl UiRenderer {
                 PaintCommand::PopTransform => {
                     self.transform_stack.pop();
                 }
+                PaintCommand::PushOpacity(opacity) => {
+                    let end = self.instances.len() as u32;
+                    if end > seg_start {
+                        match group_stack.last_mut() {
+                            None => {
+                                self.pass_segments.push(PassSegment {
+                                    target: None,
+                                    clear: !main_cleared,
+                                    start: seg_start,
+                                    end,
+                                });
+                                main_cleared = true;
+                            }
+                            Some((depth, _, cleared)) => {
+                                self.pass_segments.push(PassSegment {
+                                    target: Some(*depth),
+                                    clear: !*cleared,
+                                    start: seg_start,
+                                    end,
+                                });
+                                *cleared = true;
+                            }
+                        }
+                    }
+                    let depth = group_stack.len();
+                    self.max_group_depth = self.max_group_depth.max(depth + 1);
+                    group_stack.push((depth, opacity.clamp(0.0, 1.0), false));
+                    seg_start = end;
+                }
+                PaintCommand::PopOpacity => {
+                    if let Some((depth, opacity, cleared)) = group_stack.pop() {
+                        let end = self.instances.len() as u32;
+                        let drew = cleared || end > seg_start;
+                        if end > seg_start {
+                            self.pass_segments.push(PassSegment {
+                                target: Some(depth),
+                                clear: !cleared,
+                                start: seg_start,
+                                end,
+                            });
+                        }
+                        seg_start = end;
+                        if drew && opacity > 0.0 {
+                            let blit_idx = self.instances.len() as u32;
+                            self.image_batches.push((blit_idx, BatchBind::Group(depth)));
+                            self.instances.push(QuadInstance {
+                                bounds: [0.0, 0.0, phys_w, phys_h],
+                                clip_rect: current_clip,
+                                corner_radii: [0.0; 4],
+                                bg_color: [1.0, 1.0, 1.0, opacity],
+                                border_color: [0.0; 4],
+                                params: [0.0, 1.0, 7.0, 0.0],
+                                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            });
+                            self.image_batches
+                                .push((self.instances.len() as u32, BatchBind::Blank));
+                        }
+                    }
+                }
                 PaintCommand::Icon {
                     bounds,
                     icon,
@@ -965,6 +1113,47 @@ impl UiRenderer {
                 }
             }
         }
+        let end = self.instances.len() as u32;
+        if end > seg_start || !main_cleared {
+            self.pass_segments.push(PassSegment {
+                target: None,
+                clear: !main_cleared,
+                start: seg_start,
+                end,
+            });
+        }
+    }
+}
+
+fn create_group_layer(
+    device: &wgpu::Device,
+    images: &ImageStore,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> GroupLayer {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("roger_ui_group_layer"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = images.bind_view(device, &view);
+    GroupLayer {
+        _texture: texture,
+        view,
+        bind_group,
+        size: (w, h),
+        format,
     }
 }
 
@@ -1020,7 +1209,9 @@ fn translated(cmd: &PaintCommand, dx: f32, dy: f32) -> PaintCommand {
         PaintCommand::PopClip
         | PaintCommand::Path { .. }
         | PaintCommand::PushTransform(_)
-        | PaintCommand::PopTransform => {}
+        | PaintCommand::PopTransform
+        | PaintCommand::PushOpacity(_)
+        | PaintCommand::PopOpacity => {}
     }
     out
 }

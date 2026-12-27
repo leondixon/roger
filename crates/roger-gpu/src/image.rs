@@ -325,6 +325,27 @@ impl ImageStore {
         &self.blank
     }
 
+    pub(crate) fn bind_view(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("roger_group_bind_group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
     pub fn set_resolver(&mut self, resolver: Arc<dyn ImageResolver>) {
         self.resolver = resolver;
         self.entries.retain(|_, e| matches!(e, Entry::Ready(_)));

@@ -14,11 +14,15 @@ use roger_state::logic::threads::threads_hud::has_side_pane_room;
 use roger_state::logic::threads::ticket_status::TicketStatus;
 
 fn beside(ctx: &RenderCtx<'_>) -> bool {
-    has_side_pane_room(ctx.viewport.width)
+    has_side_pane_room((ctx.viewport.width - 12.0).max(320.0))
 }
 
 pub fn pane_shown(ctx: &RenderCtx<'_>) -> bool {
     ctx.state.linear_pane_shown(beside(ctx))
+}
+
+pub fn pane_inline(ctx: &RenderCtx<'_>) -> bool {
+    beside(ctx) && ctx.state.linear_pane_shown(true)
 }
 
 pub fn elements(ctx: &RenderCtx<'_>) -> Vec<Element> {
