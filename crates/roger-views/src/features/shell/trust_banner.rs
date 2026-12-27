@@ -1,7 +1,7 @@
 use crate::features::settings::widgets::tone_soft_bg;
 use crate::main_view::RenderCtx;
 use roger_core::{Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{hstack, label, paragraph, spacer, ButtonVariant, Tone};
+use roger_kit::{label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use std::path::Path;
 
@@ -79,17 +79,60 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
             btn
         }
     };
-    let heading = hstack(8.0)
-        .child(Element::icon(IconKind::ShieldQuestion, tokens.warning, 14.0))
+    let mut text_col = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0).gap(2.0))
         .child(label(
             title.clone(),
             12.0,
             FontWeight::SemiBold,
             tokens.text_strong,
-        ));
+        ))
+        .child(
+            Element::column(Role::Text)
+                .with_test_id("workspace-trust-body")
+                .with_label(body.clone())
+                .with_style(LayoutStyle::column().w_full())
+                .child(paragraph(body, 12.0, tokens.text_primary, 1.45)),
+        );
+    if let Some(error) = &prompt.error {
+        text_col = text_col.child(
+            Element::column(Role::Alert)
+                .with_test_id("workspace-trust-error")
+                .with_label(error.clone())
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::new(2.0, 0.0, 0.0, 0.0)),
+                )
+                .child(paragraph(
+                    error.clone(),
+                    tokens.size_sm,
+                    tokens.danger,
+                    tokens.line_height,
+                )),
+        );
+    }
+    let lead = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Start),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::ShieldQuestion, tokens.warning, 14.0)),
+        )
+        .child(text_col);
     let actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-        .child(spacer())
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
         .child(answer(
             "workspace-trust-deny",
             "Don't trust",
@@ -102,39 +145,21 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
             ButtonVariant::Primary,
             true,
         ));
-    let mut banner = Element::column(Role::Region)
-        .with_test_id("workspace-trust")
-        .with_label(title)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(8.0, 6.0))
-                .gap(4.0)
-                .shrink(0.0),
-        )
-        .with_background(tone_soft_bg(Tone::Warning, tokens))
-        .with_radius(tokens.radius_sm)
-        .child(heading)
-        .child(
-            Element::row(Role::Text)
-                .with_test_id("workspace-trust-body")
-                .with_label(body.clone())
-                .with_style(LayoutStyle::row().w_full())
-                .child(paragraph(body, 12.0, tokens.text_primary, 1.45)),
-        );
-    if let Some(error) = &prompt.error {
-        banner = banner.child(
-            Element::row(Role::Alert)
-                .with_test_id("workspace-trust-error")
-                .with_label(error.clone())
-                .with_style(LayoutStyle::row().w_full())
-                .child(paragraph(
-                    error.clone(),
-                    tokens.size_sm,
-                    tokens.danger,
-                    tokens.line_height,
-                )),
-        );
-    }
-    Some(banner.child(actions))
+    Some(
+        Element::row(Role::Region)
+            .with_test_id("workspace-trust")
+            .with_label(title)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(8.0, 6.0))
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tone_soft_bg(Tone::Warning, tokens))
+            .with_radius(tokens.radius_sm)
+            .child(lead)
+            .child(actions),
+    )
 }

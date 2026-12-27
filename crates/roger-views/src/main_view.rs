@@ -3444,7 +3444,7 @@ fn build_dev_backend_pill(
             tokens.danger,
             IconKind::AlertTriangle,
             tokens.danger,
-            Some(IconKind::ArrowUp),
+            Some(IconKind::ArrowUpCircle),
             tokens.accent_text,
         )
     } else if display.busy {
@@ -3453,7 +3453,7 @@ fn build_dev_backend_pill(
             tokens.border_medium,
             IconKind::Refresh,
             tokens.text_secondary,
-            None,
+            Some(IconKind::Loader2),
             tokens.accent_text,
         )
     } else {
@@ -3470,7 +3470,7 @@ fn build_dev_backend_pill(
             },
             IconKind::Refresh,
             tokens.text_secondary,
-            Some(IconKind::ArrowUp),
+            Some(IconKind::ArrowUpCircle),
             tokens.accent_text,
         )
     };
@@ -3482,7 +3482,7 @@ fn build_dev_backend_pill(
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
-                .px(10.0)
+                .px(11.0)
                 .gap(7.0)
                 .align(Align::Center)
                 .shrink(0.0),
