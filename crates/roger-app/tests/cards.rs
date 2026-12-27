@@ -388,7 +388,9 @@ fn a_plan_sends_every_answer_with_its_note() {
             { "op": "click", "test_id": "decision-next-step" },
             { "op": "click", "test_id": "step-note:odec_3:q3" },
             { "op": "type_text", "text": "Mind the receipts" },
-            { "op": "click", "test_id": "decision-next-step" }
+            { "op": "click", "test_id": "decision-next-step" },
+            { "op": "click", "test_id": "note:odec_3" },
+            { "op": "type_text", "text": "Ship it carefully" }
         ]),
     );
     shots(&mut app, "plan-approve");
@@ -397,6 +399,7 @@ fn a_plan_sends_every_answer_with_its_note() {
     assert_eq!(answers["q2"].custom_text, "Only five pence");
     assert_eq!(answers["q3"].option_id, "q3_a");
     assert_eq!(answers["q3"].note, "Mind the receipts");
+    assert_eq!(app.state().decision_note("odec_3"), "Ship it carefully");
     run(&mut app, json!([{ "op": "click", "test_id": "decision-approve" }]));
     let decision = &app.state().decisions[0];
     assert_eq!(decision.outcome.as_deref(), Some("approved"));
@@ -406,6 +409,7 @@ fn a_plan_sends_every_answer_with_its_note() {
         "Only five pence",
         "Keep it",
         "Mind the receipts",
+        "Ship it carefully",
     ] {
         assert!(answer.contains(part), "{part} missing from {answer}");
     }

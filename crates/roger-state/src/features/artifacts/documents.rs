@@ -175,6 +175,10 @@ pub fn note_input_id(artifact_id: &str) -> String {
 
 pub const COMMENT_EDIT_FIELD: &str = "ann-edit";
 
+pub fn comment_edit_draft(annotation_id: &str) -> String {
+    format!("ann-edit:{annotation_id}")
+}
+
 pub fn quote_draft_key(artifact_id: &str) -> String {
     format!("ann-quote:{artifact_id}")
 }
@@ -1128,17 +1132,18 @@ impl AppState {
                 None
             }
             D::EditComment(annotation_id) => {
-                let body = self
+                let comment = self
                     .features
                     .artifacts
                     .annotations
                     .values()
                     .flatten()
                     .find(|comment| comment.id == annotation_id)?
-                    .body
                     .clone();
+                self.close_comment_edit();
+                self.seed_attachments(&comment_edit_draft(&annotation_id), &comment.attachments);
                 let fields = &mut self.features.shell.fields;
-                fields.insert(COMMENT_EDIT_FIELD.to_string(), body);
+                fields.insert(COMMENT_EDIT_FIELD.to_string(), comment.body);
                 self.features.artifacts.documents.editing_comment = Some(annotation_id);
                 Some(BackendEffect::Ui(roger_core::UiCommand::Focus {
                     id: COMMENT_EDIT_FIELD.to_string(),
@@ -1146,14 +1151,21 @@ impl AppState {
             }
             D::SaveComment => {
                 let annotation_id = self.features.artifacts.documents.editing_comment.clone()?;
+                let draft = comment_edit_draft(&annotation_id);
+                if let Some(blocker) = self.attachments_blocker(&draft) {
+                    self.set_warning_toast(blocker);
+                    return None;
+                }
                 let body = self.field_text(COMMENT_EDIT_FIELD).trim().to_string();
-                if body.is_empty() {
+                let attachments = self.ready_attachments(&draft);
+                if body.is_empty() && attachments.is_empty() {
                     return None;
                 }
                 let command = ArtifactCommand::UpdateAnnotation {
                     annotation_id,
                     body: UpdateAnnotationBody {
                         body: Some(body),
+                        attachments: Some(attachments),
                         ..Default::default()
                     },
                 };
@@ -1353,7 +1365,12 @@ impl AppState {
     }
 
     fn close_comment_edit(&mut self) {
-        self.features.artifacts.documents.editing_comment = None;
+        if let Some(id) = self.features.artifacts.documents.editing_comment.take() {
+            self.features
+                .composer
+                .extras
+                .remove(&comment_edit_draft(&id));
+        }
         self.features.shell.fields.remove(COMMENT_EDIT_FIELD);
     }
 

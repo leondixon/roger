@@ -432,6 +432,21 @@ impl AppState {
         self.type_into_terminal(id, bytes)
     }
 
+    fn is_terminal_running(&self, id: &str) -> bool {
+        let Some(session) = self.features.terminal.sessions.get(id) else {
+            return false;
+        };
+        if session.exited {
+            return false;
+        }
+        !self
+            .features
+            .inspector
+            .runs
+            .values()
+            .any(|run| run.terminal_id == id && run.status != "running")
+    }
+
     fn focused_terminal(&self, focused: Option<&str>) -> Option<(&str, &TerminalSession)> {
         let id = focused?.strip_prefix(SCREEN_PREFIX)?;
         let (id, session) = self.features.terminal.sessions.get_key_value(id)?;
@@ -465,7 +480,20 @@ impl AppState {
     ) -> Option<TerminalRoute> {
         match event {
             InputEvent::KeyDown { key, modifiers } => {
-                let (id, session) = self.focused_terminal(focused)?;
+                if *key == KeyCode::Escape {
+                    let id = focused?.strip_prefix(SCREEN_PREFIX)?;
+                    if !self.is_terminal_running(id) {
+                        return None;
+                    }
+                    let session = self.features.terminal.sessions.get(id)?;
+                    let action = session.screen.as_ref().map(|_| TerminalAction::Key {
+                        id: id.to_string(),
+                        key: *key,
+                        modifiers: *modifiers,
+                    });
+                    return Some(TerminalRoute::used(action));
+                }
+                let (id, _) = self.focused_terminal(focused)?;
                 let id = id.to_string();
                 if modifiers.cmd {
                     let action = match key {
@@ -480,10 +508,6 @@ impl AppState {
                 }
                 if matches!(key, KeyCode::Char(_)) && !modifiers.ctrl {
                     return Some(TerminalRoute::typed_later());
-                }
-                // why: once the program has ended, Escape closes the inspector again.
-                if *key == KeyCode::Escape && session.exited {
-                    return None;
                 }
                 Some(TerminalRoute::used(Some(TerminalAction::Key {
                     id,
@@ -841,5 +865,65 @@ mod tests {
         assert!(text(&state).starts_with("before\nwhile away\n"));
         let session = &state.features.terminal.sessions["t"];
         assert_eq!((session.exited, session.exit_code), (true, Some(3)));
+    }
+
+    #[test]
+    fn escape_swallows_and_sends_esc_only_while_run_is_active_and_terminal_focused() {
+        use roger_protocol::TaskTestRun;
+
+        let mut state = open("$ ");
+        state.features.inspector.runs.insert(
+            "task-1".into(),
+            TaskTestRun {
+                id: "run-1".into(),
+                task_id: "task-1".into(),
+                terminal_id: "t".into(),
+                status: "running".into(),
+                ..Default::default()
+            },
+        );
+        let screen_id = terminal_screen_id("t");
+        let esc = InputEvent::KeyDown {
+            key: KeyCode::Escape,
+            modifiers: Modifiers::default(),
+        };
+        let frame = FrameOutput::default();
+
+        let active = state.terminal_route(&esc, Some(&screen_id), None, 0.0, &frame, || None);
+        assert_eq!(
+            active,
+            Some(TerminalRoute::used(Some(TerminalAction::Key {
+                id: "t".into(),
+                key: KeyCode::Escape,
+                modifiers: Modifiers::default(),
+            })))
+        );
+        assert_eq!(
+            key(&mut state, KeyCode::Escape, Modifiers::default()),
+            Some(input("\x1b"))
+        );
+
+        let outside = state.terminal_route(&esc, Some("run-stop"), None, 0.0, &frame, || None);
+        assert_eq!(outside, None);
+
+        state
+            .features
+            .terminal
+            .sessions
+            .get_mut("t")
+            .unwrap()
+            .screen = None;
+        let mounting = state.terminal_route(&esc, Some(&screen_id), None, 0.0, &frame, || None);
+        assert_eq!(mounting, Some(TerminalRoute::used(None)));
+
+        state
+            .features
+            .inspector
+            .runs
+            .get_mut("task-1")
+            .unwrap()
+            .status = "exited".into();
+        let exited = state.terminal_route(&esc, Some(&screen_id), None, 0.0, &frame, || None);
+        assert_eq!(exited, None);
     }
 }

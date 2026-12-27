@@ -1,5 +1,6 @@
 use super::attachments::attachments;
 use super::editing::{action, bar_button, mode, BarButtonTone};
+use crate::features::cards::note_composer_with_submit;
 use crate::features::composer::{attach_button, surface_id, tray, Composer};
 use crate::features::widgets::{icon_button, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
@@ -12,7 +13,7 @@ use roger_kit::{label, scroll_area, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchArtifactAnnotation};
 use roger_state::features::artifacts::documents::{
-    note_draft_key, note_input_id, COMMENT_EDIT_FIELD,
+    comment_edit_draft, note_draft_key, note_input_id, COMMENT_EDIT_FIELD,
 };
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 
@@ -447,7 +448,7 @@ fn card(
         card = card.child(quoted(ctx, quote));
     }
     if editing {
-        card = card.child(edit_box(ctx));
+        card = card.child(edit_box(ctx, id));
     } else {
         if !comment.body.is_empty() {
             card = card.child(wrapped(
@@ -556,24 +557,26 @@ fn card_foot(
     ))
 }
 
-fn edit_box(ctx: &RenderCtx<'_>) -> Element {
-    let tokens = ctx.tokens;
+fn edit_box(ctx: &RenderCtx<'_>, comment_id: &str) -> Element {
+    let draft = comment_edit_draft(comment_id);
     let value = ctx.state.field_text(COMMENT_EDIT_FIELD);
-    let field = text_field(
-        ctx.ui,
-        COMMENT_EDIT_FIELD,
-        FieldProps {
-            value: Some(value),
-            size: tokens.size_sm,
-            lines: 2..=8,
-            submit_key: SubmitKey::CmdEnter,
-            on_submit: Some(action(DocumentAction::SaveComment)),
-            ..FieldProps::default()
-        },
-        tokens,
-    )
-    .with_label("Edit annotation")
-    .on_escape(action(DocumentAction::CancelCommentEdit));
+    let has_files = !ctx.state.ready_attachments(&draft).is_empty();
+    let uploading = ctx.state.is_uploading(&draft);
+    let can_save = !uploading && (!value.trim().is_empty() || has_files);
+    let props = Composer {
+        field: COMMENT_EDIT_FIELD,
+        draft: &draft,
+        value,
+        placeholder: "",
+        lines: 2..=8,
+        submit: action(DocumentAction::SaveComment),
+        send_label: "Save",
+        stop: None,
+        catch_all: false,
+    };
+    let composer_el = note_composer_with_submit(ctx, &props, false, Some(SubmitKey::CmdEnter))
+        .with_label("Edit annotation")
+        .on_escape(action(DocumentAction::CancelCommentEdit));
     let buttons = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
         .child(roger_kit::spacer())
@@ -594,11 +597,12 @@ fn edit_box(ctx: &RenderCtx<'_>) -> Element {
                 None,
                 action(DocumentAction::SaveComment),
             )
-            .with_disabled(value.trim().is_empty()),
+            .with_disabled(!can_save),
         );
     Element::column(Role::Region)
+        .with_test_id("comment-edit-box")
         .with_style(LayoutStyle::column().w_full().gap(6.0))
-        .child(framed(ctx, field, COMMENT_EDIT_FIELD))
+        .child(composer_el)
         .child(buttons)
 }
 

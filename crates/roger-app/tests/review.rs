@@ -1211,6 +1211,18 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
             ..Default::default()
         }],
         status: "pending".into(),
+        questions: vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "Apply to gift receipts?".into(),
+            section_heading: None,
+            options: vec![OrchDecisionOption {
+                id: "yes".into(),
+                label: "Yes".into(),
+                description: None,
+                recommended: true,
+            }],
+            allow_custom: true,
+        }],
         ..Default::default()
     }];
     let spec = OrchArtifact {
