@@ -23,6 +23,8 @@ use crate::features::cards::{
     unmerged_bar, CardNames, plan_sections, ticket_context,
 };
 use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
+use roger_state::logic::threads::subthreads::{parent_of, short_subthread_names};
+use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
 use roger_state::{AppState, ConnectionStatus, DeckCard, DeckCardKind, PlanStage};
 
@@ -646,14 +648,24 @@ struct OrbitBotMeta {
 }
 
 const MAX_DEV_ERROR_CHARS: usize = 90;
-const CREW_BOT_NAMES: [&str; 8] = [
-    "Pip", "Milo", "Nova", "Chip", "Bramble", "Kiko", "Tally", "Sora",
-];
 
 fn reply_card(cards: &[DeckCard]) -> Option<usize> {
     cards
         .iter()
         .position(|card| card.kind == DeckCardKind::Reply)
+}
+
+fn hovered_strip_task<'a>(ctx: &'a RenderCtx<'_>, cards: &'a [DeckCard]) -> Option<&'a str> {
+    let idx = ctx
+        .hovered_test_id?
+        .strip_prefix("orbit-card-")?
+        .parse::<usize>()
+        .ok()?;
+    let card = cards.get(idx)?;
+    ctx.state
+        .card_thread(card)
+        .map(|t| t.id.as_str())
+        .or_else(|| (!card.task_id.is_empty()).then_some(card.task_id.as_str()))
 }
 
 fn build_orbit_scene_data(
@@ -662,6 +674,7 @@ fn build_orbit_scene_data(
     is_quiet_light: bool,
 ) -> (OrbitSceneParams, Vec<OrbitBotMeta>, [usize; 5]) {
     let cards = ctx.state.deck_cards();
+    let dock_threads = ctx.state.dock_threads();
     let planet_count = orbit_planet_count(ctx.state);
     let hovered_planet = if is_card_open {
         None
@@ -670,25 +683,55 @@ fn build_orbit_scene_data(
             .and_then(|tid| tid.strip_prefix("orbit-planet-"))
             .and_then(|s| s.parse::<usize>().ok())
     };
+    let strip_hover = if is_card_open {
+        None
+    } else {
+        hovered_strip_task(ctx, &cards)
+    };
     let hovered_bot_task = if is_card_open {
         None
     } else {
         let tabbed_to = ctx.ui.focus.focused_test_id.as_deref();
         let tabbed_to = tabbed_to.filter(|_| ctx.ui.shows_ring());
         ctx.hovered_test_id
-            .and_then(|tid| {
-                tid.strip_prefix("orbit-bot-")
-                    .or_else(|| tid.strip_prefix("task-row-"))
-            })
+            .and_then(|tid| tid.strip_prefix("orbit-bot-"))
+            .or(strip_hover)
+            .or_else(|| ctx.ui.hovered_dock_task())
             .or_else(|| tabbed_to.and_then(|tid| tid.strip_prefix("task-row-")))
     };
 
-    let mut bots = Vec::with_capacity(ctx.state.tasks.len());
-    let mut meta = Vec::with_capacity(ctx.state.tasks.len());
+    let mut sub_labels: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    for (parent_id, subs) in &dock_threads.subthreads {
+        if let Some(parent) = ctx.state.task_by_id(parent_id) {
+            let names = short_subthread_names(subs);
+            for (sub, name) in subs.iter().zip(names) {
+                sub_labels.insert(sub.id.as_str(), format!("{}: {name}", parent.title));
+            }
+        }
+    }
+
+    let shown_tasks: Vec<&OrchTask> = ctx
+        .state
+        .tasks
+        .iter()
+        .filter(|task| {
+            let has_parent = parent_of(task, |id| ctx.state.task_by_id(id)).is_some();
+            !has_parent
+                || task.status.is_live()
+                || dock_threads.card_index(&task.id).is_some()
+        })
+        .collect();
+    let orbit_ids: Vec<&str> = shown_tasks.iter().map(|t| t.id.as_str()).collect();
+    let identities = ctx.state.orbit_crew_identities(&dock_threads, &orbit_ids);
+
+    let mut bots = Vec::with_capacity(shown_tasks.len());
+    let mut meta = Vec::with_capacity(shown_tasks.len());
     let mut planet_counts = [0usize; 5];
 
-    for (idx, task) in ctx.state.tasks.iter().enumerate() {
-        let card = cards.iter().find(|c| c.task_id == task.id);
+    for (idx, task) in shown_tasks.iter().enumerate() {
+        let card = cards.iter().find(|c| {
+            c.kind != DeckCardKind::Blocked && c.task_ids().any(|id| id == task.id)
+        });
         let sign = card.and_then(|c| match c.kind {
             DeckCardKind::Plan => Some(OrbitSign::Plan),
             DeckCardKind::Decision => Some(OrbitSign::Decision),
@@ -700,7 +743,7 @@ fn build_orbit_scene_data(
             | DeckCardKind::McpSetup => None,
             DeckCardKind::Results => Some(OrbitSign::Review),
         });
-        let pose = if task.status.is_active() {
+        let pose = if task.status.is_live() {
             OrbitPose::Orbit
         } else if matches!(
             sign,
@@ -723,16 +766,19 @@ fn build_orbit_scene_data(
         let selected = !is_card_open
             && ctx.state.canvas_mode == CanvasMode::Cards
             && ctx.state.selected_task_id.as_deref() == Some(task.id.as_str());
-        let status_label = if task.status.is_active() {
-            "Building"
-        } else if !task.blocked_by.is_empty() {
-            "Blocked"
-        } else {
-            task.status.label()
-        };
+        let status_label = describe_thread_status(task).label;
+        let identity = identities.get(&task.id).copied();
+        let bot_idx = identity.map_or((idx % 19) as u8, |id| id.bot as u8);
+        let palette_idx = identity.map_or((idx % 10) as u8, |id| id.palette as u8);
+        let bot_name = identity.map_or("Envoy", |id| id.bot.name());
+        let title = sub_labels
+            .get(task.id.as_str())
+            .cloned()
+            .unwrap_or_else(|| task.title.clone());
 
         bots.push(OrbitBotInput {
-            bot_idx: (idx % 8) as u8,
+            bot_idx,
+            palette_idx,
             planet_idx,
             pose,
             sign,
@@ -741,8 +787,8 @@ fn build_orbit_scene_data(
         });
         meta.push(OrbitBotMeta {
             task_id: task.id.clone(),
-            title: task.title.clone(),
-            bot_name: CREW_BOT_NAMES[idx % CREW_BOT_NAMES.len()],
+            title,
+            bot_name,
             status_label,
         });
     }
@@ -790,14 +836,10 @@ fn build_orbit_interactive_layer(
         || ctx.state.repo_popover_open
         || ctx.state.action_in_repo_menu_open
         || ctx.state.audit_target_repo_menu_open
-        || ctx.state.perf_popover_open
-        || ctx.state.slack_panel_open
-        || crate::features::linear::pane_shown(ctx);
-    let stage_right = if is_dock_expanded(ctx) {
-        (stage_bounds.width - 316.0).max(16.0)
-    } else {
-        stage_bounds.width
-    };
+        || ctx.state.perf_popover_open;
+    let show_hover_tip = !ctx
+        .hovered_test_id
+        .is_some_and(|tid| tid.starts_with("orbit-card-"));
     let visible_planets = if params.planet_count == 0 {
         5
     } else {
@@ -946,46 +988,54 @@ fn build_orbit_interactive_layer(
             .with_style(LayoutStyle::default().absolute(Rect::new(bx, by, hit, hit)));
         layer = layer.child(bot_hit);
 
-        if b.hovered && !any_overlay_open {
-            let tip_w = 280.0;
-            let tip_h = 46.0;
-            let max_tx = (stage_right - tip_w - 16.0).max(16.0);
-            let tx = (b.x - tip_w * 0.5).clamp(16.0, max_tx);
-            let ty = if b.y + hit * 0.5 + 10.0 + tip_h < stage_bounds.height - 76.0 {
-                b.y + hit * 0.5 + 10.0
-            } else {
-                (b.y - hit * 0.5 - tip_h - 10.0).max(52.0)
-            };
-            let tip = Element::column(Role::Region)
+        if b.hovered && show_hover_tip && !any_overlay_open {
+            let tip = Element::column(Role::Tooltip)
                 .with_test_id("orbit-bot-tooltip")
                 .with_label(meta.title.clone())
                 .with_style(
                     LayoutStyle::column()
-                        .absolute(Rect::new(tx, ty, tip_w, tip_h))
+                        .max_w(230.0)
                         .padding(Edges::xy(10.0, 6.0))
-                        .gap(2.0)
-                        .justify(Justify::Center)
-                        .clip(),
+                        .gap(1.0),
                 )
-                .with_background(tokens.bg_elevated)
-                .with_border(Border::new(1.0, tokens.border_medium))
-                .with_radius(8.0)
+                .with_background(tokens.glass_pill_bg)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_md)
                 .with_shadow(Shadow {
                     offset_x: 0.0,
-                    offset_y: 8.0,
-                    blur: 20.0,
+                    offset_y: 10.0,
+                    blur: 28.0,
                     spread: 0.0,
                     color: tokens.shadow_pop,
                 })
-                .child(label(
-                    truncate_chars(&meta.title, 46),
-                    11.5,
-                    FontWeight::SemiBold,
-                    tokens.text_strong,
+                .with_layer(roger_layout::LayerSpec {
+                    kind: roger_core::LayerKind::Tooltip,
+                    anchor: Some(roger_core::Anchor::Node(format!("orbit-bot-{}", meta.task_id))),
+                    placement: roger_layout::Placement {
+                        side: roger_layout::Side::Bottom,
+                        align: Align::Center,
+                        offset: 8.0,
+                    },
+                    dismiss: None,
+                    takes_focus: false,
+                    autofocus: None,
+                    inert: true,
+                })
+                .child(Element::text(
+                    meta.title.clone(),
+                    TextStyle {
+                        font: FontKind::Sans,
+                        size: 11.0,
+                        weight: FontWeight::SemiBold,
+                        line_height: 1.35,
+                        color: tokens.text_primary,
+                        align: TextAlign::Left,
+                        wrap: true,
+                    },
                 ))
                 .child(label(
                     format!("{} · {}", meta.bot_name, meta.status_label),
-                    10.5,
+                    11.0,
                     FontWeight::Regular,
                     tokens.text_secondary,
                 ));
@@ -1194,7 +1244,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
 
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
-        let CardNames { tab, name, tooltip } = card_names(ctx.state, card);
+        let CardNames { tab, name, tooltip, .. } = card_names(ctx.state, card);
         pills = pills.child(
             build_deck_tab_pill(
                 &test_id,

@@ -313,6 +313,15 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
         })
 }
 
+pub fn quiet_scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Element {
+    let mut area = scroll_area(ui, id, tokens);
+    let active = ui.is_scroll_active(id) || ui.scroll.get(id).is_some_and(ScrollState::is_moving);
+    if !active {
+        spec_mut(&mut area).thumb = roger_core::Color::TRANSPARENT;
+    }
+    area
+}
+
 fn spec_mut(area: &mut Element) -> &mut ScrollSpec {
     area.interact_mut()
         .scroll

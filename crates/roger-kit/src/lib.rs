@@ -24,14 +24,14 @@ pub use dnd::drag_preview;
 pub use editor::{composer_spans, text_field, FieldProps};
 pub use interaction::{Clipboard, EditState, Host, Interaction, MemoryClipboard, Response};
 pub use modal::{discard_bar, guard_close, modal};
-pub use popover::{completions, menu, popover, tooltip_layer, MenuItem};
+pub use popover::{completions, menu, popover, preview_enter, tooltip_layer, MenuItem};
 pub use primitives::{
     badge, divider, heading, hstack, kbd_chip, label, mono_line, paragraph, perf_metric_chip,
     spacer, status_dot, tone_colors, vstack, Tone,
 };
 pub use rich::markdown_view;
 pub use selection::Selected;
-pub use scroll::{pannable, scroll_area, scroll_axis, stick_to_end, virtual_list};
+pub use scroll::{pannable, quiet_scroll_area, scroll_area, scroll_axis, stick_to_end, virtual_list};
 pub use surfaces::{card, orbit_banner, pill_surface, text_input};
 
 #[cfg(test)]

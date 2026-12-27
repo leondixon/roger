@@ -8,6 +8,7 @@ use crate::logic::integrations::provider_usage::{
     build_visible_provider_usage, ProviderUsageSummary, UsageSource,
 };
 use crate::logic::threads::assignments::{secondary_ticket_id, thread_label, TicketPrefixes};
+use crate::logic::threads::crew::{resolve_crew_identities, CrewIdentities};
 use crate::logic::threads::routing_feedback::{
     can_switch_thread_model, default_switch_active_thread, infer_task_routing_tier,
     pick_default_expected_tier, ModelTier,
@@ -112,9 +113,11 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
         for (task_id, kind) in std::iter::once(own).chain(asked) {
             let step = match kind {
                 DeckCardKind::Plan => ThreadStep::Plan,
-                DeckCardKind::Decision | DeckCardKind::Results => ThreadStep::Decision,
+                DeckCardKind::Decision => ThreadStep::Decision,
                 DeckCardKind::Permission | DeckCardKind::Approval => ThreadStep::Approval,
-                DeckCardKind::Review | DeckCardKind::Audit => ThreadStep::Review,
+                DeckCardKind::Review | DeckCardKind::Audit | DeckCardKind::Results => {
+                    ThreadStep::Review
+                }
                 DeckCardKind::Blocked
                 | DeckCardKind::Chat
                 | DeckCardKind::Reply
@@ -380,10 +383,12 @@ impl AppState {
             .iter()
             .filter(|decision| decision.task_id == task_id && decision.status == "pending")
             .count() as u64;
+        let crew_identity = self.crew_identities(&self.dock_threads()).get(task_id).copied();
         let item = build_thread_context_item(
             task,
             &ThreadContextOptions {
                 project_name,
+                crew_identity,
                 live_activity: self.live_activity.get(task_id).map(String::as_str),
                 pending_decisions: Some(pending_decisions),
                 ..Default::default()
@@ -730,6 +735,33 @@ impl AppState {
             recent_ended,
             ended_in_window,
         }
+    }
+
+    pub fn crew_identities(&self, threads: &DockThreads<'_>) -> CrewIdentities {
+        let mut ids: Vec<&str> = Vec::new();
+        for task in self
+            .every_task()
+            .filter(|t| t.status == OrchTaskStatus::Running)
+        {
+            if !ids.contains(&task.id.as_str()) {
+                ids.push(&task.id);
+            }
+        }
+        for task in &threads.selection.all.attention {
+            if !ids.contains(&task.id.as_str()) {
+                ids.push(&task.id);
+            }
+        }
+        resolve_crew_identities(&ids, &CrewIdentities::new())
+    }
+
+    pub fn orbit_crew_identities(
+        &self,
+        threads: &DockThreads<'_>,
+        orbit_ids: &[&str],
+    ) -> CrewIdentities {
+        let dock = self.crew_identities(threads);
+        resolve_crew_identities(orbit_ids, &dock)
     }
 
     pub fn ticket_prefixes(&self) -> TicketPrefixes {

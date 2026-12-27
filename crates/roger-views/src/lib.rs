@@ -239,7 +239,7 @@ mod tests {
             assert!(frame.paint_list.commands.iter().any(|c| matches!(
                 c,
                 PaintCommand::PixelArt {
-                    sprite: PixelSpriteKind::CrewBot(_),
+                    sprite: PixelSpriteKind::CrewBot(_) | PixelSpriteKind::CrewSprite { .. },
                     ..
                 }
             )));

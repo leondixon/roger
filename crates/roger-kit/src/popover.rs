@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const TOOLTIP_DELAY: f64 = 0.5;
 pub(crate) const PREVIEW_DELAY: f64 = 0.13;
+pub(crate) const PREVIEW_CLOSE_DELAY: f64 = 0.14;
+pub(crate) const DOCK_HOVER_CLEAR_DELAY: f64 = 0.10;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Popovers {
@@ -54,6 +56,13 @@ fn enter(ui: &Interaction, id: &str, el: Element) -> Element {
         .with_effects(shown, 0.0, (shown - 1.0) * 2.0)
 }
 
+pub fn preview_enter(ui: &Interaction, id: &str, el: Element) -> Element {
+    let key = format!("preview:{id}");
+    let shown = ui.motion.value(&key, 0.0);
+    el.with_motion(key, 0.0, 1.0, 100, Ease::Out)
+        .with_effects(shown, 0.0, (1.0 - shown) * 2.0)
+}
+
 pub fn popover(
     ui: &Interaction,
     id: &str,
@@ -80,10 +89,13 @@ pub struct MenuItem {
     pub label: String,
     pub action: UiAction,
     pub icon: Option<IconKind>,
+    pub icon_color: Option<Color>,
     pub hint: Option<String>,
+    pub plain_hint: bool,
     pub checked: Option<bool>,
     pub disabled: bool,
     pub danger: bool,
+    pub separator_before: bool,
 }
 
 impl MenuItem {
@@ -93,10 +105,13 @@ impl MenuItem {
             label: label.into(),
             action,
             icon: None,
+            icon_color: None,
             hint: None,
+            plain_hint: false,
             checked: None,
             disabled: false,
             danger: false,
+            separator_before: false,
         }
     }
 
@@ -105,8 +120,24 @@ impl MenuItem {
         self
     }
 
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn plain_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self.plain_hint = true;
+        self
+    }
+
+    pub fn separator_before(mut self) -> Self {
+        self.separator_before = true;
         self
     }
 
@@ -145,31 +176,40 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
         .with_focusable(true)
         .with_disabled(item.disabled)
         .with_checked(item.checked)
-        .with_cursor(CursorKind::Default)
+        .with_cursor(CursorKind::Pointer)
         .with_radius(tokens.radius_sm)
         .with_style(
             LayoutStyle::row()
-                .padding(Edges::xy(8.0, 5.0))
+                .padding(Edges::xy(8.0, 6.0))
                 .gap(8.0)
                 .align(Align::Center)
                 .shrink(0.0),
         );
     if active {
-        row = row.with_background(tokens.text_primary.with_alpha(0.08));
+        row = row.with_background(tokens.bg_surface_hover);
     }
     if let Some(checked) = item.checked {
         let tick = if checked { ink } else { Color::TRANSPARENT };
         row = row.child(Element::icon(IconKind::Check, tick, 12.0));
     }
     if let Some(icon) = item.icon {
-        row = row.child(Element::icon(icon, ink, 13.0));
+        let icon_ink = if item.disabled {
+            tokens.text_muted
+        } else {
+            item.icon_color.unwrap_or(ink)
+        };
+        row = row.child(Element::icon(icon, icon_ink, 13.0));
     }
     row = row.child(
-        label(item.label, 12.5, FontWeight::Regular, ink)
+        label(item.label, 12.0, FontWeight::Regular, ink)
             .with_style(LayoutStyle::default().grow(1.0)),
     );
     if let Some(hint) = item.hint {
-        row = row.child(kbd_chip(&hint, false, tokens));
+        if item.plain_hint {
+            row = row.child(crate::mono_line(hint, 10.0, tokens.text_muted));
+        } else {
+            row = row.child(kbd_chip(&hint, false, tokens));
+        }
     }
     row
 }
@@ -180,17 +220,35 @@ fn menu_panel(
     items: Vec<MenuItem>,
     tokens: &ResolvedTokens,
 ) -> Element {
+    let mut children = Vec::with_capacity(items.len() + 2);
+    for item in items {
+        if item.separator_before {
+            children.push(
+                Element::container(Role::Separator)
+                    .with_style(
+                        LayoutStyle::default()
+                            .w_full()
+                            .h(1.0)
+                            .margin(Edges::xy(4.0, 3.0))
+                            .shrink(0.0),
+                    )
+                    .with_background(tokens.border_subtle),
+            );
+        }
+        children.push(menu_row(ui, item, tokens));
+    }
     crate::scroll_area(ui, id, tokens)
         .with_role(Role::Menu)
         .with_style(
             LayoutStyle::column()
-                .min_w(180.0)
+                .min_w(196.0)
                 .max_w(360.0)
                 .p(4.0)
+                .gap(1.0)
                 .clip(),
         )
         .arrow_navigation(false)
-        .children(items.into_iter().map(|item| menu_row(ui, item, tokens)))
+        .children(children)
 }
 
 pub fn menu(
@@ -230,11 +288,18 @@ pub fn completions(
 
 pub fn tooltip_layer(ui: &Interaction, tokens: &ResolvedTokens) -> Option<Element> {
     let (anchor, text) = ui.popovers.tooltip.as_ref()?;
-    let tip = Element::row(Role::Tooltip)
+    let tip = Element::column(Role::Tooltip)
         .with_test_id("tooltip")
         .with_label(text.clone())
-        .with_style(LayoutStyle::row().max_w(320.0).padding(Edges::xy(8.0, 5.0)))
-        .child(crate::paragraph(text, 11.5, tokens.text_primary, 1.35));
+        .with_style(
+            LayoutStyle::column()
+                .max_w(320.0)
+                .padding(Edges::xy(8.0, 5.0)),
+        )
+        .child(
+            crate::paragraph(text, 11.5, tokens.text_primary, 1.35)
+                .with_style(LayoutStyle::default().max_w(304.0)),
+        );
     let layer = surface(tip, tokens)
         .with_radius(tokens.radius_sm)
         .with_layer(LayerSpec {

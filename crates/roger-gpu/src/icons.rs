@@ -771,6 +771,130 @@ pub fn emit_icon(
             push_segment(out, clip_rect, m0, my, m1, my, stroke, col);
             push_segment(out, clip_rect, b0, by, b1, by, stroke, col);
         }
+        IconKind::Pause => {
+            let w = (s * 0.16).max(1.5 * scale);
+            let h = s * 0.62;
+            let y = oy + s * 0.19;
+            let r = (w * 0.25).max(0.5);
+            push_rect(out, clip_rect, [ox + s * 0.25, y, w, h], [r; 4], col);
+            push_rect(out, clip_rect, [ox + s * 0.59, y, w, h], [r; 4], col);
+        }
+        IconKind::Trash2 => {
+            let (l0, ly) = pt(0.16, 0.26);
+            let (l1, _) = pt(0.84, 0.26);
+            push_segment(out, clip_rect, l0, ly, l1, ly, stroke * 0.9, col);
+            push_outline_rect(
+                out,
+                clip_rect,
+                [ox + s * 0.36, oy + s * 0.12, s * 0.28, s * 0.14],
+                [s * 0.04; 4],
+                stroke * 0.85,
+                col,
+            );
+            push_outline_rect(
+                out,
+                clip_rect,
+                [ox + s * 0.24, oy + s * 0.26, s * 0.52, s * 0.60],
+                [s * 0.07; 4],
+                stroke * 0.9,
+                col,
+            );
+            let (b1x, b1y0) = pt(0.42, 0.42);
+            let (_, b1y1) = pt(0.42, 0.70);
+            let (b2x, b2y0) = pt(0.58, 0.42);
+            let (_, b2y1) = pt(0.58, 0.70);
+            push_segment(out, clip_rect, b1x, b1y0, b1x, b1y1, stroke * 0.8, col);
+            push_segment(out, clip_rect, b2x, b2y0, b2x, b2y1, stroke * 0.8, col);
+        }
+        IconKind::History => {
+            let cx = ox + s * 0.52;
+            let cy = oy + s * 0.50;
+            let r = s * 0.36;
+            push_arc(out, clip_rect, cx, cy, r, -PI * 0.85, PI * 0.85, stroke * 0.9, col);
+            let (ax, ay) = pt(0.16, 0.36);
+            push_segment(out, clip_rect, ax, ay, ax, ay - s * 0.18, stroke * 0.9, col);
+            push_segment(out, clip_rect, ax, ay, ax + s * 0.18, ay, stroke * 0.9, col);
+            push_segment(out, clip_rect, cx, cy, cx, cy - s * 0.20, stroke * 0.85, col);
+            push_segment(out, clip_rect, cx, cy, cx + s * 0.16, cy + s * 0.10, stroke * 0.85, col);
+        }
+        IconKind::GitMerge => {
+            let r = s * 0.13;
+            let (x1, y1) = pt(0.28, 0.24);
+            let (x2, y2) = pt(0.72, 0.74);
+            push_outline_rect(out, clip_rect, [x1 - r, y1 - r, r * 2.0, r * 2.0], [r; 4], stroke * 0.9, col);
+            push_outline_rect(out, clip_rect, [x2 - r, y2 - r, r * 2.0, r * 2.0], [r; 4], stroke * 0.9, col);
+            push_segment(out, clip_rect, x1, y1 + r, x1, oy + s * 0.86, stroke * 0.9, col);
+            push_arc(
+                out,
+                clip_rect,
+                x1 + (x2 - x1),
+                y1 + r,
+                (x2 - x1) * 0.85,
+                PI * 0.5,
+                PI,
+                stroke * 0.9,
+                col,
+            );
+        }
+        IconKind::Hourglass => {
+            let (t0, ty) = pt(0.22, 0.14);
+            let (t1, _) = pt(0.78, 0.14);
+            let (b0, by) = pt(0.22, 0.86);
+            let (b1, _) = pt(0.78, 0.86);
+            let (cx, cy) = pt(0.50, 0.50);
+            push_segment(out, clip_rect, t0, ty, t1, ty, stroke * 0.9, col);
+            push_segment(out, clip_rect, b0, by, b1, by, stroke * 0.9, col);
+            push_segment(out, clip_rect, ox + s * 0.28, ty, cx, cy, stroke * 0.85, col);
+            push_segment(out, clip_rect, ox + s * 0.72, ty, cx, cy, stroke * 0.85, col);
+            push_segment(out, clip_rect, cx, cy, ox + s * 0.28, by, stroke * 0.85, col);
+            push_segment(out, clip_rect, cx, cy, ox + s * 0.72, by, stroke * 0.85, col);
+        }
+        IconKind::User => {
+            let cx = ox + s * 0.50;
+            let hr = s * 0.17;
+            let hy = oy + s * 0.31;
+            push_outline_rect(out, clip_rect, [cx - hr, hy - hr, hr * 2.0, hr * 2.0], [hr; 4], stroke * 0.9, col);
+            push_arc(out, clip_rect, cx, oy + s * 0.84, s * 0.28, PI, TAU, stroke * 0.9, col);
+        }
+        IconKind::Tag => {
+            let (a0, b0) = pt(0.18, 0.18);
+            let (a1, b1) = pt(0.50, 0.18);
+            let (a2, b2) = pt(0.84, 0.52);
+            let (a3, b3) = pt(0.52, 0.84);
+            let (a4, b4) = pt(0.18, 0.50);
+            push_segment(out, clip_rect, a0, b0, a1, b1, stroke * 0.85, col);
+            push_segment(out, clip_rect, a1, b1, a2, b2, stroke * 0.85, col);
+            push_segment(out, clip_rect, a2, b2, a3, b3, stroke * 0.85, col);
+            push_segment(out, clip_rect, a3, b3, a4, b4, stroke * 0.85, col);
+            push_segment(out, clip_rect, a4, b4, a0, b0, stroke * 0.85, col);
+            push_circle(out, clip_rect, ox + s * 0.34, oy + s * 0.34, stroke * 0.55, col);
+        }
+        IconKind::Ticket => {
+            push_outline_rect(
+                out,
+                clip_rect,
+                [ox + s * 0.12, oy + s * 0.24, s * 0.76, s * 0.52],
+                [s * 0.09; 4],
+                stroke * 0.9,
+                col,
+            );
+            let (dx, dy0) = pt(0.54, 0.34);
+            let (_, dy1) = pt(0.54, 0.44);
+            let (_, dy2) = pt(0.54, 0.56);
+            let (_, dy3) = pt(0.54, 0.66);
+            push_segment(out, clip_rect, dx, dy0, dx, dy1, stroke * 0.8, col);
+            push_segment(out, clip_rect, dx, dy2, dx, dy3, stroke * 0.8, col);
+        }
+        IconKind::SlidersHorizontal => {
+            let (l0, y1) = pt(0.14, 0.30);
+            let (l1, _) = pt(0.86, 0.30);
+            let (_, y2) = pt(0.14, 0.70);
+            let r = s * 0.10;
+            push_segment(out, clip_rect, l0, y1, l1, y1, stroke * 0.85, col);
+            push_segment(out, clip_rect, l0, y2, l1, y2, stroke * 0.85, col);
+            push_circle(out, clip_rect, ox + s * 0.36, y1, r, col);
+            push_circle(out, clip_rect, ox + s * 0.64, y2, r, col);
+        }
     }
 }
 

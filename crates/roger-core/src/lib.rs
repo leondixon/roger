@@ -580,14 +580,24 @@ pub enum IconKind {
     ListChecks,
     GitCompare,
     Play,
+    Pause,
     FileText,
     Filter,
+    Trash2,
+    History,
+    GitMerge,
+    Hourglass,
+    User,
+    Tag,
+    Ticket,
+    SlidersHorizontal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PixelSpriteKind {
     RogerAppIcon,
     CrewBot(u8),
+    CrewSprite { bot: u8, palette: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

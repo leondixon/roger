@@ -294,11 +294,15 @@ pub(crate) fn chip_references(
 }
 
 pub(crate) fn inline_preview(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let anchor = ctx.hovered_test_id?;
+    let anchor = ctx
+        .hovered_test_id
+        .filter(|id| hovered_reference(id).is_some() && ctx.ui.previews(id))
+        .or_else(|| {
+            ctx.ui
+                .active_preview_anchor()
+                .filter(|id| hovered_reference(id).is_some())
+        })?;
     let reference = hovered_reference(anchor)?;
-    if !ctx.ui.previews(anchor) {
-        return None;
-    }
     hover_preview(ctx, anchor, &ctx.state.reference_preview(reference)?)
 }
 

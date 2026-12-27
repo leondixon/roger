@@ -4,7 +4,9 @@ use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
 use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
 use crate::focus;
 use crate::motion::Motions;
-use crate::popover::{Popovers, PREVIEW_DELAY, TOOLTIP_DELAY};
+use crate::popover::{
+    Popovers, DOCK_HOVER_CLEAR_DELAY, PREVIEW_CLOSE_DELAY, PREVIEW_DELAY, TOOLTIP_DELAY,
+};
 use crate::scroll::{pan_target, Scrolls};
 use crate::selection::{on_link, press_target, PageSelection, Selected};
 use roger_core::{
@@ -128,6 +130,18 @@ struct Guarded {
     changed_at: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct HoverPreview {
+    anchor: String,
+    leave_at: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DockHover {
+    task_id: String,
+    leave_at: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Interaction {
     pub focus: FocusState,
@@ -149,6 +163,8 @@ pub struct Interaction {
     wheel: Option<(f64, String)>,
     hovered_at: f64,
     tooltip_done: bool,
+    active_preview: Option<HoverPreview>,
+    dock_hover: Option<DockHover>,
     fresh_popover: Option<String>,
     returns: Vec<(String, Option<String>)>,
     // why: a focus request made after closing one has to replace where it would return focus.
@@ -272,17 +288,61 @@ impl Interaction {
     }
 
     pub fn next_tooltip(&self, frame: &FrameOutput) -> Option<f64> {
-        let preview = self.hovered_at + PREVIEW_DELAY;
-        let hovering = self.focus.hovered_test_id.is_some() && self.now < preview;
-        let tooltip = self
-            .pending_tooltip(frame)
-            .map(|_| self.hovered_at + TOOLTIP_DELAY);
-        hovering.then_some(preview).or(tooltip)
+        let mut next: Option<f64> = None;
+        let mut consider = |at: f64| {
+            if at > self.now {
+                next = Some(next.map_or(at, |cur| cur.min(at)));
+            }
+        };
+        if self.focus.hovered_test_id.is_some() {
+            consider(self.hovered_at + PREVIEW_DELAY);
+        }
+        if let Some(leave_at) = self.active_preview.as_ref().and_then(|p| p.leave_at) {
+            consider(leave_at + PREVIEW_CLOSE_DELAY);
+        }
+        if let Some(leave_at) = self.dock_hover.as_ref().and_then(|h| h.leave_at) {
+            consider(leave_at + DOCK_HOVER_CLEAR_DELAY);
+        }
+        if self.pending_tooltip(frame).is_some() {
+            consider(self.hovered_at + TOOLTIP_DELAY);
+        }
+        next
     }
 
     pub fn previews(&self, test_id: &str) -> bool {
+        if let Some(preview) = &self.active_preview {
+            if preview.anchor == test_id {
+                return preview
+                    .leave_at
+                    .is_none_or(|at| self.now < at + PREVIEW_CLOSE_DELAY);
+            }
+        }
         self.focus.hovered_test_id.as_deref() == Some(test_id)
             && self.now >= self.hovered_at + PREVIEW_DELAY
+    }
+
+    pub fn active_preview_anchor(&self) -> Option<&str> {
+        let preview = self.active_preview.as_ref()?;
+        preview
+            .leave_at
+            .is_none_or(|at| self.now < at + PREVIEW_CLOSE_DELAY)
+            .then_some(preview.anchor.as_str())
+    }
+
+    pub fn hovered_dock_task(&self) -> Option<&str> {
+        if let Some(id) = self
+            .focus
+            .hovered_test_id
+            .as_deref()
+            .and_then(dock_row_task_id)
+        {
+            return Some(id);
+        }
+        let hover = self.dock_hover.as_ref()?;
+        hover
+            .leave_at
+            .is_none_or(|at| self.now < at + DOCK_HOVER_CLEAR_DELAY)
+            .then_some(hover.task_id.as_str())
     }
 
     fn blink_origin(&self, frame: &FrameOutput) -> Option<f64> {
@@ -307,7 +367,11 @@ impl Interaction {
     }
 
     fn pending_tooltip(&self, frame: &FrameOutput) -> Option<(String, String)> {
-        if self.tooltip_done || self.popovers.tooltip.is_some() || self.capture.is_some() {
+        if self.tooltip_done
+            || self.popovers.tooltip.is_some()
+            || self.capture.is_some()
+            || self.active_preview.is_some()
+        {
             return None;
         }
         let hit = frame.hit_test(self.pointer?)?;
@@ -519,6 +583,8 @@ impl Interaction {
                     self.wants_frame = true;
                 }
             }
+            again |= self.sync_hover_preview(frame);
+            again |= self.sync_dock_hover();
             if self.now >= self.hovered_at + TOOLTIP_DELAY {
                 if let Some(tip) = self.pending_tooltip(frame) {
                     self.popovers.tooltip = Some(tip);
@@ -527,6 +593,88 @@ impl Interaction {
             }
         }
         again
+    }
+
+    fn sync_hover_preview(&mut self, frame: &FrameOutput) -> bool {
+        let mut changed = false;
+        if let Some(hovered) = self.focus.hovered_test_id.as_deref() {
+            let preview_id = format!("{hovered}-preview");
+            if self.now >= self.hovered_at + PREVIEW_DELAY
+                && frame.ui_tree.find_by_test_id(&preview_id).is_some()
+            {
+                let same = self
+                    .active_preview
+                    .as_ref()
+                    .is_some_and(|p| p.anchor == hovered);
+                if !same {
+                    self.active_preview = Some(HoverPreview {
+                        anchor: hovered.to_string(),
+                        leave_at: None,
+                    });
+                    self.popovers.tooltip = None;
+                    changed = true;
+                }
+            }
+        }
+        let Some(mut preview) = self.active_preview.clone() else {
+            return changed;
+        };
+        let panel_id = format!("{}-preview", preview.anchor);
+        let hit = self.pointer.and_then(|pt| frame.hit_test(pt));
+        let on_anchor = self.focus.hovered_test_id.as_deref() == Some(preview.anchor.as_str());
+        let on_panel = hit.is_some_and(|h| {
+            frame
+                .interaction
+                .layers
+                .iter()
+                .any(|l| l.id == panel_id && l.span.contains(h.node_id))
+        });
+        if on_anchor || on_panel {
+            if preview.leave_at.is_some() {
+                preview.leave_at = None;
+                self.active_preview = Some(preview);
+            }
+        } else if let Some(leave_at) = preview.leave_at {
+            if self.now >= leave_at + PREVIEW_CLOSE_DELAY {
+                self.active_preview = None;
+                changed = true;
+            }
+        } else {
+            preview.leave_at = Some(self.now);
+            self.active_preview = Some(preview);
+        }
+        changed
+    }
+
+    fn sync_dock_hover(&mut self) -> bool {
+        let current = self.focus.hovered_test_id.as_deref();
+        if let Some(task_id) = current.and_then(dock_row_task_id) {
+            let changed = self
+                .dock_hover
+                .as_ref()
+                .is_none_or(|h| h.task_id != task_id || h.leave_at.is_some());
+            self.dock_hover = Some(DockHover {
+                task_id: task_id.to_string(),
+                leave_at: None,
+            });
+            return changed;
+        }
+        if current.is_some_and(|id| id.starts_with("orbit-bot-") || id.starts_with("orbit-card-")) {
+            return self.dock_hover.take().is_some();
+        }
+        let Some(mut hover) = self.dock_hover.clone() else {
+            return false;
+        };
+        if let Some(leave_at) = hover.leave_at {
+            if self.now >= leave_at + DOCK_HOVER_CLEAR_DELAY {
+                self.dock_hover = None;
+                return true;
+            }
+        } else {
+            hover.leave_at = Some(self.now);
+            self.dock_hover = Some(hover);
+        }
+        false
     }
 
     fn set_hovered(&mut self, id: Option<String>) {
@@ -1096,6 +1244,19 @@ impl Interaction {
         let hit = press_target(frame, p);
         self.popovers.tooltip = None;
         self.tooltip_done = true;
+        if let Some(preview) = &self.active_preview {
+            let panel_id = format!("{}-preview", preview.anchor);
+            let inside = hit.is_some_and(|h| {
+                frame
+                    .interaction
+                    .layers
+                    .iter()
+                    .any(|l| l.id == panel_id && l.span.contains(h.node_id))
+            });
+            if !inside {
+                self.active_preview = None;
+            }
+        }
         let dismissed = self.dismiss_outside(hit, frame);
 
         if button == PointerButton::Secondary {
@@ -1425,6 +1586,9 @@ impl Interaction {
             return true;
         }
         if key == KeyCode::Escape {
+            if self.active_preview.take().is_some() {
+                return true;
+            }
             return self.escape(frame);
         }
         if key == KeyCode::Tab && !m.cmd && !m.ctrl && !m.alt {
@@ -1905,6 +2069,27 @@ fn last_descendant(frame: &FrameOutput, id: NodeId) -> u64 {
         last = *child;
     }
     last.0
+}
+
+fn dock_row_task_id(id: &str) -> Option<&str> {
+    for prefix in [
+        "task-row-",
+        "task-start-",
+        "task-resume-",
+        "task-end-",
+        "task-cancel-merge-",
+        "task-merge-",
+        "blocked-why-",
+        "blocked-start-",
+        "task-dismiss-",
+        "task-show-",
+        "task-fold-",
+    ] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            return Some(rest);
+        }
+    }
+    None
 }
 
 pub fn cursor_at(frame: &FrameOutput, p: Point) -> CursorKind {

@@ -616,6 +616,7 @@ enum DepthItem {
         x: f32,
         y: f32,
         bot_idx: u8,
+        palette_idx: u8,
         pixel: f32,
         pose: OrbitPose,
         eyes_closed: bool,
@@ -957,6 +958,7 @@ fn emit_orbit25_inner(
                 x,
                 y,
                 bot_idx,
+                palette_idx,
                 pixel,
                 pose,
                 eyes_closed,
@@ -981,7 +983,17 @@ fn emit_orbit25_inner(
                 let size = (16.0 * draw_pixel).round().max(8.0);
                 let ox = (x - size * 0.5).round();
                 let oy = (y - size * 0.5).round();
-                sprites::emit_crew_bot_grid(out, clip, ox, oy, size, bot_idx, eyes_closed, alpha);
+                sprites::emit_crew_sprite_grid(
+                    out,
+                    clip,
+                    ox,
+                    oy,
+                    size,
+                    bot_idx,
+                    palette_idx,
+                    eyes_closed,
+                    alpha,
+                );
                 if let Some(sk) = sign {
                     emit_sign(
                         out,
@@ -1038,7 +1050,7 @@ fn emit_bot_items(
     let by = bot.y * scale;
 
     if bot.pose == OrbitPose::Orbit {
-        let pal = sprites::crew_palette(bot.bot_idx);
+        let pal = sprites::crew_palette(bot.palette_idx);
         if is_lit {
             for i in 0..48 {
                 let a = (i as f32 / 48.0) * TAU;
@@ -1101,6 +1113,7 @@ fn emit_bot_items(
         x: bx,
         y: by + hop,
         bot_idx: bot.bot_idx,
+        palette_idx: bot.palette_idx,
         pixel: b_pixel,
         pose: bot.pose,
         eyes_closed,

@@ -1,7 +1,10 @@
 use crate::main_view::{card_dot_color, RenderCtx};
-use roger_core::{Border, CardsAction, CursorKind, FontWeight, Role, ScrollAxis, Shadow};
-use roger_kit::{label, scroll_area, scroll_axis};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_core::{
+    Anchor, Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, LayerKind, Role,
+    ScrollAxis, Shadow, TextAlign, TextStyle,
+};
+use roger_kit::{label, quiet_scroll_area, scroll_axis};
+use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
 use roger_state::DeckCard;
 use roger_state::logic::threads::assignments::{
     secondary_ticket_id, thread_display_title, thread_label, thread_ticket_id,
@@ -11,6 +14,8 @@ use roger_state::AppState;
 pub(crate) struct CardNames {
     pub tab: String,
     pub name: String,
+    pub title: String,
+    pub meta: String,
     pub tooltip: String,
 }
 
@@ -25,6 +30,8 @@ pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
         return CardNames {
             tab: kind.to_string(),
             name: format!("Open {kind}: {}", card.title),
+            title: card.title.clone(),
+            meta: kind.to_string(),
             tooltip: format!("{}\n{kind}", card.title),
         };
     };
@@ -40,10 +47,13 @@ pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
         meta.push(format!("from {name}"));
     }
     let meta = meta.join(" · ");
+    let title = thread_display_title(task, &prefixes).to_string();
     CardNames {
         tab,
         name: format!("Open {} — {meta}", thread_label(task, &prefixes)),
-        tooltip: format!("{}\n{meta}", thread_display_title(task, &prefixes)),
+        tooltip: format!("{title}\n{meta}"),
+        title,
+        meta,
     }
 }
 
@@ -88,7 +98,7 @@ fn pill(ctx: &RenderCtx<'_>, test_id: &str, text: String, dot: roger_core::Color
 
 pub(crate) fn build_card_strip(ctx: &RenderCtx<'_>, cards: &[DeckCard], quiet: bool) -> Element {
     let tokens = ctx.tokens;
-    let strip = scroll_area(ctx.ui, "orbit-card-strip", tokens);
+    let strip = quiet_scroll_area(ctx.ui, "orbit-card-strip", tokens);
     let mut strip = scroll_axis(strip, ScrollAxis::Horizontal)
         .with_label("Cards waiting for you")
         .with_style(
@@ -127,17 +137,65 @@ pub(crate) fn build_card_strip(ctx: &RenderCtx<'_>, cards: &[DeckCard], quiet: b
     }
     for (index, card) in cards.iter().enumerate() {
         let names = card_names(ctx.state, card);
-        strip = strip.child(
-            pill(
-                ctx,
-                &format!("orbit-card-{index}"),
-                names.tab,
-                card_dot_color(card.kind, tokens),
-            )
+        let id = format!("orbit-card-{index}");
+        let mut item = pill(ctx, &id, names.tab, card_dot_color(card.kind, tokens))
             .with_label(names.name)
-            .with_tooltip(names.tooltip)
-            .with_action(CardsAction::OpenDeckCard(index).into()),
-        );
+            .with_action(CardsAction::OpenDeckCard(index).into());
+        if ctx.is_hovered(&id) || (ctx.ui.shows_ring() && ctx.is_focused(&id)) {
+            item = item.child(
+                Element::column(Role::Tooltip)
+                    .with_test_id("orbit-card-strip-tip")
+                    .with_label(names.title.clone())
+                    .with_style(
+                        LayoutStyle::column()
+                            .max_w(300.0)
+                            .padding(Edges::xy(10.0, 7.0))
+                            .gap(2.0),
+                    )
+                    .with_background(tokens.glass_pill_bg)
+                    .with_border(Border::new(1.0, tokens.border_subtle))
+                    .with_radius(tokens.radius_md)
+                    .with_shadow(Shadow {
+                        offset_x: 0.0,
+                        offset_y: 10.0,
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: tokens.shadow_pop,
+                    })
+                    .with_layer(LayerSpec {
+                        kind: LayerKind::Tooltip,
+                        anchor: Some(Anchor::Node(id)),
+                        placement: Placement {
+                            side: Side::Bottom,
+                            align: Align::Center,
+                            offset: 8.0,
+                        },
+                        dismiss: None,
+                        takes_focus: false,
+                        autofocus: None,
+                        inert: true,
+                    })
+                    .child(Element::text(
+                        names.title,
+                        TextStyle {
+                            font: FontKind::Sans,
+                            size: 11.0,
+                            weight: FontWeight::SemiBold,
+                            line_height: 1.35,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: true,
+                        },
+                    ))
+                    .child(label(
+                        names.meta,
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    )),
+            );
+        }
+        strip = strip.child(item);
     }
     strip
 }
