@@ -307,12 +307,54 @@ impl AppState {
         self.patch_settings(patch)
     }
 
+    pub(crate) fn canvas_style_setting(style: CanvasStyle) -> &'static str {
+        match style {
+            CanvasStyle::Orbit25Light => "orbit25light",
+            CanvasStyle::Orbit25 => "orbit25",
+            CanvasStyle::Classic => "network",
+        }
+    }
+
+    pub(crate) fn saved_orbit_style_pref(&self) -> Option<CanvasStyle> {
+        let parse_orbit_style = |value: Option<&str>| match value.map(str::trim) {
+            Some("orbit25") => Some(CanvasStyle::Orbit25),
+            Some("orbit25light") => Some(CanvasStyle::Orbit25Light),
+            _ => None,
+        };
+        if matches!(
+            self.prefs.canvas_view.as_deref().map(str::trim),
+            Some("network" | "cards")
+        ) {
+            return None;
+        }
+        parse_orbit_style(self.prefs.canvas_view.as_deref())
+            .or_else(|| parse_orbit_style(self.prefs.orbit_style.as_deref()))
+    }
+
+    pub(crate) fn apply_canvas_setting(&mut self, raw: &str) {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "network" | "cards" => {
+                self.canvas_mode = CanvasMode::Cards;
+                self.canvas_style = CanvasStyle::Classic;
+            }
+            "orbit25light" => {
+                self.canvas_mode = CanvasMode::Orbit25;
+                self.canvas_style = CanvasStyle::Orbit25Light;
+            }
+            "orbit25" | "orbit" | "classic" | "classic_orbit" | "board" | "graph" => {
+                self.canvas_mode = CanvasMode::Orbit25;
+                self.canvas_style = CanvasStyle::Orbit25;
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn remember_canvas(&mut self) {
         let view = match (self.canvas_mode, self.canvas_style) {
-            (CanvasMode::Orbit25, CanvasStyle::Orbit25Light) => "orbit25light",
-            (CanvasMode::Orbit25, _) => "orbit25",
-            (CanvasMode::Cards, CanvasStyle::Classic) => "orbit",
-            (CanvasMode::Cards, _) => "board",
+            (_, CanvasStyle::Orbit25Light) => "orbit25light",
+            (_, CanvasStyle::Orbit25) => "orbit25",
+            (CanvasMode::Cards, CanvasStyle::Classic) => "network",
+            (CanvasMode::Orbit25, CanvasStyle::Classic) => "orbit25",
         };
         let orbit = view.starts_with("orbit");
         self.edit_prefs(|prefs| {
@@ -324,12 +366,18 @@ impl AppState {
     }
 
     pub(crate) fn restore_canvas(&mut self) {
-        let (mode, style) = match self.prefs.canvas_view.as_deref() {
-            // why: `graph` is what an imported preference may still say.
-            Some("board" | "graph" | "orbit") => (CanvasMode::Cards, CanvasStyle::Classic),
+        let (mode, style) = match self.prefs.canvas_view.as_deref().map(str::trim) {
+            Some("network" | "cards") => (CanvasMode::Cards, CanvasStyle::Classic),
             Some("orbit25") => (CanvasMode::Orbit25, CanvasStyle::Orbit25),
             Some("orbit25light") => (CanvasMode::Orbit25, CanvasStyle::Orbit25Light),
-            _ => return,
+            Some(_) => (
+                CanvasMode::Orbit25,
+                self.saved_orbit_style_pref().unwrap_or(CanvasStyle::Orbit25),
+            ),
+            None => match self.saved_orbit_style_pref() {
+                Some(style) => (CanvasMode::Orbit25, style),
+                None => return,
+            },
         };
         self.canvas_mode = mode;
         self.canvas_style = style;
