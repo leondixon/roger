@@ -1,6 +1,8 @@
 mod app;
 mod auth;
 mod coordination;
+#[cfg(test)]
+mod devices_tests;
 mod events;
 #[cfg(test)]
 mod e2e_tests;
@@ -86,6 +88,7 @@ fn serve_config_from_env(auth_token: Arc<String>, exit_with_launcher: bool) -> S
         exit_with_launcher,
         hub_mode: false,
         hub_name: None,
+        public_url: None,
     }
 }
 

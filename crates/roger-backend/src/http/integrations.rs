@@ -353,7 +353,7 @@ fn should_require_approval(
 fn auth_chat_id(auth: &AuthContext) -> Option<String> {
     match auth {
         AuthContext::AgentSession(info) => Some(info.chat_id.clone()),
-        AuthContext::UiClient => None,
+        AuthContext::UiClient | AuthContext::Device(_) => None,
     }
 }
 

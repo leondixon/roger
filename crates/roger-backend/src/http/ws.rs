@@ -1,12 +1,12 @@
 use crate::models::{
     ActiveStreamSnapshot, ApprovalDecisionReq, PermissionDecisionReq,
 };
-use crate::app::AppState;
+use crate::app::{AppState, AuthContext};
 use crate::events::ServerEvent;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Extension, State,
     },
     response::IntoResponse,
 };
@@ -38,11 +38,28 @@ enum ClientWsMessage {
     TerminalResize { id: String, cols: u16, rows: u16 },
 }
 
-pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    auth: Option<Extension<AuthContext>>,
+) -> impl IntoResponse {
+    let device = match auth {
+        Some(Extension(AuthContext::Device(id))) => Some(id),
+        _ => None,
+    };
+    ws.on_upgrade(move |socket| handle_socket(socket, state, device))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+async fn handle_socket(socket: WebSocket, state: AppState, device: Option<String>) {
+    let mut revoked = device
+        .as_deref()
+        .map(|id| state.devices.watch_revocation(id));
+    if let Some(id) = device.as_deref() {
+        if !matches!(state.db.get_device(id), Ok(Some(rec)) if rec.revoked_at.is_none()) {
+            return;
+        }
+    }
+    let for_device = device.is_some();
     let (mut sender, mut receiver) = socket.split();
 
     // Linearize snapshot + broadcast subscription under active_streams lock so reconnecting
@@ -86,6 +103,14 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         loop {
             match rx.recv().await {
                 Ok(ev) => {
+                    let ev = if for_device {
+                        if !crate::auth::devices::device_event_visible(&ev) {
+                            continue;
+                        }
+                        crate::auth::devices::redact_event(ev)
+                    } else {
+                        ev
+                    };
                     if let Ok(txt) = serde_json::to_string(&ev) {
                         if sender.send(Message::Text(txt.into())).await.is_err() {
                             break;
@@ -98,7 +123,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         }
     });
 
-    while let Some(Ok(msg)) = receiver.next().await {
+    loop {
+        let next = match revoked.as_mut() {
+            Some(rx) => tokio::select! {
+                msg = receiver.next() => msg,
+                _ = rx.recv() => break,
+            },
+            None => receiver.next().await,
+        };
+        let Some(Ok(msg)) = next else { break };
         match msg {
             Message::Text(text) => {
                 if let Ok(parsed) = serde_json::from_str::<ClientWsMessage>(&text) {

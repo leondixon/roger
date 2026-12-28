@@ -1,6 +1,7 @@
 mod acp_sessions;
 mod approvals;
 mod chats;
+mod devices;
 mod migrations;
 mod orchestrator_schema;
 mod projects;
@@ -12,6 +13,7 @@ mod work_tables;
 mod worker_nodes;
 
 pub use acp_sessions::PersistedAcpSession;
+pub use devices::DeviceRecord;
 pub use orchestrator_schema::init_orchestrator_tables;
 pub use projects::ProjectWriteError;
 pub use work_tables::init_work_tables;
@@ -109,6 +111,7 @@ impl Database {
         migrations::migrate_projects_default_use_worktree_once(&conn)?;
         migrations::migrate_projects_ticket_prefix(&conn)?;
         worker_nodes::init_schema(&conn)?;
+        devices::init_schema(&conn)?;
         chats::ensure_columns(&conn)?;
         work_tables::init_work_tables(&conn)?;
         orchestrator_schema::init_orchestrator_tables(&conn)?;

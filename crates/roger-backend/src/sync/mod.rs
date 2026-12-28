@@ -436,7 +436,7 @@ fn refuse(status: StatusCode, error: impl Into<String>) -> Response {
 fn only_the_window(auth: &AuthContext) -> Result<(), Response> {
     match auth {
         AuthContext::UiClient => Ok(()),
-        AuthContext::AgentSession(_) => Err(refuse(
+        AuthContext::AgentSession(_) | AuthContext::Device(_) => Err(refuse(
             StatusCode::FORBIDDEN,
             "Agents can't change how Roger syncs.",
         )),
