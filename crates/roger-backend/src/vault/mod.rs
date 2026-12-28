@@ -1,20 +1,57 @@
 pub mod bws;
 pub mod drops;
+mod project_keys;
 
+use crate::db::Database;
 use crate::mcp::secrets::SecretStore;
 use crate::vault::bws::BwsClient;
 use crate::vault::drops::DropFileStore;
 use roger_protocol::{
-    VaultConfigUpdateReq, VaultProjectSummary, VaultSecretMeta, VaultStatus, VaultTestResponse,
+    ProjectSecretSource, VaultConfigUpdateReq, VaultProjectSummary, VaultSecretMeta, VaultStatus,
+    VaultTestResponse,
 };
 use roger_runtime::acp_transport::{is_forbidden_injected_env_key, validate_runtime_env_name};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const BWS_ACCESS_TOKEN_KEY: &str = "vault/bws_access_token";
 pub const BWS_DEFAULT_PROJECT_KEY: &str = "vault/bws_default_project_id";
 pub const REUSED_LOGIN_KEY: &str = "BW_SESSION";
 pub const LOCAL_SECRET_PREFIX: &str = "vault/local/";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultError {
+    NotConnected,
+    NoProject,
+    Invalid(String),
+    NotFound(String),
+    AlreadyStored(String),
+    Duplicate(String),
+    Bitwarden(String),
+    Storage(String),
+}
+
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConnected => {
+                f.write_str("Connect Bitwarden in Settings → Integrations to save secrets.")
+            }
+            Self::NoProject => f.write_str("Choose a Bitwarden project first."),
+            Self::NotFound(key) => write!(f, "{key} is not in that Bitwarden project."),
+            Self::AlreadyStored(key) => write!(f, "{key} is already in Bitwarden."),
+            Self::Duplicate(key) => write!(
+                f,
+                "Bitwarden has more than one secret named {key} in the same project. Keep one of them in Bitwarden, then try again."
+            ),
+            Self::Invalid(message) | Self::Bitwarden(message) | Self::Storage(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSecretOutcome {
@@ -34,6 +71,7 @@ pub struct VaultBroker {
     secrets: SecretStore,
     bws: BwsClient,
     drops: DropFileStore,
+    writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl VaultBroker {
@@ -50,6 +88,7 @@ impl VaultBroker {
             secrets,
             bws: BwsClient::new(bws_bin_override),
             drops: DropFileStore::new(data_dir),
+            writes: Arc::default(),
         }
     }
 
@@ -189,36 +228,114 @@ impl VaultBroker {
         target_project_id: Option<&str>,
         note: Option<&str>,
     ) -> Result<StoredSecretOutcome, String> {
-        let key = validate_vault_key(raw_key)?;
+        let project_id = self.resolve_project_id(target_project_id);
+        self.save_to_bitwarden(raw_key, value, project_id.as_deref(), note, true)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn save_to_bitwarden(
+        &self,
+        raw_key: &str,
+        value: &str,
+        project_id: Option<&str>,
+        note: Option<&str>,
+        replace: bool,
+    ) -> Result<StoredSecretOutcome, VaultError> {
+        let key = validate_vault_key(raw_key).map_err(VaultError::Invalid)?;
         if value.is_empty() {
-            return Err("Secret value cannot be empty".to_string());
+            return Err(VaultError::Invalid(
+                "Secret value cannot be empty".to_string(),
+            ));
         }
+        let token = self.connected_token()?;
+        let project_id = project_id.ok_or(VaultError::NoProject)?;
 
-        if let Some(token) = self.access_token()? {
-            let project_id = self
-                .resolve_project_id(target_project_id)
-                .ok_or_else(|| {
-                    "Bitwarden project ID is required when BWS access token is configured"
-                        .to_string()
-                })?;
-            let meta = self
-                .bws
-                .upsert_secret(&token, &key, value, &project_id, note)
-                .await?;
-            return Ok(StoredSecretOutcome {
-                key: meta.key,
-                backend: "bitwarden".to_string(),
-                project_id: meta.project_id,
-            });
+        // why: looking the name up and then writing it must not interleave with another save.
+        let _writing = self.writes.lock().await;
+        let mut existing = self
+            .bws
+            .list_secrets(&token, Some(project_id))
+            .await
+            .map_err(VaultError::Bitwarden)?
+            .into_iter()
+            .filter(|record| record.key == key);
+        let found = existing.next();
+        if existing.next().is_some() {
+            return Err(VaultError::Duplicate(key));
         }
-
-        self.secrets
-            .set(&format!("{LOCAL_SECRET_PREFIX}{key}"), value)?;
+        if found.is_some() && !replace {
+            return Err(VaultError::AlreadyStored(key));
+        }
+        let existing_id = found.as_ref().map(|record| record.id.as_str());
+        let meta = self
+            .bws
+            .write_secret(&token, existing_id, &key, value, project_id, note)
+            .await
+            .map_err(VaultError::Bitwarden)?;
         Ok(StoredSecretOutcome {
-            key,
-            backend: "local_secret_store".to_string(),
-            project_id: None,
+            key: meta.key,
+            backend: "bitwarden".to_string(),
+            project_id: meta.project_id,
         })
+    }
+
+    pub async fn confirm_stored(
+        &self,
+        key: &str,
+        project_id: Option<&str>,
+    ) -> Result<ProjectSecretSource, VaultError> {
+        if let Some(token) = self.access_token().map_err(VaultError::Storage)? {
+            let records = self
+                .bws
+                .list_secrets(&token, project_id)
+                .await
+                .map_err(VaultError::Bitwarden)?;
+            let mut holders = HashSet::new();
+            for record in records.into_iter().filter(|record| record.key == key) {
+                if !holders.insert(record.project_id) {
+                    return Err(VaultError::Duplicate(key.to_string()));
+                }
+            }
+            if !holders.is_empty() {
+                return Ok(ProjectSecretSource::Bitwarden);
+            }
+        }
+        if self.has_local_copy(key) {
+            return Ok(ProjectSecretSource::ThisMachine);
+        }
+        Err(VaultError::NotFound(key.to_string()))
+    }
+
+    pub fn forget_local_copy(&self, db: &Database, key: &str, saved_for_project: Option<&str>) {
+        if !self.has_local_copy(key) {
+            return;
+        }
+        let removed = db.list_projects().and_then(|projects| {
+            let used_elsewhere = projects.iter().any(|project| {
+                Some(project.id.as_str()) != saved_for_project
+                    && project.vault_secret_keys.iter().any(|k| k == key)
+            });
+            if used_elsewhere || db.threads_outside_project_hold_vault_key(saved_for_project, key)? {
+                Ok(())
+            } else {
+                self.secrets.remove(&format!("{LOCAL_SECRET_PREFIX}{key}"))
+            }
+        });
+        if let Err(err) = removed {
+            eprintln!("[vault] {key} is in Bitwarden, but its local copy was not removed: {err}");
+        }
+    }
+
+    fn has_local_copy(&self, key: &str) -> bool {
+        self.secrets
+            .contains(&format!("{LOCAL_SECRET_PREFIX}{key}"))
+    }
+
+    fn connected_token(&self) -> Result<String, VaultError> {
+        self.access_token()
+            .map_err(VaultError::Storage)?
+            .ok_or(VaultError::NotConnected)
     }
 
     pub async fn resolve_env_for_keys(
@@ -313,9 +430,15 @@ impl VaultBroker {
 pub fn validate_vault_key(raw: &str) -> Result<String, String> {
     let key = validate_runtime_env_name(raw)?;
     if key == REUSED_LOGIN_KEY || is_forbidden_injected_env_key(&key) {
-        return Err(format!(
-            "Secret key '{key}' is reserved and cannot be kept in the vault"
-        ));
+        return Err(match key.as_str() {
+            "ANTHROPIC_API_KEY" | "ANTHROPIC_AUTH_TOKEN" => format!(
+                "'{key}' cannot be kept in the vault: it could switch Claude to paid API billing."
+            ),
+            name if name == "LINEAR_API_KEY" || name.starts_with("SLACK_") => {
+                format!("Save '{key}' in Settings → Integrations instead.")
+            }
+            _ => format!("Secret key '{key}' is reserved and cannot be kept in the vault"),
+        });
     }
     Ok(key)
 }

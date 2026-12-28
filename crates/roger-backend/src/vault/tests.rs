@@ -5,7 +5,7 @@ use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus};
 use crate::coordination::orchestrator::vault_cards::{resolve_turn_secrets, VaultCardError};
 use crate::db::Database;
 use crate::mcp::secrets::SecretStore;
-use crate::models::CreateProjectReq;
+use crate::models::{CreateProjectReq, Project};
 use crate::runtime::acp_manager::AcpTurnRequest;
 use crate::runtime::acp_transport::{strip_integration_credentials, STRIPPED_CREDENTIAL_ENV_VARS};
 use crate::runtime::agent_registry::AgentRegistry;
@@ -13,8 +13,9 @@ use crate::worker::protocol::WorkerNodeRecord;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use roger_protocol::{
-    AppSettings as ProtoAppSettings, StateSnapshotBundle, VaultApproveCardReq, VaultCard,
-    VaultCardKind, VaultCardStatus, VaultConfigUpdateReq, VaultSubmitCardReq,
+    AppSettings as ProtoAppSettings, ProjectSecretSource, ProjectSecrets, PutProjectSecretReq,
+    StateSnapshotBundle, VaultApproveCardReq, VaultCard, VaultCardKind, VaultCardStatus,
+    VaultConfigUpdateReq, VaultState, VaultSubmitCardReq,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -84,6 +85,9 @@ if args[:2] == ["secret", "list"]:
 
 if args[:2] == ["secret", "create"]:
     key, value, project_id = args[2], args[3], args[4]
+    if data.get("echo_secret_create"):
+        sys.stderr.write(f"rejected token={{token}} args={{sys.argv[1:]}}\n")
+        sys.exit(4)
     if value == "TRIGGER_STDERR_LEAK":
         sys.stderr.write(f"fatal bws error token={{token}} value={{value}}\n")
         sys.exit(2)
@@ -972,4 +976,641 @@ fn a_named_key_file_may_hold_any_text() {
     }
     assert!(drops::parse_drop_payload("BW_SESSION=", Some("BW_SESSION")).is_err());
     assert!(drops::parse_drop_payload("BW_SESSION=abc", None).is_err());
+}
+
+struct Api {
+    app: axum::Router,
+    seen: std::sync::Mutex<String>,
+}
+
+impl Api {
+    fn new(state: &AppState) -> Self {
+        Self {
+            app: crate::build_app(state.clone(), Arc::new(String::new())),
+            seen: Default::default(),
+        }
+    }
+
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let json = body_json(response).await;
+        self.seen.lock().unwrap().push_str(&json.to_string());
+        (status, json)
+    }
+
+    async fn list(&self, project: &str) -> ProjectSecrets {
+        let uri = format!("/api/projects/{project}/secrets");
+        let (status, json) = self.call("GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        serde_json::from_value(json).unwrap()
+    }
+
+    async fn put(&self, project: &str, key: &str, body: Value) -> (StatusCode, Value) {
+        let uri = format!("/api/projects/{project}/secrets/{key}");
+        self.call("PUT", &uri, Some(body)).await
+    }
+
+    async fn delete(&self, project: &str, key: &str) -> StatusCode {
+        let uri = format!("/api/projects/{project}/secrets/{key}");
+        self.call("DELETE", &uri, None).await.0
+    }
+
+    fn assert_never_showed(&self, values: &[&str]) {
+        let seen = self.seen.lock().unwrap();
+        for value in values {
+            assert!(!seen.contains(value), "a response showed {value}");
+        }
+    }
+}
+
+fn new_project(state: &AppState, name: &str, bitwarden: Option<&str>) -> String {
+    state
+        .db
+        .create_project(CreateProjectReq {
+            name: name.into(),
+            vault_project_id: bitwarden.map(str::to_string),
+            ..Default::default()
+        })
+        .unwrap()
+        .id
+}
+
+fn project(state: &AppState, id: &str) -> Project {
+    state.db.get_project(id).unwrap().unwrap()
+}
+
+fn project_task(state: &AppState, project_id: &str) -> OrchTask {
+    store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Use keys".into(),
+            goal: "Use keys".into(),
+            project_id: Some(project_id.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+async fn turn_env(state: &AppState, project_id: &str) -> BTreeMap<String, String> {
+    let task = project_task(state, project_id);
+    resolve_turn_secrets(state, &task, Some(&project(state, project_id)))
+        .await
+        .0
+}
+
+fn set_local(state: &AppState, key: &str, value: &str) {
+    state
+        .mcp
+        .secrets()
+        .set(&format!("{LOCAL_SECRET_PREFIX}{key}"), value)
+        .unwrap();
+}
+
+fn local(state: &AppState, key: &str) -> Option<String> {
+    state
+        .mcp
+        .secrets()
+        .get(&format!("{LOCAL_SECRET_PREFIX}{key}"))
+        .unwrap()
+}
+
+fn add_mock_secret(store_path: &Path, key: &str, value: &str, bitwarden_project: &str) {
+    let mut data: Value = serde_json::from_str(&fs::read_to_string(store_path).unwrap()).unwrap();
+    let secrets = data["secrets"].as_array_mut().unwrap();
+    let id = format!("added-{}", secrets.len());
+    secrets.push(json!({ "id": id, "key": key, "value": value, "projectId": bitwarden_project }));
+    fs::write(store_path, data.to_string()).unwrap();
+}
+
+async fn ask_for_secret(state: &AppState, task_id: &str, args: Value) -> String {
+    let auth = AuthContext::AgentSession(state.session_tokens.mint(task_id, "claude", "/tmp"));
+    let asked = unwrap_tool_json(
+        state
+            .vault_cards
+            .tool_request_secret(state, &auth, &args)
+            .await,
+    );
+    asked["card_id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn two_projects_get_their_own_bitwarden_value_for_one_name() {
+    let tmp = make_temp_dir("roger-vault-two-projects");
+    let (state, _) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let dev = new_project(&state, "Dev app", None);
+    let prod = new_project(&state, "Prod app", Some("bws-proj-2"));
+
+    let (status, saved) = api
+        .put(
+            &dev,
+            "DEMO_API_KEY",
+            json!({ "value": "  fake-dev-value\n", "bitwarden_project_id": "bws-proj-1" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({ "key": "DEMO_API_KEY", "source": "bitwarden" })
+    );
+    let (status, saved) = api
+        .put(&prod, "DEMO_API_KEY", json!({ "value": "fake-prod-value" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    assert_eq!(
+        project(&state, &dev).vault_project_id.as_deref(),
+        Some("bws-proj-1")
+    );
+    assert_eq!(
+        turn_env(&state, &dev).await["DEMO_API_KEY"],
+        "fake-dev-value"
+    );
+    assert_eq!(
+        turn_env(&state, &prod).await["DEMO_API_KEY"],
+        "fake-prod-value"
+    );
+    api.assert_never_showed(&["fake-dev-value", "fake-prod-value", FAKE_TOKEN]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn without_bitwarden_no_route_or_card_saves_a_value() {
+    let tmp = make_temp_dir("roger-vault-no-bitwarden");
+    let (state, store_path) = vault_state(&tmp);
+    state.vault.clear_config().unwrap();
+    let api = Api::new(&state);
+    let app_project = new_project(&state, "App", None);
+
+    let (status, refused) = api
+        .put(
+            &app_project,
+            "DEMO_API_KEY",
+            json!({ "value": "fake-route-value", "bitwarden_project_id": "bws-proj-1" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("Connect Bitwarden in Settings → Integrations"));
+    let listed = api.list(&app_project).await;
+    assert_eq!(listed.vault, VaultState::NotConnected);
+    assert!(project(&state, &app_project).vault_project_id.is_none());
+    assert!(project(&state, &app_project).vault_secret_keys.is_empty());
+
+    let task = project_task(&state, &app_project);
+    let card_id = ask_for_secret(
+        &state,
+        &task.id,
+        json!({ "key": "DEMO_API_KEY", "grant_to_project": true }),
+    )
+    .await;
+    let (status, refused) = api
+        .call(
+            "POST",
+            &format!("/api/vault/cards/{card_id}/submit"),
+            Some(json!({ "value": "fake-card-value" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("Connect Bitwarden"));
+    let card = state.vault_cards.list_pending().remove(0);
+    assert!(card.error.unwrap().contains("Connect Bitwarden"));
+
+    let (drop_card, drop_path) = capture_fake_drop(&state, &task.id, "OTHER_API_KEY").await;
+    let err = state
+        .vault_cards
+        .approve_card(&state, &drop_card, approve_req())
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("Connect Bitwarden"));
+    assert!(drop_path.exists());
+    assert_eq!(state.vault_cards.list_pending().len(), 2);
+
+    assert_eq!(state.vault.status().local_fallback_count, 0);
+    assert_eq!(mock_secret_count(&store_path), 0);
+    assert!(project(&state, &app_project).vault_secret_keys.is_empty());
+
+    set_local(&state, "OLD_API_KEY", "fake-old-value");
+    let task = task_with_keys(&state, &["OLD_API_KEY"]);
+    let (env, _) = resolve_turn_secrets(&state, &task, None).await;
+    assert_eq!(env["OLD_API_KEY"], "fake-old-value");
+    api.assert_never_showed(&["fake-route-value", "fake-card-value", "fake-old-value"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_project_key_is_added_allowed_replaced_and_removed() {
+    let tmp = make_temp_dir("roger-vault-project-keys");
+    let (state, store_path) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let first = new_project(&state, "First", Some("bws-proj-1"));
+    let second = new_project(&state, "Second", None);
+    add_mock_secret(
+        &store_path,
+        "SPARE_API_KEY",
+        "fake-spare-value",
+        "bws-proj-1",
+    );
+    add_mock_secret(
+        &store_path,
+        "LINEAR_API_KEY",
+        "fake-linear-value",
+        "bws-proj-1",
+    );
+
+    let body = json!({ "value": "fake-first-value" });
+    assert_eq!(
+        api.put(&first, "DEMO_API_KEY", body).await.0,
+        StatusCode::OK
+    );
+    let (status, refused) = api
+        .put(
+            &first,
+            "DEMO_API_KEY",
+            json!({ "value": "fake-second-value" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"], "DEMO_API_KEY is already in Bitwarden.");
+    assert_eq!(
+        turn_env(&state, &first).await["DEMO_API_KEY"],
+        "fake-first-value"
+    );
+
+    let body = json!({ "value": "fake-second-value", "replace": true });
+    assert_eq!(
+        api.put(&first, "DEMO_API_KEY", body).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        turn_env(&state, &first).await["DEMO_API_KEY"],
+        "fake-second-value"
+    );
+    assert_eq!(mock_secret_count(&store_path), 3);
+
+    let (status, refused) = api.put(&second, "DEMO_API_KEY", json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "Choose a Bitwarden project first.");
+    let link = json!({ "bitwarden_project_id": "bws-proj-1" });
+    let (status, refused) = api.put(&second, "ABSENT_API_KEY", link.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(project(&state, &second).vault_project_id.is_none());
+
+    let unlinked = api.list(&second).await;
+    assert_eq!(unlinked.vault, VaultState::NotLinked);
+    assert!(unlinked.available.is_empty());
+
+    assert_eq!(
+        api.put(&second, "DEMO_API_KEY", link).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        turn_env(&state, &second).await["DEMO_API_KEY"],
+        "fake-second-value"
+    );
+
+    let empty = json!({ "value": "  \n" });
+    assert_eq!(
+        api.put(&first, "BLANK_API_KEY", empty).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    for (key, hint) in [
+        ("LINEAR_API_KEY", "Settings → Integrations"),
+        ("SLACK_BOT_TOKEN", "Settings → Integrations"),
+        ("ANTHROPIC_API_KEY", "paid API billing"),
+        ("ANTHROPIC_AUTH_TOKEN", "paid API billing"),
+        ("PATH", "reserved"),
+    ] {
+        let (status, refused) = api
+            .put(&first, key, json!({ "value": "fake-x-value" }))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            refused["error"].as_str().unwrap().contains(hint),
+            "{refused}"
+        );
+    }
+    let missing = api.put(
+        "proj-none",
+        "DEMO_API_KEY",
+        json!({ "value": "fake-x-value" }),
+    );
+    assert_eq!(missing.await.0, StatusCode::NOT_FOUND);
+    let (status, _) = api
+        .call("GET", "/api/projects/proj-none/secrets", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    state
+        .db
+        .add_project_vault_key(&first, "GONE_API_KEY", None)
+        .unwrap();
+    set_local(&state, "OLD_API_KEY", "fake-old-value");
+    assert_eq!(
+        api.put(&first, "OLD_API_KEY", json!({})).await.1["source"],
+        "this_machine"
+    );
+    let listed = api.list(&first).await;
+    assert_eq!(listed.vault, VaultState::Ready);
+    assert_eq!(
+        listed
+            .secrets
+            .iter()
+            .map(|s| (s.key.as_str(), s.source))
+            .collect::<Vec<_>>(),
+        [
+            ("DEMO_API_KEY", ProjectSecretSource::Bitwarden),
+            ("GONE_API_KEY", ProjectSecretSource::Missing),
+            ("OLD_API_KEY", ProjectSecretSource::ThisMachine),
+        ]
+    );
+    assert_eq!(listed.available, ["SPARE_API_KEY"]);
+
+    let thread = project_task(&state, &first);
+    let elsewhere = project_task(&state, &second);
+    for task in [&thread, &elsewhere] {
+        store::add_task_vault_secret_key(&state.db, &task.id, "DEMO_API_KEY").unwrap();
+    }
+    assert_eq!(api.delete(&first, "DEMO_API_KEY").await, StatusCode::OK);
+    assert_eq!(api.delete(&first, "DEMO_API_KEY").await, StatusCode::OK);
+    assert!(!project(&state, &first)
+        .vault_secret_keys
+        .contains(&"DEMO_API_KEY".to_string()));
+    let keys_of = |id: &str| {
+        store::get_task(&state.db, id)
+            .unwrap()
+            .unwrap()
+            .vault_secret_keys
+    };
+    assert!(keys_of(&thread.id).is_empty());
+    assert_eq!(keys_of(&elsewhere.id), ["DEMO_API_KEY"]);
+    assert_eq!(project(&state, &second).vault_secret_keys, ["DEMO_API_KEY"]);
+    assert_eq!(mock_secret_count(&store_path), 3);
+
+    api.assert_never_showed(&[
+        "fake-first-value",
+        "fake-second-value",
+        "fake-spare-value",
+        "fake-old-value",
+        FAKE_TOKEN,
+    ]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_name_bitwarden_holds_twice_is_neither_saved_nor_allowed() {
+    let tmp = make_temp_dir("roger-vault-duplicate");
+    let (state, store_path) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let app_project = new_project(&state, "App", Some("bws-proj-1"));
+    add_mock_secret(&store_path, "DEMO_API_KEY", "fake-one-value", "bws-proj-1");
+    let task = project_task(&state, &app_project);
+    let allow_card = ask_for_secret(&state, &task.id, json!({ "key": "DEMO_API_KEY" })).await;
+    add_mock_secret(&store_path, "DEMO_API_KEY", "fake-two-value", "bws-proj-1");
+
+    for body in [
+        json!({ "value": "fake-new-value", "replace": true }),
+        json!({ "value": "fake-new-value" }),
+        json!({}),
+    ] {
+        let (status, refused) = api.put(&app_project, "DEMO_API_KEY", body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(refused["error"].as_str().unwrap().contains("in Bitwarden"));
+    }
+    let err = state
+        .vault_cards
+        .approve_card(&state, &allow_card, approve_req())
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("more than one"), "{}", err.message());
+    assert_eq!(state.vault_cards.list_pending().len(), 1);
+    let task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+    assert!(task.vault_secret_keys.is_empty());
+    assert!(project(&state, &app_project).vault_secret_keys.is_empty());
+    assert_eq!(mock_secret_count(&store_path), 2);
+    api.assert_never_showed(&["fake-one-value", "fake-two-value", "fake-new-value"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_local_value_goes_only_after_bitwarden_confirms_and_nobody_else_uses_it() {
+    let tmp = make_temp_dir("roger-vault-local-cleanup");
+    let (state, store_path) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let mine = new_project(&state, "Mine", None);
+    let other = new_project(&state, "Other", None);
+    set_local(&state, "DEMO_API_KEY", "fake-local-value");
+    state
+        .db
+        .add_project_vault_key(&other, "DEMO_API_KEY", None)
+        .unwrap();
+    let body = json!({ "value": "fake-new-value", "bitwarden_project_id": "bws-proj-2" });
+
+    set_mock_flag(&store_path, "echo_secret_create", true);
+    let mut events = state.events.subscribe();
+    let (status, failed) = api.put(&mine, "DEMO_API_KEY", body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert!(failed["error"].as_str().unwrap().contains("[REDACTED]"));
+    assert_eq!(
+        local(&state, "DEMO_API_KEY").as_deref(),
+        Some("fake-local-value")
+    );
+    assert!(project(&state, &mine).vault_project_id.is_none());
+    assert!(project(&state, &mine).vault_secret_keys.is_empty());
+    set_mock_flag(&store_path, "echo_secret_create", false);
+
+    assert_eq!(api.put(&mine, "DEMO_API_KEY", body).await.0, StatusCode::OK);
+    assert_eq!(
+        local(&state, "DEMO_API_KEY").as_deref(),
+        Some("fake-local-value")
+    );
+
+    assert_eq!(api.delete(&other, "DEMO_API_KEY").await, StatusCode::OK);
+    let body = json!({ "value": "fake-newer-value", "replace": true });
+    assert_eq!(api.put(&mine, "DEMO_API_KEY", body).await.0, StatusCode::OK);
+    assert_eq!(local(&state, "DEMO_API_KEY"), None);
+
+    set_local(&state, "CARD_API_KEY", "fake-card-local-value");
+    let task = project_task(&state, &mine);
+    let card_id = ask_for_secret(
+        &state,
+        &task.id,
+        json!({ "key": "CARD_API_KEY", "replace": true, "grant_to_project": true }),
+    )
+    .await;
+    let (status, stored) = api
+        .call(
+            "POST",
+            &format!("/api/vault/cards/{card_id}/submit"),
+            Some(json!({ "value": "fake-card-value" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(local(&state, "CARD_API_KEY"), None);
+    assert_eq!(
+        turn_env(&state, &mine).await["CARD_API_KEY"],
+        "fake-card-value"
+    );
+
+    set_mock_flag(&store_path, "fail_secret_list", true);
+    let listed = api.list(&mine).await;
+    assert_eq!(listed.vault, VaultState::Unreachable);
+    assert!(listed.error.unwrap().contains("bws unreachable"));
+    assert!(listed
+        .secrets
+        .iter()
+        .all(|s| s.source == ProjectSecretSource::Unknown));
+
+    let secrets = [
+        "fake-local-value",
+        "fake-new-value",
+        "fake-newer-value",
+        "fake-card-value",
+        "fake-card-local-value",
+        FAKE_TOKEN,
+    ];
+    api.assert_never_showed(&secrets);
+    let mut recorded = serde_json::to_string(
+        &crate::coordination::orchestrator::store::list_events(&state.db, 500).unwrap(),
+    )
+    .unwrap();
+    while let Ok(event) = events.try_recv() {
+        recorded.push_str(&serde_json::to_string(&event).unwrap());
+    }
+    recorded.push_str(&fs::read_to_string(tmp.join("vault_cards.json")).unwrap());
+    recorded.push_str(&format!(
+        "{:?}",
+        PutProjectSecretReq {
+            value: Some("fake-new-value".into()),
+            ..Default::default()
+        }
+    ));
+    for secret in secrets {
+        assert!(!recorded.contains(secret), "recorded {secret}");
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_local_value_stays_while_a_thread_elsewhere_still_reads_it() {
+    let tmp = make_temp_dir("roger-vault-local-held");
+    let (state, _) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let mine = new_project(&state, "Mine", Some("bws-proj-1"));
+    let other = new_project(&state, "Other", None);
+
+    set_local(&state, "DEMO_API_KEY", "fake-local-value");
+    let elsewhere = project_task(&state, &other);
+    store::add_task_vault_secret_key(&state.db, &elsewhere.id, "DEMO_API_KEY").unwrap();
+    let body = json!({ "value": "fake-new-value" });
+    assert_eq!(api.put(&mine, "DEMO_API_KEY", body).await.0, StatusCode::OK);
+    assert_eq!(
+        local(&state, "DEMO_API_KEY").as_deref(),
+        Some("fake-local-value")
+    );
+
+    set_local(&state, "CARD_API_KEY", "fake-card-local-value");
+    let task = project_task(&state, &mine);
+    let card_id = ask_for_secret(
+        &state,
+        &task.id,
+        json!({ "key": "CARD_API_KEY", "replace": true, "target_project_id": "bws-proj-2" }),
+    )
+    .await;
+    let (status, stored) = api
+        .call(
+            "POST",
+            &format!("/api/vault/cards/{card_id}/submit"),
+            Some(json!({ "value": "fake-card-value" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(
+        local(&state, "CARD_API_KEY").as_deref(),
+        Some("fake-card-local-value")
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn agents_are_refused_on_every_project_secret_route() {
+    let tmp = make_temp_dir("roger-vault-agent-routes");
+    let (state, store_path) = vault_state(&tmp);
+    let app_project = new_project(&state, "App", Some("bws-proj-1"));
+    state
+        .db
+        .add_project_vault_key(&app_project, "DEMO_API_KEY", None)
+        .unwrap();
+    let task = project_task(&state, &app_project);
+    let token = state.session_tokens.mint(&task.id, "claude", "/tmp").token;
+    let app = crate::build_app(state.clone(), Arc::new(String::new()));
+    let list = format!("/api/projects/{app_project}/secrets");
+    for (method, uri) in [
+        ("GET", list.clone()),
+        ("PUT", format!("{list}/OTHER_API_KEY")),
+        ("DELETE", format!("{list}/DEMO_API_KEY")),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(r#"{"value":"fake-agent-value"}"#))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method}");
+    }
+    assert_eq!(mock_secret_count(&store_path), 0);
+    assert_eq!(
+        project(&state, &app_project).vault_secret_keys,
+        ["DEMO_API_KEY"]
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn editing_a_project_keeps_the_keys_added_to_it() {
+    let tmp = make_temp_dir("roger-vault-patch-project");
+    let (state, _) = vault_state(&tmp);
+    let api = Api::new(&state);
+    let app_project = new_project(&state, "App", None);
+    let body = json!({ "value": "fake-stored-value", "bitwarden_project_id": "bws-proj-2" });
+    assert_eq!(
+        api.put(&app_project, "DEMO_API_KEY", body).await.0,
+        StatusCode::OK
+    );
+
+    let (status, patched) = api
+        .call(
+            "PATCH",
+            &format!("/api/projects/{app_project}"),
+            Some(json!({ "description": "Edited" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["vault_secret_keys"], json!(["DEMO_API_KEY"]));
+    assert_eq!(patched["vault_project_id"], "bws-proj-2");
+
+    let _ = fs::remove_dir_all(&tmp);
 }

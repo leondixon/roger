@@ -141,9 +141,15 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     }
 
     root = root.children(crate::features::setup::build_setup_modal(ctx));
-    root = root.children(crate::features::settings::build_settings_modal(ctx));
+    // why: Settings opened from a paused card or the project editor has to sit above it.
+    let settings_on_top = ctx.state.paused_card_task_id.is_some()
+        || ctx.state.features.shell.project_editor.is_some();
+    let settings = || crate::features::settings::build_settings_modal(ctx);
+    root = root.children((!settings_on_top).then(settings).flatten());
     root = root.children(crate::features::cards::build_paused_card(ctx));
     root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(settings_on_top.then(settings).flatten());
+    root = root.children(crate::features::shell::api_key_modal(ctx));
     root = root.children(crate::features::settings::busy_update_modal(ctx));
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));

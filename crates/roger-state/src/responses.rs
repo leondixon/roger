@@ -1202,6 +1202,12 @@ impl AppState {
         match reply {
             VaultReply::Status(status) => {
                 self.features.settings.vault_status = *status;
+                if self.features.settings.vault_projects.is_empty()
+                    && self.features.shell.api_keys.dialog.open
+                    && self.features.settings.vault_status.configured
+                {
+                    self.enqueue(VaultCommand::ListProjects {});
+                }
             }
             VaultReply::SaveConfig(status) => {
                 self.features.settings.vault_status = *status;
@@ -1212,6 +1218,7 @@ impl AppState {
                     .fields
                     .remove(crate::features::settings::field::BWS_DEFAULT_PROJECT_ID);
                 self.set_success_toast("Bitwarden Vault settings saved");
+                self.reload_api_keys();
             }
             VaultReply::ClearConfig(status) => {
                 self.features.settings.vault_status = *status;
@@ -1220,6 +1227,7 @@ impl AppState {
                 self.features.settings.vault_test = None;
                 self.features.settings.vault_projects.clear();
                 self.set_info_toast("Bitwarden Vault settings cleared");
+                self.reload_api_keys();
             }
             VaultReply::Test(resp) => {
                 let resp = *resp;
@@ -1254,6 +1262,13 @@ impl AppState {
                     self.forget_vault_card(id);
                 }
             }
+            VaultReply::ProjectSecrets(list) => {
+                if let VaultCommand::ProjectSecrets { project_id } = command {
+                    self.receive_project_secrets(project_id, *list);
+                }
+            }
+            VaultReply::PutProjectSecret(_) => self.api_key_saved(command),
+            VaultReply::RemoveProjectSecret(_) => self.api_key_removed(command),
         }
     }
 
@@ -1275,7 +1290,9 @@ impl AppState {
             }
         }
         if let ApiCommand::Vault(command) = command {
-            if self.vault_card_failed(command, &error.message) {
+            if self.vault_card_failed(command, &error.message)
+                || self.api_key_failed(command, error)
+            {
                 return true;
             }
             match command {

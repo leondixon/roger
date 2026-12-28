@@ -8,6 +8,7 @@ impl AppState {
             || self.setup_open
             || shell.search.is_some()
             || shell.project_editor.is_some()
+            || shell.api_keys.dialog.open
             || shell.lightbox.is_some()
             || self.features.dock.flag.is_some()
             || self.features.dock.confirm_remove.is_some()

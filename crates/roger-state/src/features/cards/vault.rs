@@ -194,7 +194,7 @@ impl AppState {
                 None
             }
             VaultCardAction::Submit => {
-                if self.vault_card_busy(&id) {
+                if self.vault_card_busy(&id) || !self.features.settings.vault_status.configured {
                     return None;
                 }
                 let value = self.vault_card_value(&id).to_string();
@@ -228,7 +228,9 @@ impl AppState {
                 Some(effect)
             }
             VaultCardAction::Approve => {
-                if self.vault_card_busy(&id) {
+                let needs_bitwarden = card.kind != VaultCardKind::AllowStored
+                    && !self.features.settings.vault_status.configured;
+                if self.vault_card_busy(&id) || needs_bitwarden {
                     return None;
                 }
                 let target_project_id = {

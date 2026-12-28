@@ -6,6 +6,7 @@ use crate::logic::threads::restart_resume::{
 };
 use crate::{AppState, BackendEffect};
 
+mod api_keys;
 mod catch_up;
 mod commands;
 mod connection;
@@ -19,6 +20,7 @@ mod restart;
 mod search;
 mod trust;
 mod updates;
+pub use api_keys::{ApiKeyDialog, ApiKeys, API_KEY_FIELD, API_KEY_NAME, API_KEY_VALUE};
 pub use connection::FirstLoad;
 pub use keys::KeyContext;
 pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
@@ -26,7 +28,7 @@ pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, BehindOriginPill, ProjectForm, ProjectValues, RunCommandDraft, RunPart,
     MAX_RUN_COMMANDS, PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_ORIGIN_URL,
-    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS, PROJECT_VAULT_KEYS, PROJECT_VAULT_PROJECT_ID,
+    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 pub use quick::{QuickEntry, QuickMessage};
 pub use reporter::InlineAlert;
@@ -74,6 +76,8 @@ pub struct ShellState {
     pub search: Option<Search>,
     pub project_editor: Option<Option<String>>,
     pub project_form: ProjectForm,
+    #[serde(skip)]
+    pub api_keys: ApiKeys,
     pub quick: QuickEntry,
     pub trust: TrustPrompt,
     pub lightbox: Option<Lightbox>,
@@ -134,6 +138,7 @@ impl AppState {
             ShellAction::OpenProjectEditor(id) => self.open_project_form(id),
             ShellAction::CloseProjectEditor => self.close_project_form(),
             ShellAction::Project(action) => return self.apply_project_form(action),
+            ShellAction::ApiKey(action) => return self.apply_api_key(action),
             ShellAction::QuickPicker => {
                 let quick = &mut self.features.shell.quick;
                 quick.picking = !quick.picking && !quick.sending;
@@ -192,7 +197,11 @@ impl AppState {
         if shell.lightbox.take().is_some() || shell.search.take().is_some() {
             return true;
         }
-        let editing = shell.project_editor.is_some();
+        if self.dismiss_api_key_dialog() {
+            return true;
+        }
+        // why: Settings opened from the project editor is drawn above it, so it closes first.
+        let editing = self.features.shell.project_editor.is_some() && !self.settings_open;
         if editing {
             self.close_project_form();
         }

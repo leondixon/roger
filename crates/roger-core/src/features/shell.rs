@@ -33,12 +33,35 @@ pub enum PaletteCommand {
     AddProject,
     Shortcuts,
     Integrations,
+    AddApiKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchTarget {
     Thread(String),
     Command(PaletteCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApiKeyAction {
+    Open {
+        project_id: Option<String>,
+        key: Option<String>,
+    },
+    Close,
+    SelectProject(String),
+    SelectBitwardenProject(String),
+    ToggleReveal,
+    Submit,
+    UseExisting,
+    Allow {
+        project_id: String,
+        key: String,
+    },
+    Remove {
+        project_id: String,
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +112,7 @@ pub enum ShellAction {
         natural: Option<Size>,
         failed: bool,
     },
+    ApiKey(ApiKeyAction),
     ClearField(String),
     OpenChatTarget(String),
     Reload,

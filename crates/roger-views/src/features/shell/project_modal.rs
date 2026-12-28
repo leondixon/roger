@@ -1,4 +1,4 @@
-use super::{dialog_modal, DialogSpec};
+use super::{api_keys, dialog_modal, DialogSpec};
 use crate::features::settings::widgets::{mix, switch_md};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -16,7 +16,6 @@ use roger_protocol::{
 use roger_state::features::shell::{
     run_field, ProjectForm, RunCommandDraft, RunPart, MAX_RUN_COMMANDS, PROJECT_DESCRIPTION,
     PROJECT_NAME, PROJECT_ORIGIN_URL, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
-    PROJECT_VAULT_KEYS, PROJECT_VAULT_PROJECT_ID,
 };
 use roger_state::logic::integrations::colors::{swatch, BOT_SWATCHES};
 use roger_state::AppState;
@@ -24,7 +23,7 @@ use roger_state::AppState;
 const MODAL: &str = "project-modal";
 const WIDTH: f32 = 520.0;
 
-fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element {
+pub(super) fn close_button(ctx: &RenderCtx<'_>, test_id: &str, action: UiAction) -> Element {
     let tokens = ctx.tokens;
     let hovered = ctx.is_hovered(test_id);
     let bg = if hovered {
@@ -290,20 +289,7 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
             &values.linear_team_keys,
             "ENG, AOE",
         )))
-        .child(group(ctx, "Vault secret keys (comma-separated)").child(input_mono(
-            ctx,
-            PROJECT_VAULT_KEYS,
-            "Vault secret keys (comma-separated)",
-            &values.vault_secret_keys,
-            "GEMINI_API_KEY, OPENAI_API_KEY",
-        )))
-        .child(group(ctx, "Bitwarden project ID (optional)").child(input_mono(
-            ctx,
-            PROJECT_VAULT_PROJECT_ID,
-            "Bitwarden project ID (optional)",
-            &values.vault_project_id,
-            "00000000-0000-0000-0000-000000000000",
-        )))
+        .child(api_keys::section(ctx))
         .child(run_commands(ctx))
         .child(switch_row(
             ctx,
@@ -834,7 +820,7 @@ fn prefix_note(ctx: &RenderCtx<'_>) -> Option<Element> {
     Some(row.child(paragraph(text, 11.5, color, 1.35)))
 }
 
-fn group(ctx: &RenderCtx<'_>, title: &str) -> Element {
+pub(super) fn group(ctx: &RenderCtx<'_>, title: &str) -> Element {
     let tokens = ctx.tokens;
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
@@ -947,7 +933,7 @@ fn card_input(
         .child(text_field(ctx.ui, id, props, tokens).with_label(name))
 }
 
-fn form_button(
+pub(super) fn form_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
     text: &str,
@@ -1035,7 +1021,7 @@ fn form_button(
     btn.child(label(text, font_size, FontWeight::Medium, fg))
 }
 
-fn disabled_unless(element: Element, enabled: bool) -> Element {
+pub(super) fn disabled_unless(element: Element, enabled: bool) -> Element {
     if enabled {
         element
     } else {
