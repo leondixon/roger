@@ -409,6 +409,7 @@ impl AppState {
             auto_sync_configs: !self.features.settings.draft.pair_without_sync,
             routing_priority: None,
             max_slots_override: None,
+            projects_root: None,
         };
         self.request(WorkerCommand::Pair { body })
     }

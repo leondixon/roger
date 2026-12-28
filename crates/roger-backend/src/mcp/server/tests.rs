@@ -962,6 +962,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
         .create_project(CreateProjectReq {
             name: "demo-repo".into(),
             path: Some(ws.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             description: String::new(),
             default_use_worktree: None,

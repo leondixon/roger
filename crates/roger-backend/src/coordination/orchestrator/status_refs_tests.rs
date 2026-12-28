@@ -904,6 +904,7 @@ async fn internal_ticket_ids_resolve_in_status_refs_search_and_mcp() {
                 name: "roger".into(),
                 description: String::new(),
                 path: None,
+                github: None,
                 color: String::new(),
                 default_use_worktree: None,
                 auto_push_on_merge: None,

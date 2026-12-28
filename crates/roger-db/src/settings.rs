@@ -381,6 +381,9 @@ impl Database {
             s.node_routing_excluded_nodes =
                 roger_backend_models::models::normalize_node_routing_excluded_nodes(&v);
         }
+        if let Some(v) = req.projects_root {
+            s.projects_root = v.trim().to_string();
+        }
         self.save_settings(&s)?;
         Ok(s)
     }

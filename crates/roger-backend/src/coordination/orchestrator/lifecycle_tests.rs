@@ -83,6 +83,7 @@ pub(super) async fn fixture() -> Fixture {
             name: "LifecycleRepo".into(),
             description: String::new(),
             path: Some(repo.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,

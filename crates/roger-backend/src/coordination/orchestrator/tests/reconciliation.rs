@@ -40,6 +40,7 @@ async fn zombie_half_deleted_worktree_guard_and_startup_reconciliation() {
             name: "roger".into(),
             description: String::new(),
             path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: Some(true),
             auto_push_on_merge: None,

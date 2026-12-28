@@ -71,6 +71,7 @@ pub struct OpenPairCardReq {
     pub pairing_token: Option<String>,
     pub node_id: Option<String>,
     pub auto_sync_configs: bool,
+    pub projects_root: Option<String>,
     pub source_task_id: Option<String>,
     pub source_title: Option<String>,
 }
@@ -151,6 +152,7 @@ impl WorkerPairCards {
             pairing_token,
             node_id,
             auto_sync_configs,
+            projects_root,
             source_task_id,
             source_title,
         } = req;
@@ -227,6 +229,7 @@ impl WorkerPairCards {
                 has_token,
                 token_preview,
                 auto_sync_configs,
+                projects_root,
                 source_task_id,
                 source_title,
                 existing_worker,
@@ -408,6 +411,7 @@ impl WorkerPairCards {
                         auto_sync_configs: req.auto_sync_configs,
                         routing_priority: None,
                         max_slots_override: None,
+                        projects_root: req.projects_root.clone(),
                     },
                 )
                 .await
@@ -515,6 +519,7 @@ fn open_from_tool(state: &AppState, auth: &AuthContext, args: &Value) -> Result<
                 pairing_token,
                 node_id,
                 auto_sync_configs,
+                projects_root: None,
                 source_task_id,
                 source_title,
             },
@@ -726,6 +731,8 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         cpu_model: caps.cpu_model,
         gpu_model: caps.gpu_model,
         gpu_vram_mb: caps.gpu_vram_mb,
+        projects_root: caps.projects_root,
+        repo_paths: caps.repo_paths,
     }
 }
 

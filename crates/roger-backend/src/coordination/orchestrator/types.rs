@@ -270,6 +270,8 @@ pub struct OrchTask {
     pub goal: String,
     pub status: OrchTaskStatus,
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     pub branch: Option<String>,
     #[serde(default)]
     pub base_branch: Option<String>,
@@ -936,6 +938,11 @@ pub enum OrchEvent {
         hub: roger_protocol::BaseSyncOutcome,
         workers: Vec<(String, roger_protocol::OriginSync)>,
     },
+    RepoCheckoutUpdated {
+        repo_id: String,
+        node_id: String,
+        state: roger_protocol::CheckoutState,
+    },
 }
 
 impl OrchEvent {
@@ -974,6 +981,7 @@ impl OrchEvent {
             Self::WakeupStatus { .. } => "wakeup_status",
             Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
             Self::ProjectOriginStatus { .. } => "project_origin_status",
+            Self::RepoCheckoutUpdated { .. } => "repo_checkout_updated",
         }
     }
 
@@ -1010,7 +1018,8 @@ impl OrchEvent {
             | Self::WorkerPairCardUpdated { .. }
             | Self::WakeupStatus { .. }
             | Self::StandaloneChatUpdated { .. }
-            | Self::ProjectOriginStatus { .. } => None,
+            | Self::ProjectOriginStatus { .. }
+            | Self::RepoCheckoutUpdated { .. } => None,
         }
     }
 
@@ -1032,6 +1041,7 @@ impl OrchEvent {
                 | Self::WakeupStatus { .. }
                 | Self::TaskTestRunUpdated { .. }
                 | Self::ProjectOriginStatus { .. }
+                | Self::RepoCheckoutUpdated { .. }
         )
     }
 

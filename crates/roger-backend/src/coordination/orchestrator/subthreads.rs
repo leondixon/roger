@@ -257,6 +257,7 @@ async fn create_subthread(
             title: spec.title,
             goal: spec.goal,
             project_id: parent.project_id.clone(),
+            repo_id: parent.repo_id.clone(),
             branch: parent.branch.clone(),
             base_branch: parent.branch.clone(),
             worktree_path: None,

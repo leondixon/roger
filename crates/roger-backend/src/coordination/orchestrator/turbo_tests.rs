@@ -181,6 +181,7 @@ pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option
                 auto_sync_configs: false,
                 routing_priority: None,
                 max_slots_override: Some(slots),
+                projects_root: None,
             },
         )
         .await

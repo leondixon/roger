@@ -3316,6 +3316,7 @@ mod tests {
             goal: "Refine contracts".into(),
             status: crate::coordination::orchestrator::types::OrchTaskStatus::NeedsDecision,
             project_id: None,
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,

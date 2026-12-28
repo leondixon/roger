@@ -1107,6 +1107,7 @@ fn worker_pair_card_renders_and_dispatches_probe_and_pair() {
                 worker_url: "http://100.76.192.2:47822".into(),
                 pairing_token: None,
                 auto_sync_configs: true,
+                projects_root: None,
             },
         }]
     );

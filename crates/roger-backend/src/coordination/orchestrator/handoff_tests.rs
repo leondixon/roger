@@ -63,6 +63,7 @@ async fn setup_fixture() -> HandoffFixture {
             name: "TargetRepo".into(),
             description: String::new(),
             path: Some(target_repo.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: Some(true),
             auto_push_on_merge: None,

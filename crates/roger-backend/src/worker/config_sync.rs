@@ -102,6 +102,7 @@ mod tests {
                 added_at: None,
             }],
             mcp_secrets: secrets,
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![AgentConfig {
                 id: "custom".to_string(),
                 name: "Custom".to_string(),
@@ -161,6 +162,7 @@ mod tests {
             synced_at: "2026-12-28T00:00:00Z".to_string(),
             mcp_servers: vec![],
             mcp_secrets: BTreeMap::new(),
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![],
             settings: incoming,
         };

@@ -799,11 +799,15 @@ impl AppState {
                 self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
-            ProjectReply::Update(project) => {
-                self.set_success_toast(format!("Updated repo \"{}\"", project.name));
+            ProjectReply::Update(project)
+            | ProjectReply::AddRepo(project)
+            | ProjectReply::UpdateRepo(project)
+            | ProjectReply::DeleteRepo(project) => {
+                self.set_success_toast(format!("Updated workspace \"{}\"", project.name));
                 self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
+            ProjectReply::GithubRepos(_) => {}
             ProjectReply::Delete(_) => {
                 if let ProjectCommand::Delete { project_id } = command {
                     self.projects.retain(|project| project.id != *project_id);
@@ -1090,7 +1094,9 @@ impl AppState {
             WorkerReply::Update(worker)
             | WorkerReply::Drain(worker)
             | WorkerReply::Upgrade(worker)
-            | WorkerReply::Test(worker) => {
+            | WorkerReply::Test(worker)
+            | WorkerReply::SetProjectsRoot(worker)
+            | WorkerReply::SetRepoPath(worker) => {
                 upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
                 self.sync_worker_alert();
             }
@@ -1129,6 +1135,9 @@ impl AppState {
                     self.forget_worker_pair_card(id);
                 }
             }
+            WorkerReply::ListGithubTokens(_)
+            | WorkerReply::UpsertGithubToken(_)
+            | WorkerReply::DeleteGithubToken(_) => {}
         }
     }
 

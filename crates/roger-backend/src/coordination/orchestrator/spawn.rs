@@ -405,6 +405,7 @@ pub async fn spawn_orchestrator_task(
             title,
             goal,
             project_id,
+            repo_id: None,
             branch,
             base_branch,
             worktree_path,

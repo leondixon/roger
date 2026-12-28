@@ -329,7 +329,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::WorkerPairCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
-            | OrchEvent::ProjectOriginStatus { .. } => None,
+            | OrchEvent::ProjectOriginStatus { .. }
+            | OrchEvent::RepoCheckoutUpdated { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state
@@ -1956,6 +1957,7 @@ mod tests {
                     name: format!("Repo{i}"),
                     description: String::new(),
                     path: Some(PathBuf::from(&repo_dir).to_string_lossy().to_string()),
+                    github: None,
                     color: "#3b82f6".into(),
                     default_use_worktree: Some(true),
                     auto_push_on_merge: None,

@@ -1162,6 +1162,16 @@ impl WorkerNodeManager {
                         .await;
                 });
             }
+            WorkerToHubFrame::CheckoutUpdated { repo_id, state: checkout_state } => {
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::RepoCheckoutUpdated {
+                        repo_id,
+                        node_id: node_id.to_string(),
+                        state: checkout_state,
+                    },
+                );
+            }
         }
     }
 
@@ -1585,12 +1595,20 @@ impl WorkerNodeManager {
             settings.claude_cli_path.clear();
             settings.antigravity_cli_path.clear();
         }
-        let config_hash = compute_config_hash(&mcp_servers, &mcp_secrets, &agents, &settings);
+        let git_credentials = std::collections::BTreeMap::new();
+        let config_hash = compute_config_hash(
+            &mcp_servers,
+            &mcp_secrets,
+            &git_credentials,
+            &agents,
+            &settings,
+        );
         Ok(WorkerConfigSyncBundle {
             config_hash,
             synced_at: Utc::now().to_rfc3339(),
             mcp_servers,
             mcp_secrets,
+            git_credentials,
             agents,
             settings,
         })
@@ -2852,6 +2870,7 @@ impl WorkerNodeManager {
             goal: String::new(),
             status: OrchTaskStatus::Queued,
             project_id: project.map(|p| p.id.clone()),
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,
@@ -3716,6 +3735,8 @@ impl WorkerNodeManager {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
             project_id: project.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+            repo_id: task.repo_id.clone(),
+            extra_repos: Vec::new(),
             repo_slug: project
                 .as_ref()
                 .map(|p| slugify_branch_hint(&p.name))
@@ -5441,6 +5462,7 @@ mod tests {
             goal: "G".into(),
             status: OrchTaskStatus::Queued,
             project_id: project_id.map(str::to_string),
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,
@@ -5506,6 +5528,7 @@ mod tests {
             ticket_prefix: String::new(),
             run_commands: Vec::new(),
             default_node_id: None,
+            repos: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -6059,6 +6082,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: None,
                     max_slots_override: None,
+                    projects_root: None,
                 },
             )
             .await
@@ -6172,6 +6196,7 @@ mod tests {
                     auto_sync_configs: true,
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
+                    projects_root: None,
                 },
             )
             .await
@@ -6196,6 +6221,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6331,6 +6357,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
+                    projects_root: None,
                 },
             )
             .await
@@ -6342,6 +6369,7 @@ mod tests {
                 name: "Assets".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6510,6 +6538,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6543,6 +6572,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6664,6 +6694,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6675,6 +6706,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6782,6 +6814,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6969,6 +7002,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -7130,6 +7164,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -7141,6 +7176,7 @@ mod tests {
                 name: "StreamRepo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -9451,6 +9487,7 @@ for raw in sys.stdin:
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: None,
+                    projects_root: None,
                 },
             )
             .await

@@ -201,6 +201,7 @@ pub async fn spawn_ticket_batch(
                 title: format!("{}: {}", candidate.identifier, candidate.title),
                 goal: prompt.clone(),
                 project_id: project_id.clone(),
+                repo_id: None,
                 branch: None,
                 base_branch: None,
                 worktree_path: None,
@@ -1679,6 +1680,7 @@ mod tests {
                 name: "Demo".into(),
                 description: String::new(),
                 path: Some(repo.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".into(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -1713,6 +1715,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: None,
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await

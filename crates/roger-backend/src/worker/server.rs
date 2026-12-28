@@ -596,6 +596,8 @@ impl WorkerServerState {
             cpu_model: hw.cpu_model.clone(),
             gpu_model: hw.gpu_model.clone(),
             gpu_vram_mb: hw.gpu_vram_mb,
+            projects_root: None,
+            repo_paths: std::collections::BTreeMap::new(),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -1796,6 +1798,7 @@ async fn run_remote_turn(
         linear_project_ids: Vec::new(),
         run_commands: Vec::new(),
         default_node_id: None,
+        repos: Vec::new(),
         created_at: now.clone(),
         updated_at: now.clone(),
     });
@@ -2198,6 +2201,7 @@ mod tests {
             synced_at: "2026-12-26T00:00:00Z".to_string(),
             mcp_servers: vec![],
             mcp_secrets: BTreeMap::new(),
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![],
             settings: WorkerSyncedSettings::from_app_settings(&crate::models::AppSettings::default()),
         };
@@ -2577,6 +2581,8 @@ for raw in sys.stdin:
                     task_id: task_id.clone(),
                     run_id: format!("run_{task_id}"),
                     project_id: String::new(),
+                    repo_id: None,
+                    extra_repos: Vec::new(),
                     repo_slug: String::new(),
                     branch: String::new(),
                     base_branch: String::new(),

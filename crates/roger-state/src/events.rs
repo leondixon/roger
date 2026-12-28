@@ -557,6 +557,7 @@ impl AppState {
                     },
                 );
             }
+            OrchEvent::RepoCheckoutUpdated { .. } => {}
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

@@ -285,6 +285,7 @@ impl AppState {
                         worker_url: url,
                         pairing_token,
                         auto_sync_configs,
+                        projects_root: None,
                     },
                 };
                 let effect = self.worker_pair_send(&id, command)?;

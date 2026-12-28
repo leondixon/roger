@@ -973,6 +973,7 @@ async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
             name: "TwoWayRepo".to_string(),
             description: String::new(),
             path: Some(hub_repo.to_string_lossy().to_string()),
+            github: None,
             color: "#1884fc".to_string(),
             default_use_worktree: Some(true),
             auto_push_on_merge: Some(true),
