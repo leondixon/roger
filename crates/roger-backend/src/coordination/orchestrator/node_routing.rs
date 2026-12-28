@@ -1117,7 +1117,7 @@ mod tests {
     use super::*;
     use crate::coordination::orchestrator::autonomy::{evaluate_decision, DecisionPolicy};
     use crate::coordination::orchestrator::decisions::resolve_decision_with_attachments;
-    use crate::coordination::orchestrator::lifecycle_tests::{fixture, within_deadline};
+    use crate::coordination::orchestrator::lifecycle_tests::{fixture, within_deadline, Fixture};
     use crate::coordination::orchestrator::types::AutonomyMode;
     use crate::worker::protocol::{WorkerCapabilities, WorkerTelemetry, WORKER_PROTOCOL_VERSION};
 
@@ -1261,6 +1261,102 @@ mod tests {
             assert!(task_after.acknowledged_at.is_some());
             assert!(task_after.worktree_path.is_none());
             assert!(!f.state.orchestrator.is_task_active(&task_after.id).await);
+        })
+        .await;
+    }
+
+    fn queue_task_for_offline_node(f: &Fixture) -> String {
+        let task = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                title: "Build shader pipeline".to_string(),
+                goal: "Compile and verify shaders".to_string(),
+                project_id: Some(f.project_id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-model".to_string(),
+                requested_node_id: Some("node_offline".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        task.id
+    }
+
+    fn exclude_from_auto(f: &Fixture, ids: &[&str]) {
+        f.state
+            .db
+            .patch_settings(PatchSettingsReq {
+                node_routing_excluded_nodes: Some(ids.iter().map(|s| s.to_string()).collect()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_fallback_candidates_skip_excluded_nodes() {
+        within_deadline(async {
+            let f = fixture().await;
+            for (id, name, status) in [
+                ("node_offline", "Linux-Build", WorkerNodeStatus::Offline),
+                ("node_gpu", "RTX-Box", WorkerNodeStatus::Online),
+            ] {
+                f.state
+                    .db
+                    .insert_worker_node(&make_worker(id, name, status, "linux", None, None))
+                    .unwrap();
+            }
+
+            let ids = |f: &Fixture| {
+                collect_online_candidates(&f.state, "node_offline")
+                    .into_iter()
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>()
+            };
+
+            assert_eq!(ids(&f), vec!["node_gpu", "local"]);
+
+            exclude_from_auto(&f, &[" NODE_GPU "]);
+            assert_eq!(ids(&f), vec!["local"]);
+
+            exclude_from_auto(&f, &["local"]);
+            assert_eq!(ids(&f), vec!["node_gpu"]);
+
+            exclude_from_auto(&f, &["local", "node_gpu"]);
+            assert!(ids(&f).is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn offline_fallback_without_eligible_candidates_creates_no_card() {
+        within_deadline(async {
+            let f = fixture().await;
+            f.state
+                .db
+                .insert_worker_node(&make_worker(
+                    "node_offline",
+                    "Linux-Build",
+                    WorkerNodeStatus::Offline,
+                    "linux",
+                    None,
+                    None,
+                ))
+                .unwrap();
+            let task_id = queue_task_for_offline_node(&f);
+            exclude_from_auto(&f, &["local"]);
+
+            evaluate_offline_fallback(
+                f.state.clone(),
+                task_id.clone(),
+                "node_offline".to_string(),
+                "Linux-Build".to_string(),
+            )
+            .await;
+
+            assert_eq!(
+                store::count_pending_decisions_for_task(&f.state.db, &task_id).unwrap(),
+                0
+            );
         })
         .await;
     }

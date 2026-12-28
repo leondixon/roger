@@ -11,7 +11,7 @@ use roger_core::{
 };
 use roger_kit::{divider, hstack, label, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::{OrchTaskStatus, StatusRefTone, TaskCommand};
+use roger_protocol::{OrchTask, OrchTaskStatus, StatusRefTone, TaskCommand};
 use roger_state::features::dock::can_resume;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -19,7 +19,7 @@ use roger_state::logic::threads::thread_blocking::is_thread_blocked;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::DeckCard;
 
-fn status_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
+pub(super) fn status_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
     let tokens = ctx.tokens;
     match tone {
         StatusRefTone::Live | StatusRefTone::Done => tokens.success,
@@ -29,21 +29,8 @@ fn status_ink(ctx: &RenderCtx<'_>, tone: StatusRefTone) -> Color {
     }
 }
 
-pub fn build_thread_card(
-    ctx: &RenderCtx<'_>,
-    base: Element,
-    card: &DeckCard,
-    index: usize,
-    total: usize,
-) -> Element {
+pub(super) fn thread_details(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
     let tokens = ctx.tokens;
-    let Some(task) = ctx.state.task_by_id(&card.task_id) else {
-        return base;
-    };
-    let id = task.id.as_str();
-    let status = describe_thread_status(task);
-    let ink = status_ink(ctx, status.tone);
-
     let mut details: Vec<Element> = Vec::new();
     if let Some(key) = assigned_issue_key(task) {
         details.push(
@@ -103,6 +90,25 @@ pub fn build_thread_card(
     if let Some(flag) = model_flag(ctx, task) {
         details.push(flag);
     }
+    details
+}
+
+pub fn build_thread_card(
+    ctx: &RenderCtx<'_>,
+    base: Element,
+    card: &DeckCard,
+    index: usize,
+    total: usize,
+) -> Element {
+    let tokens = ctx.tokens;
+    let Some(task) = ctx.state.task_by_id(&card.task_id) else {
+        return base;
+    };
+    let id = task.id.as_str();
+    let status = describe_thread_status(task);
+    let ink = status_ink(ctx, status.tone);
+
+    let details = thread_details(ctx, task);
 
     let mut content = body(ctx, &format!("thread-body-{id}")).child(
         heading(ctx, &strip_status_refs(&task.title)).with_selectable(Selectable {

@@ -745,6 +745,7 @@ fn review_card_strips_domains_and_subdomains_section_while_keeping_domain_pills(
         }],
         ..Default::default()
     }];
+    state.artifacts = with_test_results().artifacts;
     let mut review_task = task();
     review_task.latest_summary = [
         "### Capabilities Added",
@@ -867,7 +868,7 @@ fn review_card_keeps_verification_bullets_when_no_check_pills_exist() {
     ]
     .join("\n");
 
-    let mut app = harness(showing(review_task, changes()));
+    let mut app = harness(showing(review_task, no_changes()));
     let rendered = app.dump_tree().expect("tree");
     assert!(
         rendered.contains("cargo clippy"),
@@ -1612,7 +1613,7 @@ fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
 > [!CAUTION]
 > Destructive operation."
         .into();
-    let state = showing(reviewed, changes());
+    let state = showing_in(with_test_results(), reviewed, changes());
     let mut app = harness(state);
     let tree = app.render_frame().unwrap().ui_tree;
 
@@ -1634,6 +1635,84 @@ fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
                 .any(|node| node.role == Role::Region && node.label.starts_with(prefix)),
             "expected a Role::Region node starting with {prefix:?}"
         );
+    }
+}
+
+#[test]
+fn a_finished_or_failed_result_card_renders_its_markdown() {
+    let summary = "\
+### Capabilities Added
+- **Bold** outcome with `inline code`
+
+**Shared renderer:** one view for both cards.
+
+```ts
+const total: number = 1;
+```
+
+> [!TIP]
+> **Why / Mental model:** one renderer.
+
+> [!NOTE]
+> Context note.";
+    for status in [OrchTaskStatus::Completed, OrchTaskStatus::Failed] {
+        let mut finished = task();
+        finished.status = status;
+        finished.latest_summary = summary.into();
+        if status == OrchTaskStatus::Failed {
+            finished.error = Some(
+                "The worker's branch could not be brought back: Worker export-bundle failed".into(),
+            );
+        }
+        let mut app = harness(showing(finished, changes()));
+        let tree = app.render_frame().unwrap().ui_tree;
+
+        let labels: Vec<&str> = tree.nodes.iter().map(|node| node.label.as_str()).collect();
+        for marker in ["###", "**", "`", "[!TIP]", "[!NOTE]"] {
+            assert!(
+                !labels.iter().any(|label| label.contains(marker)),
+                "{marker} is shown literally in {labels:?}"
+            );
+        }
+        for shown in ["Capabilities Added", "Bold", "const total"] {
+            assert!(
+                labels.iter().any(|label| label.contains(shown)),
+                "{shown} is missing from {labels:?}"
+            );
+        }
+        for prefix in ["Tip: ", "Note: "] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|node| node.role == Role::Region && node.label.starts_with(prefix)),
+                "expected a {prefix:?} callout in {labels:?}"
+            );
+        }
+        if status == OrchTaskStatus::Failed {
+            for test_id in ["failed-retry", "failed-dismiss", "failed-open-activity"] {
+                assert!(tree.find_by_test_id(test_id).is_some(), "{test_id}");
+            }
+        }
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|node| node.role == Role::Button && node.label.starts_with("Copy"))
+            .unwrap_or_else(|| panic!("no Copy button in {labels:?}"))
+            .bounds;
+        app.take_effects();
+        run(
+            &mut app,
+            json!([{ "op": "click_point", "x": bounds.x + bounds.width / 2.0, "y": bounds.y + bounds.height / 2.0 }]),
+        );
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                BackendEffect::Native(NativeAction::CopyText(code)) if code.contains("const total")
+            )),
+            "Copy did not copy the block: {effects:?}"
+        );
+        shots(&mut app, &format!("result-markdown-{status:?}"));
     }
 }
 
@@ -1701,4 +1780,78 @@ fn a_thread_with_unmerged_branch_and_no_worktree_path_shows_merge_to_main() {
             { "op": "assert_absent", "test_id": "review-approve" }
         ]),
     );
+}
+
+fn outcome_tree(state: AppState, task: OrchTask, name: &str) -> String {
+    let mut app = harness(showing_in(state, task, changes()));
+    shots(&mut app, name);
+    run(&mut app, json!([{ "op": "assert_node", "test_id": "task-merge-t1" }]));
+    app.dump_tree().expect("tree")
+}
+
+fn with_test_results() -> AppState {
+    let mut state = live();
+    state.artifacts.push(OrchArtifact {
+        id: "art1".into(),
+        task_id: "t1".into(),
+        kind: "test_results".into(),
+        title: "Till tests".into(),
+        content: Some(json!({ "cases": [{ "name": "rounds", "status": "failed" }] }).to_string()),
+        ..Default::default()
+    });
+    state
+}
+
+fn looped(mode: LoopMode, exit_code: Option<i32>) -> OrchTask {
+    OrchTask {
+        loop_config: Some(OrchLoopConfig {
+            mode,
+            ..Default::default()
+        }),
+        loop_state: Some(OrchLoopState {
+            phase: LoopPhase::Stopped,
+            stop_reason: Some(LoopStopReason::Passed),
+            last_check: Some(OrchLoopCheckResult {
+                passed: true,
+                exit_code,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..task()
+    }
+}
+
+#[test]
+fn the_review_outcome_waits_for_test_results_or_a_shell_check() {
+    const OUTCOME: &str = "Refunds use the same path";
+    const PENDING: &str = "appears once tests have run";
+
+    for (name, waiting) in [
+        ("outcome-pending", task()),
+        ("outcome-self-check", looped(LoopMode::SelfCheck, Some(0))),
+        ("outcome-unfinished-check", looped(LoopMode::ShellCheck, None)),
+    ] {
+        let tree = outcome_tree(live(), waiting, name);
+        assert!(tree.contains(PENDING) && !tree.contains(OUTCOME), "{name}:\n{tree}");
+        let dock_only = usize::from(name != "outcome-pending");
+        assert_eq!(tree.matches("badge \"Loop 1/5 · Passed\"").count(), dock_only, "{name}:\n{tree}");
+        assert!(!tree.contains("id=review-checks-strip"), "{name}:\n{tree}");
+    }
+
+    for (name, state, tested) in [
+        ("outcome-results", with_test_results(), task()),
+        ("outcome-shell-check", live(), looped(LoopMode::ShellCheck, Some(0))),
+    ] {
+        let tree = outcome_tree(state, tested, name);
+        assert!(tree.contains(OUTCOME) && !tree.contains(PENDING), "{name}:\n{tree}");
+    }
+}
+
+#[test]
+fn the_review_outcome_appears_when_results_arrive_on_an_open_card() {
+    let mut app = harness(showing(task(), changes()));
+    run(&mut app, json!([{ "op": "assert_node", "test_id": "review-outcome-pending" }]));
+    app.state_mut().artifacts = with_test_results().artifacts;
+    run(&mut app, json!([{ "op": "assert_absent", "test_id": "review-outcome-pending" }]));
 }

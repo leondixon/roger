@@ -1,4 +1,3 @@
-use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{self, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING};
 use super::side_chat_common::{deserialize_optional_nullable, err_resp, strip_tagged_edits};
 use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
@@ -7,7 +6,6 @@ use super::types::{
     compact_single_line, OrchEvent, OrchThreadProposal, ThreadProposalDeliveryOutcome,
     ThreadProposalKind, ThreadProposalStatus,
 };
-use super::work_types;
 use crate::app::AppState;
 use crate::db::Database;
 use axum::{
@@ -342,49 +340,15 @@ pub(super) fn resolve_target_task_id(
     None
 }
 
-fn route_proposal_node(
-    state: &AppState,
-    project_id: Option<&str>,
-    work_type: &str,
-    explicit_node: Option<&str>,
-) -> Option<String> {
-    if let Some(raw) = explicit_node.map(str::trim).filter(|s| !s.is_empty()) {
-        if raw.eq_ignore_ascii_case("auto") {
-            return None;
-        }
-        if raw.eq_ignore_ascii_case("local") {
-            return Some("local".to_string());
-        }
-        return Some(raw.to_string());
-    }
-    let has_workers = !state.db.list_worker_nodes().unwrap_or_default().is_empty();
-    let project = project_id.and_then(|id| state.db.get_project(id).ok().flatten());
-    if !has_workers && project.as_ref().and_then(|p| p.default_node_id.as_deref()).is_none() {
+fn route_proposal_node(explicit_node: Option<&str>) -> Option<String> {
+    let raw = explicit_node.map(str::trim).filter(|s| !s.is_empty())?;
+    if raw.eq_ignore_ascii_case("auto") {
         return None;
     }
-    let agent_id = work_types::resolve_work_type_routing(
-        &state.db,
-        Some(work_type),
-        false,
-        None,
-        None,
-        None,
-        None,
-        work_type,
-    )
-    .map(|r| r.agent_id)
-    .unwrap_or_default();
-    match WorkerNodeManager::select_node_for_preview(state, project.as_ref(), &agent_id, work_type) {
-        NodePlacement::Remote(node_id) => Some(node_id),
-        NodePlacement::Local => Some("local".to_string()),
-        NodePlacement::WaitForNode { node_id, .. } => {
-            if node_id.eq_ignore_ascii_case("auto") {
-                Some("local".to_string())
-            } else {
-                Some(node_id)
-            }
-        }
+    if raw.eq_ignore_ascii_case("local") {
+        return Some("local".to_string());
     }
+    Some(raw.to_string())
 }
 
 pub(super) fn persist_parsed_proposals(
@@ -419,12 +383,7 @@ pub(super) fn persist_parsed_proposals(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .and_then(|k| store::normalize_work_key(k).ok());
-                let requested_node_id = route_proposal_node(
-                    state,
-                    project_id.as_deref(),
-                    &work_type,
-                    item.requested_node_id.as_deref(),
-                );
+                let requested_node_id = route_proposal_node(item.requested_node_id.as_deref());
                 store::create_thread_proposal(
                     &state.db,
                     CreateThreadProposalParams {
@@ -933,7 +892,7 @@ mod tests {
     };
     use crate::coordination::orchestrator::types::OrchTaskStatus;
     use crate::http::build_router;
-    use crate::models::{AttachedContextItem, CreateProjectReq};
+    use crate::models::{AttachedContextItem, CreateProjectReq, PatchSettingsReq};
     use crate::runtime::agent_registry::AgentRegistry;
     use serde_json::Value;
     use std::path::PathBuf;
@@ -1612,6 +1571,70 @@ mod tests {
         assert_eq!(persisted[2].kind, ThreadProposalKind::SendMessage);
         assert_eq!(persisted[2].target_task_id.as_deref(), Some(t1.id.as_str()));
         assert_eq!(persisted[2].position, 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn proposal_node_is_left_auto_unless_chat_names_a_machine() {
+        let (_base, state, tmp) = spawn_test_server().await;
+        state
+            .db
+            .patch_settings(PatchSettingsReq {
+                node_routing_excluded_nodes: Some(vec!["local".to_string(), "worker_box".to_string()]),
+                ..Default::default()
+            })
+            .unwrap();
+        let chat = store::create_standalone_chat(
+            &state.db,
+            CreateOrchStandaloneChatParams {
+                project_id: None,
+                title: "Routing",
+                model_override: Some("mock::mock-default"),
+                context_items: &[],
+            },
+        )
+        .unwrap();
+        let msg = store::add_standalone_chat_message(
+            &state.db,
+            &chat.id,
+            "assistant",
+            "Proposals",
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let proposal = |requested: Option<&str>| {
+            ParsedProposal::NewThread(ParsedThreadProposal {
+                title: "Thread".to_string(),
+                prompt: "Do the thing".to_string(),
+                project_id: None,
+                work_type: None,
+                work_key: None,
+                requested_node_id: requested.map(str::to_string),
+            })
+        };
+        let persisted = persist_parsed_proposals(
+            &state,
+            "standalone",
+            &chat.id,
+            &msg.id,
+            None,
+            vec![
+                proposal(None),
+                proposal(Some("auto")),
+                proposal(Some(" worker_box ")),
+                proposal(Some("LOCAL")),
+            ],
+        );
+        let requested: Vec<Option<&str>> = persisted
+            .iter()
+            .map(|p| p.requested_node_id.as_deref())
+            .collect();
+        assert_eq!(requested, vec![None, None, Some("worker_box"), Some("local")]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
