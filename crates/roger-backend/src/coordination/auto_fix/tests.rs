@@ -255,6 +255,7 @@ async fn fixture(setup: Setup) -> Fixture {
                 ticket_prefix: None,
                 run_commands: None,
                 default_node_id: None,
+                ..Default::default()
             })
             .unwrap();
     }

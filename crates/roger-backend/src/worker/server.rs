@@ -40,7 +40,7 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -1382,6 +1382,8 @@ async fn handle_hub_frame(
                 state.turn_locks.lock().await.remove(&task_id);
                 state.mcp_proxy.clear_task_token(&task_id);
                 state.session_tokens.revoke_for_chat(&task_id);
+                crate::vault::drops::DropFileStore::new(&state.data_dir)
+                    .shred_task_drops(&task_id);
                 let frame = match git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id) {
                     Ok(()) => WorkerToHubFrame::TaskCleanupResponse {
                         req_id,
@@ -1423,6 +1425,8 @@ async fn handle_hub_frame(
                     for id in removed_ids {
                         state.mcp_proxy.clear_task_token(&id);
                         state.session_tokens.revoke_for_chat(&id);
+                        crate::vault::drops::DropFileStore::new(&state.data_dir)
+                            .shred_task_drops(&id);
                     }
                 }
                 let frame = match res {
@@ -1521,6 +1525,98 @@ async fn handle_hub_frame(
                     }
                 }
             });
+        }
+        HubToWorkerFrame::VaultPrepareDrop {
+            req_id,
+            task_id,
+            drop_id,
+        } => {
+            let store = crate::vault::drops::DropFileStore::new(&state.data_dir);
+            let frame = match store.prepare_drop(&task_id, Some(&drop_id)) {
+                Ok(prepared) => WorkerToHubFrame::VaultPrepareDropResponse {
+                    req_id,
+                    path: Some(prepared.path),
+                    error: None,
+                },
+                Err(e) => WorkerToHubFrame::VaultPrepareDropResponse {
+                    req_id,
+                    path: None,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::VaultInspectDrop {
+            req_id,
+            task_id,
+            drop_id,
+            explicit_key,
+        } => {
+            let store = crate::vault::drops::DropFileStore::new(&state.data_dir);
+            let frame = match store.inspect_drop(&task_id, &drop_id, explicit_key.as_deref()) {
+                Ok(inspected) => WorkerToHubFrame::VaultInspectDropResponse {
+                    req_id,
+                    key: Some(inspected.key),
+                    byte_len: Some(inspected.byte_len),
+                    sha256_prefix: Some(inspected.sha256_prefix),
+                    error: None,
+                },
+                Err(e) => WorkerToHubFrame::VaultInspectDropResponse {
+                    req_id,
+                    key: None,
+                    byte_len: None,
+                    sha256_prefix: None,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::VaultConsumeDrop {
+            req_id,
+            task_id,
+            drop_id,
+            explicit_key,
+        } => {
+            let store = crate::vault::drops::DropFileStore::new(&state.data_dir);
+            let frame = match store.consume_drop(&task_id, &drop_id, explicit_key.as_deref()) {
+                Ok(consumed) => WorkerToHubFrame::VaultConsumeDropResponse {
+                    req_id,
+                    key: Some(consumed.key),
+                    value: Some(consumed.value),
+                    byte_len: Some(consumed.byte_len),
+                    sha256_prefix: Some(consumed.sha256_prefix),
+                    error: None,
+                },
+                Err(e) => WorkerToHubFrame::VaultConsumeDropResponse {
+                    req_id,
+                    key: None,
+                    value: None,
+                    byte_len: None,
+                    sha256_prefix: None,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::VaultShredDrop {
+            req_id,
+            task_id,
+            drop_id,
+        } => {
+            let store = crate::vault::drops::DropFileStore::new(&state.data_dir);
+            let frame = match store.shred_drop(&task_id, &drop_id) {
+                Ok(deleted) => WorkerToHubFrame::VaultShredDropResponse {
+                    req_id,
+                    deleted,
+                    error: None,
+                },
+                Err(e) => WorkerToHubFrame::VaultShredDropResponse {
+                    req_id,
+                    deleted: false,
+                    error: Some(e),
+                },
+            };
+            let _ = tx.send(frame);
         }
     }
 }
@@ -1659,6 +1755,8 @@ async fn run_remote_turn(
         linear_project_ids: Vec::new(),
         run_commands: Vec::new(),
         default_node_id: None,
+        vault_secret_keys: Vec::new(),
+        vault_project_id: None,
         created_at: now.clone(),
         updated_at: now.clone(),
     });
@@ -1676,6 +1774,7 @@ async fn run_remote_turn(
         hidden: false,
         created_at: now,
     }];
+    let env_overrides: BTreeMap<String, String> = dispatch.env_overrides.into_iter().collect();
     let req = AcpTurnRequest {
         chat_id: task_id.clone(),
         agent_id: dispatch.agent_id.clone(),
@@ -1687,6 +1786,7 @@ async fn run_remote_turn(
         context_block: dispatch.context_block.clone(),
         settings,
         attachments_dir: state.data_dir.join("attachments"),
+        env_overrides,
     };
 
     let (cancel_tx, cancel_rx) = oneshot::channel();

@@ -1279,6 +1279,8 @@ pub(super) async fn close_subthreads(
     for sub in subs {
         close_task(state, &sub.id).await?;
         dismiss_questions(state, &sub.id).await?;
+        state.vault.drops().shred_task_drops(&sub.id);
+        state.vault_cards.dismiss_for_task(state, &sub.id);
         let mut patch = UpdateOrchTaskParams {
             // why: The parent's branch goes away when the parent merges.
             base_branch: Some(parent.base_branch.clone()),

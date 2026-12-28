@@ -48,6 +48,7 @@ async fn zombie_half_deleted_worktree_guard_and_startup_reconciliation() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 

@@ -31,6 +31,7 @@ async fn task_lifecycle_isolation_decisions_artifacts_files_and_events() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -442,6 +443,7 @@ fn worker_context_and_task_complete_guide_plain_english_outcome_notes() {
         requested_node_id: None,
         remote_branch_sha: None,
         node_name: None,
+        vault_secret_keys: Vec::new(),
     };
     let ctx = super::super::runner::build_worker_context_block(&task);
     assert!(!ctx.contains("Orchestrator (Opus) Build"));

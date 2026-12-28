@@ -165,6 +165,7 @@ for raw in sys.stdin:
             context_block: prompt.into(),
             settings: f.state.db.get_settings().unwrap(),
             attachments_dir: f.state.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
         }
     }
 

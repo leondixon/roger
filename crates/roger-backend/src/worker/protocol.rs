@@ -306,7 +306,7 @@ pub struct StagedMediaFile {
     pub task_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteTurnDispatch {
     pub task_id: String,
     pub run_id: String,
@@ -334,6 +334,35 @@ pub struct RemoteTurnDispatch {
     pub may_pause: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap: Option<String>,
+}
+
+impl std::fmt::Debug for RemoteTurnDispatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut env_override_keys: Vec<&str> =
+            self.env_overrides.keys().map(String::as_str).collect();
+        env_override_keys.sort_unstable();
+        f.debug_struct("RemoteTurnDispatch")
+            .field("task_id", &self.task_id)
+            .field("run_id", &self.run_id)
+            .field("project_id", &self.project_id)
+            .field("repo_slug", &self.repo_slug)
+            .field("branch", &self.branch)
+            .field("base_branch", &self.base_branch)
+            .field("base_sha", &self.base_sha)
+            .field("use_worktree", &self.use_worktree)
+            .field("agent_id", &self.agent_id)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .field("prompt", &self.prompt)
+            .field("context_block", &self.context_block)
+            .field("session_token", &"[REDACTED]")
+            .field("acp_session_id", &self.acp_session_id)
+            .field("env_override_keys", &env_override_keys)
+            .field("skip_permission_prompts", &self.skip_permission_prompts)
+            .field("may_pause", &self.may_pause)
+            .field("recap", &self.recap)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,9 +432,37 @@ pub enum HubToWorkerFrame {
         origin_url: String,
         base_branch: String,
     },
+    #[serde(rename = "vault:prepare_drop")]
+    VaultPrepareDrop {
+        req_id: String,
+        task_id: String,
+        drop_id: String,
+    },
+    #[serde(rename = "vault:inspect_drop")]
+    VaultInspectDrop {
+        req_id: String,
+        task_id: String,
+        drop_id: String,
+        #[serde(default)]
+        explicit_key: Option<String>,
+    },
+    #[serde(rename = "vault:consume_drop")]
+    VaultConsumeDrop {
+        req_id: String,
+        task_id: String,
+        drop_id: String,
+        #[serde(default)]
+        explicit_key: Option<String>,
+    },
+    #[serde(rename = "vault:shred_drop")]
+    VaultShredDrop {
+        req_id: String,
+        task_id: String,
+        drop_id: String,
+    },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum WorkerToHubFrame {
     #[serde(rename = "worker:heartbeat")]
@@ -501,6 +558,220 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         staged_files: Vec<StagedMediaFile>,
     },
+    #[serde(rename = "vault:prepare_drop_response")]
+    VaultPrepareDropResponse {
+        req_id: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename = "vault:inspect_drop_response")]
+    VaultInspectDropResponse {
+        req_id: String,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        byte_len: Option<usize>,
+        #[serde(default)]
+        sha256_prefix: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename = "vault:consume_drop_response")]
+    VaultConsumeDropResponse {
+        req_id: String,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        byte_len: Option<usize>,
+        #[serde(default)]
+        sha256_prefix: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename = "vault:shred_drop_response")]
+    VaultShredDropResponse {
+        req_id: String,
+        #[serde(default)]
+        deleted: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for WorkerToHubFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WorkerHeartbeat(hb) => f.debug_tuple("WorkerHeartbeat").field(hb).finish(),
+            Self::TaskProgress {
+                task_id,
+                run_id,
+                delta,
+                thought,
+                tool_call,
+                files_changed,
+            } => f
+                .debug_struct("TaskProgress")
+                .field("task_id", task_id)
+                .field("run_id", run_id)
+                .field("delta", delta)
+                .field("thought", thought)
+                .field("tool_call", tool_call)
+                .field("files_changed", files_changed)
+                .finish(),
+            Self::TaskPermissionRequested {
+                task_id,
+                request_id,
+                event,
+            } => f
+                .debug_struct("TaskPermissionRequested")
+                .field("task_id", task_id)
+                .field("request_id", request_id)
+                .field("event", event)
+                .finish(),
+            Self::TaskTurnFinished {
+                task_id,
+                run_id,
+                outcome,
+                acp_session_id,
+                head_sha,
+                dirty,
+                error,
+            } => f
+                .debug_struct("TaskTurnFinished")
+                .field("task_id", task_id)
+                .field("run_id", run_id)
+                .field("outcome", outcome)
+                .field("acp_session_id", acp_session_id)
+                .field("head_sha", head_sha)
+                .field("dirty", dirty)
+                .field("error", error)
+                .finish(),
+            Self::TaskDiffResponse {
+                req_id,
+                diff,
+                error,
+            } => f
+                .debug_struct("TaskDiffResponse")
+                .field("req_id", req_id)
+                .field("diff", diff)
+                .field("error", error)
+                .finish(),
+            Self::TaskFileResponse {
+                req_id,
+                content,
+                error,
+            } => f
+                .debug_struct("TaskFileResponse")
+                .field("req_id", req_id)
+                .field("content", content)
+                .field("error", error)
+                .finish(),
+            Self::TaskImageResponse {
+                req_id,
+                mime,
+                content_b64,
+                error,
+            } => f
+                .debug_struct("TaskImageResponse")
+                .field("req_id", req_id)
+                .field("mime", mime)
+                .field("content_b64", content_b64)
+                .field("error", error)
+                .finish(),
+            Self::TaskCleanupResponse { req_id, ok, error } => f
+                .debug_struct("TaskCleanupResponse")
+                .field("req_id", req_id)
+                .field("ok", ok)
+                .field("error", error)
+                .finish(),
+            Self::WorktreeCleanupResponse { req_id, ok, error } => f
+                .debug_struct("WorktreeCleanupResponse")
+                .field("req_id", req_id)
+                .field("ok", ok)
+                .field("error", error)
+                .finish(),
+            Self::ConfigSyncResponse {
+                req_id,
+                result,
+                error,
+            } => f
+                .debug_struct("ConfigSyncResponse")
+                .field("req_id", req_id)
+                .field("result", result)
+                .field("error", error)
+                .finish(),
+            Self::McpHttpRequest {
+                req_id,
+                method,
+                path_and_query,
+                bearer_token: _,
+                body,
+                staged_files,
+            } => f
+                .debug_struct("McpHttpRequest")
+                .field("req_id", req_id)
+                .field("method", method)
+                .field("path_and_query", path_and_query)
+                .field("bearer_token", &"[REDACTED]")
+                .field("body", body)
+                .field("staged_files", staged_files)
+                .finish(),
+            Self::VaultPrepareDropResponse {
+                req_id,
+                path,
+                error,
+            } => f
+                .debug_struct("VaultPrepareDropResponse")
+                .field("req_id", req_id)
+                .field("path", path)
+                .field("error", error)
+                .finish(),
+            Self::VaultInspectDropResponse {
+                req_id,
+                key,
+                byte_len,
+                sha256_prefix,
+                error,
+            } => f
+                .debug_struct("VaultInspectDropResponse")
+                .field("req_id", req_id)
+                .field("key", key)
+                .field("byte_len", byte_len)
+                .field("sha256_prefix", sha256_prefix)
+                .field("error", error)
+                .finish(),
+            Self::VaultConsumeDropResponse {
+                req_id,
+                key,
+                value,
+                byte_len,
+                sha256_prefix,
+                error,
+            } => f
+                .debug_struct("VaultConsumeDropResponse")
+                .field("req_id", req_id)
+                .field("key", key)
+                .field("value", &value.as_ref().map(|_| "[REDACTED]"))
+                .field("byte_len", byte_len)
+                .field("sha256_prefix", sha256_prefix)
+                .field("error", error)
+                .finish(),
+            Self::VaultShredDropResponse {
+                req_id,
+                deleted,
+                error,
+            } => f
+                .debug_struct("VaultShredDropResponse")
+                .field("req_id", req_id)
+                .field("deleted", deleted)
+                .field("error", error)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -694,4 +965,56 @@ pub fn normalize_tailscale_url(raw: &str) -> Result<String, String> {
         return Err("Worker URL must include a host".to_string());
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_remote_turn_secrets_and_consume_drop_value() {
+        let mut env_overrides = HashMap::new();
+        env_overrides.insert("Z_KEY".to_string(), "super-secret-z".to_string());
+        env_overrides.insert("A_KEY".to_string(), "super-secret-a".to_string());
+        let dispatch = RemoteTurnDispatch {
+            task_id: "t1".to_string(),
+            run_id: "r1".to_string(),
+            project_id: "p1".to_string(),
+            repo_slug: "repo".to_string(),
+            branch: "roger/b".to_string(),
+            base_branch: "main".to_string(),
+            base_sha: "abc".to_string(),
+            use_worktree: true,
+            agent_id: "claude".to_string(),
+            model: None,
+            effort: None,
+            prompt: "hi".to_string(),
+            context_block: String::new(),
+            session_token: "tok-secret-123".to_string(),
+            acp_session_id: None,
+            env_overrides,
+            skip_permission_prompts: false,
+            may_pause: false,
+            recap: None,
+        };
+        let dispatch_dbg = format!("{dispatch:?}");
+        assert!(!dispatch_dbg.contains("super-secret-a"));
+        assert!(!dispatch_dbg.contains("super-secret-z"));
+        assert!(!dispatch_dbg.contains("tok-secret-123"));
+        assert!(dispatch_dbg.contains("env_override_keys: [\"A_KEY\", \"Z_KEY\"]"));
+        assert!(dispatch_dbg.contains("session_token: \"[REDACTED]\""));
+
+        let frame = WorkerToHubFrame::VaultConsumeDropResponse {
+            req_id: "req1".to_string(),
+            key: Some("GEMINI_API_KEY".to_string()),
+            value: Some("sk-live-secret-999".to_string()),
+            byte_len: Some(18),
+            sha256_prefix: Some("deadbeef".to_string()),
+            error: None,
+        };
+        let frame_dbg = format!("{frame:?}");
+        assert!(!frame_dbg.contains("sk-live-secret-999"));
+        assert!(frame_dbg.contains("[REDACTED]"));
+        assert!(frame_dbg.contains("GEMINI_API_KEY"));
+    }
 }

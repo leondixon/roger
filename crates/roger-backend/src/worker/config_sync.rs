@@ -173,4 +173,67 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn vault_secrets_are_never_overwritten_or_exported_by_config_sync() {
+        let dir = std::env::temp_dir().join(format!("roger-cfg-vault-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let mcp = McpRegistry::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+
+        mcp.secrets()
+            .set("vault/bws_access_token", "bws-existing-token")
+            .unwrap();
+        mcp.secrets()
+            .set("vault/local/GEMINI_API_KEY", "local-gemini-secret")
+            .unwrap();
+
+        let mut incoming_secrets = BTreeMap::new();
+        incoming_secrets.insert(
+            "mcp/demo/header/Authorization".to_string(),
+            "Bearer synced".to_string(),
+        );
+        incoming_secrets.insert(
+            "vault/bws_access_token".to_string(),
+            "injected-token".to_string(),
+        );
+        incoming_secrets.insert(
+            "vault/local/GEMINI_API_KEY".to_string(),
+            "injected-gemini".to_string(),
+        );
+
+        let bundle = WorkerConfigSyncBundle {
+            config_hash: "vault-isolation-hash".to_string(),
+            synced_at: "2026-12-28T00:00:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets: incoming_secrets,
+            agents: vec![],
+            settings: WorkerSyncedSettings::from_app_settings(&AppSettings::default()),
+        };
+
+        let result = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle).unwrap();
+        assert_eq!(result.secret_count, 1);
+        assert_eq!(
+            mcp.secrets()
+                .get("vault/bws_access_token")
+                .unwrap()
+                .as_deref(),
+            Some("bws-existing-token")
+        );
+        assert_eq!(
+            mcp.secrets()
+                .get("vault/local/GEMINI_API_KEY")
+                .unwrap()
+                .as_deref(),
+            Some("local-gemini-secret")
+        );
+        let exported = mcp.secrets().export_prefix("mcp/").unwrap();
+        assert_eq!(exported.len(), 1);
+        assert!(exported.contains_key("mcp/demo/header/Authorization"));
+        assert!(!exported.contains_key("vault/bws_access_token"));
+        assert!(!exported.contains_key("vault/local/GEMINI_API_KEY"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -1687,6 +1687,7 @@ mod tests {
                 ticket_prefix: None,
                 run_commands: None,
                 default_node_id: None,
+                ..Default::default()
             })
             .unwrap();
 

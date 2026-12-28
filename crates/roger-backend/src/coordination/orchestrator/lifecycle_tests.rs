@@ -91,6 +91,7 @@ pub(super) async fn fixture() -> Fixture {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap()
         .id;
@@ -1439,6 +1440,7 @@ async fn follow_up_after_a_failed_push_gets_the_output_and_a_fresh_worktree() {
                     ticket_prefix: None,
                     run_commands: None,
                     default_node_id: None,
+                    ..Default::default()
                 },
             )
             .unwrap();

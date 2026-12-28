@@ -1332,6 +1332,22 @@ async fn start_turn(
                     .await
             })
         } else {
+            let mut vault_keys: Vec<String> = project
+                .as_ref()
+                .map(|p| p.vault_secret_keys.clone())
+                .unwrap_or_default();
+            for key in &task.vault_secret_keys {
+                if !vault_keys.contains(key) {
+                    vault_keys.push(key.clone());
+                }
+            }
+            let project_vault_id = project
+                .as_ref()
+                .and_then(|p| p.vault_project_id.as_deref());
+            let env_overrides = state
+                .vault
+                .resolve_env_for_keys(&vault_keys, project_vault_id)
+                .await;
             let turn_req = AcpTurnRequest {
                 chat_id: task.id.clone(),
                 agent_id: task.agent_id.clone(),
@@ -1343,6 +1359,7 @@ async fn start_turn(
                 context_block,
                 settings,
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides,
             };
             let retarget = {
                 let (state, task_id) = (state.clone(), task.id.clone());

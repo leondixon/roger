@@ -247,6 +247,7 @@ async fn run_wakeup_turn(
         context_block: build_orchestrator_context_block(state).await,
         settings,
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
 
     let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(128);

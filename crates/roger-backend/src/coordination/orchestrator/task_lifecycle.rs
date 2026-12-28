@@ -240,6 +240,8 @@ pub(crate) async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Optio
     state.test_runner.stop_task_run(state, id, None).await;
     state.orchestrator.stop_active_task(id).await;
     state.orchestrator.clear_queued_merge_state(id).await;
+    state.vault.drops().shred_task_drops(id);
+    state.vault_cards.dismiss_for_task(state, id);
     let _ = store::clear_queued_messages(&state.db, id);
     let _ = store::set_queue_reason(&state.db, id, None);
     let updated = store::update_task(
@@ -471,6 +473,8 @@ pub(crate) async fn discard_unstarted_task(state: &AppState, task_id: &str) {
     if let Err(e) = cancel_task_impl(state, task_id).await {
         eprintln!("Failed to cancel unstarted task {task_id}: {e}");
     }
+    state.vault.drops().shred_task_drops(task_id);
+    state.vault_cards.dismiss_for_task(state, task_id);
     match store::delete_task(&state.db, task_id) {
         // Cancelling announced the thread, so the UI has to be told that it is gone.
         Ok(true) => {
@@ -770,6 +774,8 @@ pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<b
     plan_replies::stop_task_replies(state, id).await;
     plan_side_chat::stop_task_side_chats(state, id).await;
     artifact_side_chat::stop_task_side_chats(state, id).await;
+    state.vault.drops().shred_task_drops(id);
+    state.vault_cards.dismiss_for_task(state, id);
 
     let mut cleaned_worktree = false;
     let has_project = task

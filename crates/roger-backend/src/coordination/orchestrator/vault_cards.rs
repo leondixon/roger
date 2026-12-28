@@ -1,0 +1,728 @@
+use crate::app::{AppState, AuthContext};
+use crate::coordination::orchestrator::runner;
+use crate::coordination::orchestrator::store::{self, UpdateOrchTaskParams};
+use crate::coordination::orchestrator::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use crate::mcp::secrets::write_private;
+use crate::mcp::server::protocol::{arg_bool, arg_required_str, arg_str, ToolOutput};
+use crate::models::UpdateProjectReq;
+use crate::runtime::acp_manager::is_orchestrator_session;
+use crate::vault::validate_vault_key;
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::Utc;
+use roger_protocol::{
+    VaultApproveCardReq, VaultCard, VaultCardKind, VaultCardStatus, VaultCardUpdate,
+    VaultSubmitCardReq,
+};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use uuid::Uuid;
+
+const CARDS_FILENAME: &str = "vault_cards.json";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultCardError {
+    NotFound(String),
+    Invalid(String),
+    Conflict(String),
+    Failed(String),
+}
+
+impl VaultCardError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotFound(m) | Self::Invalid(m) | Self::Conflict(m) | Self::Failed(m) => m,
+        }
+    }
+
+    fn gone() -> Self {
+        Self::NotFound("That vault card is no longer available.".into())
+    }
+}
+
+impl IntoResponse for VaultCardError {
+    fn into_response(self) -> Response {
+        let status = match self {
+            VaultCardError::NotFound(_) => StatusCode::NOT_FOUND,
+            VaultCardError::Invalid(_) => StatusCode::BAD_REQUEST,
+            VaultCardError::Conflict(_) => StatusCode::CONFLICT,
+            VaultCardError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, Json(json!({ "error": self.message() }))).into_response()
+    }
+}
+
+#[derive(Clone)]
+pub struct VaultCardStore {
+    path: Arc<PathBuf>,
+    cards: Arc<Mutex<Vec<VaultCard>>>,
+}
+
+impl VaultCardStore {
+    pub fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join(CARDS_FILENAME);
+        let cards = load_cards(&path);
+        Self {
+            path: Arc::new(path),
+            cards: Arc::new(Mutex::new(cards)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<VaultCard>> {
+        self.cards
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn persist(&self, cards: &[VaultCard]) -> Result<(), VaultCardError> {
+        let bytes = serde_json::to_vec_pretty(cards)
+            .map_err(|e| VaultCardError::Failed(format!("Serialize vault cards: {e}")))?;
+        write_private(&self.path, &bytes)
+            .map_err(|e| VaultCardError::Failed(format!("Failed to persist vault cards: {e}")))
+    }
+
+    fn publish(state: &AppState, card_id: &str, card: Option<VaultCard>) {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::VaultCardUpdated {
+                update: VaultCardUpdate {
+                    card_id: card_id.to_string(),
+                    card: card.map(Box::new),
+                },
+            },
+        );
+    }
+
+    pub fn list_pending(&self) -> Vec<VaultCard> {
+        self.lock()
+            .iter()
+            .filter(|c| c.status == VaultCardStatus::Pending)
+            .cloned()
+            .collect()
+    }
+
+    pub async fn tool_request_secret(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> ToolOutput {
+        match self.request_secret_inner(state, auth, args).await {
+            Ok(val) => ToolOutput::ok_json(&val),
+            Err(err) => ToolOutput::err(err),
+        }
+    }
+
+    async fn request_secret_inner(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let raw_key = arg_required_str(args, &["key"])?;
+        let key = validate_vault_key(&raw_key)?;
+        let task_id = resolve_caller_task_id(state, auth, args)?;
+        let task = store::get_task(&state.db, &task_id)?
+            .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+
+        let reason = arg_str(args, "reason").unwrap_or_default();
+        let explicit_project_id = arg_str(args, "target_project_id");
+        let grant_to_project = arg_bool(args, "grant_to_project").unwrap_or(false);
+        let note = arg_str(args, "note");
+        let target_project_id = resolve_target_project_id(state, &task, explicit_project_id);
+
+        let now = Utc::now().to_rfc3339();
+        let card = VaultCard {
+            id: format!("vcard_{}", Uuid::new_v4().simple()),
+            task_id: task.id.clone(),
+            task_title: task.title.clone(),
+            kind: VaultCardKind::RequestSecret,
+            key: key.clone(),
+            reason,
+            target_project_id,
+            grant_to_project,
+            note,
+            drop_id: None,
+            byte_len: None,
+            sha256_prefix: None,
+            backend: None,
+            status: VaultCardStatus::Pending,
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        {
+            let mut cards = self.lock();
+            cards.push(card.clone());
+            self.persist(&cards)
+                .map_err(|e| e.message().to_string())?;
+        }
+
+        pause_task_for_vault_card(state, &task.id).await;
+        Self::publish(state, &card.id, Some(card.clone()));
+
+        Ok(json!({
+            "card_id": card.id,
+            "key": card.key,
+            "status": "pending",
+        }))
+    }
+
+    pub async fn tool_prepare_drop(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> ToolOutput {
+        match self.prepare_drop_inner(state, auth, args).await {
+            Ok(val) => ToolOutput::ok_json(&val),
+            Err(err) => ToolOutput::err(err),
+        }
+    }
+
+    async fn prepare_drop_inner(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let task_id = resolve_caller_task_id(state, auth, args)?;
+        let task = store::get_task(&state.db, &task_id)?
+            .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+
+        let prepared = if let Some(node_id) = non_empty_ref(&task.node_id) {
+            let drop_id = format!("vdrop_{}", Uuid::new_v4().simple());
+            state
+                .workers
+                .vault_prepare_drop(node_id, &task_id, &drop_id)
+                .await?
+        } else {
+            state.vault.drops().prepare_drop(&task_id, None)?
+        };
+
+        Ok(json!({
+            "drop_id": prepared.drop_id,
+            "path": prepared.path,
+        }))
+    }
+
+    pub async fn tool_capture_drop(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> ToolOutput {
+        match self.capture_drop_inner(state, auth, args).await {
+            Ok(val) => ToolOutput::ok_json(&val),
+            Err(err) => ToolOutput::err(err),
+        }
+    }
+
+    async fn capture_drop_inner(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let task_id = resolve_caller_task_id(state, auth, args)?;
+        let task = store::get_task(&state.db, &task_id)?
+            .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+
+        let drop_id = arg_required_str(args, &["drop_id"])?;
+        let explicit_key = arg_str(args, "key");
+        let reason = arg_str(args, "reason").unwrap_or_default();
+        let explicit_project_id = arg_str(args, "target_project_id");
+        let grant_to_project = arg_bool(args, "grant_to_project").unwrap_or(false);
+        let note = arg_str(args, "note");
+
+        let inspected = if let Some(node_id) = non_empty_ref(&task.node_id) {
+            state
+                .workers
+                .vault_inspect_drop(node_id, &task_id, &drop_id, explicit_key.as_deref())
+                .await?
+        } else {
+            state
+                .vault
+                .drops()
+                .inspect_drop(&task_id, &drop_id, explicit_key.as_deref())?
+        };
+
+        let target_project_id = resolve_target_project_id(state, &task, explicit_project_id);
+        let now = Utc::now().to_rfc3339();
+        let card = VaultCard {
+            id: format!("vcard_{}", Uuid::new_v4().simple()),
+            task_id: task.id.clone(),
+            task_title: task.title.clone(),
+            kind: VaultCardKind::AddToVault,
+            key: inspected.key.clone(),
+            reason,
+            target_project_id,
+            grant_to_project,
+            note,
+            drop_id: Some(inspected.drop_id.clone()),
+            byte_len: Some(inspected.byte_len),
+            sha256_prefix: Some(inspected.sha256_prefix.clone()),
+            backend: None,
+            status: VaultCardStatus::Pending,
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        {
+            let mut cards = self.lock();
+            cards.push(card.clone());
+            self.persist(&cards)
+                .map_err(|e| e.message().to_string())?;
+        }
+
+        pause_task_for_vault_card(state, &task.id).await;
+        Self::publish(state, &card.id, Some(card.clone()));
+
+        Ok(json!({
+            "card_id": card.id,
+            "key": card.key,
+            "drop_id": inspected.drop_id,
+            "byte_len": inspected.byte_len,
+            "sha256_prefix": inspected.sha256_prefix,
+            "status": "pending",
+        }))
+    }
+
+    pub async fn submit_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: VaultSubmitCardReq,
+    ) -> Result<VaultCard, VaultCardError> {
+        let card = {
+            let cards = self.lock();
+            let card = cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .cloned()
+                .ok_or_else(VaultCardError::gone)?;
+            if card.status != VaultCardStatus::Pending {
+                return Err(VaultCardError::Conflict(
+                    "This vault card has already been handled.".into(),
+                ));
+            }
+            if card.kind != VaultCardKind::RequestSecret {
+                return Err(VaultCardError::Invalid(
+                    "Only secret request cards can be submitted with a value.".into(),
+                ));
+            }
+            card
+        };
+
+        let target_project_id = req
+            .target_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| card.target_project_id.clone());
+        let grant_to_project = req.grant_to_project.unwrap_or(card.grant_to_project);
+
+        let outcome = match state
+            .vault
+            .store_secret(
+                &card.key,
+                &req.value,
+                target_project_id.as_deref(),
+                card.note.as_deref(),
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.record_card_error(state, card_id, &err);
+                return Err(VaultCardError::Invalid(err));
+            }
+        };
+
+        grant_key_to_task_and_project(state, &card.task_id, &outcome.key, grant_to_project);
+
+        let updated = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(VaultCardError::gone)?;
+            cards[idx].status = VaultCardStatus::Stored;
+            cards[idx].backend = Some(outcome.backend.clone());
+            cards[idx].target_project_id = outcome.project_id.clone().or(target_project_id);
+            cards[idx].grant_to_project = grant_to_project;
+            cards[idx].error = None;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            cards[idx].clone()
+        };
+
+        Self::publish(state, card_id, None);
+        let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
+
+        let resume_prompt = format!(
+            "Secret stored in vault (key: {}, backend: {}, env_injected: true). Continue using the injected environment variable.",
+            outcome.key, outcome.backend
+        );
+        let _ = runner::continue_task_turn(
+            state.clone(),
+            card.task_id.clone(),
+            resume_prompt,
+            Vec::new(),
+        )
+        .await;
+
+        Ok(updated)
+    }
+
+    pub async fn approve_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: VaultApproveCardReq,
+    ) -> Result<VaultCard, VaultCardError> {
+        let card = {
+            let cards = self.lock();
+            let card = cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .cloned()
+                .ok_or_else(VaultCardError::gone)?;
+            if card.status != VaultCardStatus::Pending {
+                return Err(VaultCardError::Conflict(
+                    "This vault card has already been handled.".into(),
+                ));
+            }
+            if card.kind != VaultCardKind::AddToVault {
+                return Err(VaultCardError::Invalid(
+                    "Only drop-file capture cards can be approved.".into(),
+                ));
+            }
+            card
+        };
+
+        let drop_id = card
+            .drop_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| VaultCardError::Invalid("Vault card has no drop_id.".into()))?;
+
+        let task = store::get_task(&state.db, &card.task_id)
+            .map_err(VaultCardError::Failed)?;
+        let node_id = task
+            .as_ref()
+            .and_then(|t| non_empty_ref(&t.node_id))
+            .map(str::to_string);
+
+        let consumed = match node_id {
+            Some(ref nid) => state
+                .workers
+                .vault_consume_drop(nid, &card.task_id, drop_id, Some(&card.key))
+                .await
+                .map_err(|err| {
+                    self.record_card_error(state, card_id, &err);
+                    VaultCardError::Invalid(err)
+                })?,
+            None => state
+                .vault
+                .drops()
+                .consume_drop(&card.task_id, drop_id, Some(&card.key))
+                .map_err(|err| {
+                    self.record_card_error(state, card_id, &err);
+                    VaultCardError::Invalid(err)
+                })?,
+        };
+
+        let target_project_id = req
+            .target_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| card.target_project_id.clone());
+        let grant_to_project = req.grant_to_project.unwrap_or(card.grant_to_project);
+
+        let outcome = match state
+            .vault
+            .store_secret(
+                &consumed.key,
+                &consumed.value,
+                target_project_id.as_deref(),
+                card.note.as_deref(),
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.record_card_error(state, card_id, &err);
+                return Err(VaultCardError::Invalid(err));
+            }
+        };
+
+        grant_key_to_task_and_project(state, &card.task_id, &outcome.key, grant_to_project);
+
+        let updated = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(VaultCardError::gone)?;
+            cards[idx].status = VaultCardStatus::Stored;
+            cards[idx].backend = Some(outcome.backend.clone());
+            cards[idx].target_project_id = outcome.project_id.clone().or(target_project_id);
+            cards[idx].grant_to_project = grant_to_project;
+            cards[idx].error = None;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            cards[idx].clone()
+        };
+
+        Self::publish(state, card_id, None);
+        let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
+
+        let resume_prompt = format!(
+            "Secret stored in vault (key: {}, backend: {}, env_injected: true). Continue using the injected environment variable.",
+            outcome.key, outcome.backend
+        );
+        let _ = runner::continue_task_turn(
+            state.clone(),
+            card.task_id.clone(),
+            resume_prompt,
+            Vec::new(),
+        )
+        .await;
+
+        Ok(updated)
+    }
+
+    pub async fn dismiss_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+    ) -> Result<(), VaultCardError> {
+        let card = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(VaultCardError::gone)?;
+            cards[idx].status = VaultCardStatus::Dismissed;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            let snapshot = cards[idx].clone();
+            self.persist(&cards)?;
+            snapshot
+        };
+
+        if card.kind == VaultCardKind::AddToVault {
+            if let Some(drop_id) = card.drop_id.as_deref() {
+                shred_card_drop(state, &card.task_id, drop_id).await;
+            }
+        }
+
+        Self::publish(state, card_id, None);
+
+        if let Ok(Some(task)) = store::get_task(&state.db, &card.task_id) {
+            if task.status == OrchTaskStatus::NeedsDecision {
+                let resume_prompt = json!({
+                    "stored": false,
+                    "key": card.key,
+                    "reason": "dismissed_by_user",
+                })
+                .to_string();
+                let _ = runner::continue_task_turn(
+                    state.clone(),
+                    card.task_id.clone(),
+                    resume_prompt,
+                    Vec::new(),
+                )
+                .await;
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn dismiss_for_task(&self, state: &AppState, task_id: &str) {
+        let dismissed: Vec<VaultCard> = {
+            let mut cards = self.lock();
+            let mut removed = Vec::new();
+            let now = Utc::now().to_rfc3339();
+            for card in cards.iter_mut() {
+                if card.task_id == task_id && card.status == VaultCardStatus::Pending {
+                    card.status = VaultCardStatus::Dismissed;
+                    card.updated_at = now.clone();
+                    removed.push(card.clone());
+                }
+            }
+            if !removed.is_empty() {
+                let _ = self.persist(&cards);
+            }
+            removed
+        };
+
+        for card in dismissed {
+            if card.kind == VaultCardKind::AddToVault {
+                if let Some(drop_id) = card.drop_id.clone() {
+                    let st = state.clone();
+                    let tid = card.task_id.clone();
+                    tokio::spawn(async move {
+                        shred_card_drop(&st, &tid, &drop_id).await;
+                    });
+                }
+            }
+            Self::publish(state, &card.id, None);
+        }
+        state.vault.drops().shred_task_drops(task_id);
+    }
+
+    fn record_card_error(&self, state: &AppState, card_id: &str, err: &str) {
+        let mut cards = self.lock();
+        if let Some(idx) = cards.iter().position(|c| c.id == card_id) {
+            cards[idx].error = Some(err.to_string());
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            let _ = self.persist(&cards);
+            let snapshot = cards[idx].clone();
+            Self::publish(state, card_id, Some(snapshot));
+        }
+    }
+}
+
+fn non_empty_ref(raw: &Option<String>) -> Option<&str> {
+    raw.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn resolve_caller_task_id(
+    state: &AppState,
+    auth: &AuthContext,
+    args: &Value,
+) -> Result<String, String> {
+    let explicit = arg_str(args, "task_id").or_else(|| arg_str(args, "id"));
+    match auth {
+        AuthContext::UiClient => {
+            explicit.ok_or_else(|| "Missing required string argument 'task_id'".to_string())
+        }
+        AuthContext::AgentSession(info) => {
+            if is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false) {
+                return explicit
+                    .ok_or_else(|| "Missing required string argument 'task_id'".to_string());
+            }
+            if !info.chat_id.starts_with("otask_") {
+                return Err(
+                    "Forbidden: caller session is not an orchestrator task worker".to_string(),
+                );
+            }
+            match explicit {
+                Some(tid) if tid != info.chat_id => Err(format!(
+                    "Task worker '{}' cannot act on different task '{tid}'",
+                    info.chat_id
+                )),
+                Some(tid) => Ok(tid),
+                None => Ok(info.chat_id.clone()),
+            }
+        }
+    }
+}
+
+fn resolve_target_project_id(
+    state: &AppState,
+    task: &OrchTask,
+    explicit: Option<String>,
+) -> Option<String> {
+    if let Some(id) = explicit
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    {
+        return Some(id);
+    }
+    if let Some(pid) = non_empty_ref(&task.project_id) {
+        if let Ok(Some(proj)) = state.db.get_project(pid) {
+            if let Some(vid) = non_empty_ref(&proj.vault_project_id) {
+                return Some(vid.to_string());
+            }
+        }
+    }
+    state.vault.default_project_id()
+}
+
+async fn pause_task_for_vault_card(state: &AppState, task_id: &str) {
+    state.orchestrator.clear_queued_merge_state(task_id).await;
+    if let Ok(Some(updated)) = store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::NeedsDecision),
+            current_activity: Some(None),
+            merge_queued: Some(false),
+            merge_queued_strategy: Some(None),
+            ..Default::default()
+        },
+    ) {
+        state.orchestrator.mark_turn_handed_back(task_id).await;
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+    }
+}
+
+fn grant_key_to_task_and_project(
+    state: &AppState,
+    task_id: &str,
+    key: &str,
+    grant_to_project: bool,
+) {
+    let _ = store::add_task_vault_secret_key(&state.db, task_id, key);
+    if let Ok(Some(task)) = store::get_task(&state.db, task_id) {
+        if grant_to_project {
+            if let Some(pid) = non_empty_ref(&task.project_id) {
+                if let Ok(Some(proj)) = state.db.get_project(pid) {
+                    let mut keys = proj.vault_secret_keys;
+                    if !keys.iter().any(|existing| existing == key) {
+                        keys.push(key.to_string());
+                        let _ = state.db.update_project(
+                            pid,
+                            UpdateProjectReq {
+                                vault_secret_keys: Some(keys),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task });
+    }
+}
+
+async fn shred_card_drop(state: &AppState, task_id: &str, drop_id: &str) {
+    let node_id = store::get_task(&state.db, task_id)
+        .ok()
+        .flatten()
+        .and_then(|t| non_empty_ref(&t.node_id).map(str::to_string));
+    if let Some(nid) = node_id {
+        let _ = state.workers.vault_shred_drop(&nid, task_id, drop_id).await;
+    } else {
+        let _ = state.vault.drops().shred_drop(task_id, drop_id);
+    }
+}
+
+fn load_cards(path: &Path) -> Vec<VaultCard> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        eprintln!("[vault-cards] ignoring unreadable {}: {e}", path.display());
+        Vec::new()
+    })
+}

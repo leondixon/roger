@@ -367,6 +367,8 @@ pub struct OrchTask {
     pub remote_branch_sha: Option<String>,
     #[serde(default)]
     pub node_name: Option<String>,
+    #[serde(default)]
+    pub vault_secret_keys: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -923,6 +925,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: roger_protocol::WorkerPairCardUpdate,
     },
+    VaultCardUpdated {
+        #[serde(flatten)]
+        update: roger_protocol::VaultCardUpdate,
+    },
     WakeupStatus {
         text: String,
     },
@@ -971,6 +977,7 @@ impl OrchEvent {
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WorkerPairCardUpdated { .. } => "worker_pair_card_updated",
+            Self::VaultCardUpdated { .. } => "vault_card_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
             Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
             Self::ProjectOriginStatus { .. } => "project_origin_status",
@@ -1008,6 +1015,7 @@ impl OrchEvent {
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WorkerPairCardUpdated { .. }
+            | Self::VaultCardUpdated { .. }
             | Self::WakeupStatus { .. }
             | Self::StandaloneChatUpdated { .. }
             | Self::ProjectOriginStatus { .. } => None,
@@ -1029,6 +1037,7 @@ impl OrchEvent {
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
                 | Self::WorkerPairCardUpdated { .. }
+                | Self::VaultCardUpdated { .. }
                 | Self::WakeupStatus { .. }
                 | Self::TaskTestRunUpdated { .. }
                 | Self::ProjectOriginStatus { .. }
