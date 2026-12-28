@@ -558,9 +558,36 @@ mod tests {
             .features
             .shell
             .fields
-            .insert(field_id, "4".to_string());
+            .insert(field_id.clone(), String::new());
         state.apply_action(SettingsAction::SaveTypedFields.into());
         assert!(worker_updates(&mut state).is_empty());
+
+        state.workers[0].max_slots_override = Some(6);
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id.clone(), "6".to_string());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert!(worker_updates(&mut state).is_empty());
+
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id.clone(), String::new());
+        state.apply_action(SettingsAction::SaveTypedFields.into());
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(None),
+                    ..Default::default()
+                },
+            )]
+        );
+        assert_eq!(state.field_text(&field_id), "");
     }
 
     #[test]
@@ -573,7 +600,7 @@ mod tests {
             .features
             .shell
             .fields
-            .insert(field_id, "12".to_string());
+            .insert(field_id.clone(), "12".to_string());
         state.save_settled_numbers();
         assert!(worker_updates(&mut state).is_empty());
 
@@ -584,6 +611,27 @@ mod tests {
                 "w1".to_string(),
                 PatchWorkerReq {
                     max_slots_override: Some(Some(12)),
+                    ..Default::default()
+                },
+            )]
+        );
+
+        state.workers[0].max_slots_override = Some(12);
+        state
+            .features
+            .shell
+            .fields
+            .insert(field_id, String::new());
+        state.save_settled_numbers();
+        assert!(worker_updates(&mut state).is_empty());
+
+        state.save_settled_numbers();
+        assert_eq!(
+            worker_updates(&mut state),
+            vec![(
+                "w1".to_string(),
+                PatchWorkerReq {
+                    max_slots_override: Some(None),
                     ..Default::default()
                 },
             )]

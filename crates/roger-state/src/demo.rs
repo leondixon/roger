@@ -8,13 +8,14 @@ use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, Vie
 use roger_protocol::{
     builtin_preset_binding, AppSettings, AutonomyMode, BaseSyncOutcome, CatchUpPoint,
     CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
-    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact,
-    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
+    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
+    OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
     OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask,
     OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, OriginSync, PermissionOption,
     PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
     RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus,
+    SlackThreadMessage, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus, WorkerLoad,
+    WorkerNodeStatus, WorkerNodeView, WorkerTelemetry,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -480,8 +481,8 @@ pub fn build_demo_state() -> AppState {
             source_task_ids: Vec::new(),
             unfinished_subthreads: 0,
             autonomy_mode: AutonomyMode::Off,
-            node_id: None,
-            node_name: None,
+            node_id: Some("worker_mac_studio".to_string()),
+            node_name: Some("Mac Studio".to_string()),
             created_at: "2026-12-25T12:40:00Z".to_string(),
             updated_at: "2026-12-25T13:42:00Z".to_string(),
 ..Default::default()
@@ -888,6 +889,7 @@ pub fn build_demo_state() -> AppState {
         standalone_chats: demo_standalone_chats(),
         active_standalone_chat_id: Some("schat_demo_fruit_shop".to_string()),
         settings: Some(demo_settings()),
+        workers: demo_workers(),
         ..AppState::default()
     }
 }
@@ -1290,5 +1292,109 @@ fn demo_linear_issues() -> Vec<LinearAssignedIssue> {
             ("Todo", "unstarted"),
             (1, "Urgent"),
         ),
+    ]
+}
+
+fn demo_workers() -> Vec<WorkerNodeView> {
+    vec![
+        WorkerNodeView {
+            id: "worker_mac_mini".to_string(),
+            name: "Mac Mini".to_string(),
+            tailscale_url: "http://100.64.0.12:47822".to_string(),
+            enabled: true,
+            auto_sync_configs: true,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            config_in_sync: true,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 38.0,
+                gpu_pct: Some(24.0),
+                ram_pct: 52.0,
+                ram_used_gb: 16.6,
+                ram_total_gb: 32.0,
+                gpu_mem_used_mb: Some(3072),
+                gpu_mem_total_mb: Some(16384),
+                active_slots: 1,
+                max_slots: 4,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Open,
+                    reason: None,
+                    since: None,
+                    caps: LoadCaps {
+                        cpu_pct: 90,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "worker_linux_box".to_string(),
+            name: "Linux Builder".to_string(),
+            tailscale_url: "http://100.64.0.18:47822".to_string(),
+            enabled: true,
+            auto_sync_configs: true,
+            max_slots_override: Some(4),
+            status: WorkerNodeStatus::Online,
+            config_in_sync: true,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 88.0,
+                gpu_pct: None,
+                ram_pct: 64.0,
+                ram_used_gb: 20.5,
+                ram_total_gb: 32.0,
+                gpu_mem_used_mb: None,
+                gpu_mem_total_mb: None,
+                active_slots: 2,
+                max_slots: 4,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Holding,
+                    reason: Some("CPU at 88% (cap 85%)".to_string()),
+                    since: Some("2026-12-26T00:48:00Z".to_string()),
+                    caps: LoadCaps {
+                        cpu_pct: 85,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "worker_mac_studio".to_string(),
+            name: "Mac Studio".to_string(),
+            tailscale_url: "http://100.64.0.21:47822".to_string(),
+            enabled: true,
+            auto_sync_configs: true,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            config_in_sync: true,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 94.0,
+                gpu_pct: Some(91.0),
+                ram_pct: 89.0,
+                ram_used_gb: 57.0,
+                ram_total_gb: 64.0,
+                gpu_mem_used_mb: Some(18432),
+                gpu_mem_total_mb: Some(24576),
+                active_slots: 1,
+                max_slots: 6,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Pausing,
+                    reason: Some("RAM at 89% (cap 85%)".to_string()),
+                    since: Some("2026-12-26T00:47:00Z".to_string()),
+                    caps: LoadCaps {
+                        cpu_pct: 90,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     ]
 }

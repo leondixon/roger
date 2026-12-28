@@ -1,19 +1,21 @@
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager;
-use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus};
 use crate::events::ServerEvent;
 use crate::app::{AppState, AuthContext};
 use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
 use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
-    compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, PatchWorkerReq,
+    compute_config_hash, normalize_tailscale_url, Admission, HubToWorkerFrame, LoadCaps, LoadStage,
+    PatchWorkerReq,
     RemoteTurnDispatch, StagedMediaFile, WorkerCapabilities, WorkerConfigSyncBundle,
     WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
     WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
     WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
-    WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus, WORKER_PROTOCOL_VERSION,
+    WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus, TURN_OUTCOME_PAUSED_FOR_LOAD,
+    WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -52,6 +54,10 @@ const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const WORKER_OFFLINE_ERR_PREFIX: &str = "WORKER_OFFLINE:";
+const WORKER_PAUSED_FOR_LOAD_ERR_PREFIX: &str = "WORKER_PAUSED_FOR_LOAD:";
+const WORKER_AUTO_SAFETY_CAP: usize = 32;
+const WORKER_IDLE_RAM_SAFETY_CAP_PCT: f32 = 92.0;
+const DISPATCH_ALLOWANCE_WINDOW: Duration = Duration::from_secs(60);
 const EXPORT_UNREACHABLE: &str = "Failed to export remote branch bundle";
 const WORKER_SECRET_PREFIX: &str = "worker/";
 const MCP_SECRET_PREFIX: &str = "mcp/";
@@ -59,6 +65,10 @@ const B64_STANDARD: base64::engine::GeneralPurpose = base64::engine::general_pur
 
 pub fn is_worker_offline_error(err: &str) -> bool {
     err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
+}
+
+pub fn parse_worker_paused_for_load_error(err: &str) -> Option<&str> {
+    err.strip_prefix(WORKER_PAUSED_FOR_LOAD_ERR_PREFIX)
 }
 
 fn format_ws_disconnect_reason(err: &tokio_tungstenite::tungstenite::Error) -> String {
@@ -89,14 +99,11 @@ pub fn worker_token_secret_key(node_id: &str) -> String {
     format!("{WORKER_SECRET_PREFIX}{node_id}/token")
 }
 
-#[cfg(test)]
 const DEFAULT_MAX_CPU_PCT: u8 = 90;
-#[cfg(test)]
 const DEFAULT_MAX_RAM_PCT: u8 = 85;
-#[cfg(test)]
 const DEFAULT_MAX_GPU_PCT: u8 = 85;
 const LOCAL_HEADROOM_BIAS: f32 = 0.10;
-const WARM_REPO_BONUS: f32 = -0.05;
+const WARM_REPO_BONUS: f32 = 0.05;
 const SCORE_TIE_EPSILON: f32 = 0.005;
 
 #[derive(Debug, Clone)]
@@ -219,6 +226,8 @@ impl NodeUpdateTracker {
 #[cfg(test)]
 type TestBuildReader = Arc<dyn Fn() -> Result<(Vec<u8>, String), String> + Send + Sync>;
 
+type RecentDispatchesMap = Arc<std::sync::Mutex<HashMap<String, Vec<(Instant, String)>>>>;
+
 pub struct WorkerNodeManager {
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
@@ -232,6 +241,7 @@ pub struct WorkerNodeManager {
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
     origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
+    recent_dispatches: RecentDispatchesMap,
     #[cfg(test)]
     test_build_reader: Arc<std::sync::Mutex<Option<TestBuildReader>>>,
 }
@@ -261,9 +271,57 @@ impl WorkerNodeManager {
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
             restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
             origin_statuses: Arc::new(RwLock::new(HashMap::new())),
+            recent_dispatches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             #[cfg(test)]
             test_build_reader: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    pub fn record_dispatch(&self, node_id: &str, task_id: &str) {
+        let now = Instant::now();
+        let mut guard = self
+            .recent_dispatches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entries = guard.entry(node_id.to_string()).or_default();
+        entries.retain(|(ts, tid)| {
+            now.saturating_duration_since(*ts) < DISPATCH_ALLOWANCE_WINDOW && tid != task_id
+        });
+        entries.push((now, task_id.to_string()));
+    }
+
+    pub fn clear_dispatch(&self, node_id: &str, task_id: &str) {
+        let mut guard = self
+            .recent_dispatches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entries) = guard.get_mut(node_id) {
+            entries.retain(|(_, tid)| tid != task_id);
+            if entries.is_empty() {
+                guard.remove(node_id);
+            }
+        }
+    }
+
+    pub fn pending_dispatch_counts(&self, node: &WorkerNodeRecord) -> (usize, usize) {
+        let now = Instant::now();
+        let mut guard = self
+            .recent_dispatches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(entries) = guard.get_mut(&node.id) else {
+            return (0, 0);
+        };
+        entries.retain(|(ts, _)| now.saturating_duration_since(*ts) < DISPATCH_ALLOWANCE_WINDOW);
+        let allowance = entries.len();
+        let unseen = entries
+            .iter()
+            .filter(|(_, tid)| !node.telemetry.active_task_ids.iter().any(|a| a == tid))
+            .count();
+        if entries.is_empty() {
+            guard.remove(&node.id);
+        }
+        (allowance, unseen)
     }
 
     #[cfg(test)]
@@ -1054,7 +1112,23 @@ impl WorkerNodeManager {
         }
 
         let prev = state.db.get_worker_node(node_id).ok().flatten();
-        let prev_free_slots = prev.as_ref().map(available_slots).unwrap_or(0);
+        let prev_open = prev.as_ref().is_some_and(|p| {
+            let (allowance, unseen) = self.pending_dispatch_counts(p);
+            matches!(
+                evaluate_worker_admission_inner(
+                    p,
+                    allowance,
+                    unseen,
+                    false,
+                    default_fallback_caps(),
+                ),
+                Admission::Open { .. }
+            )
+        });
+        let prev_active_slots = prev
+            .as_ref()
+            .map(|p| p.telemetry.active_slots)
+            .unwrap_or(0);
         let prev_proto_mismatch = prev
             .as_ref()
             .is_some_and(|p| protocol_mismatch_version(p).is_some());
@@ -1110,14 +1184,21 @@ impl WorkerNodeManager {
             } else {
                 0
             };
-            let new_free_slots = available_slots(&rec);
-            if rec.enabled
-                && rec.status == WorkerNodeStatus::Online
-                && protocol_mismatch_version(&rec).is_none()
-                && rec.telemetry.throttled_metrics.is_empty()
-                && new_free_slots > 0
+            let (allowance, unseen) = self.pending_dispatch_counts(&rec);
+            let now_open = matches!(
+                evaluate_worker_admission_inner(
+                    &rec,
+                    allowance,
+                    unseen,
+                    false,
+                    default_fallback_caps(),
+                ),
+                Admission::Open { .. }
+            );
+            if now_open
                 && (dismissed_fallbacks > 0
-                    || prev_free_slots == 0
+                    || !prev_open
+                    || rec.telemetry.active_slots < prev_active_slots
                     || prev_proto_mismatch
                     || prev.as_ref().is_some_and(|p| p.status == WorkerNodeStatus::Offline))
             {
@@ -2616,12 +2697,18 @@ impl WorkerNodeManager {
 
     pub fn has_eligible_capacity(&self, state: &AppState) -> bool {
         let nodes = loaded_worker_nodes(state);
+        let settings = state.db.get_settings().unwrap_or_default();
+        let fallback_caps = LoadCaps {
+            cpu_pct: settings.compute_max_cpu_pct,
+            gpu_pct: settings.compute_max_gpu_pct,
+            ram_pct: settings.compute_max_ram_pct,
+        };
         nodes.iter().any(|n| {
-            n.enabled
-                && n.status == WorkerNodeStatus::Online
-                && protocol_mismatch_version(n).is_none()
-                && n.telemetry.throttled_metrics.is_empty()
-                && n.telemetry.active_slots < effective_max_slots(n) as usize
+            let (allowance, unseen) = self.pending_dispatch_counts(n);
+            matches!(
+                evaluate_worker_admission_inner(n, allowance, unseen, false, fallback_caps),
+                Admission::Open { .. }
+            )
         })
     }
 
@@ -2660,8 +2747,13 @@ impl WorkerNodeManager {
             admission_err: local_admission_err.map(str::to_string),
         };
         let is_turbo_slice = super::turbo::leads(&state.db, task);
-        select_node_from_list_with_policy(
+        let pending_by_node: HashMap<String, (usize, usize)> = nodes
+            .iter()
+            .map(|n| (n.id.clone(), state.workers.pending_dispatch_counts(n)))
+            .collect();
+        select_node_from_list_with_pending(
             &nodes,
+            &pending_by_node,
             task,
             project,
             &local,
@@ -3475,6 +3567,10 @@ impl WorkerNodeManager {
             },
         );
 
+        let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
+        let recap = build_remote_recap(&task, &messages, acp_session_id.is_some());
+        let may_pause = !state.orchestrator.is_task_compute_pinned(&task.id).await;
+
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
@@ -3496,8 +3592,11 @@ impl WorkerNodeManager {
             acp_session_id,
             env_overrides: HashMap::new(),
             skip_permission_prompts: super::turbo::is_unattended(&state.db, &task),
+            may_pause,
+            recap,
         };
 
+        self.record_dispatch(&node_id, &task.id);
         let start_req_id = Uuid::new_v4().to_string();
         if let Err(err) = self
             .send_frame(
@@ -3509,6 +3608,7 @@ impl WorkerNodeManager {
             )
             .await
         {
+            self.clear_dispatch(&node_id, &task.id);
             self.active_runs.lock().await.remove(&task.id);
             state.session_tokens.revoke_for_chat(&task.id);
             return Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{err}"));
@@ -3583,7 +3683,23 @@ impl WorkerNodeManager {
                                     );
                                 }
                             }
-                            if let Some(err) = error {
+                            if outcome == TURN_OUTCOME_PAUSED_FOR_LOAD {
+                                let worker_name = state
+                                    .db
+                                    .get_worker_node(&node_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|n| n.name)
+                                    .unwrap_or_else(|| node_id.clone());
+                                let metric = error
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("high compute load");
+                                outcome_res = Err(format!(
+                                    "{WORKER_PAUSED_FOR_LOAD_ERR_PREFIX}Paused on {worker_name}: {metric}"
+                                ));
+                            } else if let Some(err) = error {
                                 outcome_res = if project.is_none() && err.contains("Invalid project id") {
                                     Err(
                                         "This paired worker needs to be updated before it can run tasks without a project."
@@ -3612,6 +3728,7 @@ impl WorkerNodeManager {
             }
         }
 
+        self.clear_dispatch(&node_id, &task.id);
         self.active_runs.lock().await.remove(&task.id);
         state.session_tokens.revoke_for_chat(&task.id);
         if let (Some(project), Some(repo_dir)) = (project.as_ref(), repo_dir.as_ref()) {
@@ -3747,7 +3864,10 @@ fn unsupported_reason(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> St
 
 pub fn effective_max_slots(node: &WorkerNodeRecord) -> u32 {
     if let Some(ov) = node.max_slots_override {
-        return ov.max(1);
+        return ov.clamp(1, WORKER_AUTO_SAFETY_CAP as u32);
+    }
+    if node.telemetry.load.is_some() {
+        return WORKER_AUTO_SAFETY_CAP as u32;
     }
     if node.telemetry.max_slots > 0 {
         return node.telemetry.max_slots;
@@ -3755,9 +3875,12 @@ pub fn effective_max_slots(node: &WorkerNodeRecord) -> u32 {
     node.capabilities.max_concurrent_tasks.max(1)
 }
 
-pub fn available_slots(node: &WorkerNodeRecord) -> usize {
-    let max = effective_max_slots(node) as usize;
-    max.saturating_sub(node.telemetry.active_slots)
+fn default_fallback_caps() -> LoadCaps {
+    LoadCaps {
+        cpu_pct: DEFAULT_MAX_CPU_PCT,
+        gpu_pct: DEFAULT_MAX_GPU_PCT,
+        ram_pct: DEFAULT_MAX_RAM_PCT,
+    }
 }
 
 fn loaded_worker_nodes(state: &AppState) -> Vec<WorkerNodeRecord> {
@@ -3765,17 +3888,12 @@ fn loaded_worker_nodes(state: &AppState) -> Vec<WorkerNodeRecord> {
     // why: a heartbeat lags behind the turns this machine has just sent.
     let sent = store::running_by_node(&state.db).unwrap_or_default();
     for node in &mut nodes {
-        let sent = sent.get(&node.id).copied().unwrap_or(0);
-        node.telemetry.active_slots = node.telemetry.active_slots.max(sent);
+        if node.telemetry.load.is_none() {
+            let sent = sent.get(&node.id).copied().unwrap_or(0);
+            node.telemetry.active_slots = node.telemetry.active_slots.max(sent);
+        }
     }
     nodes
-}
-
-#[derive(Clone, Copy)]
-struct LoadCaps {
-    max_cpu_pct: u8,
-    max_ram_pct: u8,
-    max_gpu_pct: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -3787,13 +3905,232 @@ struct NodeMetrics {
     gpu_pct: Option<f32>,
 }
 
-fn composite_score(metrics: NodeMetrics, caps: LoadCaps, bias: f32, bonus: f32) -> f32 {
+fn legacy_headroom(metrics: NodeMetrics, caps: LoadCaps) -> f32 {
     let slot_ratio = metrics.active_slots as f32 / metrics.max_slots.max(1) as f32;
-    let resource_pressure = (metrics.cpu_pct / caps.max_cpu_pct.max(1) as f32)
-        .max(metrics.ram_pct / caps.max_ram_pct.max(1) as f32)
-        .max(metrics.gpu_pct.unwrap_or(0.0) / caps.max_gpu_pct.max(1) as f32)
-        .clamp(0.0, 1.5);
-    0.60 * slot_ratio + 0.40 * resource_pressure + bias + bonus
+    let mut resource_pressure = (metrics.cpu_pct / caps.cpu_pct.max(1) as f32)
+        .max(metrics.ram_pct / caps.ram_pct.max(1) as f32);
+    if let Some(gpu) = metrics.gpu_pct {
+        resource_pressure = resource_pressure.max(gpu / caps.gpu_pct.max(1) as f32);
+    }
+    let resource_pressure = resource_pressure.clamp(0.0, 1.5);
+    (1.0 - (0.60 * slot_ratio + 0.40 * resource_pressure)).clamp(0.0, 1.0)
+}
+
+pub fn evaluate_worker_admission(
+    node: &WorkerNodeRecord,
+    pending_dispatches: usize,
+) -> Admission {
+    evaluate_worker_admission_inner(
+        node,
+        pending_dispatches,
+        pending_dispatches,
+        false,
+        default_fallback_caps(),
+    )
+}
+
+fn evaluate_worker_admission_inner(
+    node: &WorkerNodeRecord,
+    allowance_pending: usize,
+    unseen_pending: usize,
+    allow_draining: bool,
+    fallback_caps: LoadCaps,
+) -> Admission {
+    if !node.enabled {
+        return Admission::Hold {
+            reason: format!("Waiting for {} (disabled)", node.name),
+        };
+    }
+    if node.status == WorkerNodeStatus::Offline {
+        return Admission::Hold {
+            reason: format!("Waiting for {}", node.name),
+        };
+    }
+    if let Some(worker_proto) = protocol_mismatch_version(node) {
+        return Admission::Hold {
+            reason: format!(
+                "Waiting for {} (protocol v{worker_proto} != hub v{} — update required)",
+                node.name, WORKER_PROTOCOL_VERSION
+            ),
+        };
+    }
+    if node.status == WorkerNodeStatus::Draining && !allow_draining {
+        return Admission::Hold {
+            reason: format!("Waiting for {} (draining)", node.name),
+        };
+    }
+
+    let Some(load) = node.telemetry.load.as_ref() else {
+        if !node.telemetry.throttled_metrics.is_empty() {
+            return Admission::Hold {
+                reason: format!("Waiting for {} (throttled)", node.name),
+            };
+        }
+        let max_slots = effective_max_slots(node) as usize;
+        if node.telemetry.active_slots >= max_slots {
+            return Admission::Hold {
+                reason: format!(
+                    "Waiting for {} ({}/{} slots)",
+                    node.name, node.telemetry.active_slots, max_slots
+                ),
+            };
+        }
+        let headroom = legacy_headroom(
+            NodeMetrics {
+                active_slots: node.telemetry.active_slots,
+                max_slots,
+                cpu_pct: node.telemetry.cpu_pct,
+                ram_pct: node.telemetry.ram_pct,
+                gpu_pct: node.telemetry.gpu_pct,
+            },
+            fallback_caps,
+        );
+        return Admission::Open { headroom };
+    };
+
+    let limit = node
+        .max_slots_override
+        .map(|v| v.clamp(1, WORKER_AUTO_SAFETY_CAP as u32) as usize)
+        .unwrap_or(WORKER_AUTO_SAFETY_CAP);
+    let in_flight = node.telemetry.active_slots.saturating_add(unseen_pending);
+    if in_flight >= limit {
+        return Admission::Hold {
+            reason: format!("Waiting for {} ({in_flight}/{limit} threads)", node.name),
+        };
+    }
+
+    let cpu_cap = if load.caps.cpu_pct > 0 {
+        load.caps.cpu_pct
+    } else {
+        fallback_caps.cpu_pct
+    }
+    .max(1) as f32;
+    let ram_cap = if load.caps.ram_pct > 0 {
+        load.caps.ram_pct
+    } else {
+        fallback_caps.ram_pct
+    }
+    .max(1) as f32;
+    let gpu_cap = if load.caps.gpu_pct > 0 {
+        load.caps.gpu_pct
+    } else {
+        fallback_caps.gpu_pct
+    }
+    .max(1) as f32;
+
+    let cpu_allowance = allowance_pending as f32 * (100.0 / node.telemetry.cpu_cores.max(1) as f32);
+    let ram_allowance = allowance_pending as f32 * (100.0 / node.telemetry.ram_total_gb.max(1.0));
+    let projected_cpu = node.telemetry.cpu_pct + cpu_allowance;
+    let projected_ram = node.telemetry.ram_pct + ram_allowance;
+    let projected_gpu = node.telemetry.gpu_pct;
+
+    let compute_headroom = || {
+        let mut h = ((cpu_cap - projected_cpu) / cpu_cap).clamp(0.0, 1.0);
+        h = h.min(((ram_cap - projected_ram) / ram_cap).clamp(0.0, 1.0));
+        if let Some(gpu) = projected_gpu {
+            h = h.min(((gpu_cap - gpu) / gpu_cap).clamp(0.0, 1.0));
+        }
+        h
+    };
+
+    if in_flight == 0 {
+        if node.telemetry.ram_pct >= WORKER_IDLE_RAM_SAFETY_CAP_PCT {
+            return Admission::Hold {
+                reason: format!(
+                    "Waiting for {}: RAM {:.0}% >= {:.0}% safety cap",
+                    node.name, node.telemetry.ram_pct, WORKER_IDLE_RAM_SAFETY_CAP_PCT
+                ),
+            };
+        }
+        return Admission::Open {
+            headroom: compute_headroom(),
+        };
+    }
+
+    if matches!(load.stage, LoadStage::Holding | LoadStage::Pausing) {
+        let detail = load
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(match load.stage {
+                LoadStage::Pausing => "high load (pausing)",
+                _ => "high load",
+            });
+        return Admission::Hold {
+            reason: format!("Waiting for {}: {detail}", node.name),
+        };
+    }
+
+    if projected_cpu >= cpu_cap {
+        return Admission::Hold {
+            reason: format!(
+                "Waiting for {}: CPU {:.0}% >= {:.0}% cap",
+                node.name, projected_cpu, cpu_cap
+            ),
+        };
+    }
+    if projected_ram >= ram_cap {
+        return Admission::Hold {
+            reason: format!(
+                "Waiting for {}: RAM {:.0}% >= {:.0}% cap",
+                node.name, projected_ram, ram_cap
+            ),
+        };
+    }
+    if let Some(gpu) = projected_gpu {
+        if gpu >= gpu_cap {
+            return Admission::Hold {
+                reason: format!(
+                    "Waiting for {}: GPU {:.0}% >= {:.0}% cap",
+                    node.name, gpu, gpu_cap
+                ),
+            };
+        }
+    }
+
+    Admission::Open {
+        headroom: compute_headroom(),
+    }
+}
+
+fn build_remote_recap(
+    task: &OrchTask,
+    messages: &[OrchTaskMessage],
+    has_acp_session: bool,
+) -> Option<String> {
+    if !has_acp_session && messages.len() <= 1 && task.compute_paused_at.is_none() {
+        return None;
+    }
+    let mut sections = Vec::new();
+    let title = task.title.trim();
+    if !title.is_empty() {
+        sections.push(format!("Task: {title}"));
+    }
+    let goal = task.goal.trim();
+    if !goal.is_empty() {
+        sections.push(format!("Goal: {}", compact_single_line(goal, 800)));
+    }
+    let prior_count = messages.len().saturating_sub(1);
+    let prior = &messages[..prior_count];
+    if !prior.is_empty() {
+        let start = prior.len().saturating_sub(6);
+        let mut history_lines = Vec::new();
+        for msg in &prior[start..] {
+            let text = compact_single_line(&msg.content, 500);
+            if !text.is_empty() {
+                history_lines.push(format!("- [{}]: {text}", msg.role));
+            }
+        }
+        if !history_lines.is_empty() {
+            sections.push(format!("Recent messages:\n{}", history_lines.join("\n")));
+        }
+    }
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n"))
+    }
 }
 
 struct ScoredCandidate<'a> {
@@ -3808,13 +4145,13 @@ struct ScoredCandidate<'a> {
 fn pick_best_candidate<'a>(
     candidates: &'a [ScoredCandidate<'a>],
 ) -> Option<&'a ScoredCandidate<'a>> {
-    let min_score = candidates
+    let max_score = candidates
         .iter()
         .map(|c| c.score)
-        .min_by(|a, b| a.total_cmp(b))?;
+        .max_by(|a, b| a.total_cmp(b))?;
     candidates
         .iter()
-        .filter(|c| (c.score - min_score).abs() <= SCORE_TIE_EPSILON)
+        .filter(|c| (max_score - c.score).abs() <= SCORE_TIE_EPSILON)
         .min_by(|a, b| {
             b.free_slots
                 .cmp(&a.free_slots)
@@ -3859,34 +4196,22 @@ fn is_remote_eligible(task: &OrchTask, project: Option<&Project>) -> bool {
     true
 }
 
-fn rank_overflow_candidates_with_caps(
+fn rank_overflow_candidates_with_pending(
     nodes: &[WorkerNodeRecord],
+    pending_by_node: &HashMap<String, (usize, usize)>,
     agent_id: &str,
     project_id: Option<&str>,
     caps: LoadCaps,
-) -> Vec<WorkerNodeRecord> {
+) -> Vec<(WorkerNodeRecord, f32, usize)> {
     let is_projectless = project_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .is_none();
     let mut remaining: Vec<(f32, usize, WorkerNodeRecord)> = nodes
         .iter()
-        .filter(|n| {
-            if !n.enabled || n.status != WorkerNodeStatus::Online {
-                return false;
-            }
-            if protocol_mismatch_version(n).is_some() {
-                return false;
-            }
+        .filter_map(|n| {
             if is_projectless && !n.capabilities.supports_projectless_tasks {
-                return false;
-            }
-            if !n.telemetry.throttled_metrics.is_empty() {
-                return false;
-            }
-            let max_slots = effective_max_slots(n) as usize;
-            if n.telemetry.active_slots >= max_slots {
-                return false;
+                return None;
             }
             if !n.capabilities.agents.is_empty()
                 && !n
@@ -3895,43 +4220,39 @@ fn rank_overflow_candidates_with_caps(
                     .iter()
                     .any(|a| a.id == agent_id && a.available)
             {
-                return false;
+                return None;
             }
-            true
-        })
-        .cloned()
-        .map(|n| {
-            let max_slots = effective_max_slots(&n) as usize;
-            let free = max_slots.saturating_sub(n.telemetry.active_slots);
-            let score = composite_score(
-                NodeMetrics {
-                    active_slots: n.telemetry.active_slots,
-                    max_slots,
-                    cpu_pct: n.telemetry.cpu_pct,
-                    ram_pct: n.telemetry.ram_pct,
-                    gpu_pct: n.telemetry.gpu_pct,
-                },
-                caps,
-                0.0,
-                worker_warm_bonus(&n, project_id),
-            );
-            (score, free, n)
+            let (allowance, unseen) = pending_by_node.get(&n.id).copied().unwrap_or((0, 0));
+            let Admission::Open { headroom } =
+                evaluate_worker_admission_inner(n, allowance, unseen, false, caps)
+            else {
+                return None;
+            };
+            let max_slots = effective_max_slots(n) as usize;
+            let in_flight = if n.telemetry.load.is_some() {
+                n.telemetry.active_slots.saturating_add(unseen)
+            } else {
+                n.telemetry.active_slots
+            };
+            let free = max_slots.saturating_sub(in_flight);
+            let score = headroom + worker_warm_bonus(n, project_id);
+            Some((score, free, n.clone()))
         })
         .collect();
 
     let mut ranked = Vec::with_capacity(remaining.len());
     while !remaining.is_empty() {
-        let Some(min_score) = remaining
+        let Some(max_score) = remaining
             .iter()
             .map(|(s, _, _)| *s)
-            .min_by(|a, b| a.total_cmp(b))
+            .max_by(|a, b| a.total_cmp(b))
         else {
             break;
         };
         let Some(best_idx) = remaining
             .iter()
             .enumerate()
-            .filter(|(_, (s, _, _))| (*s - min_score).abs() <= SCORE_TIE_EPSILON)
+            .filter(|(_, (s, _, _))| (max_score - *s).abs() <= SCORE_TIE_EPSILON)
             .min_by(|(_, (_, fa, a)), (_, (_, fb, b))| {
                 fb.cmp(fa)
                     .then_with(|| a.routing_priority.cmp(&b.routing_priority))
@@ -3941,7 +4262,8 @@ fn rank_overflow_candidates_with_caps(
         else {
             break;
         };
-        ranked.push(remaining.swap_remove(best_idx).2);
+        let (score, free, node) = remaining.swap_remove(best_idx);
+        ranked.push((node, score, free));
     }
     ranked
 }
@@ -3952,16 +4274,16 @@ pub fn rank_overflow_candidates(
     agent_id: &str,
     project_id: Option<&str>,
 ) -> Vec<WorkerNodeRecord> {
-    rank_overflow_candidates_with_caps(
+    rank_overflow_candidates_with_pending(
         nodes,
+        &HashMap::new(),
         agent_id,
         project_id,
-        LoadCaps {
-            max_cpu_pct: DEFAULT_MAX_CPU_PCT,
-            max_ram_pct: DEFAULT_MAX_RAM_PCT,
-            max_gpu_pct: DEFAULT_MAX_GPU_PCT,
-        },
+        default_fallback_caps(),
     )
+    .into_iter()
+    .map(|(n, _, _)| n)
+    .collect()
 }
 
 fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a str {
@@ -3984,8 +4306,29 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
         .unwrap_or("auto")
 }
 
+#[cfg(test)]
 pub fn select_node_from_list_with_policy(
     nodes: &[WorkerNodeRecord],
+    task: &OrchTask,
+    project: Option<&Project>,
+    local: &LocalNodeState,
+    routing_mode: NodeRoutingMode,
+    is_turbo_slice: bool,
+) -> NodePlacement {
+    select_node_from_list_with_pending(
+        nodes,
+        &HashMap::new(),
+        task,
+        project,
+        local,
+        routing_mode,
+        is_turbo_slice,
+    )
+}
+
+fn select_node_from_list_with_pending(
+    nodes: &[WorkerNodeRecord],
+    pending_by_node: &HashMap<String, (usize, usize)>,
     task: &OrchTask,
     project: Option<&Project>,
     local: &LocalNodeState,
@@ -4001,17 +4344,19 @@ pub fn select_node_from_list_with_policy(
         return NodePlacement::Local;
     }
 
+    let caps = LoadCaps {
+        cpu_pct: local.max_cpu_pct,
+        gpu_pct: local.max_gpu_pct,
+        ram_pct: local.max_ram_pct,
+    };
+
     if raw_target.eq_ignore_ascii_case("auto") {
         if !is_remote_eligible(task, project) {
             return NodePlacement::Local;
         }
-        let caps = LoadCaps {
-            max_cpu_pct: local.max_cpu_pct,
-            max_ram_pct: local.max_ram_pct,
-            max_gpu_pct: local.max_gpu_pct,
-        };
-        let eligible_workers = rank_overflow_candidates_with_caps(
+        let eligible_workers = rank_overflow_candidates_with_pending(
             nodes,
+            pending_by_node,
             &task.agent_id,
             task.project_id.as_deref(),
             caps,
@@ -4021,7 +4366,7 @@ pub fn select_node_from_list_with_policy(
             NodeRoutingMode::PreferWorkers => eligible_workers
                 .into_iter()
                 .next()
-                .map(|n| NodePlacement::Remote(n.id))
+                .map(|(n, _, _)| NodePlacement::Remote(n.id))
                 .unwrap_or(NodePlacement::Local),
             NodeRoutingMode::LocalFirst => {
                 if local.admission_err.is_none() && !local.metric_throttled {
@@ -4030,7 +4375,7 @@ pub fn select_node_from_list_with_policy(
                     eligible_workers
                         .into_iter()
                         .next()
-                        .map(|n| NodePlacement::Remote(n.id))
+                        .map(|(n, _, _)| NodePlacement::Remote(n.id))
                         .unwrap_or(NodePlacement::Local)
                 }
             }
@@ -4041,7 +4386,7 @@ pub fn select_node_from_list_with_policy(
                 let mut candidates = Vec::with_capacity(eligible_workers.len() + 1);
                 if local_ready_for_pool {
                     candidates.push(ScoredCandidate {
-                        score: composite_score(
+                        score: legacy_headroom(
                             NodeMetrics {
                                 active_slots: local.active_slots,
                                 max_slots: local.max_slots,
@@ -4050,9 +4395,7 @@ pub fn select_node_from_list_with_policy(
                                 gpu_pct: local.gpu_pct,
                             },
                             caps,
-                            LOCAL_HEADROOM_BIAS,
-                            0.0,
-                        ),
+                        ) - LOCAL_HEADROOM_BIAS,
                         free_slots: local.max_slots.saturating_sub(local.active_slots),
                         is_local: true,
                         routing_priority: 0,
@@ -4060,22 +4403,10 @@ pub fn select_node_from_list_with_policy(
                         placement: NodePlacement::Local,
                     });
                 }
-                for node in &eligible_workers {
-                    let max_slots = effective_max_slots(node) as usize;
+                for (node, score, free_slots) in &eligible_workers {
                     candidates.push(ScoredCandidate {
-                        score: composite_score(
-                            NodeMetrics {
-                                active_slots: node.telemetry.active_slots,
-                                max_slots,
-                                cpu_pct: node.telemetry.cpu_pct,
-                                ram_pct: node.telemetry.ram_pct,
-                                gpu_pct: node.telemetry.gpu_pct,
-                            },
-                            caps,
-                            0.0,
-                            worker_warm_bonus(node, task.project_id.as_deref()),
-                        ),
-                        free_slots: max_slots.saturating_sub(node.telemetry.active_slots),
+                        score: *score,
+                        free_slots: *free_slots,
                         is_local: false,
                         routing_priority: node.routing_priority,
                         name: node.name.as_str(),
@@ -4103,50 +4434,20 @@ pub fn select_node_from_list_with_policy(
             reason: "Waiting for worker (missing)".to_string(),
         };
     };
-    if !node.enabled {
-        return NodePlacement::WaitForNode {
+    let (allowance, unseen) = pending_by_node.get(&node.id).copied().unwrap_or((0, 0));
+    match evaluate_worker_admission_inner(
+        node,
+        allowance,
+        unseen,
+        task.node_id.as_deref() == Some(&node.id),
+        caps,
+    ) {
+        Admission::Open { .. } => NodePlacement::Remote(node.id.clone()),
+        Admission::Hold { reason } => NodePlacement::WaitForNode {
             node_id: node.id.clone(),
-            reason: format!("Waiting for {} (disabled)", node.name),
-        };
+            reason,
+        },
     }
-    if node.status == WorkerNodeStatus::Offline {
-        return NodePlacement::WaitForNode {
-            node_id: node.id.clone(),
-            reason: format!("Waiting for {}", node.name),
-        };
-    }
-    if let Some(worker_proto) = protocol_mismatch_version(node) {
-        return NodePlacement::WaitForNode {
-            node_id: node.id.clone(),
-            reason: format!(
-                "Waiting for {} (protocol v{worker_proto} != hub v{} — update required)",
-                node.name, WORKER_PROTOCOL_VERSION
-            ),
-        };
-    }
-    if node.status == WorkerNodeStatus::Draining && task.node_id.as_deref() != Some(&node.id) {
-        return NodePlacement::WaitForNode {
-            node_id: node.id.clone(),
-            reason: format!("Waiting for {} (draining)", node.name),
-        };
-    }
-    if !node.telemetry.throttled_metrics.is_empty() {
-        return NodePlacement::WaitForNode {
-            node_id: node.id.clone(),
-            reason: format!("Waiting for {} (throttled)", node.name),
-        };
-    }
-    let max_slots = effective_max_slots(node) as usize;
-    if node.telemetry.active_slots >= max_slots {
-        return NodePlacement::WaitForNode {
-            node_id: node.id.clone(),
-            reason: format!(
-                "Waiting for {} ({}/{} slots)",
-                node.name, node.telemetry.active_slots, max_slots
-            ),
-        };
-    }
-    NodePlacement::Remote(node.id.clone())
 }
 
 #[cfg(test)]
@@ -4929,6 +5230,7 @@ mod tests {
                 active_slots,
                 max_slots,
                 active_task_ids: Vec::new(),
+                ..Default::default()
             },
             synced_config_hash: None,
             synced_config_at: None,
@@ -8077,6 +8379,862 @@ mod tests {
         state.workers.disconnect_node("node_reset").await;
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "test builder helper")]
+    fn make_load_node(
+        id: &str,
+        name: &str,
+        cpu_cores: usize,
+        ram_total_gb: f32,
+        active_slots: usize,
+        cpu_pct: f32,
+        ram_pct: f32,
+        gpu_pct: Option<f32>,
+        stage: LoadStage,
+        reason: Option<&str>,
+    ) -> WorkerNodeRecord {
+        let mut node = make_node(
+            id,
+            name,
+            WorkerNodeStatus::Online,
+            active_slots,
+            2,
+            cpu_pct,
+            ram_pct,
+            100,
+            vec![],
+            vec!["claude", "mock"],
+        );
+        node.telemetry.cpu_cores = cpu_cores;
+        node.telemetry.ram_total_gb = ram_total_gb;
+        node.telemetry.gpu_pct = gpu_pct;
+        node.telemetry.load = Some(roger_protocol::WorkerLoad {
+            stage,
+            reason: reason.map(str::to_string),
+            since: None,
+            caps: LoadCaps {
+                cpu_pct: 90,
+                gpu_pct: 85,
+                ram_pct: 85,
+            },
+        });
+        node
+    }
+
+    #[test]
+    fn load_based_burst_of_twelve_spreads_across_two_workers() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+        let mut local = make_local(4, 4, 80.0, 80.0);
+        local.admission_err = Some("local full".into());
+        let nodes = vec![
+            make_load_node("n_studio", "Studio", 16, 64.0, 0, 10.0, 20.0, None, LoadStage::Open, None),
+            make_load_node("n_mini", "Mini", 10, 32.0, 0, 10.0, 20.0, None, LoadStage::Open, None),
+        ];
+        let mut pending: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for _ in 0..12 {
+            let placement = select_node_from_list_with_pending(
+                &nodes,
+                &pending,
+                &task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::Balanced,
+                false,
+            );
+            let NodePlacement::Remote(id) = placement else {
+                panic!("expected Remote placement, got {placement:?}");
+            };
+            let entry = pending.entry(id.clone()).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += 1;
+            *counts.entry(id).or_insert(0) += 1;
+        }
+        let studio_count = counts.get("n_studio").copied().unwrap_or(0);
+        let mini_count = counts.get("n_mini").copied().unwrap_or(0);
+        assert_eq!(studio_count + mini_count, 12);
+        assert!(studio_count >= 5, "expected Studio to receive >=5 threads, got {studio_count}");
+        assert!(mini_count >= 4, "expected Mini to receive >=4 threads, got {mini_count}");
+    }
+
+    #[test]
+    fn load_based_worker_at_cpu_cap_gets_none_and_holding_stage_holds() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let task = make_task(Some("proj_1"));
+        let mut local = make_local(4, 4, 80.0, 80.0);
+        local.admission_err = Some("local full".into());
+
+        let cpu_full = make_load_node("n_hot", "HotBox", 8, 32.0, 1, 91.0, 30.0, None, LoadStage::Open, None);
+        let holding = make_load_node(
+            "n_hold",
+            "GpuBox",
+            8,
+            32.0,
+            1,
+            20.0,
+            30.0,
+            Some(90.0),
+            LoadStage::Holding,
+            Some("GPU 90% >= 85% cap"),
+        );
+        let healthy = make_load_node("n_ok", "CoolBox", 8, 32.0, 1, 20.0, 25.0, None, LoadStage::Open, None);
+
+        match evaluate_worker_admission(&cpu_full, 0) {
+            Admission::Hold { reason } => {
+                assert!(reason.contains("HotBox"), "unexpected reason: {reason}");
+                assert!(reason.contains("CPU"), "unexpected reason: {reason}");
+            }
+            other @ Admission::Open { .. } => panic!("expected Hold for CPU cap, got {other:?}"),
+        }
+        match evaluate_worker_admission(&holding, 0) {
+            Admission::Hold { reason } => {
+                assert_eq!(reason, "Waiting for GpuBox: GPU 90% >= 85% cap");
+            }
+            other @ Admission::Open { .. } => panic!("expected Hold for Holding stage, got {other:?}"),
+        }
+
+        let nodes = vec![cpu_full, holding, healthy];
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &nodes,
+                &task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::Balanced,
+                false,
+            ),
+            NodePlacement::Remote("n_ok".into())
+        );
+    }
+
+    #[test]
+    fn load_based_idle_worker_gets_one_unless_ram_at_safety_cap() {
+        let idle_busy_cpu = make_load_node(
+            "n_idle",
+            "Studio",
+            16,
+            64.0,
+            0,
+            96.0,
+            88.0,
+            None,
+            LoadStage::Holding,
+            Some("CPU 96% >= 90% cap"),
+        );
+        assert!(matches!(
+            evaluate_worker_admission(&idle_busy_cpu, 0),
+            Admission::Open { .. }
+        ));
+        assert!(matches!(
+            evaluate_worker_admission(&idle_busy_cpu, 1),
+            Admission::Hold { .. }
+        ));
+
+        let idle_ram_full = make_load_node(
+            "n_ram",
+            "Studio",
+            16,
+            64.0,
+            0,
+            10.0,
+            92.0,
+            None,
+            LoadStage::Open,
+            None,
+        );
+        match evaluate_worker_admission(&idle_ram_full, 0) {
+            Admission::Hold { reason } => {
+                assert!(reason.contains("RAM"), "unexpected reason: {reason}");
+                assert!(reason.contains("92%"), "unexpected reason: {reason}");
+            }
+            other @ Admission::Open { .. } => panic!("expected Hold at RAM 92% safety cap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_based_skips_missing_gpu_reading() {
+        let no_gpu = make_load_node("n_nogpu", "Mini", 10, 32.0, 1, 20.0, 20.0, None, LoadStage::Open, None);
+        let Admission::Open { headroom } = evaluate_worker_admission(&no_gpu, 0) else {
+            panic!("expected Open when gpu_pct is None");
+        };
+        let expected = ((85.0_f32 - 20.0) / 85.0).min((90.0 - 20.0) / 90.0);
+        assert!((headroom - expected).abs() < 0.001, "headroom={headroom} expected={expected}");
+
+        let hot_gpu = make_load_node("n_gpu", "Gpu", 10, 32.0, 1, 20.0, 20.0, Some(86.0), LoadStage::Open, None);
+        match evaluate_worker_admission(&hot_gpu, 0) {
+            Admission::Hold { reason } => assert!(reason.contains("GPU"), "unexpected reason: {reason}"),
+            other @ Admission::Open { .. } => panic!("expected Hold for GPU >= cap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn legacy_worker_without_load_uses_slot_rules() {
+        let mut legacy = make_node(
+            "n_legacy",
+            "Legacy",
+            WorkerNodeStatus::Online,
+            1,
+            2,
+            15.0,
+            25.0,
+            100,
+            vec![],
+            vec!["claude"],
+        );
+        assert!(legacy.telemetry.load.is_none());
+        assert!(matches!(evaluate_worker_admission(&legacy, 0), Admission::Open { .. }));
+
+        legacy.telemetry.active_slots = 2;
+        match evaluate_worker_admission(&legacy, 0) {
+            Admission::Hold { reason } => assert!(reason.contains("2/2 slots"), "unexpected reason: {reason}"),
+            other @ Admission::Open { .. } => panic!("expected Hold at legacy slot cap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_based_automatic_above_four_threads_vs_explicit_max_slots_override() {
+        let mut node = make_load_node("n_auto", "Studio", 16, 64.0, 5, 30.0, 30.0, None, LoadStage::Open, None);
+        node.max_slots_override = None;
+        assert!(matches!(evaluate_worker_admission(&node, 0), Admission::Open { .. }));
+
+        node.max_slots_override = Some(5);
+        match evaluate_worker_admission(&node, 0) {
+            Admission::Hold { reason } => assert!(reason.contains("5/5 threads"), "unexpected reason: {reason}"),
+            other @ Admission::Open { .. } => panic!("expected Hold at max_slots_override, got {other:?}"),
+        }
+
+        node.max_slots_override = Some(6);
+        assert!(matches!(evaluate_worker_admission(&node, 0), Admission::Open { .. }));
+        match evaluate_worker_admission(&node, 1) {
+            Admission::Hold { reason } => assert!(reason.contains("6/6 threads"), "unexpected reason: {reason}"),
+            other @ Admission::Open { .. } => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_remote_recap_and_pause_resume_prompt_helpers() {
+        let task = make_task(None);
+        let first_msg = vec![OrchTaskMessage {
+            id: "m1".into(),
+            task_id: task.id.clone(),
+            role: "user".into(),
+            content: "Initial prompt".into(),
+            attachments: Vec::new(),
+            thoughts: Vec::new(),
+            tool_calls: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        assert!(build_remote_recap(&task, &first_msg, false).is_none());
+
+        let mut msgs = first_msg;
+        msgs.push(OrchTaskMessage {
+            id: "m2".into(),
+            task_id: task.id.clone(),
+            role: "assistant".into(),
+            content: "Checked files and ran tests".into(),
+            attachments: Vec::new(),
+            thoughts: Vec::new(),
+            tool_calls: Vec::new(),
+            created_at: "2026-01-01T00:00:01Z".into(),
+        });
+        msgs.push(OrchTaskMessage {
+            id: "m3".into(),
+            task_id: task.id.clone(),
+            role: "user".into(),
+            content: "Continue".into(),
+            attachments: Vec::new(),
+            thoughts: Vec::new(),
+            tool_calls: Vec::new(),
+            created_at: "2026-01-01T00:00:02Z".into(),
+        });
+        let recap = build_remote_recap(&task, &msgs, true).expect("expected recap on resume");
+        assert!(recap.contains("Goal: G"));
+        assert!(recap.contains("Checked files and ran tests"));
+
+        let running_tc = vec![ToolCallRecord {
+            id: "tc1".into(),
+            title: "Run command".into(),
+            kind: "execute".into(),
+            status: "running".into(),
+            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
+            output: None,
+            diff: None,
+        }];
+        assert_eq!(
+            super::super::runner::build_pause_resume_prompt(&running_tc),
+            "Paused while running `cargo test --workspace`. Check its state and run it again if you still need it."
+        );
+        let done_tc = vec![ToolCallRecord {
+            id: "tc1".into(),
+            title: "Run command".into(),
+            kind: "execute".into(),
+            status: "completed".into(),
+            input: Some(serde_json::json!({ "command": "cargo test --workspace" })),
+            output: None,
+            diff: None,
+        }];
+        assert_eq!(
+            super::super::runner::build_pause_resume_prompt(&done_tc),
+            super::super::runner::COMPUTE_PAUSE_RESUME_PROMPT
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_for_load_queues_resumes_ahead_of_new_and_sets_may_pause_and_recap() {
+        let dir = std::env::temp_dir().join(format!("roger-pause-load-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+
+        let studio = make_load_node("studio", "Studio", 16, 64.0, 0, 15.0, 20.0, None, LoadStage::Open, None);
+        state.db.insert_worker_node(&studio).unwrap();
+        let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
+        let (stop_tx, _stop_rx) = watch::channel(false);
+        state.workers.connections.lock().await.insert(
+            "studio".to_string(),
+            LiveConnection {
+                tx: frame_tx,
+                last_heartbeat_at: Instant::now(),
+                stop_tx,
+            },
+        );
+
+        let paused_task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Remote work".into(),
+                goal: "Build the load scheduler".into(),
+                project_id: None,
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some("studio".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &state.db,
+            &paused_task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some("studio".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        super::super::runner::spawn_task_turn(
+            state.clone(),
+            paused_task.id.clone(),
+            "Start the build".into(),
+        )
+        .await
+        .unwrap();
+
+        let first_dispatch = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(HubToWorkerFrame::TaskStartTurn { dispatch, .. }) = frame_rx.recv().await {
+                    return dispatch;
+                }
+            }
+        })
+        .await
+        .expect("expected first TaskStartTurn");
+        assert!(first_dispatch.may_pause);
+        assert!(first_dispatch.recap.is_none());
+
+        state
+            .workers
+            .handle_worker_frame(
+                &state,
+                "studio",
+                WorkerToHubFrame::TaskProgress {
+                    task_id: paused_task.id.clone(),
+                    run_id: first_dispatch.run_id.clone(),
+                    delta: Some("Compiled half the crate".into()),
+                    thought: None,
+                    tool_call: Some(ToolCallRecord {
+                        id: "tc_build".into(),
+                        title: "Shell".into(),
+                        kind: "execute".into(),
+                        status: "running".into(),
+                        input: Some(serde_json::json!({ "command": "cargo nextest run" })),
+                        output: None,
+                        diff: None,
+                    }),
+                    files_changed: false,
+                },
+            )
+            .await;
+
+        state
+            .workers
+            .handle_worker_frame(
+                &state,
+                "studio",
+                WorkerToHubFrame::TaskTurnFinished {
+                    task_id: paused_task.id.clone(),
+                    run_id: first_dispatch.run_id.clone(),
+                    outcome: TURN_OUTCOME_PAUSED_FOR_LOAD.to_string(),
+                    acp_session_id: Some("sess_pause_1".into()),
+                    head_sha: None,
+                    dirty: false,
+                    error: Some("CPU 94% >= 90% cap".into()),
+                },
+            )
+            .await;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let after_pause = loop {
+            let t = store::get_task(&state.db, &paused_task.id).unwrap().unwrap();
+            if t.status == OrchTaskStatus::Queued && !state.orchestrator.is_task_active(&paused_task.id).await {
+                break t;
+            }
+            assert!(Instant::now() < deadline, "task never queued after paused_for_load: {t:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(after_pause.compute_paused_at.is_some());
+        assert_eq!(after_pause.node_id.as_deref(), Some("studio"));
+        assert_eq!(
+            after_pause.queue_reason.as_deref(),
+            Some("Paused on Studio: CPU 94% >= 90% cap")
+        );
+        let msgs = store::list_task_messages(&state.db, &paused_task.id).unwrap();
+        assert!(msgs.iter().any(|m| m.role == "assistant" && m.content.contains("Compiled half the crate")));
+        let saved_sess = state
+            .db
+            .get_acp_session(&paused_task.id, "mock", &format!("remote-scratch:{}", paused_task.id))
+            .unwrap()
+            .expect("expected saved acp_session_id");
+        assert_eq!(saved_sess.session_id, "sess_pause_1");
+
+        ticket_manager::refresh_compute_paused_reasons(&state, "Local CPU 99% >= 80% cap").await;
+        let after_refresh = store::get_task(&state.db, &paused_task.id).unwrap().unwrap();
+        assert_eq!(
+            after_refresh.queue_reason.as_deref(),
+            Some("Paused on Studio: CPU 94% >= 90% cap")
+        );
+
+        let never_started = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Fresh task".into(),
+                goal: "Never started yet".into(),
+                project_id: None,
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some("studio".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::hold_prompt(&state.db, &never_started.id, "Fresh prompt").unwrap();
+        store::set_queue_reason(&state.db, &never_started.id, Some("Waiting for Studio: high load")).unwrap();
+        store::update_task(
+            &state.db,
+            &never_started.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Queued),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(ticket_manager::release_next_compute_queued(&state).await);
+        assert_eq!(
+            store::get_task(&state.db, &paused_task.id).unwrap().unwrap().status,
+            OrchTaskStatus::Running
+        );
+        assert_eq!(
+            store::get_task(&state.db, &never_started.id).unwrap().unwrap().status,
+            OrchTaskStatus::Queued
+        );
+
+        let resume_dispatch = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(HubToWorkerFrame::TaskStartTurn { dispatch, .. }) = frame_rx.recv().await {
+                    return dispatch;
+                }
+            }
+        })
+        .await
+        .expect("expected auto-resume TaskStartTurn");
+        assert!(resume_dispatch.may_pause);
+        assert_eq!(resume_dispatch.acp_session_id.as_deref(), Some("sess_pause_1"));
+        assert!(resume_dispatch.prompt.contains("Paused while running `cargo nextest run`"));
+        let recap = resume_dispatch.recap.expect("expected recap on resume");
+        assert!(recap.contains("Build the load scheduler"));
+        assert!(recap.contains("Compiled half the crate"));
+
+        state
+            .workers
+            .handle_worker_frame(
+                &state,
+                "studio",
+                WorkerToHubFrame::TaskTurnFinished {
+                    task_id: paused_task.id.clone(),
+                    run_id: resume_dispatch.run_id.clone(),
+                    outcome: TURN_OUTCOME_PAUSED_FOR_LOAD.to_string(),
+                    acp_session_id: Some("sess_pause_2".into()),
+                    head_sha: None,
+                    dirty: false,
+                    error: Some("RAM 89% >= 85% cap".into()),
+                },
+            )
+            .await;
+
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        loop {
+            let t = store::get_task(&state.db, &paused_task.id).unwrap().unwrap();
+            if t.status == OrchTaskStatus::Queued && !state.orchestrator.is_task_active(&paused_task.id).await {
+                break;
+            }
+            assert!(Instant::now() < deadline2, "task never re-queued: {t:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        ticket_manager::force_start_queued_task(&state, &paused_task.id)
+            .await
+            .unwrap();
+        let force_dispatch = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(HubToWorkerFrame::TaskStartTurn { dispatch, .. }) = frame_rx.recv().await {
+                    return dispatch;
+                }
+            }
+        })
+        .await
+        .expect("expected force-resume TaskStartTurn");
+        assert!(!force_dispatch.may_pause);
+        assert!(force_dispatch.recap.is_some());
+
+        state.orchestrator.stop_active_task(&paused_task.id).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_worker_load_pause_and_resume_preserves_files_session_and_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("roger-e2e-load-pause-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+
+        let script_path = base.join("pause-resume-agent.py");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+SID = "e2e-saved-session-1"
+sid = SID
+reopened = False
+cwd = os.getcwd()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
+    elif method == "session/new":
+        cwd = params.get("cwd") or cwd
+        sid = SID
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+    elif method == "session/load":
+        cwd = params.get("cwd") or cwd
+        if params.get("sessionId") == SID:
+            reopened = True
+            sid = SID
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": "not found"}}), flush=True)
+    elif method == "session/prompt":
+        prompt_parts = params.get("prompt") or []
+        text = " ".join(p.get("text", "") for p in prompt_parts if isinstance(p, dict))
+        marker = os.path.join(cwd, "uncommitted_work.txt")
+        if not reopened:
+            with open(marker, "w") as f:
+                f.write("draft-in-progress")
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-build-1",
+                        "title": "cargo nextest run",
+                        "kind": "execute",
+                        "status": "in_progress"
+                    }
+                }
+            }), flush=True)
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Partial work before pause."}
+                    }
+                }
+            }), flush=True)
+            time.sleep(30)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
+        else:
+            file_ok = os.path.exists(marker) and open(marker).read() == "draft-in-progress"
+            reply = f"RESUMED|file_ok={file_ok}|reopened={reopened}|prompt={text}"
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": reply}
+                    }
+                }
+            }), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+    elif mid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let token = "rgw_e2e_load_pause_token".to_string();
+        let (worker_addr, worker_state, worker_handle) =
+            crate::worker::server::spawn_worker_with_state_for_test(
+                worker_dir.clone(),
+                token.clone(),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut worker_settings = worker_state.db.get_settings().unwrap();
+        worker_settings.compute_caps_enabled = true;
+        worker_settings.compute_auto_pause_enabled = true;
+        worker_settings.compute_max_ram_pct = 85;
+        worker_state.db.save_settings(&worker_settings).unwrap();
+
+        worker_state
+            .agents
+            .upsert(crate::models::UpsertAgentReq {
+                id: "pause-e2e".to_string(),
+                name: "Pause E2E".to_string(),
+                description: String::new(),
+                transport: "acp".to_string(),
+                command: script_path.to_string_lossy().to_string(),
+                args: vec![],
+                env: HashMap::new(),
+                default_model: "default".to_string(),
+                enabled: true,
+            })
+            .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Studio E2E".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut connected = false;
+        for _ in 0..60 {
+            if state
+                .workers
+                .send_frame(
+                    &paired.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "worker WS session did not connect");
+
+        let t0 = Instant::now();
+        let make_raw = |ram_pct: f32| crate::runtime::compute_monitor::RawComputeSample {
+            cpu_pct: 20.0,
+            gpu_pct: None,
+            gpu_memory_used_mb: None,
+            gpu_memory_total_mb: None,
+            ram_pct,
+            ram_used_gb: 32.0 * (ram_pct / 100.0),
+            ram_total_gb: 32.0,
+        };
+        let _ = worker_state.process_load_sample(make_raw(30.0), t0).await;
+        worker_state.push_heartbeat_now().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "E2E load pause".to_string(),
+                goal: "Run build and survive load pause".to_string(),
+                project_id: None,
+                agent_id: "pause-e2e".to_string(),
+                model: "default".to_string(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(paired.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        super::super::runner::spawn_task_turn(
+            state.clone(),
+            task.id.clone(),
+            "Start the build".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let scratch_file = worker_dir
+            .join("research-scratch")
+            .join(&task.id)
+            .join("uncommitted_work.txt");
+        let start_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if worker_state.has_active_task(&task.id).await && scratch_file.exists() {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                break;
+            }
+            assert!(
+                Instant::now() < start_deadline,
+                "worker turn did not reach running tool_call state"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(3))
+            .await;
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(6))
+            .await;
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(9))
+            .await;
+        let paused_snap = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(24))
+            .await;
+        assert_eq!(paused_snap.load.stage, LoadStage::Pausing);
+        worker_state.push_heartbeat_now().await;
+
+        let pause_deadline = Instant::now() + Duration::from_secs(10);
+        let paused_task = loop {
+            let t = store::get_task(&state.db, &task.id).unwrap().unwrap();
+            if t.status == OrchTaskStatus::Queued
+                && t.compute_paused_at.is_some()
+                && !state.orchestrator.is_task_active(&task.id).await
+            {
+                break t;
+            }
+            assert!(
+                Instant::now() < pause_deadline,
+                "task never paused for load: {t:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(
+            paused_task.node_id.as_deref(),
+            Some(paired.id.as_str())
+        );
+        let pause_err = paused_task.queue_reason.as_deref().unwrap_or("");
+        assert!(
+            pause_err.contains("Paused on Studio E2E") && pause_err.contains("RAM"),
+            "pause_err={pause_err}"
+        );
+        assert!(scratch_file.exists());
+
+        let _ = worker_state
+            .process_load_sample(make_raw(45.0), t0 + Duration::from_secs(30))
+            .await;
+        let recovered = worker_state
+            .process_load_sample(make_raw(45.0), t0 + Duration::from_secs(33))
+            .await;
+        assert_eq!(recovered.load.stage, LoadStage::Open);
+        worker_state.push_heartbeat_now().await;
+
+        let resume_deadline = Instant::now() + Duration::from_secs(10);
+        let resumed_reply = loop {
+            let msgs = store::list_task_messages(&state.db, &task.id).unwrap();
+            if let Some(m) = msgs
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant" && m.content.contains("RESUMED|"))
+            {
+                break m.content.clone();
+            }
+            assert!(
+                Instant::now() < resume_deadline,
+                "resumed turn never produced reply; msgs={msgs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+
+        assert!(
+            resumed_reply.contains("file_ok=True"),
+            "uncommitted file missing on resume: {resumed_reply}"
+        );
+        assert!(
+            resumed_reply.contains("reopened=True"),
+            "saved ACP session was not reopened: {resumed_reply}"
+        );
+        assert!(
+            resumed_reply.contains("Paused while running `cargo nextest run`"),
+            "resume prompt missing interrupted command: {resumed_reply}"
+        );
+        let final_task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+        assert_eq!(
+            final_task.node_id.as_deref(),
+            Some(paired.id.as_str())
+        );
+
+        let _ = worker_state.acp_manager.evict_chat_sessions(&task.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

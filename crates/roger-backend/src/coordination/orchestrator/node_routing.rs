@@ -1,4 +1,4 @@
-use super::nodes::{available_slots, protocol_mismatch_version};
+use super::nodes::{evaluate_worker_admission, protocol_mismatch_version};
 use super::store::{self, CreateOrchDecisionParams, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::types::{
@@ -621,28 +621,33 @@ fn collect_online_candidates(
         .list_worker_nodes()
         .unwrap_or_default()
         .into_iter()
-        .filter(|n| {
-            n.id != offline_node_id
-                && n.enabled
-                && matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
-                && protocol_mismatch_version(n).is_none()
-                && n.telemetry.throttled_metrics.is_empty()
-                && available_slots(n) > 0
-        })
-        .map(|n| {
-            let free_slots = available_slots(&n);
+        .filter_map(|n| {
+            if n.id == offline_node_id
+                || !n.enabled
+                || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
+                || protocol_mismatch_version(&n).is_some()
+            {
+                return None;
+            }
+            let crate::worker::protocol::Admission::Open { headroom } =
+                evaluate_worker_admission(&n, 0)
+            else {
+                return None;
+            };
+            let free_slots = (headroom * 100.0).round().max(1.0) as usize;
             let hw = format_worker_hw_line(&n);
-            OnlineCandidate {
+            let active = n.telemetry.active_slots;
+            Some(OnlineCandidate {
                 id: n.id,
                 name: n.name,
                 summary: format!(
-                    "{hw} · {free_slots} free slots · CPU {:.0}% · RAM {:.0}%",
+                    "{hw} · {active} running · CPU {:.0}% · RAM {:.0}%",
                     n.telemetry.cpu_pct, n.telemetry.ram_pct
                 ),
                 free_slots,
                 priority: n.routing_priority,
                 is_local: false,
-            }
+            })
         })
         .collect();
 

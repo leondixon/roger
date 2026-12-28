@@ -311,6 +311,7 @@ struct LiveAcpSession {
     mcp_notices: McpNoticeState,
     token: String,
     resumable: bool,
+    reopen_fell_back: bool,
     last_used: Instant,
 }
 
@@ -1178,6 +1179,16 @@ impl AcpSessionManager {
         &self,
         req: AcpTurnRequest,
         tx: mpsc::Sender<AcpStreamEvent>,
+        cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        self.stream_turn_with_recap(req, None, tx, cancel_rx).await
+    }
+
+    pub async fn stream_turn_with_recap(
+        &self,
+        req: AcpTurnRequest,
+        fallback_recap: Option<String>,
+        tx: mpsc::Sender<AcpStreamEvent>,
         mut cancel_rx: oneshot::Receiver<()>,
     ) -> Result<(), String> {
         let is_orchestration = req.agent_id.eq_ignore_ascii_case("orchestration");
@@ -1366,7 +1377,18 @@ impl AcpSessionManager {
             self.apply_model_and_effort(&mut session, &agent_cfg, &cwd_str, &effective_model)
                 .await;
 
-            let prompt_text = build_acp_prompt(
+            let include_recap = session.reopen_fell_back;
+            session.reopen_fell_back = false;
+            let effective_recap = if include_recap {
+                fallback_recap
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+
+            let base_prompt = build_acp_prompt(
                 &req.history,
                 &session.sent_message_ids,
                 &req.context_block,
@@ -1376,6 +1398,11 @@ impl AcpSessionManager {
                 req.branch.as_deref(),
                 orchestration_note.as_deref(),
             );
+            let prompt_text = match effective_recap {
+                Some(recap) if !base_prompt.trim().is_empty() => format!("{recap}\n\n{base_prompt}"),
+                Some(recap) => recap.to_string(),
+                None => base_prompt,
+            };
 
             let sid = session.session_id.clone();
             let mut prompt_rpc_id = session.transport.send_prompt(&sid, &prompt_text).await?;
@@ -2104,6 +2131,7 @@ impl AcpSessionManager {
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,
             resumable: false,
+            reopen_fell_back: false,
             last_used: Instant::now(),
         };
 
@@ -2202,6 +2230,7 @@ impl AcpSessionManager {
         session.current_permission_mode = opened.current_permission_mode;
 
         if opened.mode.is_resumed_or_loaded() {
+            session.reopen_fell_back = false;
             if let Some(saved) = persisted.as_ref() {
                 session.sent_message_ids = saved.sent_message_ids.iter().cloned().collect();
                 session.last_context_size = saved.last_context_size;
@@ -2212,6 +2241,7 @@ impl AcpSessionManager {
                 session.current_model = opened.current_model.unwrap_or_default();
             }
         } else {
+            session.reopen_fell_back = persisted.is_some();
             if persisted.is_some() {
                 let _ = self.db.delete_acp_session(chat_id, &agent_cfg.id, &cwd_str);
             }

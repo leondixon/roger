@@ -734,11 +734,15 @@ fn to_protocol_telemetry(telemetry: WorkerTelemetry) -> ProtoWorkerTelemetry {
         cpu_pct: telemetry.cpu_pct,
         gpu_pct: telemetry.gpu_pct,
         ram_pct: telemetry.ram_pct,
+        ram_used_gb: telemetry.ram_used_gb,
         ram_total_gb: telemetry.ram_total_gb,
+        gpu_mem_used_mb: telemetry.gpu_mem_used_mb,
+        gpu_mem_total_mb: telemetry.gpu_mem_total_mb,
         cpu_cores: telemetry.cpu_cores,
         throttled_metrics: telemetry.throttled_metrics,
         active_slots: telemetry.active_slots,
         max_slots: telemetry.max_slots,
         active_task_ids: telemetry.active_task_ids,
+        load: telemetry.load,
     }
 }

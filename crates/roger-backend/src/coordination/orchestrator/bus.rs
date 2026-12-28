@@ -444,6 +444,14 @@ impl OrchestratorCoordinator {
         }
     }
 
+    pub async fn is_task_compute_pinned(&self, task_id: &str) -> bool {
+        self.active_tasks
+            .lock()
+            .await
+            .get(task_id)
+            .is_some_and(|e| e.compute_pinned)
+    }
+
     pub async fn pause_active_task_for_compute(&self, task_id: &str, reason: String) -> bool {
         let mut guard = self.active_tasks.lock().await;
         if let Some(entry) = guard

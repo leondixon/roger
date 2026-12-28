@@ -7,7 +7,9 @@ use roger_core::{
 };
 use roger_kit::{button, divider, label, paragraph, popover, spacer, ButtonVariant};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement, Side};
-use roger_protocol::{ComputeSnapshot, NodeRoutingMode, WorkerNodeStatus, WorkerNodeView};
+use roger_protocol::{
+    ComputeSnapshot, LoadStage, NodeRoutingMode, OrchTaskStatus, WorkerNodeStatus, WorkerNodeView,
+};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_usage::{
     PacingStatus, ProviderUsageSummary, UsagePacing, UsageProvider, UsageState, UsageTone,
@@ -748,6 +750,98 @@ struct WorkerSummary {
     text: String,
 }
 
+fn paused_tasks_on_worker(state: &roger_state::AppState, worker: &WorkerNodeView) -> usize {
+    state
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.status == OrchTaskStatus::Paused
+                && (task.node_id.as_deref() == Some(worker.id.as_str())
+                    || (task.node_id.is_none()
+                        && task.node_name.as_deref() == Some(worker.name.as_str())))
+        })
+        .count()
+}
+
+fn worker_stage_badge(
+    stage: LoadStage,
+    tokens: &roger_core::ResolvedTokens,
+) -> Option<(&'static str, Color)> {
+    match stage {
+        LoadStage::Open => Some(("Open", tokens.success)),
+        LoadStage::Holding => Some(("Holding", tokens.warning)),
+        LoadStage::Pausing => Some(("Pausing", tokens.danger)),
+        LoadStage::Unknown => None,
+    }
+}
+
+fn worker_metric_bar(
+    ctx: &RenderCtx<'_>,
+    worker_id: &str,
+    key: &str,
+    name: &'static str,
+    pct: u8,
+    cap: u8,
+    caps_active: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let metric = Metric {
+        label: name,
+        pct: Some(pct),
+        cap,
+        detail: None,
+    };
+    let tone = metric_tone(&metric, caps_active);
+    let fill = metric_fill_color(ctx, tone);
+    let val = metric_val_color(ctx, tone);
+    Element::row(Role::Region)
+        .with_test_id(format!("dock-worker-bar-{worker_id}-{key}"))
+        .with_label(format!("{name} {pct}% (cap {cap}%)"))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            label(name, 9.5, FontWeight::Medium, tokens.text_muted)
+                .with_style(LayoutStyle::default().w(26.0).shrink(0.0)),
+        )
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(136.0).shrink(0.0))
+                .child(track(
+                    ctx,
+                    &format!("perf-worker:{worker_id}:{key}"),
+                    136.0,
+                    3.0,
+                    f32::from(pct),
+                    fill,
+                    Some((f32::from(cap), caps_active)),
+                )),
+        )
+        .child(spacer())
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
+                .child(text_lh(
+                    format!("{pct}%"),
+                    9.5,
+                    FontWeight::SemiBold,
+                    1.15,
+                    val,
+                ))
+                .child(text_lh(
+                    format!("/{cap}%"),
+                    9.0,
+                    FontWeight::Regular,
+                    1.15,
+                    tokens.text_muted,
+                )),
+        )
+}
+
 fn is_worker_online(worker: &WorkerNodeView) -> bool {
     matches!(
         worker.status,
@@ -1347,7 +1441,8 @@ fn compute_panel(
                     )),
             );
         for worker in &ctx.state.workers {
-            let mismatch = is_worker_online(worker) && worker_has_version_mismatch(worker);
+            let online = is_worker_online(worker);
+            let mismatch = online && worker_has_version_mismatch(worker);
             let color = if mismatch {
                 tokens.warning
             } else {
@@ -1359,8 +1454,24 @@ fn compute_panel(
                 }
             };
             let telemetry = &worker.telemetry;
-            let mut row = Element::row(Role::Region)
-                .with_label(worker.name.clone())
+            let paused_count = paused_tasks_on_worker(ctx.state, worker);
+            let counts_text = if online {
+                if paused_count > 0 {
+                    format!(
+                        "{} running · {} paused",
+                        telemetry.active_slots, paused_count
+                    )
+                } else {
+                    format!("{} running", telemetry.active_slots)
+                }
+            } else {
+                match worker.status {
+                    WorkerNodeStatus::Draining => "Draining".to_string(),
+                    WorkerNodeStatus::Offline => "Offline".to_string(),
+                    _ => "Unknown".to_string(),
+                }
+            };
+            let mut head = Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
                 .child(
                     Element::container(Role::Region)
@@ -1374,8 +1485,27 @@ fn compute_panel(
                     FontWeight::Medium,
                     tokens.text_primary,
                 ));
+            if online {
+                if let Some((stage_label, stage_color)) = telemetry
+                    .load
+                    .as_ref()
+                    .and_then(|load| worker_stage_badge(load.stage, tokens))
+                {
+                    head = head.child(
+                        Element::row(Role::Badge)
+                            .with_test_id(format!("dock-worker-stage-{}", worker.id))
+                            .with_label(stage_label)
+                            .with_style(
+                                LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0),
+                            )
+                            .with_background(stage_color.with_alpha(0.14))
+                            .with_radius(999.0)
+                            .child(label(stage_label, 9.0, FontWeight::SemiBold, stage_color)),
+                    );
+                }
+            }
             if mismatch {
-                row = row.child(
+                head = head.child(
                     Element::row(Role::Badge)
                         .with_tooltip("Worker build or version does not match hub")
                         .with_style(LayoutStyle::row().padding(Edges::xy(4.0, 1.0)).shrink(0.0))
@@ -1389,18 +1519,90 @@ fn compute_panel(
                         )),
                 );
             }
-            worker_inner = worker_inner.child(row.child(spacer()).child(label(
-                format!(
-                    "{}/{} · {}%/{}%",
-                    telemetry.active_slots,
-                    effective_worker_max_slots(worker),
+            head = head.child(spacer()).child(
+                label(
+                    counts_text.clone(),
+                    9.5,
+                    FontWeight::Regular,
+                    if paused_count > 0 && online {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    },
+                )
+                .with_test_id(format!("dock-worker-counts-{}", worker.id))
+                .with_label(counts_text),
+            );
+            let mut card = Element::column(Role::Region)
+                .with_test_id(format!("dock-worker-{}", worker.id))
+                .with_label(worker.name.clone())
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(6.0, 5.0))
+                        .gap(4.0)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface.with_alpha(0.6))
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_sm)
+                .child(head);
+            if online {
+                if let Some(load) = telemetry.load.as_ref() {
+                    if matches!(load.stage, LoadStage::Holding | LoadStage::Pausing) {
+                        if let Some(reason) =
+                            load.reason.as_deref().map(str::trim).filter(|r| !r.is_empty())
+                        {
+                            let reason_color = if load.stage == LoadStage::Pausing {
+                                tokens.danger
+                            } else {
+                                tokens.warning
+                            };
+                            card = card.child(
+                                paragraph(reason, 9.5, reason_color, 1.3)
+                                    .with_test_id(format!("dock-worker-reason-{}", worker.id))
+                                    .with_label(reason),
+                            );
+                        }
+                    }
+                }
+                let load_caps = telemetry.load.as_ref().map(|l| l.caps);
+                let cap_or = |val: Option<u8>, default: u8| val.filter(|v| *v > 0).unwrap_or(default);
+                let cpu_cap = cap_or(load_caps.map(|c| c.cpu_pct), 90);
+                let gpu_cap = cap_or(load_caps.map(|c| c.gpu_pct), 85);
+                let ram_cap = cap_or(load_caps.map(|c| c.ram_pct), 85);
+                let caps_active = telemetry.load.is_some() || caps;
+                card = card.child(worker_metric_bar(
+                    ctx,
+                    &worker.id,
+                    "cpu",
+                    "CPU",
                     clamp_pct(telemetry.cpu_pct),
-                    clamp_pct(telemetry.ram_pct)
-                ),
-                10.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            )));
+                    cpu_cap,
+                    caps_active,
+                ));
+                if let Some(gpu_pct) = telemetry.gpu_pct {
+                    card = card.child(worker_metric_bar(
+                        ctx,
+                        &worker.id,
+                        "gpu",
+                        "GPU",
+                        clamp_pct(gpu_pct),
+                        gpu_cap,
+                        caps_active,
+                    ));
+                }
+                card = card.child(worker_metric_bar(
+                    ctx,
+                    &worker.id,
+                    "ram",
+                    "RAM",
+                    clamp_pct(telemetry.ram_pct),
+                    ram_cap,
+                    caps_active,
+                ));
+            }
+            worker_inner = worker_inner.child(card);
         }
         workers_block = workers_block.child(worker_inner);
         panel = panel.child(workers_block);
@@ -1664,4 +1866,106 @@ pub fn readout(ctx: &RenderCtx<'_>) -> Option<Element> {
                 },
             ))
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render_view_with;
+    use roger_core::{AccentName, AnchorTo, Size, ThemeMode, UiCommand, ViewMode};
+    use roger_kit::Interaction;
+    use roger_state::AppState;
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn compute_popover_renders_demo_worker_load_stages_bars_and_omits_missing_gpu() {
+        let state = AppState::demo();
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let mut ui = Interaction::default();
+        let initial = render_view_with(
+            &state,
+            &tokens,
+            Size::new(1440.0, 960.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &engine,
+        );
+        ui.command(
+            UiCommand::TogglePopover {
+                id: super::COMPUTE_POPOVER.to_string(),
+                anchor: AnchorTo::Node(super::COMPUTE_STRIP.to_string()),
+            },
+            &initial,
+        );
+        let frame = render_view_with(
+            &state,
+            &tokens,
+            Size::new(1440.0, 960.0),
+            ViewMode::Main,
+            0.0,
+            &ui,
+            1,
+            &engine,
+        );
+
+        let mini_stage = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-stage-worker_mac_mini")
+            .expect("mac mini stage");
+        assert_eq!(mini_stage.label, "Open");
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("dock-worker-reason-worker_mac_mini")
+            .is_none());
+        let mini_cpu = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-bar-worker_mac_mini-cpu")
+            .expect("mac mini cpu bar");
+        assert!(mini_cpu.label.contains("38% (cap 90%)"));
+        let mini_gpu = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-bar-worker_mac_mini-gpu")
+            .expect("mac mini gpu bar");
+        assert!(mini_gpu.label.contains("24% (cap 85%)"));
+        let mini_ram = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-bar-worker_mac_mini-ram")
+            .expect("mac mini ram bar");
+        assert!(mini_ram.label.contains("52% (cap 85%)"));
+
+        let linux_stage = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-stage-worker_linux_box")
+            .expect("linux box stage");
+        assert_eq!(linux_stage.label, "Holding");
+        let linux_reason = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-reason-worker_linux_box")
+            .expect("linux box reason");
+        assert!(linux_reason.label.contains("CPU at 88% (cap 85%)"));
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("dock-worker-bar-worker_linux_box-gpu")
+            .is_none());
+
+        let studio_stage = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-stage-worker_mac_studio")
+            .expect("mac studio stage");
+        assert_eq!(studio_stage.label, "Pausing");
+        let studio_reason = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-reason-worker_mac_studio")
+            .expect("mac studio reason");
+        assert!(studio_reason.label.contains("RAM at 89% (cap 85%)"));
+        let studio_counts = frame
+            .ui_tree
+            .find_by_test_id("dock-worker-counts-worker_mac_studio")
+            .expect("mac studio counts");
+        assert_eq!(studio_counts.label, "1 running · 1 paused");
+    }
 }

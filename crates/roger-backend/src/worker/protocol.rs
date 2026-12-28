@@ -9,11 +9,12 @@ use std::net::IpAddr;
 
 pub const WORKER_PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
+pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
 
 pub use roger_backend_models::worker_types::{
-    PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities, WorkerHubBuildInfo,
-    WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry, WorkerUpdateState,
-    WorkerUpdateStatus,
+    Admission, LoadCaps, LoadStage, PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities,
+    WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry,
+    WorkerUpdateState, WorkerUpdateStatus,
 };
 pub use roger_protocol::OriginSync;
 
@@ -329,6 +330,10 @@ pub struct RemoteTurnDispatch {
     pub env_overrides: HashMap<String, String>,
     #[serde(default)]
     pub skip_permission_prompts: bool,
+    #[serde(default)]
+    pub may_pause: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

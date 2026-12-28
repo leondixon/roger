@@ -159,6 +159,56 @@ pub struct WorkerCapabilities {
     pub gpu_vram_mb: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadStage {
+    #[default]
+    Open,
+    Holding,
+    Pausing,
+    #[serde(other)]
+    Unknown,
+}
+
+impl LoadStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Holding => "holding",
+            Self::Pausing => "pausing",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct LoadCaps {
+    #[serde(default)]
+    pub cpu_pct: u8,
+    #[serde(default)]
+    pub gpu_pct: u8,
+    #[serde(default)]
+    pub ram_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerLoad {
+    #[serde(default)]
+    pub stage: LoadStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub caps: LoadCaps,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Admission {
+    Open { headroom: f32 },
+    Hold { reason: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerTelemetry {
     #[serde(default)]
@@ -168,7 +218,13 @@ pub struct WorkerTelemetry {
     #[serde(default)]
     pub ram_pct: f32,
     #[serde(default)]
+    pub ram_used_gb: f32,
+    #[serde(default)]
     pub ram_total_gb: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_used_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_total_mb: Option<u64>,
     #[serde(default)]
     pub cpu_cores: usize,
     #[serde(default)]
@@ -179,6 +235,8 @@ pub struct WorkerTelemetry {
     pub max_slots: u32,
     #[serde(default)]
     pub active_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<WorkerLoad>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

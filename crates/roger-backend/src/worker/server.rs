@@ -6,16 +6,20 @@ use crate::runtime::acp_manager::{
     AcpSessionManager, AcpStreamEvent, AcpTurnRequest, SessionTokenStore,
 };
 use crate::runtime::agent_registry::AgentRegistry;
-use crate::runtime::compute_monitor::ComputeMonitor;
+use crate::runtime::compute_monitor::{
+    ComputeMonitor, RawComputeSample, WorkerLoadSnapshot, STARVATION_RAM_SAFETY_CAP_PCT,
+};
+use crate::runtime::process_tree::ProcessSnapshot;
 use crate::runtime::providers;
 use crate::worker::config_sync;
 use crate::worker::git_sync;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
 use crate::worker::protocol::{
-    HubToWorkerFrame, OriginSync, RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities,
-    WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
-    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerTelemetry,
-    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp, WORKER_PROTOCOL_VERSION,
+    HubToWorkerFrame, LoadStage, OriginSync, RemoteTurnDispatch, WorkerAgentCapability,
+    WorkerCapabilities, WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus,
+    WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq,
+    WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp,
+    TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
@@ -46,8 +50,25 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 const MAX_BUNDLE_BODY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_SECS: u64 = 3;
+const LOAD_SAMPLE_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
+const WORKER_SAFETY_CAP_TURNS: u32 = 32;
+const TURN_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+enum TurnCancelReason {
+    UserCancel,
+    PausedForLoad(String),
+}
+
+struct ActiveTurn {
+    started_at: Instant,
+    may_pause: bool,
+    cancel_tx: Option<oneshot::Sender<()>>,
+    cancel_reason: Arc<std::sync::Mutex<Option<TurnCancelReason>>>,
+    pre_cancel_processes: Arc<Mutex<Option<ProcessSnapshot>>>,
+}
 
 #[derive(Clone)]
 pub struct WorkerServerConfig {
@@ -72,8 +93,6 @@ pub struct WorkerServerState {
     pub node_id: String,
     pub worker_token: Arc<String>,
     pub data_dir: PathBuf,
-    pub max_concurrent_tasks: u32,
-    pub max_heavy_commands: u32,
     pub db: Database,
     pub agents: AgentRegistry,
     pub mcp: McpRegistry,
@@ -87,7 +106,8 @@ pub struct WorkerServerState {
     source_dir: Option<PathBuf>,
     can_git_update: bool,
     git_update_lock: Arc<Mutex<()>>,
-    active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    active_tasks: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    last_turn_pause_at: Arc<Mutex<Option<Instant>>>,
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// why: git cannot create or change one repository from two turns at once.
     repo_writes: Arc<Mutex<()>>,
@@ -107,6 +127,8 @@ impl WorkerServerState {
             register_mock_agent(&agents)?;
         }
         let mcp = McpRegistry::open(&cfg.data_dir)?;
+        let initial_settings = db.get_settings().unwrap_or_default();
+        crate::runtime::build_slots::install(&cfg.data_dir, &initial_settings);
         let session_tokens = SessionTokenStore::new();
         let events = EventHub::new();
         let compute = Arc::new(ComputeMonitor::new());
@@ -121,13 +143,12 @@ impl WorkerServerState {
             proxy_port,
         );
 
+        let _ = (cfg.max_concurrent_tasks, cfg.max_heavy_commands);
         let can_git_update = cfg.update_target.is_some() && self_update::has_git_and_cargo();
         let state = Self {
             node_id: cfg.node_id,
             worker_token: Arc::new(cfg.token),
             data_dir: cfg.data_dir,
-            max_concurrent_tasks: cfg.max_concurrent_tasks.max(1),
-            max_heavy_commands: cfg.max_heavy_commands.max(1),
             db,
             agents,
             mcp,
@@ -142,6 +163,7 @@ impl WorkerServerState {
             can_git_update,
             git_update_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
+            last_turn_pause_at: Arc::new(Mutex::new(None)),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             repo_writes: Arc::new(Mutex::new(())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
@@ -163,6 +185,178 @@ impl WorkerServerState {
 
     async fn invalidate_agent_caps_cache(&self) {
         *self.cached_agent_caps.lock().await = None;
+    }
+
+    fn reapply_build_slot_throttle(&self) {
+        let settings = self.db.get_settings().unwrap_or_default();
+        let throttled = self.compute.latest_worker_load(&settings).load.stage != LoadStage::Open;
+        crate::runtime::build_slots::apply_throttled_limit(&self.data_dir, &settings, throttled);
+    }
+
+    fn evaluate_turn_admission(&self, active_turns: usize, ram_pct: f32) -> Result<(), String> {
+        if active_turns == 0 {
+            if ram_pct >= STARVATION_RAM_SAFETY_CAP_PCT {
+                return Err(format!("RAM {ram_pct:.0}% >= 92% safety cap"));
+            }
+            return Ok(());
+        }
+        if active_turns >= WORKER_SAFETY_CAP_TURNS as usize {
+            return Err(format!(
+                "Worker safety cap reached ({active_turns}/{WORKER_SAFETY_CAP_TURNS} active turns)"
+            ));
+        }
+        Ok(())
+    }
+
+    async fn cancel_active_turn(&self, task_id: &str) {
+        let removed = self.active_tasks.lock().await.remove(task_id);
+        if let Some(mut turn) = removed {
+            if let Ok(mut guard) = turn.cancel_reason.lock() {
+                if guard.is_none() {
+                    *guard = Some(TurnCancelReason::UserCancel);
+                }
+            }
+            if let Some(cancel) = turn.cancel_tx.take() {
+                let _ = cancel.send(());
+            }
+        }
+    }
+
+    pub async fn sleep_idle_sessions(
+        &self,
+        settings: &crate::models::AppSettings,
+        ram_throttled: bool,
+        now: Instant,
+    ) -> Vec<String> {
+        let idle_for = if ram_throttled {
+            Duration::ZERO
+        } else if settings.compute_sleep_idle_minutes > 0 {
+            Duration::from_secs(u64::from(settings.compute_sleep_idle_minutes) * 60)
+        } else {
+            return Vec::new();
+        };
+
+        let candidates = self
+            .acp_manager
+            .lock_sessions()
+            .await
+            .idle_chats(idle_for, now);
+        let mut slept = Vec::new();
+        for chat_id in candidates {
+            if self.active_tasks.lock().await.contains_key(&chat_id) {
+                continue;
+            }
+            let leftovers = self.acp_manager.snapshot_chat_processes(&chat_id).await;
+            let detached = {
+                let active = self.active_tasks.lock().await;
+                if active.contains_key(&chat_id) {
+                    None
+                } else {
+                    let mut sessions = self.acp_manager.lock_sessions().await;
+                    sessions.detach_if_idle(&chat_id, idle_for, now)
+                }
+            };
+            if let Some(detached) = detached {
+                self.acp_manager
+                    .terminate_detached(detached, leftovers)
+                    .await;
+                slept.push(chat_id);
+            }
+        }
+        slept
+    }
+
+    async fn maybe_pause_for_load(
+        &self,
+        snap: &WorkerLoadSnapshot,
+        now: Instant,
+    ) -> Option<String> {
+        if snap.load.stage != LoadStage::Pausing {
+            return None;
+        }
+        {
+            let last = self.last_turn_pause_at.lock().await;
+            if last.is_some_and(|t| now.saturating_duration_since(t) < TURN_PAUSE_COOLDOWN) {
+                return None;
+            }
+        }
+
+        let victim_id = {
+            let guard = self.active_tasks.lock().await;
+            let active_count = guard.len();
+            if active_count == 0 {
+                return None;
+            }
+            if active_count <= 1 && snap.ram_pct < STARVATION_RAM_SAFETY_CAP_PCT {
+                return None;
+            }
+            guard
+                .iter()
+                .filter(|(_, turn)| turn.may_pause && turn.cancel_tx.is_some())
+                .max_by_key(|(_, turn)| turn.started_at)
+                .map(|(id, _)| id.clone())?
+        };
+
+        let pre_cancel = self.acp_manager.snapshot_chat_processes(&victim_id).await;
+        let reason = snap
+            .load
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Worker overloaded".to_string());
+
+        let cancel_tx = {
+            let mut guard = self.active_tasks.lock().await;
+            let turn = guard.get_mut(&victim_id)?;
+            if !turn.may_pause || turn.cancel_tx.is_none() {
+                return None;
+            }
+            if let Ok(mut r) = turn.cancel_reason.lock() {
+                *r = Some(TurnCancelReason::PausedForLoad(reason));
+            }
+            *turn.pre_cancel_processes.lock().await = Some(pre_cancel);
+            turn.cancel_tx.take()
+        };
+
+        if let Some(cancel) = cancel_tx {
+            *self.last_turn_pause_at.lock().await = Some(now);
+            let _ = cancel.send(());
+            return Some(victim_id);
+        }
+        None
+    }
+
+    pub async fn process_load_sample(
+        &self,
+        sample: RawComputeSample,
+        now: Instant,
+    ) -> WorkerLoadSnapshot {
+        let settings = self.db.get_settings().unwrap_or_default();
+        let active_turns = self.active_tasks.lock().await.len();
+        let snap = self
+            .compute
+            .ingest_worker_sample_at(sample, &settings, active_turns, now);
+        let throttled = snap.load.stage != LoadStage::Open;
+        crate::runtime::build_slots::apply_throttled_limit(&self.data_dir, &settings, throttled);
+        self.sleep_idle_sessions(&settings, snap.ram_throttled, now)
+            .await;
+        if snap.load.stage == LoadStage::Pausing {
+            let _ = self.maybe_pause_for_load(&snap, now).await;
+        }
+        snap
+    }
+
+    pub fn spawn_load_loop(&self) -> tokio::task::JoinHandle<()> {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut ticker =
+                tokio::time::interval(Duration::from_secs(LOAD_SAMPLE_INTERVAL_SECS));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let raw = state.compute.sample_raw().await;
+                state.process_load_sample(raw, Instant::now()).await;
+            }
+        })
     }
 
     async fn resolve_task_workspace_root(&self, task_id: &str) -> Option<PathBuf> {
@@ -231,10 +425,12 @@ impl WorkerServerState {
             ids.sort();
             (ids.len(), ids)
         };
-        let snap = self
-            .compute
-            .sample_once(&settings, active_slots, 0, 0)
-            .await;
+        let snap = if self.compute.has_sample() {
+            self.compute.latest_worker_load(&settings)
+        } else {
+            let raw = self.compute.sample_raw().await;
+            self.process_load_sample(raw, Instant::now()).await
+        };
 
         let agent_caps = self
             .resolve_agent_capabilities(&settings, force_refresh_agents)
@@ -245,8 +441,8 @@ impl WorkerServerState {
         let hw = crate::runtime::compute_monitor::local_hardware_profile();
         let capabilities = WorkerCapabilities {
             agents: agent_caps,
-            max_concurrent_tasks: self.max_concurrent_tasks,
-            max_heavy_commands: self.max_heavy_commands,
+            max_concurrent_tasks: WORKER_SAFETY_CAP_TURNS,
+            max_heavy_commands: settings.compute_max_heavy_commands.max(1),
             cached_project_ids,
             supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
             supports_projectless_tasks: true,
@@ -270,8 +466,8 @@ impl WorkerServerState {
         };
 
         let mut throttled_metrics = Vec::new();
-        if snap.throttled {
-            if let Some(reason) = snap.throttle_reason {
+        if snap.load.stage != LoadStage::Open {
+            if let Some(reason) = snap.load.reason.clone() {
                 throttled_metrics.push(reason);
             }
         }
@@ -283,12 +479,16 @@ impl WorkerServerState {
             cpu_pct: snap.cpu_pct,
             gpu_pct: snap.gpu_pct,
             ram_pct: snap.ram_pct,
+            ram_used_gb: snap.ram_used_gb,
             ram_total_gb: snap.ram_total_gb,
+            gpu_mem_used_mb: snap.gpu_memory_used_mb,
+            gpu_mem_total_mb: snap.gpu_memory_total_mb,
             cpu_cores,
             throttled_metrics,
             active_slots,
-            max_slots: self.max_concurrent_tasks,
+            max_slots: WORKER_SAFETY_CAP_TURNS,
             active_task_ids,
+            load: Some(snap.load),
         };
 
         let marker = config_sync::load_synced_marker(&self.data_dir);
@@ -297,6 +497,21 @@ impl WorkerServerState {
             None => (None, None),
         };
         (capabilities, telemetry, synced_hash, synced_at)
+    }
+
+    #[cfg(test)]
+    pub async fn has_active_task(&self, task_id: &str) -> bool {
+        self.active_tasks.lock().await.contains_key(task_id)
+    }
+
+    #[cfg(test)]
+    pub async fn push_heartbeat_now(&self) {
+        let hb = self.build_heartbeat().await;
+        if let Ok(guard) = self.ws_outbound.read() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(hb)));
+            }
+        }
     }
 
     async fn build_heartbeat(&self) -> WorkerHeartbeat {
@@ -896,6 +1111,7 @@ async fn config_sync_handler(
         &bundle,
     ) {
         Ok(res) => {
+            state.reapply_build_slot_throttle();
             state.invalidate_agent_caps_cache().await;
             Json(res).into_response()
         }
@@ -1040,10 +1256,7 @@ async fn handle_hub_frame(
             tokio::spawn(run_remote_turn(state, tx, dispatch));
         }
         HubToWorkerFrame::TaskCancel { task_id, .. } => {
-            let cancel_tx = state.active_tasks.lock().await.remove(&task_id);
-            if let Some(cancel) = cancel_tx {
-                let _ = cancel.send(());
-            }
+            state.cancel_active_turn(&task_id).await;
         }
         HubToWorkerFrame::TaskPermissionRespond {
             request_id,
@@ -1163,9 +1376,7 @@ async fn handle_hub_frame(
         }
         HubToWorkerFrame::TaskCleanup { req_id, task_id } => {
             tokio::spawn(async move {
-                if let Some(cancel) = state.active_tasks.lock().await.remove(&task_id) {
-                    let _ = cancel.send(());
-                }
+                state.cancel_active_turn(&task_id).await;
                 let _ = state.acp_manager.evict_chat_sessions(&task_id).await;
                 state.task_worktrees.lock().await.remove(&task_id);
                 state.turn_locks.lock().await.remove(&task_id);
@@ -1238,6 +1449,7 @@ async fn handle_hub_frame(
                 &bundle,
             ) {
                 Ok(result) => {
+                    state.reapply_build_slot_throttle();
                     state.invalidate_agent_caps_cache().await;
                     WorkerToHubFrame::ConfigSyncResponse {
                         req_id,
@@ -1329,10 +1541,28 @@ async fn run_remote_turn(
         .entry(task_id.clone())
         .or_default()
         .clone();
-    if let Some(cancel) = state.active_tasks.lock().await.remove(&task_id) {
-        let _ = cancel.send(());
-    }
+    state.cancel_active_turn(&task_id).await;
     let _one_turn = turn_lock.lock().await;
+
+    let current_settings = state.db.get_settings().unwrap_or_default();
+    let ram_pct = if state.compute.has_sample() {
+        state.compute.latest_worker_load(&current_settings).ram_pct
+    } else {
+        0.0
+    };
+    let active_count = state.active_tasks.lock().await.len();
+    if let Err(err) = state.evaluate_turn_admission(active_count, ram_pct) {
+        let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
+            task_id,
+            run_id,
+            outcome: "failed".to_string(),
+            acp_session_id: dispatch.acp_session_id,
+            head_sha: None,
+            dirty: false,
+            error: Some(err),
+        });
+        return;
+    }
     let is_repoless = dispatch.project_id.trim().is_empty();
     let branch = if is_repoless {
         String::new()
@@ -1460,11 +1690,18 @@ async fn run_remote_turn(
     };
 
     let (cancel_tx, cancel_rx) = oneshot::channel();
-    state
-        .active_tasks
-        .lock()
-        .await
-        .insert(task_id.clone(), cancel_tx);
+    let cancel_reason = Arc::new(std::sync::Mutex::new(None));
+    let pre_cancel_processes = Arc::new(Mutex::new(None));
+    state.active_tasks.lock().await.insert(
+        task_id.clone(),
+        ActiveTurn {
+            started_at: Instant::now(),
+            may_pause: dispatch.may_pause,
+            cancel_tx: Some(cancel_tx),
+            cancel_reason: cancel_reason.clone(),
+            pre_cancel_processes: pre_cancel_processes.clone(),
+        },
+    );
 
     let (ev_tx, mut ev_rx) = mpsc::channel::<AcpStreamEvent>(128);
     let fwd_tx = tx.clone();
@@ -1568,15 +1805,18 @@ async fn run_remote_turn(
         last_error
     });
 
-    let turn_res = state.acp_manager.stream_turn(req, ev_tx, cancel_rx).await;
+    let turn_res = state
+        .acp_manager
+        .stream_turn_with_recap(req, dispatch.recap.clone(), ev_tx, cancel_rx)
+        .await;
     let stream_err = forwarder.await.ok().flatten();
     state.active_tasks.lock().await.remove(&task_id);
 
-    let (head_sha, dirty) = if is_repoless {
-        (None, false)
-    } else {
-        git_sync::worktree_head_and_dirty(&wt_path).await
-    };
+    let recorded_cancel = cancel_reason
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
     let acp_session_id = state
         .db
         .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)
@@ -1585,10 +1825,38 @@ async fn run_remote_turn(
         .map(|s| s.session_id)
         .or(dispatch.acp_session_id);
 
-    let (outcome, error) = match turn_res {
-        Ok(()) => ("completed".to_string(), stream_err),
-        Err(e) if e.to_ascii_lowercase().contains("cancel") => ("cancelled".to_string(), Some(e)),
-        Err(e) => ("failed".to_string(), Some(e)),
+    if matches!(recorded_cancel, Some(TurnCancelReason::PausedForLoad(_))) {
+        let leftovers = state.acp_manager.snapshot_chat_processes(&task_id).await;
+        state
+            .acp_manager
+            .terminate_chat_processes(&task_id, leftovers)
+            .await;
+        if let Some(pre) = pre_cancel_processes.lock().await.take() {
+            pre.terminate().await;
+        }
+    }
+
+    let (head_sha, dirty) = if is_repoless {
+        (None, false)
+    } else {
+        git_sync::worktree_head_and_dirty(&wt_path).await
+    };
+
+    let (outcome, error) = match recorded_cancel {
+        Some(TurnCancelReason::PausedForLoad(reason)) => {
+            (TURN_OUTCOME_PAUSED_FOR_LOAD.to_string(), Some(reason))
+        }
+        Some(TurnCancelReason::UserCancel) => (
+            "cancelled".to_string(),
+            turn_res.err().or(stream_err),
+        ),
+        None => match turn_res {
+            Ok(()) => ("completed".to_string(), stream_err),
+            Err(e) if e.to_ascii_lowercase().contains("cancel") => {
+                ("cancelled".to_string(), Some(e))
+            }
+            Err(e) => ("failed".to_string(), Some(e)),
+        },
     };
 
     let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
@@ -1627,6 +1895,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let bind_addr = SocketAddr::from((cfg.bind_ip, cfg.port));
     let worker_name = cfg.worker_name.clone();
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
+    let load_handle = state.spawn_load_loop();
     let proxy_port = state.proxy_port;
     let active_tasks = state.active_tasks.clone();
     // why: a held lock means a task is starting or ending right now.
@@ -1646,8 +1915,43 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
         })
         .await
         .map_err(|e| format!("Worker server error: {e}"));
+    load_handle.abort();
     proxy_handle.abort();
     res
+}
+
+#[cfg(test)]
+pub async fn spawn_worker_with_state_for_test(
+    data_dir: PathBuf,
+    token: String,
+    register_mock_agent: bool,
+) -> Result<(SocketAddr, WorkerServerState, tokio::task::JoinHandle<()>), String> {
+    let cfg = WorkerServerConfig {
+        node_id: "wkr_test".to_string(),
+        worker_name: "Test Worker".to_string(),
+        bind_ip: IpAddr::from([127, 0, 0, 1]),
+        port: 0,
+        data_dir,
+        token,
+        max_concurrent_tasks: 2,
+        max_heavy_commands: 2,
+        register_mock_agent,
+        update_target: None,
+        source_dir: None,
+    };
+    let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
+    let app = build_worker_router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("bind test worker: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("test worker addr: {e}"))?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+        proxy_handle.abort();
+    });
+    Ok((addr, state, handle))
 }
 
 #[cfg(test)]
@@ -1869,6 +2173,314 @@ mod tests {
         assert!(restarted.load(Ordering::SeqCst));
 
         handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_worker_cfg(data_dir: PathBuf) -> WorkerServerConfig {
+        WorkerServerConfig {
+            node_id: "wkr_load_test".to_string(),
+            worker_name: "Load Test Worker".to_string(),
+            bind_ip: IpAddr::from([127, 0, 0, 1]),
+            port: 0,
+            data_dir,
+            token: "rgw_load_token".to_string(),
+            max_concurrent_tasks: 4,
+            max_heavy_commands: 2,
+            register_mock_agent: false,
+            update_target: None,
+            source_dir: None,
+        }
+    }
+
+    fn sample(cpu: f32, gpu: Option<f32>, ram: f32) -> RawComputeSample {
+        RawComputeSample {
+            cpu_pct: cpu,
+            gpu_pct: gpu,
+            gpu_memory_used_mb: None,
+            gpu_memory_total_mb: None,
+            ram_pct: ram,
+            ram_used_gb: ram * 0.32,
+            ram_total_gb: 32.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn build_slots_initialize_at_startup_and_throttle_on_load() {
+        let dir = std::env::temp_dir().join(format!("roger-worker-slots-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        {
+            let db = Database::open(&dir).unwrap();
+            let mut settings = db.get_settings().unwrap();
+            settings.compute_caps_enabled = true;
+            settings.compute_max_heavy_commands = 3;
+            settings.compute_max_ram_pct = 85;
+            db.save_settings(&settings).unwrap();
+        }
+
+        let (state, proxy_handle) = WorkerServerState::new(test_worker_cfg(dir.clone()))
+            .await
+            .unwrap();
+        assert_eq!(crate::runtime::build_slots::read_current_limit(&dir), Some(3));
+
+        let t0 = Instant::now();
+        let holding = state.process_load_sample(sample(20.0, None, 88.0), t0).await;
+        assert_eq!(holding.load.stage, LoadStage::Holding);
+        assert_eq!(crate::runtime::build_slots::read_current_limit(&dir), Some(1));
+
+        let cool1 = state
+            .process_load_sample(sample(20.0, None, 74.0), t0 + Duration::from_secs(3))
+            .await;
+        assert_eq!(cool1.load.stage, LoadStage::Holding);
+        assert_eq!(crate::runtime::build_slots::read_current_limit(&dir), Some(1));
+
+        let open = state
+            .process_load_sample(sample(20.0, None, 72.0), t0 + Duration::from_secs(6))
+            .await;
+        assert_eq!(open.load.stage, LoadStage::Open);
+        assert_eq!(crate::runtime::build_slots::read_current_limit(&dir), Some(3));
+
+        let (_, telemetry, _, _) = state.collect_capabilities_and_telemetry(false).await;
+        assert_eq!(telemetry.max_slots, WORKER_SAFETY_CAP_TURNS);
+        assert_eq!(telemetry.load.as_ref().map(|l| l.stage), Some(LoadStage::Open));
+
+        proxy_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn turn_admission_uses_safety_cap_32_and_ram_92_guard() {
+        let dir = std::env::temp_dir().join(format!("roger-worker-adm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, proxy_handle) = WorkerServerState::new(test_worker_cfg(dir.clone()))
+            .await
+            .unwrap();
+
+        assert!(state.evaluate_turn_admission(0, 91.9).is_ok());
+        assert!(state.evaluate_turn_admission(0, 92.0).is_err());
+        assert!(state.evaluate_turn_admission(4, 50.0).is_ok());
+        assert!(state.evaluate_turn_admission(31, 50.0).is_ok());
+        assert!(state.evaluate_turn_admission(32, 50.0).is_err());
+
+        proxy_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pausing_picks_newest_pausable_respects_cooldown_and_keeps_last_until_ram_92() {
+        let dir = std::env::temp_dir().join(format!("roger-worker-pause-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (state, proxy_handle) = WorkerServerState::new(test_worker_cfg(dir.clone()))
+            .await
+            .unwrap();
+
+        let mut settings = state.db.get_settings().unwrap();
+        settings.compute_caps_enabled = true;
+        settings.compute_auto_pause_enabled = true;
+        settings.compute_max_ram_pct = 85;
+        state.db.save_settings(&settings).unwrap();
+
+        let t0 = Instant::now();
+        let (tx_old, mut rx_old) = oneshot::channel();
+        let (tx_new, mut rx_new) = oneshot::channel();
+        let (tx_prot, mut rx_prot) = oneshot::channel();
+        {
+            let mut active = state.active_tasks.lock().await;
+            active.insert(
+                "task_old".to_string(),
+                ActiveTurn {
+                    started_at: t0,
+                    may_pause: true,
+                    cancel_tx: Some(tx_old),
+                    cancel_reason: Arc::new(std::sync::Mutex::new(None)),
+                    pre_cancel_processes: Arc::new(Mutex::new(None)),
+                },
+            );
+            active.insert(
+                "task_new".to_string(),
+                ActiveTurn {
+                    started_at: t0 + Duration::from_secs(5),
+                    may_pause: true,
+                    cancel_tx: Some(tx_new),
+                    cancel_reason: Arc::new(std::sync::Mutex::new(None)),
+                    pre_cancel_processes: Arc::new(Mutex::new(None)),
+                },
+            );
+            active.insert(
+                "task_protected".to_string(),
+                ActiveTurn {
+                    started_at: t0 + Duration::from_secs(10),
+                    may_pause: false,
+                    cancel_tx: Some(tx_prot),
+                    cancel_reason: Arc::new(std::sync::Mutex::new(None)),
+                    pre_cancel_processes: Arc::new(Mutex::new(None)),
+                },
+            );
+        }
+
+        let _ = state.process_load_sample(sample(20.0, None, 88.0), t0).await;
+        let p1 = state
+            .process_load_sample(sample(20.0, None, 88.0), t0 + Duration::from_secs(15))
+            .await;
+        assert_eq!(p1.load.stage, LoadStage::Pausing);
+        assert!(rx_new.try_recv().is_ok());
+        assert!(rx_old.try_recv().is_err());
+        assert!(rx_prot.try_recv().is_err());
+
+        state.active_tasks.lock().await.remove("task_new");
+        let _ = state
+            .process_load_sample(sample(20.0, None, 88.0), t0 + Duration::from_secs(30))
+            .await;
+        assert!(rx_old.try_recv().is_err());
+
+        state.active_tasks.lock().await.remove("task_protected");
+        let _ = state
+            .process_load_sample(sample(20.0, None, 88.0), t0 + Duration::from_secs(46))
+            .await;
+        assert!(rx_old.try_recv().is_err());
+
+        let _ = state
+            .process_load_sample(sample(20.0, None, 96.0), t0 + Duration::from_secs(49))
+            .await;
+        let _ = state
+            .process_load_sample(sample(20.0, None, 96.0), t0 + Duration::from_secs(52))
+            .await;
+        let _ = state
+            .process_load_sample(sample(20.0, None, 96.0), t0 + Duration::from_secs(55))
+            .await;
+        assert!(rx_old.try_recv().is_ok());
+
+        proxy_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recap_included_only_when_saved_session_reopen_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-recap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let script_path = dir.join("recap-agent.py");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+
+GOOD_SID = "good-session-id"
+sid = GOOD_SID
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
+    elif method == "session/load":
+        req_sid = params.get("sessionId")
+        if req_sid == GOOD_SID:
+            sid = GOOD_SID
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": "not found"}}), flush=True)
+    elif method == "session/new":
+        sid = "fresh-session-id"
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+    elif method == "session/prompt":
+        prompt_parts = params.get("prompt") or []
+        text = " ".join(p.get("text", "") for p in prompt_parts if isinstance(p, dict))
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "ECHO:" + text}
+                }
+            }
+        }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+    elif mid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (state, proxy_handle) = WorkerServerState::new(test_worker_cfg(dir.clone()))
+            .await
+            .unwrap();
+        state
+            .agents
+            .upsert(crate::models::UpsertAgentReq {
+                id: "recap-test".to_string(),
+                name: "Recap Test".to_string(),
+                description: String::new(),
+                transport: "acp".to_string(),
+                command: script_path.to_string_lossy().to_string(),
+                args: vec![],
+                env: HashMap::new(),
+                default_model: "default".to_string(),
+                enabled: true,
+            })
+            .unwrap();
+
+        let run_case = |task_id: &str, saved_sid: &str| {
+            let state = state.clone();
+            let task_id = task_id.to_string();
+            let saved_sid = saved_sid.to_string();
+            async move {
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let dispatch = RemoteTurnDispatch {
+                    task_id: task_id.clone(),
+                    run_id: format!("run_{task_id}"),
+                    project_id: String::new(),
+                    repo_slug: String::new(),
+                    branch: String::new(),
+                    base_branch: String::new(),
+                    base_sha: String::new(),
+                    use_worktree: false,
+                    agent_id: "recap-test".to_string(),
+                    model: None,
+                    effort: None,
+                    prompt: "continue work".to_string(),
+                    context_block: String::new(),
+                    session_token: "tok".to_string(),
+                    acp_session_id: Some(saved_sid),
+                    env_overrides: HashMap::new(),
+                    skip_permission_prompts: true,
+                    may_pause: false,
+                    recap: Some("RECAP_MARKER_12345".to_string()),
+                };
+                run_remote_turn(state, tx, dispatch).await;
+                let mut deltas = String::new();
+                let mut outcome = None;
+                while let Ok(frame) = rx.try_recv() {
+                    match frame {
+                        WorkerToHubFrame::TaskProgress { delta: Some(d), .. } => deltas.push_str(&d),
+                        WorkerToHubFrame::TaskTurnFinished { outcome: o, .. } => outcome = Some(o),
+                        _ => {}
+                    }
+                }
+                (outcome, deltas)
+            }
+        };
+
+        let (ok_outcome, ok_deltas) = run_case("task_reopen_ok", "good-session-id").await;
+        assert_eq!(ok_outcome.as_deref(), Some("completed"));
+        assert!(!ok_deltas.contains("RECAP_MARKER_12345"), "deltas={ok_deltas}");
+
+        let (fb_outcome, fb_deltas) = run_case("task_reopen_fail", "stale-session-id").await;
+        assert_eq!(fb_outcome.as_deref(), Some("completed"));
+        assert!(fb_deltas.contains("RECAP_MARKER_12345"), "deltas={fb_deltas}");
+
+        let _ = state.acp_manager.evict_chat_sessions("task_reopen_ok").await;
+        let _ = state.acp_manager.evict_chat_sessions("task_reopen_fail").await;
+        proxy_handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
