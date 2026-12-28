@@ -487,6 +487,7 @@ impl AppState {
                 attachments: message.extras.ready_files(),
                 context_items: message.extras.context.clone(),
                 requested_node_id: message.node_id.clone(),
+                repo_id: None,
             },
         };
         self.features.composer.failed = None;

@@ -162,6 +162,8 @@ pub struct SendChatMessageBody {
     pub context_items: Vec<AttachedContextItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
