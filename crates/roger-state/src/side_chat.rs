@@ -171,6 +171,7 @@ pub fn build_side_chat_model_options(
         });
     }
 
+    drop(add);
     let trimmed = current_value.trim();
     if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
         let model_part = trimmed

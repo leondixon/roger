@@ -66,6 +66,7 @@ fn activity_summary_parses_helium_json_and_strips_fences() {
         requested_node_id: None,
         remote_branch_sha: None,
         node_name: None,
+        vault_secret_keys: Vec::new(),
     };
 
     let raw = r#"```json
@@ -178,6 +179,7 @@ fn activity_summary_deterministic_fallback_groups_raw_tools_and_includes_live_st
         requested_node_id: None,
         remote_branch_sha: None,
         node_name: None,
+        vault_secret_keys: Vec::new(),
     };
 
     let make_tc = |id: &str, kind: &str, title: &str| crate::models::ToolCallRecord {

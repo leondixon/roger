@@ -5,11 +5,13 @@ mod hold;
 mod mcp;
 mod results;
 mod terminal;
+mod vault;
 mod worker_pair;
 pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
 pub use terminal::TerminalCardAction;
+pub use vault::VaultCardAction;
 pub use worker_pair::WorkerPairCardAction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +162,10 @@ pub enum CardsAction {
         action: TerminalCardAction,
     },
     OpenTerminalForTarget(TerminalTarget),
+    Vault {
+        card_id: String,
+        action: VaultCardAction,
+    },
     UpdatePlan(String),
     SetBuildModel {
         decision_id: String,

@@ -53,10 +53,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::pin::Pin;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchestratorRole {
@@ -249,6 +247,61 @@ fn terminal_open_tool() -> ToolDef {
                 "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." }
             },
             "required": ["reason"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn vault_request_secret_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_request_secret",
+        "Pause the task and open a blind Secret Request card in the user's Card Deck so the user can enter a secret value directly into the vault without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." },
+                "key": { "type": "string", "description": "Uppercase environment variable name (e.g. 'GEMINI_API_KEY')." },
+                "reason": { "type": "string", "description": "Short explanation of why this secret is needed." },
+                "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
+                "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
+            },
+            "required": ["key"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn vault_prepare_drop_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_prepare_drop",
+        "Allocate a private 0600 drop-file path for capturing a generated or CLI-issued secret directly into the vault without reading its value into the model context. Write the secret to the returned path (as KEY=value, JSON, or raw value), then call vault_capture_drop.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." }
+            },
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn vault_capture_drop_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_capture_drop",
+        "Inspect a populated drop-file server-side (never echoing its contents) and open an Add to Vault approval card so the user can save it to the vault and shred the drop-file.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." },
+                "drop_id": { "type": "string", "description": "Drop ID returned by vault_prepare_drop." },
+                "key": { "type": "string", "description": "Optional uppercase env var key name (required when drop-file contains a raw value)." },
+                "reason": { "type": "string", "description": "Short explanation of what secret was captured." },
+                "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
+                "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
+            },
+            "required": ["drop_id"],
             "additionalProperties": false
         }),
     )
@@ -716,6 +769,9 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        vault_request_secret_tool(),
+        vault_prepare_drop_tool(),
+        vault_capture_drop_tool(),
     ]
 }
 
@@ -900,6 +956,9 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        vault_request_secret_tool(),
+        vault_prepare_drop_tool(),
+        vault_capture_drop_tool(),
     ]
 }
 
@@ -991,7 +1050,7 @@ pub async fn handle_orchestrator_mcp(
                     Err(e) => ToolOutput::err(e),
                 };
             }
-            execute_tool(&state, &auth, role, &name, args).await
+            Box::pin(execute_tool(&state, &auth, role, &name, args)).await
         })
     })
     .await
@@ -2449,11 +2508,6 @@ struct ResultVerdict {
     recommended: bool,
 }
 
-#[inline(never)]
-fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
-    Box::pin(make())
-}
-
 async fn execute_tool(
     state: &AppState,
     auth: &AuthContext,
@@ -2466,7 +2520,7 @@ async fn execute_tool(
             crate::mcp::setup::tool::open(state, auth, &args)
         }
         "models_get" if role == OrchestratorRole::Orchestrator => {
-            boxed(|| execute_models_get(state, &args)).await
+            execute_models_get(state, &args).await
         }
         "models_update" if role == OrchestratorRole::Orchestrator => {
             execute_models_update(state, &args)
@@ -2474,9 +2528,18 @@ async fn execute_tool(
         "models_preset_manage" if role == OrchestratorRole::Orchestrator => {
             execute_models_preset_manage(state, &args)
         }
-        "status_get" => boxed(|| execute_status_get(state, &args)).await,
+        "status_get" => execute_status_get(state, &args).await,
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
+        "vault_request_secret" => {
+            Box::pin(state.vault_cards.tool_request_secret(state, auth, &args)).await
+        }
+        "vault_prepare_drop" => {
+            Box::pin(state.vault_cards.tool_prepare_drop(state, auth, &args)).await
+        }
+        "vault_capture_drop" => {
+            Box::pin(state.vault_cards.tool_capture_drop(state, auth, &args)).await
+        }
         "projects_list" => match state.db.list_projects() {
             Ok(projects) => ToolOutput::ok_json(&json!({ "projects": projects })),
             Err(e) => ToolOutput::err(e),
@@ -2555,7 +2618,7 @@ async fn execute_tool(
                 start: arg_bool(&args, "start").unwrap_or(true),
                 default_work_type: "bounded_feature",
             };
-            match boxed(|| spawn::spawn_orchestrator_task(state, req)).await {
+            match spawn::spawn_orchestrator_task(state, req).await {
                 Ok(outcome) => {
                     let task = outcome.task;
                     let routing_display = format_routing_badge(
@@ -2612,10 +2675,10 @@ async fn execute_tool(
                 (Err(e), _) | (_, Err(e)) => return ToolOutput::err(e),
             };
             let note = arg_str_raw(&args, "note");
-            let blocked = boxed(|| blockers::block(state, &task_id, &blocker_ids, note.as_deref())).await;
+            let blocked = blockers::block(state, &task_id, &blocker_ids, note.as_deref()).await;
             let blocked = match (blocked, role) {
                 (Ok(task), OrchestratorRole::TaskWorker) => {
-                    boxed(|| blockers::pause_own_turn(state, task)).await
+                    blockers::pause_own_turn(state, task).await
                 }
                 (Ok(task), OrchestratorRole::Orchestrator) => Ok(task),
                 (Err((_, e)), _) => Err(e),
@@ -2639,18 +2702,18 @@ async fn execute_tool(
         }
         "task_spawn_subthreads" => {
             into_output(match role {
-                OrchestratorRole::Orchestrator => boxed(|| spawn_parent_with_subthreads(state, &args)).await,
+                OrchestratorRole::Orchestrator => spawn_parent_with_subthreads(state, &args).await,
                 OrchestratorRole::TaskWorker => match resolve_worker_task_id(state, auth, &args) {
-                    Ok(id) => boxed(|| spawn_own_subthreads(state, &id, &args)).await,
+                    Ok(id) => spawn_own_subthreads(state, &id, &args).await,
                     Err(e) => Err(e),
                 },
             })
         }
         "task_run_writers" => into_output(match resolve_worker_task_id(state, auth, &args) {
-            Ok(id) => boxed(|| run_writers(state, &id, &args)).await,
+            Ok(id) => run_writers(state, &id, &args).await,
             Err(e) => Err(e),
         }),
-        "task_group" => into_output(boxed(|| group_threads(state, &args)).await),
+        "task_group" => into_output(group_threads(state, &args).await),
         "task_get_subthread" => into_output(
             resolve_worker_task_id(state, auth, &args).and_then(|id| {
                 read_subthread(state, &id, &arg_required_str(&args, &["subthread_id"])?)
@@ -2681,7 +2744,7 @@ async fn execute_tool(
                 (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return ToolOutput::err(e),
             };
             into_output(
-                boxed(|| subthreads::send_to_subthread(state, &id, &sub_id, content))
+                subthreads::send_to_subthread(state, &id, &sub_id, content)
                     .await
                     .map(|task| {
                         json!({
@@ -2698,12 +2761,12 @@ async fn execute_tool(
             };
             let branch = arg_str(&args, "branch");
             let worktree_hint = arg_str(&args, "worktree_hint");
-            match boxed(|| promote_task_worktree(
+            match promote_task_worktree(
                 state,
                 &task_id,
                 branch.as_deref(),
                 worktree_hint.as_deref(),
-            ))
+            )
             .await
             {
                 Ok(res) => ToolOutput::ok_json(&res),
@@ -2803,7 +2866,7 @@ async fn execute_tool(
                 }
                 Err(e) => return ToolOutput::err(e),
             }
-            match boxed(|| send_or_queue_task_message(state.clone(), task_id, content, Vec::new())).await {
+            match send_or_queue_task_message(state.clone(), task_id, content, Vec::new()).await {
                 Ok((task, queued)) => ToolOutput::ok_json(&json!({
                     "task": task,
                     "started": !queued,
@@ -2822,7 +2885,7 @@ async fn execute_tool(
             let action = arg_str(&args, "action");
             let model = arg_str(&args, "model");
             let resume = arg_bool(&args, "resume").unwrap_or(true);
-            match boxed(|| resolve_decision_with_attachments(
+            match resolve_decision_with_attachments(
                 state,
                 &decision_id,
                 &answer,
@@ -2832,7 +2895,7 @@ async fn execute_tool(
                 Vec::new(),
                 model.as_deref(),
                 None,
-            ))
+            )
             .await
             {
                 Ok(decision) => ToolOutput::ok_json(&decision),
@@ -2844,14 +2907,14 @@ async fn execute_tool(
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            boxed(|| execute_decision_request(state, &task_id, &args)).await
+            execute_decision_request(state, &task_id, &args).await
         }
         "task_request_decision" => {
             let task_id = match resolve_worker_task_id(state, auth, &args) {
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            boxed(|| execute_decision_request(state, &task_id, &args)).await
+            execute_decision_request(state, &task_id, &args).await
         }
         "task_publish_artifact" => {
             let task_id = match role {
@@ -3007,7 +3070,7 @@ async fn execute_tool(
                         );
                     if can_transition {
                         if let Err(e) =
-                            boxed(|| subthreads::close_open_subthreads_for_transition(state, &task.id)).await
+                            subthreads::close_open_subthreads_for_transition(state, &task.id).await
                         {
                             return ToolOutput::err(e);
                         }
@@ -3042,7 +3105,7 @@ async fn execute_tool(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Task completed".to_string());
             if task.is_turbo_lead() {
-                match boxed(|| crate::coordination::orchestrator::turbo::missing_slices_note(state, &task))
+                match crate::coordination::orchestrator::turbo::missing_slices_note(state, &task)
                     .await
                 {
                     Ok(Some(note)) => summary = format!("{summary}\n\n{note}"),
@@ -3058,7 +3121,7 @@ async fn execute_tool(
             let nothing_to_test = turn_open
                 && !shell_loop_active
                 && task.work_stage == "research"
-                && !boxed(|| has_unmerged_changes(state, &task)).await;
+                && !has_unmerged_changes(state, &task).await;
             let status = if nothing_to_test {
                 OrchTaskStatus::Completed
             } else {
@@ -3098,7 +3161,7 @@ async fn execute_tool(
             let updated = if status == OrchTaskStatus::Testing
                 && !state.orchestrator.is_task_active(&updated.id).await
             {
-                match boxed(|| settle_finished_task(state, &updated.id, Some(completed))).await {
+                match settle_finished_task(state, &updated.id, Some(completed)).await {
                     Ok(settled) => settled.unwrap_or(updated),
                     Err(e) => return ToolOutput::err(e),
                 }
@@ -3127,13 +3190,13 @@ async fn execute_tool(
             let next_focus = arg_str_raw(&args, "next_focus");
             let failure_key = arg_str(&args, "failure_key");
             into_output(
-                boxed(|| loop_runner::record_self_check_retry(
+                loop_runner::record_self_check_retry(
                     state,
                     &task_id,
                     &reason,
                     next_focus.as_deref(),
                     failure_key.as_deref(),
-                ))
+                )
                 .await,
             )
         }
@@ -3147,7 +3210,7 @@ async fn execute_tool(
                 Ok(None) => return ToolOutput::err(format!("Task '{task_id}' not found")),
                 Err(e) => return ToolOutput::err(e),
             };
-            let diff = boxed(|| capture_task_git_diff(state, &task)).await;
+            let diff = capture_task_git_diff(state, &task).await;
             ToolOutput::ok_json(&diff)
         }
         "task_read_file" => {
@@ -3179,7 +3242,7 @@ async fn execute_tool(
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            match boxed(|| subthreads::stop_with_subthreads(state, &task_id)).await {
+            match subthreads::stop_with_subthreads(state, &task_id).await {
                 Ok(Some((task, stopped))) => ToolOutput::ok_json(&json!({
                     "task_id": task_id,
                     "stopped": stopped,
@@ -3194,7 +3257,7 @@ async fn execute_tool(
                 Ok(v) => v,
                 Err(e) => return ToolOutput::err(e),
             };
-            match boxed(|| subthreads::cancel_with_subthreads(state, &task_id)).await {
+            match subthreads::cancel_with_subthreads(state, &task_id).await {
                 Ok(Some(task)) => ToolOutput::ok_json(&task),
                 Ok(None) => ToolOutput::err(format!("Task '{task_id}' not found")),
                 Err(e) => ToolOutput::err(e),

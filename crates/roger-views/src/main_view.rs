@@ -1,4 +1,7 @@
-use roger_core::{CanvasMode, Color, Ease, Edges, IconKind, ResolvedTokens, Role, Size, TextMeasurer};
+use roger_core::{
+    CanvasMode, Color, Ease, Edges, IconKind, LiveMotion, ResolvedTokens, Role, Size, TextMeasurer,
+    Wave,
+};
 use roger_kit::{tooltip_layer, Interaction};
 use roger_layout::{AbsoluteInset, Element, LayoutStyle};
 use roger_state::{AppState, DeckCard};
@@ -44,6 +47,13 @@ impl<'a> RenderCtx<'a> {
 
     pub fn is_pressed(&self, test_id: &str) -> bool {
         self.ui.is_pressed(test_id)
+    }
+
+    pub fn pulsing(&self, element: Element, wave: Wave) -> Element {
+        if self.ui.motion.reduced {
+            return element;
+        }
+        element.with_live(LiveMotion::Pulse(wave), self.wall_time_sec())
     }
 
     pub fn wall_time_sec(&self) -> f32 {
@@ -133,6 +143,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
     root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(crate::features::settings::busy_update_modal(ctx));
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 

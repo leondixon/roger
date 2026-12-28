@@ -584,6 +584,7 @@ pub async fn api_stream_decision_chat(
             context_block,
             settings,
             attachments_dir: state_clone.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
         };
 
         let acp_mgr = state_clone.acp_manager.clone();

@@ -9,6 +9,7 @@ mod search;
 mod shortcuts;
 pub(crate) mod widgets;
 mod workers;
+pub(crate) use workers::busy_update_modal;
 
 pub(crate) use search::Search;
 

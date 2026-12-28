@@ -75,18 +75,18 @@ impl RogerAppHandler {
 
     pub(super) fn tell(&mut self, event: NativeEvent) {
         self.state.apply_native_event(event);
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn apply_hub_event(&mut self, event: roger_state::HubEvent) {
         self.state.apply_hub_event(event);
         self.run_waiting_effects();
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn act(&mut self, action: UiAction) {
         self.dispatch_action(action);
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn focus_field(&mut self, id: &str) {
@@ -101,7 +101,7 @@ impl RogerAppHandler {
         for action in self.input.ui.take_actions() {
             self.dispatch_action(action);
         }
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
         self.sync_page_focus();
     }
 
@@ -114,11 +114,11 @@ impl RogerAppHandler {
             self.send_input(InputEvent::PointerMove(self.input.pointer()));
         }
         self.zoom = zoom;
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn edit(&mut self, command: EditCommand) {
-        if self.layout_dirty {
+        if self.layout_due.is_due() {
             self.layout_now(self.view_time());
         }
         if let Some(actions) = self.input.terminal_edit(&self.state, command) {
@@ -140,7 +140,7 @@ impl RogerAppHandler {
                 _ => {}
             }
         }
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn correction_at(&self, at: Point) -> Option<Correction> {
@@ -174,7 +174,7 @@ impl RogerAppHandler {
         for action in self.input.ui.take_actions() {
             self.dispatch_action(action);
         }
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn ignore_spelling(&mut self) -> bool {
@@ -186,7 +186,7 @@ impl RogerAppHandler {
         };
         spelling::ignore(word);
         self.input.ui.forget_spelling();
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
         true
     }
 
@@ -199,7 +199,7 @@ impl RogerAppHandler {
         };
         spelling::learn(word);
         self.input.ui.forget_spelling();
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
         true
     }
 
@@ -267,7 +267,7 @@ impl RogerAppHandler {
         self.state.tick(now_ms());
         self.state.restore_screen(restart);
         self.run_waiting_effects();
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 
     pub(super) fn send_quick_entry(&mut self, message: QuickMessage) {
@@ -276,7 +276,7 @@ impl RogerAppHandler {
             self.perform(effect);
         }
         self.run_waiting_effects();
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
     }
 }
 

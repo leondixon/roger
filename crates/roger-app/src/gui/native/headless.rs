@@ -1,6 +1,7 @@
 //! why: a headless run must show no window, Dock icon or dialog, and must not take focus.
 
 use super::*;
+use crate::gui::effects::EventReplay;
 use crate::gui::Offscreen;
 use anyhow::{bail, Context};
 use roger_core::{ImeEvent, KeyCode, Modifiers};
@@ -128,10 +129,10 @@ impl NativeApp {
             .and_then(|session| {
                 let output = session.run_step(event_loop, &step, since)?;
                 let bench = session.bench_step_frame(&step)?;
-                Ok((output, bench))
+                Ok((output, bench, session.layout_stats.take_report()))
             });
         match result {
-            Ok((output, Some((layout_ms, gpu_ms, first_ms)))) => {
+            Ok((output, Some((layout_ms, gpu_ms, first_ms)), layouts)) => {
                 println!(
                     "{}",
                     json!({
@@ -141,11 +142,12 @@ impl NativeApp {
                         "gpu_ms": (gpu_ms * 1000.0).round() / 1000.0,
                         "frame_ms": ((layout_ms + gpu_ms) * 1000.0).round() / 1000.0,
                         "first_picture_ms": first_ms.map(|v| (v * 100.0).round() / 100.0),
+                        "layouts": layouts,
                     })
                 );
                 self.ask_for_step();
             }
-            Ok((output, None)) => {
+            Ok((output, None, _)) => {
                 println!("{}", json!({ "step": step, "output": output }));
                 self.ask_for_step();
             }
@@ -174,10 +176,15 @@ impl RogerAppHandler {
         step: &TestStep,
         since: Instant,
     ) -> Result<Option<String>> {
+        if let TestStep::Wait { seconds } = step {
+            if since.elapsed().as_secs_f64() < *seconds {
+                bail!("still waiting");
+            }
+        }
         // why: a step must see what the one before it changed.
         if self.stream_dirty {
             self.stream_dirty = false;
-            self.layout_dirty = true;
+            self.layout_due.mark(LayoutCause::Stream);
         }
         self.render_now();
         self.last_layout_ms = 0.0;
@@ -279,16 +286,33 @@ impl RogerAppHandler {
             TestStep::ImeCommit { text } => {
                 self.send_input(InputEvent::Ime(ImeEvent::Commit(text.clone())));
             }
-            TestStep::Wait { seconds } => {
-                if since.elapsed().as_secs_f64() < *seconds {
-                    bail!("still waiting");
-                }
-            }
+            TestStep::Wait { .. } => {}
             TestStep::SetTheme { theme } => self.act(UiAction::SetTheme(*theme)),
             TestStep::SetAccent { accent } => self.act(UiAction::SetAccent(*accent)),
             TestStep::SetViewMode { mode } => {
                 self.state.view_mode = *mode;
-                self.mark_dirty();
+                self.mark_dirty(LayoutCause::Native);
+            }
+            TestStep::ReplayEvents {
+                events,
+                every_ms,
+                count,
+            } => {
+                let events = events
+                    .iter()
+                    .map(|event| serde_json::from_value(event.clone()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .context("invalid server event")?;
+                if events.is_empty() {
+                    bail!("no events to replay");
+                }
+                self.replay = Some(EventReplay {
+                    events,
+                    every: Duration::from_millis(*every_ms),
+                    sent: 0,
+                    count: *count,
+                    next_at: Instant::now(),
+                });
             }
             TestStep::ReloadTokens => self.act(UiAction::ReloadTokens),
             TestStep::AssertNode { .. } => assert_node(&self.last_frame.ui_tree, step)?,
@@ -328,7 +352,7 @@ impl RogerAppHandler {
         self.input
             .ui
             .command(UiCommand::ScrollIntoView { id }, &self.last_frame);
-        self.mark_dirty();
+        self.mark_dirty(LayoutCause::Native);
         self.render_now();
         point_on(&self.last_frame, test_id)
     }

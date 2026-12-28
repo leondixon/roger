@@ -72,6 +72,7 @@ async fn setup_fixture() -> HandoffFixture {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap()
         .id;

@@ -810,6 +810,7 @@ fn spawn_chat_stream_task(
             context_block,
             settings,
             attachments_dir: state.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
         };
 
         let acp_mgr = state.acp_manager.clone();

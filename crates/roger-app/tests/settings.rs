@@ -389,7 +389,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
         json!([
             { "op": "click", "test_id": "shortcut-add" },
             { "op": "assert_focus", "test_id": "shortcut-new-keys" },
-            { "op": "press_key", "key": "mod+k" }
+            { "op": "press_key", "key": "cmd+k" }
         ]),
     );
     assert!(app.state().is_recording_shortcut());
@@ -401,7 +401,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
     run(
         &mut app,
         json!([
-            { "op": "press_key", "key": "mod+shift+u" },
+            { "op": "press_key", "key": "cmd+shift+u" },
             { "op": "click", "test_id": "shortcut-save" },
             { "op": "assert_absent", "test_id": "shortcut-new" }
         ]),
@@ -802,6 +802,47 @@ fn protected_manual_build_mismatches_show_profile_paused_banner_and_match_hub_bu
 }
 
 #[test]
+fn updating_a_busy_worker_asks_to_wait_or_force() {
+    let mut state = seeded();
+    state.workers = vec![WorkerNodeView {
+        id: "omarchy".into(),
+        name: "omarchy".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        telemetry: WorkerTelemetry {
+            active_slots: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    for (button, force) in [("worker-busy-wait", false), ("worker-busy-force", true)] {
+        clicked(&mut app, "worker-upgrade-omarchy");
+        run(
+            &mut app,
+            json!([
+                { "op": "wait_ms", "ms": 300 },
+                { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+            ]),
+        );
+        shots(&mut app, "workers-busy-update");
+        assert_eq!(
+            clicked(&mut app, button),
+            UiAction::Settings(SettingsAction::UpdateBusyWorker {
+                id: "omarchy".into(),
+                force
+            })
+        );
+        run(&mut app, json!([{ "op": "wait_ms", "ms": 300 }]));
+    }
+}
+
+#[test]
 fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     let hub_build = WorkerHubBuildInfo {
         version: "0.1.0-alpha.1".into(),
@@ -977,4 +1018,77 @@ fn worker_alert_minimizes_to_left_tray_and_reopens() {
         ]),
     );
     shots(&mut app, "worker-alert-tray");
+}
+
+#[test]
+fn worker_card_controls_stay_inside_the_card_at_the_narrowest_window() {
+    let mut state = seeded();
+    state.workers[0] = WorkerNodeView {
+        id: "studio".into(),
+        name: "Studio Mac in the upstairs office".into(),
+        tailscale_url: "http://studio:4820".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Degraded,
+        mismatch: Some(WorkerMismatchKind::DifferentProfile),
+        capabilities: WorkerCapabilities {
+            supports_terminal: true,
+            ..Default::default()
+        },
+        telemetry: WorkerTelemetry {
+            load: Some(WorkerLoad {
+                stage: LoadStage::Holding,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+    app.set_viewport(Size::new(780.0, 800.0));
+
+    for update in [
+        WorkerUpdateState::Idle,
+        WorkerUpdateState::Failed,
+        WorkerUpdateState::Restarting,
+        WorkerUpdateState::Unsupported,
+    ] {
+        app.state_mut().workers[0].update_status.state = update;
+        let top = app
+            .render_frame()
+            .unwrap()
+            .ui_tree
+            .find_by_test_id("worker-studio")
+            .unwrap()
+            .bounds
+            .y;
+        run(
+            &mut app,
+            json!([{ "op": "scroll", "test_id": "settings-scroll-workers", "dy": top - 160.0 }]),
+        );
+        let frame = app.render_frame().unwrap();
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-delete-studio")
+            .is_some());
+        let card = frame
+            .ui_tree
+            .find_by_test_id("worker-studio")
+            .unwrap()
+            .bounds;
+        for node in &frame.ui_tree.nodes {
+            let Some(id) = node.test_id.as_deref() else {
+                continue;
+            };
+            if !(id.starts_with("worker-") && id.ends_with("-studio")) {
+                continue;
+            }
+            assert!(
+                node.bounds.x >= card.x && node.bounds.x + node.bounds.width <= card.x + card.width,
+                "{update:?}: {id} {:?} leaves the card {card:?}",
+                node.bounds
+            );
+        }
+        shots(&mut app, &format!("worker-card-narrow-{update:?}"));
+    }
 }

@@ -1,4 +1,4 @@
-use super::{images, RogerAppHandler};
+use super::{images, LayoutCause, LayoutDue, RogerAppHandler};
 use roger_core::{
     compute_orbit_scene, CanvasMode, CanvasStyle, Color, PaintCommand, Rect, Role, Size,
     UiCommand, UiTree, ViewMode, QUIET_PACE, ROBOT_TICK_MS,
@@ -169,75 +169,84 @@ impl RogerAppHandler {
     }
 
     fn advance_orbit_in_place(&mut self, time_sec: f32) -> bool {
-        let mut orbit_info = None;
-        for cmd in &mut self.last_frame.paint_list.commands {
-            if let PaintCommand::Orbit25 {
+        let orbit = self.last_frame.paint_list.commands.iter_mut().find_map(|cmd| {
+            let PaintCommand::Orbit25 {
                 bounds,
-                time_sec: ref mut cmd_time,
+                time_sec: cmd_time,
                 scene,
                 ..
             } = cmd
-            {
-                *cmd_time = time_sec;
-                scene.parallax = self.orbit_parallax;
-                scene.beat_tick = wall_beat_tick(now_ms());
-                orbit_info = Some((*bounds, scene.clone()));
-                break;
-            }
-        }
-        let Some((bounds, scene_params)) = orbit_info else {
+            else {
+                return None;
+            };
+            *cmd_time = time_sec;
+            scene.parallax = self.orbit_parallax;
+            scene.beat_tick = wall_beat_tick(now_ms());
+            let stage = Rect::new(0.0, 0.0, bounds.width, bounds.height);
+            Some((*bounds, compute_orbit_scene(stage, time_sec, scene), &*scene))
+        });
+        let Some((bounds, orbit, params)) = orbit else {
             return true;
         };
 
-        let local_bounds = Rect::new(0.0, 0.0, bounds.width, bounds.height);
-        let orbit = compute_orbit_scene(local_bounds, time_sec, &scene_params);
-        let stage_w = bounds.width;
-        let stage_h = bounds.height;
-        let visible_planets = orbit.planets.len();
-
-        let mut moved_label = self.last_orbit_planet_pos.len() != visible_planets;
-        if !moved_label {
-            for (idx, p) in orbit.planets.iter().enumerate().take(visible_planets) {
-                let pos = (p.x.round() as i32, p.y.round() as i32);
-                if self.last_orbit_planet_pos[idx] != pos {
-                    moved_label = true;
-                    break;
-                }
-            }
-        }
-        self.last_orbit_planet_pos.clear();
-        for p in orbit.planets.iter().take(visible_planets) {
-            self.last_orbit_planet_pos
-                .push((p.x.round() as i32, p.y.round() as i32));
-        }
-
-        if moved_label || self.pointing_at_bot() {
+        // why: planet names and the tip of a pointed-at bot are laid out, so they follow by the pixel.
+        let anchors = orbit
+            .planets
+            .iter()
+            .map(|p| (p.x, p.y))
+            .chain(orbit.bots.iter().filter(|b| b.hovered).map(|b| (b.x, b.y)));
+        let positions: Vec<(i32, i32)> = anchors
+            .map(|(x, y)| (x.round() as i32, y.round() as i32))
+            .collect();
+        if positions != self.last_orbit_pos {
+            self.last_orbit_pos = positions;
             return true;
         }
 
+        let bots: HashMap<&str, _> = orbit
+            .bots
+            .iter()
+            .map(|bot| (params.bots[bot.input_idx].task_id.as_str(), bot))
+            .collect();
         for region in &mut self.last_frame.hit_regions {
-            let Some(tid) = region.test_id.as_deref() else {
+            let Some(id) = region.test_id.as_deref() else {
                 continue;
             };
-            if let Some(rest) = tid.strip_prefix("orbit-planet-") {
-                if let Ok(idx) = rest.parse::<usize>() {
-                    if let Some(p) = orbit.planets.get(idx) {
-                        let hit_size = (p.radius_px * 2.0 + 8.0).max(28.0);
-                        let hx =
-                            (p.x - hit_size * 0.5).clamp(4.0, (stage_w - hit_size - 4.0).max(4.0));
-                        let hy =
-                            (p.y - hit_size * 0.5).clamp(4.0, (stage_h - hit_size - 4.0).max(4.0));
-                        region.bounds =
-                            Rect::new(bounds.x + hx, bounds.y + hy, hit_size, hit_size);
-                    }
-                }
+            let spot = if let Some(index) = id.strip_prefix("orbit-planet-") {
+                index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| orbit.planets.get(index))
+                    .map(|p| (p.x, p.y, (p.radius_px * 2.0 + 8.0).max(28.0)))
+            } else {
+                id.strip_prefix("orbit-bot-")
+                    .and_then(|task_id| bots.get(task_id))
+                    .map(|b| (b.x, b.y, b.hit_size))
+            };
+            if let Some((x, y, size)) = spot {
+                let hx = (x - size * 0.5).clamp(4.0, (bounds.width - size - 4.0).max(4.0));
+                let hy = (y - size * 0.5).clamp(4.0, (bounds.height - size - 4.0).max(4.0));
+                region.bounds = Rect::new(bounds.x + hx, bounds.y + hy, size, size);
             }
         }
-        false
+        self.hover_is_stale()
+    }
+
+    fn hover_is_stale(&self) -> bool {
+        let ui = &self.input.ui;
+        if ui.has_active_capture() {
+            return false;
+        }
+        ui.pointer().is_some_and(|at| {
+            let under = self.last_frame.hit_test(at).and_then(|hit| hit.test_id.as_deref());
+            under != ui.focus.hovered_test_id.as_deref()
+        })
     }
 
     pub(super) fn layout_now(&mut self, time_sec: f32) -> bool {
         let layout_start = Instant::now();
+        let due = self.layout_due;
+        let mut view_passes = 0;
         self.check_live_spelling();
         // why: focus moving during layout can change the state, which then needs one more pass.
         for _ in 0..3 {
@@ -246,6 +255,7 @@ impl RogerAppHandler {
             let (views, state, fonts, viewport) =
                 (&self.views, &self.state, &self.fonts, self.last_viewport);
             let settled = self.input.ui.settle_with_text(&tokens, fonts, |ui| {
+                view_passes += 1;
                 views.render_hot(state, &tokens, viewport, state.view_mode, time_sec, ui, fonts)
             });
             match settled {
@@ -255,7 +265,7 @@ impl RogerAppHandler {
                     return false;
                 }
             }
-            self.layout_dirty = false;
+            self.layout_due = LayoutDue::default();
             self.check_spelling();
             let quick_entry = self.state.view_mode == ViewMode::QuickEntry;
             if quick_entry && self.input.ui.focus.focused_test_id.is_none() {
@@ -263,7 +273,7 @@ impl RogerAppHandler {
                 self.input
                     .ui
                     .command(UiCommand::Focus { id }, &self.last_frame);
-                self.layout_dirty = true;
+                self.layout_due.mark(LayoutCause::Focus);
             }
             let focused = self.input.ui.focus.focused_test_id.as_deref();
             let terminals = self
@@ -272,7 +282,7 @@ impl RogerAppHandler {
             for action in self.input.ui.take_actions().into_iter().chain(terminals) {
                 self.dispatch_action(action);
             }
-            if !self.layout_dirty {
+            if !self.layout_due.is_due() {
                 break;
             }
         }
@@ -293,7 +303,9 @@ impl RogerAppHandler {
                     &self.fonts,
                 );
         }
+        self.last_layout_at = Instant::now();
         self.last_layout_ms = layout_start.elapsed().as_secs_f64() * 1000.0;
+        self.layout_stats.record(due, view_passes, self.last_layout_ms);
         if self.first_picture_ms.is_none()
             && self.state.first_load().is_none()
             && !self.last_frame.paint_list.commands.is_empty()
@@ -320,7 +332,7 @@ impl RogerAppHandler {
     fn check_spelling(&mut self) {
         for (id, text) in self.input.ui.unchecked_spelling(&self.last_frame) {
             let found = spelling::misspelled(text);
-            self.layout_dirty |= !found.is_empty();
+            self.layout_due.mark_if(!found.is_empty(), LayoutCause::Spelling);
             let (id, text) = (id.to_string(), text.to_string());
             self.input.ui.set_misspelled(&id, &text, found);
         }
@@ -381,14 +393,14 @@ impl RogerAppHandler {
                 ws.surface_config.width = phys.width;
                 ws.surface_config.height = phys.height;
                 ws.surface.configure(&ws.gpu.device, &ws.surface_config);
-                self.layout_dirty = true;
+                self.layout_due.mark(LayoutCause::Window);
             }
             let viewport = Size::new(phys.width as f32 / scale, phys.height as f32 / scale);
             (viewport, scale)
         };
         if viewport != self.last_viewport {
             self.last_viewport = viewport;
-            self.layout_dirty = true;
+            self.layout_due.mark(LayoutCause::Window);
         }
         let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
         let now = Instant::now();
@@ -417,14 +429,14 @@ impl RogerAppHandler {
         let time_sec = self.view_time();
 
         if orbit_animating
-            && !self.layout_dirty
+            && !self.layout_due.is_due()
             && !self.last_frame.paint_list.commands.is_empty()
             && self.advance_orbit_in_place(time_sec)
         {
-            self.layout_dirty = true;
+            self.layout_due.mark(LayoutCause::Orbit);
         }
 
-        if self.layout_dirty || self.last_frame.paint_list.commands.is_empty() {
+        if self.layout_due.is_due() || self.last_frame.paint_list.commands.is_empty() {
             if !self.layout_now(time_sec) {
                 return;
             }
@@ -433,6 +445,11 @@ impl RogerAppHandler {
             self.input.ui.blink(&mut self.last_frame, &tokens);
             if spinner_animating {
                 self.advance_spinners_in_place();
+            }
+            if !self.input.ui.motion.reduced {
+                let now = self.input.ui.motion.now() as f32;
+                self.last_frame.repaint_live(now);
+                self.last_frame.repaint_robots(now);
             }
         }
 
@@ -485,7 +502,7 @@ impl RogerAppHandler {
             images::lightbox_measurement(&self.state, viewport, ws.renderer.images_mut());
         if let Some(action) = measured {
             self.dispatch_action(action);
-            self.mark_dirty();
+            self.mark_dirty(LayoutCause::Action);
         }
     }
 

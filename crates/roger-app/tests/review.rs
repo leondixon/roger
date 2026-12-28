@@ -1433,7 +1433,7 @@ fn a_plan_shows_its_other_artifacts_under_the_document_only() {
 }
 
 #[test]
-fn plan_attachment_thumbnails_and_pills_clear_the_floating_note_dock() {
+fn plan_attachment_thumbnails_and_pills_clear_the_plan_note_dock() {
     let mut state = live();
     state.tasks = vec![OrchTask {
         status: OrchTaskStatus::NeedsDecision,
@@ -1480,7 +1480,7 @@ fn plan_attachment_thumbnails_and_pills_clear_the_floating_note_dock() {
     let dock = frame
         .ui_tree
         .find_by_test_id("plan-note-dock")
-        .expect("floating note dock");
+        .expect("plan note dock");
     let thumb = frame
         .ui_tree
         .find_by_test_id("review-thumb-m1")
@@ -1491,13 +1491,13 @@ fn plan_attachment_thumbnails_and_pills_clear_the_floating_note_dock() {
         .expect("design artifact pill");
     assert!(
         thumb.bounds.bottom() <= dock.bounds.y,
-        "thumbnail {:?} overlaps floating note dock {:?}",
+        "thumbnail {:?} overlaps the plan note dock {:?}",
         thumb.bounds,
         dock.bounds
     );
     assert!(
         pill.bounds.bottom() <= dock.bounds.y,
-        "artifact pill {:?} overlaps floating note dock {:?}",
+        "artifact pill {:?} overlaps the plan note dock {:?}",
         pill.bounds,
         dock.bounds
     );

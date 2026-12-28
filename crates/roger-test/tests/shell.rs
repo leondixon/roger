@@ -362,7 +362,7 @@ fn the_palette_is_driven_from_the_keyboard() {
     run(
         &mut harness,
         r#"[
-            {"op":"press_key","key":"mod+k"},
+            {"op":"press_key","key":"cmd+k"},
             {"op":"assert_focus","test_id":"search-input"},
             {"op":"assert_node","test_id":"search-hit-0","label_contains":"Retry the upload"}
         ]"#,
@@ -392,7 +392,7 @@ fn the_palette_is_driven_from_the_keyboard() {
             {"op":"press_key","key":"escape"},
             {"op":"wait","seconds":0.5},
             {"op":"assert_absent","test_id":"search-card"},
-            {"op":"press_key","key":"mod+k"},
+            {"op":"press_key","key":"cmd+k"},
             {"op":"press_key","key":"down"},
             {"op":"press_key","key":"down"},
             {"op":"press_key","key":"up"},

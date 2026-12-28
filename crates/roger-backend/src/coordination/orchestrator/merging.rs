@@ -416,6 +416,8 @@ pub(super) async fn finalize_merged_task(
     state.orchestrator.clear_queued_merge_state(&task.id).await;
     stop_thread_processes(state, &task.id).await;
     let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
+    state.vault.drops().shred_task_drops(&task.id);
+    state.vault_cards.dismiss_for_task(state, &task.id);
     let now = store::now_rfc3339();
     let push_error = merge_res
         .push_error

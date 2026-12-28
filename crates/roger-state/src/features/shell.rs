@@ -26,7 +26,7 @@ pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, BehindOriginPill, ProjectForm, ProjectValues, RunCommandDraft, RunPart,
     MAX_RUN_COMMANDS, PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_ORIGIN_URL,
-    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
+    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS, PROJECT_VAULT_KEYS, PROJECT_VAULT_PROJECT_ID,
 };
 pub use quick::{QuickEntry, QuickMessage};
 pub use reporter::InlineAlert;

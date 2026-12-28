@@ -115,7 +115,7 @@ pub enum TestStep {
     TypeText {
         text: String,
     },
-    /// why: a chord such as `Enter`, `cmd+a` or `shift+alt+Left`; `mod` is cmd on macOS and ctrl elsewhere.
+    /// why: a chord such as `Enter`, `cmd+a` or `shift+alt+Left`.
     PressKey {
         key: String,
     },
@@ -145,6 +145,11 @@ pub enum TestStep {
         prefix: String,
         count: usize,
         dt: f32,
+    },
+    ReplayEvents {
+        events: Vec<serde_json::Value>,
+        every_ms: u64,
+        count: usize,
     },
     ReloadTokens,
     AssertNode {
@@ -840,9 +845,14 @@ impl<R: ViewRenderer> TestHarness<R> {
                         .with_context(|| format!("step {index} (drag '{from}' '{to}') failed"))?;
                 }
                 TestStep::DropFiles { test_id, paths } => {
-                    let point = self
-                        .point_on(test_id)
-                        .with_context(|| format!("step {index} (drop_files '{test_id}') failed"))?;
+                    let frame = self.render_frame()?;
+                    let point = frame
+                        .ui_tree
+                        .find_by_test_id(test_id)
+                        .map(|node| node.bounds.center())
+                        .ok_or_else(|| {
+                            anyhow!("step {index} (drop_files '{test_id}') failed: no node found")
+                        })?;
                     self.send(InputEvent::FilesHover { point })?;
                     self.send(InputEvent::FilesDrop {
                         point,
@@ -893,6 +903,9 @@ impl<R: ViewRenderer> TestHarness<R> {
                 }
                 TestStep::SetTime { seconds } => {
                     self.time_sec = *seconds;
+                }
+                TestStep::ReplayEvents { .. } => {
+                    bail!("step {index} needs a running app; use `--headless --stdin-steps`")
                 }
                 TestStep::RecordFrames {
                     dir,
@@ -1030,9 +1043,8 @@ pub fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
     let mut modifiers = Modifiers::default();
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
-            "cmd" => modifiers.cmd = true,
-            "mod" if cfg!(target_os = "macos") => modifiers.cmd = true,
-            "mod" => modifiers.ctrl = true,
+            "cmd" if cfg!(target_os = "macos") => modifiers.cmd = true,
+            "cmd" => modifiers.ctrl = true,
             "ctrl" => modifiers.ctrl = true,
             "alt" => modifiers.alt = true,
             "shift" => modifiers.shift = true,

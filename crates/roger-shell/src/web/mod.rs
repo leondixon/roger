@@ -3,15 +3,7 @@
 //! why: a page may post only JSON, up to 4M characters, from its top frame; it is untrusted.
 //! why: leaving an id out of one frame, or changing its content, discards that page's state.
 
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    expect(dead_code, reason = "only the macOS web host reads it")
-)]
 mod diagram;
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "only the macOS web host reads it")
-)]
 mod media;
 
 #[cfg(target_os = "macos")]
@@ -37,10 +29,6 @@ pub const HTML_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
 #[derive(Clone)]
 pub struct WebBackend {
     origin: Url,
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "only the macOS web host reads it")
-    )]
     token: Option<String>,
 }
 
@@ -56,10 +44,6 @@ impl WebBackend {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "only the macOS web host reads it")
-)]
 fn authorization(url: &Url, auth: WebAuth, backend: Option<&WebBackend>) -> Result<Option<String>> {
     if auth == WebAuth::None {
         return Ok(None);

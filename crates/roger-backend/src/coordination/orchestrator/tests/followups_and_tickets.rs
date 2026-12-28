@@ -138,6 +138,7 @@ async fn picking_several_items_assigns_each_to_its_own_worktree_thread() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let new_search = |title: &str| {

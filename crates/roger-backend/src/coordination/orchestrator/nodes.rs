@@ -202,6 +202,19 @@ enum PendingRpc {
     TaskCleanup(oneshot::Sender<Result<(), String>>),
     Cleanup(oneshot::Sender<Result<(), String>>),
     ConfigSync(oneshot::Sender<Result<WorkerConfigSyncResult, String>>),
+    VaultPrepareDrop {
+        drop_id: String,
+        tx: oneshot::Sender<Result<crate::vault::drops::PreparedDrop, String>>,
+    },
+    VaultInspectDrop {
+        drop_id: String,
+        tx: oneshot::Sender<Result<crate::vault::drops::InspectedDrop, String>>,
+    },
+    VaultConsumeDrop {
+        drop_id: String,
+        tx: oneshot::Sender<Result<crate::vault::drops::ConsumedDrop, String>>,
+    },
+    VaultShredDrop(oneshot::Sender<Result<bool, String>>),
 }
 
 struct ActiveRemoteRun {
@@ -225,6 +238,7 @@ struct RemotePermissionEntry {
 
 #[derive(Debug, Clone)]
 struct NodeUpdateTracker {
+    queued_by_user: bool,
     state: WorkerUpdateState,
     target_build_id: Option<String>,
     error: Option<String>,
@@ -240,6 +254,7 @@ struct NodeUpdateTracker {
 impl NodeUpdateTracker {
     fn new(target_build_id: Option<String>) -> Self {
         Self {
+            queued_by_user: false,
             state: WorkerUpdateState::Idle,
             target_build_id,
             error: None,
@@ -1461,6 +1476,91 @@ impl WorkerNodeManager {
                     .checkout_updates
                     .send((node_id.to_string(), repo_id, checkout_state));
             }
+            WorkerToHubFrame::VaultPrepareDropResponse {
+                req_id,
+                path,
+                error,
+            } => {
+                if let Some(PendingRpc::VaultPrepareDrop { drop_id, tx }) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = match (path, error) {
+                        (Some(path), _) => Ok(crate::vault::drops::PreparedDrop { drop_id, path }),
+                        (None, Some(e)) => Err(e),
+                        (None, None) => {
+                            Err("Empty vault prepare drop response from worker".to_string())
+                        }
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::VaultInspectDropResponse {
+                req_id,
+                key,
+                byte_len,
+                sha256_prefix,
+                error,
+            } => {
+                if let Some(PendingRpc::VaultInspectDrop { drop_id, tx }) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = match (key, byte_len, sha256_prefix, error) {
+                        (Some(key), Some(byte_len), Some(sha256_prefix), _) => {
+                            Ok(crate::vault::drops::InspectedDrop {
+                                drop_id,
+                                key,
+                                byte_len,
+                                sha256_prefix,
+                            })
+                        }
+                        (_, _, _, Some(e)) => Err(e),
+                        _ => Err("Empty vault inspect drop response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::VaultConsumeDropResponse {
+                req_id,
+                key,
+                value,
+                byte_len,
+                sha256_prefix,
+                error,
+            } => {
+                if let Some(PendingRpc::VaultConsumeDrop { drop_id, tx }) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = match (key, value, byte_len, sha256_prefix, error) {
+                        (Some(key), Some(value), Some(byte_len), Some(sha256_prefix), _) => {
+                            Ok(crate::vault::drops::ConsumedDrop {
+                                drop_id,
+                                key,
+                                value,
+                                byte_len,
+                                sha256_prefix,
+                            })
+                        }
+                        (_, _, _, _, Some(e)) => Err(e),
+                        _ => Err("Empty vault consume drop response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::VaultShredDropResponse {
+                req_id,
+                deleted,
+                error,
+            } => {
+                if let Some(PendingRpc::VaultShredDrop(tx)) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = match error {
+                        Some(e) => Err(e),
+                        None => Ok(deleted),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
         }
     }
 
@@ -2498,7 +2598,7 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
-            } else if !rec.auto_sync_configs {
+            } else if !rec.auto_sync_configs && !tracker.queued_by_user {
                 if tracker.state == WorkerUpdateState::WaitingForIdle {
                     tracker.state = WorkerUpdateState::Idle;
                     tracker.error = None;
@@ -2555,7 +2655,7 @@ impl WorkerNodeManager {
                 let st = state.clone();
                 let nid = rec.id.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = manager.perform_update(&st, &nid, false).await {
+                    if let Err(e) = manager.perform_update(&st, &nid, false, false).await {
                         eprintln!("[worker] could not update {nid}: {e}");
                     }
                 });
@@ -2601,7 +2701,42 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
     ) -> Result<WorkerNodeView, String> {
-        self.perform_update(state, node_id, true).await
+        self.perform_update(state, node_id, true, false).await
+    }
+
+    pub async fn force_update_node(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<WorkerNodeView, String> {
+        self.perform_update(state, node_id, true, true).await
+    }
+
+    pub async fn update_node_when_idle(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        if !self.is_busy(&node).await {
+            return self.update_node(state, node_id).await;
+        }
+        let hub_build = self_update::hub_build_info();
+        let plan = self_update::plan_worker_update(&node.capabilities, &hub_build);
+        let target_build = plan.as_ref().map(self_update::WorkerUpdatePlan::target_id);
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            tracker.queued_by_user = true;
+        }
+        self.record_waiting_for_idle(state, node_id, target_build, true);
+        Ok(self.view_for_record(state, node))
     }
 
     async fn perform_update(
@@ -2609,6 +2744,7 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
         manual: bool,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
@@ -2658,7 +2794,7 @@ impl WorkerNodeManager {
                 return Err(reason);
             }
 
-            if self.is_busy(&node).await {
+            if !force && self.is_busy(&node).await {
                 self.record_waiting_for_idle(state, node_id, target_build, node.auto_sync_configs);
                 return Err(format!(
                     "A thread is running on {}. Update it when the thread stops.",
@@ -2711,13 +2847,13 @@ impl WorkerNodeManager {
                         return Err(err);
                     }
                 };
-                self.send_build(state, node_id, bytes, &build).await
+                self.send_build(state, node_id, bytes, &build, force).await
             }
             Some(self_update::WorkerUpdatePlan::RebuildFromGit {
                 target_commit,
                 target_key,
             }) => {
-                self.send_git_update(state, node_id, target_commit, &target_key)
+                self.send_git_update(state, node_id, target_commit, &target_key, force)
                     .await
             }
             None => {
@@ -2734,12 +2870,13 @@ impl WorkerNodeManager {
         node_id: &str,
         target_commit: Option<String>,
         target_key: &str,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        if self.is_busy(&node).await {
+        if !force && self.is_busy(&node).await {
             self.record_waiting_for_idle(state, node_id, Some(target_key), node.auto_sync_configs);
             return Err(format!(
                 "A thread is running on {}. Update it when the thread stops.",
@@ -2754,7 +2891,7 @@ impl WorkerNodeManager {
             }
         };
         let url = format!(
-            "{}/worker/update/from-git",
+            "{}/worker/update/from-git?force={force}",
             node.tailscale_url.trim_end_matches('/')
         );
         let payload = WorkerUpdateFromGitReq {
@@ -2857,6 +2994,7 @@ impl WorkerNodeManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(target_key));
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(target_key.to_string());
             tracker.error = None;
@@ -2876,12 +3014,13 @@ impl WorkerNodeManager {
         node_id: &str,
         bytes: Vec<u8>,
         build: &str,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        if self.is_busy(&node).await {
+        if !force && self.is_busy(&node).await {
             self.record_waiting_for_idle(state, node_id, Some(build), node.auto_sync_configs);
             return Err(format!(
                 "A thread is running on {}. Update it when the thread stops.",
@@ -2895,7 +3034,10 @@ impl WorkerNodeManager {
                 return Err(err);
             }
         };
-        let url = format!("{}/worker/update", node.tailscale_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/worker/update?force={force}",
+            node.tailscale_url.trim_end_matches('/')
+        );
         let resp = match self
             .http
             .post(&url)
@@ -2978,6 +3120,7 @@ impl WorkerNodeManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(build));
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(build.to_string());
             tracker.error = None;
@@ -3296,6 +3439,7 @@ impl WorkerNodeManager {
             requested_node_id: None,
             remote_branch_sha: None,
             node_name: None,
+            vault_secret_keys: Vec::new(),
             created_at: String::new(),
             updated_at: String::new(),
         };
@@ -3989,6 +4133,163 @@ impl WorkerNodeManager {
         }
     }
 
+    pub async fn vault_prepare_drop(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        drop_id: &str,
+    ) -> Result<crate::vault::drops::PreparedDrop, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(
+            req_id.clone(),
+            PendingRpc::VaultPrepareDrop {
+                drop_id: drop_id.to_string(),
+                tx,
+            },
+        );
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::VaultPrepareDrop {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    drop_id: drop_id.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote vault prepare drop RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote vault prepare drop RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn vault_inspect_drop(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        drop_id: &str,
+        explicit_key: Option<&str>,
+    ) -> Result<crate::vault::drops::InspectedDrop, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(
+            req_id.clone(),
+            PendingRpc::VaultInspectDrop {
+                drop_id: drop_id.to_string(),
+                tx,
+            },
+        );
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::VaultInspectDrop {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    drop_id: drop_id.to_string(),
+                    explicit_key: explicit_key.map(str::to_string),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote vault inspect drop RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote vault inspect drop RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn vault_consume_drop(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        drop_id: &str,
+        explicit_key: Option<&str>,
+    ) -> Result<crate::vault::drops::ConsumedDrop, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(
+            req_id.clone(),
+            PendingRpc::VaultConsumeDrop {
+                drop_id: drop_id.to_string(),
+                tx,
+            },
+        );
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::VaultConsumeDrop {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    drop_id: drop_id.to_string(),
+                    explicit_key: explicit_key.map(str::to_string),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote vault consume drop RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote vault consume drop RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn vault_shred_drop(
+        &self,
+        node_id: &str,
+        task_id: &str,
+        drop_id: &str,
+    ) -> Result<bool, String> {
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::VaultShredDrop(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::VaultShredDrop {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    drop_id: drop_id.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote vault shred drop RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote vault shred drop RPC timed out".to_string())
+            }
+        }
+    }
+
     pub async fn cancel_remote_turn(
         &self,
         node_id: &str,
@@ -4233,6 +4534,29 @@ impl WorkerNodeManager {
             })
             .unwrap_or_default();
 
+        let mut vault_keys: Vec<String> = Vec::new();
+        if let Some(ref proj) = project {
+            for key in &proj.vault_secret_keys {
+                if !vault_keys.contains(key) {
+                    vault_keys.push(key.clone());
+                }
+            }
+        }
+        for key in &task.vault_secret_keys {
+            if !vault_keys.contains(key) {
+                vault_keys.push(key.clone());
+            }
+        }
+        let project_vault_id = project
+            .as_ref()
+            .and_then(|p| p.vault_project_id.as_deref());
+        let env_overrides: HashMap<String, String> = state
+            .vault
+            .resolve_env_for_keys(&vault_keys, project_vault_id)
+            .await
+            .into_iter()
+            .collect();
+
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
@@ -4254,7 +4578,7 @@ impl WorkerNodeManager {
             context_block,
             session_token: minted.token,
             acp_session_id,
-            env_overrides: HashMap::new(),
+            env_overrides,
             skip_permission_prompts: super::turbo::is_unattended(&state.db, &task),
             may_pause,
             recap,
@@ -6014,6 +6338,7 @@ mod tests {
             requested_node_id: None,
             remote_branch_sha: None,
             node_name: None,
+            vault_secret_keys: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -6035,6 +6360,8 @@ mod tests {
             run_commands: Vec::new(),
             default_node_id: None,
             repos: Vec::new(),
+            vault_secret_keys: Vec::new(),
+            vault_project_id: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -6608,7 +6935,7 @@ mod tests {
         );
         let busy = state
             .workers
-            .send_build(&state, &node.id, build.clone(), &id)
+            .send_build(&state, &node.id, build.clone(), &id, false)
             .await;
         assert!(busy.unwrap_err().contains("A thread is running on Mini"));
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
@@ -6616,7 +6943,7 @@ mod tests {
         state.workers.active_runs.lock().await.clear();
         state
             .workers
-            .send_build(&state, &node.id, build.clone(), &id)
+            .send_build(&state, &node.id, build.clone(), &id, false)
             .await
             .unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), build);
@@ -6736,6 +7063,8 @@ mod tests {
                 ticket_prefix: Some("DEM".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                vault_secret_keys: None,
+                vault_project_id: None,
             })
             .unwrap();
 
@@ -6884,6 +7213,8 @@ mod tests {
                 ticket_prefix: Some("AST".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                vault_secret_keys: None,
+                vault_project_id: None,
             })
             .unwrap();
 
@@ -7087,6 +7418,8 @@ mod tests {
                 ticket_prefix: Some("DEM".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                vault_secret_keys: None,
+                vault_project_id: None,
             })
             .unwrap();
 
@@ -7250,6 +7583,7 @@ mod tests {
                 ticket_prefix: Some("DEM".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -7412,6 +7746,8 @@ mod tests {
                 ticket_prefix: Some("DEM".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                vault_secret_keys: None,
+                vault_project_id: None,
             })
             .unwrap();
 
@@ -7882,6 +8218,8 @@ mod tests {
                 ticket_prefix: Some("STR".to_string()),
                 run_commands: None,
                 default_node_id: Some(paired.id.clone()),
+                vault_secret_keys: None,
+                vault_project_id: None,
             })
             .unwrap();
 
@@ -8034,6 +8372,17 @@ mod tests {
         state.db.insert_worker_node(&rec).unwrap();
         rec
     }
+
+    const FOREIGN_LINUX_ARCH: &str = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "x86_64"
+    } else {
+        "aarch64"
+    };
+    const FOREIGN_LINUX_TARGET: &str = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "aarch64-unknown-linux-gnu"
+    };
 
     fn make_test_heartbeat(
         node_id: &str,
@@ -8386,6 +8735,7 @@ mod tests {
         {
             let mut guard = state.workers.update_trackers.lock().unwrap();
             let tracker = guard.get_mut("node_life").unwrap();
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.restarting_since = Some(Instant::now() - Duration::from_millis(200));
             tracker.saw_disconnect_while_restarting = false;
@@ -8864,26 +9214,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn other_platform() -> (&'static str, &'static str, &'static str, &'static str) {
-        if cfg!(target_os = "linux") {
-            (
-                "macos",
-                "aarch64",
-                "aarch64-apple-darwin",
-                "This Roger has no build for aarch64-apple-darwin.",
-            )
-        } else {
-            (
-                "linux",
-                "x86_64",
-                "x86_64-unknown-linux-gnu",
-                "This Roger has no Linux build.",
-            )
-        }
-    }
-
     #[tokio::test]
-    async fn cross_target_missing_build_marks_unsupported_with_message() {
+    async fn cross_target_missing_linux_build_marks_unsupported_with_message() {
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
         insert_worker_in_db(
@@ -8895,7 +9227,6 @@ mod tests {
             true,
         );
 
-        let (os, arch, target, missing) = other_platform();
         let mut hb = make_test_heartbeat(
             "node_linux",
             0,
@@ -8903,9 +9234,9 @@ mod tests {
             WORKER_PROTOCOL_VERSION,
             Some(true),
         );
-        hb.os = os.to_string();
-        hb.arch = arch.to_string();
-        hb.target = Some(target.to_string());
+        hb.os = "linux".to_string();
+        hb.arch = FOREIGN_LINUX_ARCH.to_string();
+        hb.target = Some(FOREIGN_LINUX_TARGET.to_string());
 
         state
             .workers
@@ -8913,11 +9244,11 @@ mod tests {
             .await;
 
         let rec = state.db.get_worker_node("node_linux").unwrap().unwrap();
-        assert_eq!(rec.capabilities.os.as_deref(), Some(os));
-        assert_eq!(rec.capabilities.arch.as_deref(), Some(arch));
+        assert_eq!(rec.capabilities.os.as_deref(), Some("linux"));
+        assert_eq!(rec.capabilities.arch.as_deref(), Some(FOREIGN_LINUX_ARCH));
         assert_eq!(
             rec.capabilities.target.as_deref(),
-            Some(target)
+            Some(FOREIGN_LINUX_TARGET)
         );
 
         let view = state.workers.view_for_record(&state, rec.clone());
@@ -8926,7 +9257,7 @@ mod tests {
         assert_eq!(view.update_status.state, WorkerUpdateState::Unsupported);
         assert_eq!(
             view.update_status.error.as_deref(),
-            Some(missing)
+            Some("This Roger has no Linux build.")
         );
 
         let fresh_view = WorkerNodeView::from_record(rec, None);
@@ -8936,7 +9267,7 @@ mod tests {
         );
         assert_eq!(
             fresh_view.update_status.error.as_deref(),
-            Some(missing)
+            Some("This Roger has no Linux build.")
         );
 
         let _ = std::fs::remove_dir_all(dir);
@@ -10384,7 +10715,7 @@ for raw in sys.stdin:
     }
 
     #[tokio::test]
-    async fn cross_platform_worker_auto_updates_via_git_endpoint() {
+    async fn cross_platform_linux_worker_auto_updates_via_git_endpoint() {
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(15), Duration::from_secs(5));
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -10421,7 +10752,6 @@ for raw in sys.stdin:
             true,
         );
 
-        let (os, arch, target, _) = other_platform();
         let mut stale_hb = make_test_heartbeat(
             "node_omarchy",
             0,
@@ -10429,15 +10759,15 @@ for raw in sys.stdin:
             WORKER_PROTOCOL_VERSION,
             Some(true),
         );
-        stale_hb.os = os.to_string();
-        stale_hb.arch = arch.to_string();
-        stale_hb.target = Some(target.to_string());
+        stale_hb.os = "linux".to_string();
+        stale_hb.arch = FOREIGN_LINUX_ARCH.to_string();
+        stale_hb.target = Some(FOREIGN_LINUX_TARGET.to_string());
         stale_hb.worker_version = "0.0.1".to_string();
         stale_hb.commit = Some("00001111".to_string());
         stale_hb.can_git_update = Some(true);
-        stale_hb.capabilities.os = Some(os.to_string());
-        stale_hb.capabilities.arch = Some(arch.to_string());
-        stale_hb.capabilities.target = Some(target.to_string());
+        stale_hb.capabilities.os = Some("linux".to_string());
+        stale_hb.capabilities.arch = Some(FOREIGN_LINUX_ARCH.to_string());
+        stale_hb.capabilities.target = Some(FOREIGN_LINUX_TARGET.to_string());
         stale_hb.capabilities.worker_version = Some("0.0.1".to_string());
         stale_hb.capabilities.commit = Some("00001111".to_string());
         stale_hb.capabilities.commit_epoch = Some(1_600_000_000);
@@ -10460,15 +10790,15 @@ for raw in sys.stdin:
             WORKER_PROTOCOL_VERSION,
             Some(true),
         );
-        updated_hb.os = os.to_string();
-        updated_hb.arch = arch.to_string();
-        updated_hb.target = Some(target.to_string());
+        updated_hb.os = "linux".to_string();
+        updated_hb.arch = FOREIGN_LINUX_ARCH.to_string();
+        updated_hb.target = Some(FOREIGN_LINUX_TARGET.to_string());
         updated_hb.worker_version = hub.version.clone();
         updated_hb.commit = hub.commit.clone();
         updated_hb.can_git_update = Some(true);
-        updated_hb.capabilities.os = Some(os.to_string());
-        updated_hb.capabilities.arch = Some(arch.to_string());
-        updated_hb.capabilities.target = Some(target.to_string());
+        updated_hb.capabilities.os = Some("linux".to_string());
+        updated_hb.capabilities.arch = Some(FOREIGN_LINUX_ARCH.to_string());
+        updated_hb.capabilities.target = Some(FOREIGN_LINUX_TARGET.to_string());
         updated_hb.capabilities.worker_version = Some(hub.version);
         updated_hb.capabilities.commit = hub.commit;
         updated_hb.capabilities.can_git_update = Some(true);
