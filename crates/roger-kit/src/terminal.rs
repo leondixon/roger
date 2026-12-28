@@ -131,6 +131,12 @@ impl Dimensions for GridSize {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HoveredLink {
+    url: String,
+    spans: Vec<(i32, usize, usize)>,
+}
+
 pub struct Terminal {
     term: Term<Outbox>,
     parser: Processor,
@@ -141,6 +147,8 @@ pub struct Terminal {
     wheel: f32,
     pressed: Option<(usize, usize)>,
     selecting: bool,
+    hovered_link: Option<HoveredLink>,
+    hover_cmd: bool,
 }
 
 impl Terminal {
@@ -163,6 +171,8 @@ impl Terminal {
             wheel: 0.0,
             pressed: None,
             selecting: false,
+            hovered_link: None,
+            hover_cmd: false,
         }
     }
 
@@ -404,6 +414,108 @@ impl Terminal {
         self.term.selection_to_string().filter(|text| !text.is_empty())
     }
 
+    pub fn link_at(&self, point: Point) -> Option<String> {
+        self.detect_link_at(point).map(|link| link.url)
+    }
+
+    pub fn set_hover(&mut self, point: Option<Point>, cmd_held: bool) -> bool {
+        let next = point.and_then(|at| self.detect_link_at(at));
+        let changed = self.hovered_link != next || (next.is_some() && self.hover_cmd != cmd_held);
+        self.hovered_link = next;
+        self.hover_cmd = cmd_held;
+        changed
+    }
+
+    fn strict_viewport_cell(&self, at: Point) -> Option<(i32, usize)> {
+        let x = at.x - PADDING.left;
+        let y = at.y - PADDING.top;
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let col = (x / self.cell.width) as usize;
+        let row = (y / self.cell.height) as usize;
+        if col >= self.term.columns() || row >= self.term.screen_lines() {
+            return None;
+        }
+        Some((row as i32, col))
+    }
+
+    fn row_wraps(&self, row: usize) -> bool {
+        let cols = self.term.columns();
+        if cols == 0 {
+            return false;
+        }
+        let offset = self.term.grid().display_offset() as i32;
+        let line = Line(row as i32 - offset);
+        self.term.grid()[line][Column(cols - 1)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    }
+
+    fn detect_link_at(&self, point: Point) -> Option<HoveredLink> {
+        let (target_row, target_col) = self.strict_viewport_cell(point)?;
+        let screen_lines = self.term.screen_lines();
+        let cols = self.term.columns();
+        let mut start_row = target_row as usize;
+        while start_row > 0 && self.row_wraps(start_row - 1) {
+            start_row -= 1;
+        }
+        let mut end_row = target_row as usize;
+        while end_row + 1 < screen_lines && self.row_wraps(end_row) {
+            end_row += 1;
+        }
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let mut text = String::new();
+        let mut cells = Vec::new();
+        for row in start_row..=end_row {
+            let grid_row = &grid[Line(row as i32 - offset)];
+            for col in 0..cols {
+                let cell = &grid_row[Column(col)];
+                if cell.flags.intersects(SPACERS) {
+                    continue;
+                }
+                let byte_start = text.len();
+                text.push(if cell.c == '\t' { ' ' } else { cell.c });
+                if let Some(zw) = cell.zerowidth() {
+                    text.extend(zw);
+                }
+                let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+                cells.push((byte_start, row as i32, col, width));
+            }
+        }
+        for (start, end) in find_http_urls(&text) {
+            let mut spans: Vec<(i32, usize, usize)> = Vec::new();
+            let mut hit = false;
+            for &(byte_start, row, col, width) in &cells {
+                if byte_start < start || byte_start >= end {
+                    continue;
+                }
+                let col_end = col + width;
+                if row == target_row && target_col >= col && target_col < col_end {
+                    hit = true;
+                }
+                match spans.last_mut() {
+                    Some((r, _, span_end)) if *r == row && *span_end == col => {
+                        *span_end = col_end;
+                    }
+                    _ => spans.push((row, col, col_end)),
+                }
+            }
+            if hit {
+                return Some(HoveredLink {
+                    url: text[start..end].to_string(),
+                    spans,
+                });
+            }
+        }
+        None
+    }
+
     pub fn visible_lines(&self) -> Vec<String> {
         let mut lines = vec![String::new(); self.term.screen_lines()];
         let offset = self.scroll_offset() as i32;
@@ -511,19 +623,112 @@ impl Terminal {
             };
             painter.text.push(mark);
         }
+        if let Some(hovered) = &self.hovered_link {
+            let link_underline = match self.theme {
+                ThemeMode::Dark => hex(0x60a5fa).with_alpha(0.75),
+                ThemeMode::Light => hex(0x2563eb).with_alpha(0.75),
+            };
+            for &(row, from, to) in &hovered.spans {
+                if row >= 0 && row < self.term.screen_lines() as i32 && to > from {
+                    let bounds = painter.bounds(row, from, to - from);
+                    let line = Rect::new(bounds.x, bounds.bottom() - 2.0, bounds.width, 1.0);
+                    painter.text.push(rect(line, link_underline, None));
+                }
+            }
+        }
         let mut commands = painter.fills;
         commands.append(&mut painter.text);
         let label = self.title().unwrap_or("Terminal");
         let style = LayoutStyle::default().w_full().h_full().padding(PADDING).clip();
+        let cursor_kind = if self.hover_cmd && self.hovered_link.is_some() {
+            CursorKind::Pointer
+        } else {
+            CursorKind::Text
+        };
         Element::drawing(commands)
             .with_label(label)
-            .with_cursor(CursorKind::Text)
+            .with_cursor(cursor_kind)
             .with_background(painter.background)
             .with_style(style)
     }
 }
 
 const SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
+
+fn trim_url_trailing(mut url: &str) -> &str {
+    while let Some(last) = url.chars().last() {
+        let strip = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '>' => true,
+            ')' => {
+                let opens = url.chars().filter(|&c| c == '(').count();
+                let closes = url.chars().filter(|&c| c == ')').count();
+                closes > opens
+            }
+            ']' => {
+                let opens = url.chars().filter(|&c| c == '[').count();
+                let closes = url.chars().filter(|&c| c == ']').count();
+                closes > opens
+            }
+            _ => false,
+        };
+        if strip {
+            url = &url[..url.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    url
+}
+
+fn find_http_urls(line: &str) -> Vec<(usize, usize)> {
+    let mut urls = Vec::new();
+    let mut cursor = 0;
+    while cursor < line.len() {
+        let rest = &line[cursor..];
+        let http = rest.find("http://");
+        let https = rest.find("https://");
+        let rel = match (http, https) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => break,
+        };
+        let start = cursor + rel;
+        let scheme_len = if line[start..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        let prev = line[..start].chars().next_back();
+        if prev.is_some_and(|c| c.is_ascii_alphanumeric()) {
+            cursor = start + scheme_len;
+            continue;
+        }
+        let mut raw_end = start + scheme_len;
+        for (offset, ch) in line[start + scheme_len..].char_indices() {
+            if ch.is_whitespace()
+                || ch.is_control()
+                || matches!(ch, '<' | '>' | '"' | '`' | '{' | '}' | '|' | '\\' | '^')
+            {
+                break;
+            }
+            raw_end = start + scheme_len + offset + ch.len_utf8();
+        }
+        let trimmed = trim_url_trailing(&line[start..raw_end]);
+        let end = start + trimmed.len();
+        let after_scheme = &trimmed[scheme_len..];
+        if !after_scheme.is_empty()
+            && !after_scheme.starts_with('/')
+            && !after_scheme.starts_with('?')
+            && !after_scheme.starts_with('#')
+        {
+            urls.push((start, end));
+            cursor = end.max(start + scheme_len);
+        } else {
+            cursor = start + scheme_len;
+        }
+    }
+    urls
+}
 
 fn encode_key(key: TermKey, mods: Modifiers, app_cursor: bool) -> Vec<u8> {
     let modifier = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
@@ -879,6 +1084,118 @@ fn block_element(code: u32, cell: Rect, color: Color, out: &mut Vec<PaintCommand
                     join_or_push(part(x, y, 0.5, 0.5), color, out);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cell() -> CellSize {
+        CellSize {
+            font_size: 12.5,
+            width: 8.0,
+            height: 20.0,
+        }
+    }
+
+    fn test_terminal() -> Terminal {
+        Terminal::new(test_cell(), ThemeMode::Dark)
+    }
+
+    fn cell_point(col: usize, row: usize) -> Point {
+        let cell = test_cell();
+        Point::new(
+            PADDING.left + (col as f32 + 0.5) * cell.width,
+            PADDING.top + (row as f32 + 0.5) * cell.height,
+        )
+    }
+
+    #[test]
+    fn detects_single_line_https_link_and_hover_state() {
+        let mut term = test_terminal();
+        term.feed(b"Open https://example.com/docs?tab=1 now");
+
+        assert_eq!(term.link_at(cell_point(0, 0)), None);
+        assert_eq!(
+            term.link_at(cell_point(5, 0)).as_deref(),
+            Some("https://example.com/docs?tab=1")
+        );
+        assert_eq!(
+            term.link_at(cell_point(34, 0)).as_deref(),
+            Some("https://example.com/docs?tab=1")
+        );
+        assert_eq!(term.link_at(cell_point(35, 0)), None);
+
+        assert!(term.set_hover(Some(cell_point(10, 0)), false));
+        assert!(!term.set_hover(Some(cell_point(15, 0)), false));
+        assert_eq!(term.view(true).cursor, CursorKind::Text);
+
+        assert!(term.set_hover(Some(cell_point(15, 0)), true));
+        assert_eq!(term.view(true).cursor, CursorKind::Pointer);
+
+        assert!(term.set_hover(None, false));
+        assert!(!term.set_hover(None, false));
+        assert_eq!(term.view(true).cursor, CursorKind::Text);
+    }
+
+    #[test]
+    fn detects_multiline_wrapped_oauth_link_across_rows() {
+        let mut term = test_terminal();
+        let url = "https://accounts.google.com/o/oauth2/auth?client_id=1234567890abcdef&redirect_uri=http://localhost:8080/callback&scope=openid%20email&response_type=code&state=xyz9876543210";
+        term.feed(format!("Visit {url} to sign in").as_bytes());
+
+        assert!(term.row_wraps(0));
+        assert!(term.row_wraps(1));
+        assert_eq!(term.link_at(cell_point(10, 0)).as_deref(), Some(url));
+        assert_eq!(term.link_at(cell_point(79, 0)).as_deref(), Some(url));
+        assert_eq!(term.link_at(cell_point(0, 1)).as_deref(), Some(url));
+        assert_eq!(term.link_at(cell_point(40, 1)).as_deref(), Some(url));
+        assert_eq!(term.link_at(cell_point(5, 2)).as_deref(), Some(url));
+        assert_eq!(term.link_at(cell_point(30, 2)), None);
+
+        assert!(term.set_hover(Some(cell_point(10, 1)), true));
+        assert_eq!(
+            term.hovered_link.as_ref().map(|link| link.spans.len()),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn trims_trailing_sentence_punctuation_and_unmatched_brackets() {
+        let mut term = test_terminal();
+        term.feed(
+            b"See (https://example.com/foo). Also [http://example.com/bar], and https://en.wikipedia.org/wiki/Rust_(programming_language)!\r\n",
+        );
+
+        assert_eq!(
+            term.link_at(cell_point(8, 0)).as_deref(),
+            Some("https://example.com/foo")
+        );
+        assert_eq!(term.link_at(cell_point(28, 0)), None);
+        assert_eq!(term.link_at(cell_point(29, 0)), None);
+
+        let bar_col = "See (https://example.com/foo). Also [".len();
+        assert_eq!(
+            term.link_at(cell_point(bar_col + 2, 0)).as_deref(),
+            Some("http://example.com/bar")
+        );
+
+        let wiki_col = "See (https://example.com/foo). Also [http://example.com/bar], and ".len();
+        assert_eq!(
+            term.link_at(cell_point(wiki_col + 5, 0)).as_deref(),
+            Some("https://en.wikipedia.org/wiki/Rust_(programming_language)")
+        );
+    }
+
+    #[test]
+    fn ignores_non_http_schemes() {
+        let mut term = test_terminal();
+        term.feed(b"file:///etc/passwd javascript:alert(1) ssh://git@github.com/org/repo\r\n");
+
+        for col in 0..70 {
+            assert_eq!(term.link_at(cell_point(col, 0)), None);
         }
     }
 }
