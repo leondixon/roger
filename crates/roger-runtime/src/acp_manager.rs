@@ -2641,6 +2641,14 @@ fn build_acp_prompt(
                     parts.push(format!("Working repository: {} ({})", proj.name, p));
                 }
             }
+        } else {
+            let p = workspace_dir.to_string_lossy();
+            if !p.trim().is_empty() {
+                parts.push(format!(
+                    "Working directory: {} (no git repository — general computer task; scratch workspace for temporary files)",
+                    p
+                ));
+            }
         }
         if turns.len() <= 1 {
             if let Some(t) = turns.first() {
@@ -3438,9 +3446,14 @@ mod tests {
         let fresh_sent = HashSet::new();
         let fresh_prompt =
             build_acp_prompt(&history[..3], &fresh_sent, "", tmp, None, tmp, None, None);
+        assert!(fresh_prompt.contains("Working directory: /tmp (no git repository — general computer task; scratch workspace for temporary files)"));
         assert!(fresh_prompt.contains("User: First question"));
         assert!(fresh_prompt.contains("Assistant: Gemini answer"));
         assert!(fresh_prompt.contains("User: Follow up for Claude"));
+
+        let empty_ws_prompt =
+            build_acp_prompt(&history[..1], &fresh_sent, "", tmp, None, Path::new(""), None, None);
+        assert!(!empty_ws_prompt.contains("Working directory:"));
 
         // Normal same-agent next turn: skips only its own prior reply (a1) and sends u2
         let mut same_agent_sent = HashSet::new();
