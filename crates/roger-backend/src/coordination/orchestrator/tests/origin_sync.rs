@@ -602,3 +602,470 @@ async fn bring_home_fetches_from_origin_first_and_falls_back_to_export_bundle() 
     worker_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn bring_home_recovers_from_stale_remote_merge_worktree_and_other_checked_out_worktree() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let hub_repo = tmp.join("hub-repo");
+    init_temp_git_repo(&hub_repo);
+    git_sync(
+        &hub_repo,
+        &["remote", "add", "origin", bare_dir.to_str().unwrap()],
+    );
+    git_sync(&hub_repo, &["push", "-u", "origin", "main"]);
+
+    let worker_clone = tmp.join("worker-clone");
+    git_sync(
+        &tmp,
+        &[
+            "clone",
+            bare_dir.to_str().unwrap(),
+            worker_clone.to_str().unwrap(),
+        ],
+    );
+    git_sync(&worker_clone, &["config", "user.name", "Worker"]);
+    git_sync(&worker_clone, &["config", "user.email", "worker@example.com"]);
+
+    let export_state = MockExportState {
+        export_hits: Arc::new(AtomicUsize::new(0)),
+        bundle_bytes: Arc::new(Mutex::new(Vec::new())),
+        head_sha: Arc::new(Mutex::new(String::new())),
+    };
+    let worker_app = Router::new()
+        .route("/worker/tasks/{id}/export-bundle", post(mock_export_bundle))
+        .with_state(export_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        axum::serve(listener, worker_app).await.unwrap();
+    });
+
+    insert_online_worker(&state, "node_stale", &format!("http://{worker_addr}"));
+
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "StaleRemoteMerge".to_string(),
+            description: String::new(),
+            path: Some(hub_repo.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_stale".to_string()),
+        })
+        .unwrap();
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/stale-origin", "main"]);
+    std::fs::write(worker_clone.join("stale_origin.txt"), "v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "v1"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/stale-origin"]);
+
+    let task_origin = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Stale origin worktree".to_string(),
+            goal: "Recover from stale remote-merge worktree via origin".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/stale-origin".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_origin = store::update_task(
+        &state.db,
+        &task_origin.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_stale".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_origin, &project)
+        .await
+        .unwrap();
+    let stale_origin_wt = state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task_origin.id));
+    std::fs::create_dir_all(&state.db.worktrees_dir).unwrap();
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            stale_origin_wt.to_str().unwrap(),
+            "roger/stale-origin",
+        ],
+    );
+    assert!(stale_origin_wt.is_dir());
+
+    std::fs::write(worker_clone.join("stale_origin.txt"), "v2 rebased\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "v2 amended"]);
+    git_sync(
+        &worker_clone,
+        &["push", "--force", "origin", "roger/stale-origin"],
+    );
+    let expected_origin_sha = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let changed = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_origin, &project)
+        .await
+        .unwrap();
+    assert!(changed);
+    assert!(!stale_origin_wt.exists());
+    assert_eq!(export_state.export_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/stale-origin"]),
+        expected_origin_sha
+    );
+    assert_eq!(
+        git_stdout(&hub_repo, &["show", "roger/stale-origin:stale_origin.txt"]),
+        "v2 rebased"
+    );
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/stale-bundle", "main"]);
+    std::fs::write(worker_clone.join("stale_bundle.txt"), "bundle v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "bundle v1"]);
+    let bundle_v1 = tmp.join("stale-v1.bundle");
+    git_sync(
+        &worker_clone,
+        &[
+            "bundle",
+            "create",
+            bundle_v1.to_str().unwrap(),
+            "refs/heads/roger/stale-bundle",
+        ],
+    );
+    *export_state.bundle_bytes.lock().unwrap() = std::fs::read(&bundle_v1).unwrap();
+    *export_state.head_sha.lock().unwrap() = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let task_bundle = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Stale bundle worktree".to_string(),
+            goal: "Recover from stale remote-merge worktree via bundle".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/stale-bundle".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_bundle = store::update_task(
+        &state.db,
+        &task_bundle.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_stale".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_bundle, &project)
+        .await
+        .unwrap();
+    let stale_bundle_wt = state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task_bundle.id));
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            stale_bundle_wt.to_str().unwrap(),
+            "roger/stale-bundle",
+        ],
+    );
+    assert!(stale_bundle_wt.is_dir());
+
+    std::fs::write(worker_clone.join("stale_bundle.txt"), "bundle v2 rebased\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "bundle v2"]);
+    let expected_bundle_sha = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+    let bundle_v2 = tmp.join("stale-v2.bundle");
+    git_sync(
+        &worker_clone,
+        &[
+            "bundle",
+            "create",
+            bundle_v2.to_str().unwrap(),
+            "refs/heads/roger/stale-bundle",
+        ],
+    );
+    *export_state.bundle_bytes.lock().unwrap() = std::fs::read(&bundle_v2).unwrap();
+    *export_state.head_sha.lock().unwrap() = expected_bundle_sha.clone();
+
+    let changed_bundle = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_bundle, &project)
+        .await
+        .unwrap();
+    assert!(changed_bundle);
+    assert!(!stale_bundle_wt.exists());
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/stale-bundle"]),
+        expected_bundle_sha
+    );
+    assert_eq!(
+        git_stdout(&hub_repo, &["show", "roger/stale-bundle:stale_bundle.txt"]),
+        "bundle v2 rebased"
+    );
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/other-wt", "main"]);
+    std::fs::write(worker_clone.join("other.txt"), "step 1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "step 1"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/other-wt"]);
+
+    let task_other = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Other attached worktree".to_string(),
+            goal: "Fast-forward when checked out outside task.worktree_path".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/other-wt".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_other = store::update_task(
+        &state.db,
+        &task_other.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_stale".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_other, &project)
+        .await
+        .unwrap();
+    let real_wt = tmp.join("real-other-wt");
+    git_sync(
+        &hub_repo,
+        &["worktree", "add", real_wt.to_str().unwrap(), "roger/other-wt"],
+    );
+
+    std::fs::write(worker_clone.join("other.txt"), "step 2\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "step 2"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/other-wt"]);
+    let expected_other_sha = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+
+    let changed_other = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_other, &project)
+        .await
+        .unwrap();
+    assert!(changed_other);
+    assert!(real_wt.is_dir());
+    assert_eq!(
+        git_stdout(&real_wt, &["rev-parse", "HEAD"]),
+        expected_other_sha
+    );
+    assert_eq!(
+        std::fs::read_to_string(real_wt.join("other.txt")).unwrap(),
+        "step 2\n"
+    );
+
+    worker_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn remote_merge_conflict_then_rebase_and_merge_leaves_no_remote_merge_worktree() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let hub_repo = tmp.join("hub-repo");
+    init_temp_git_repo(&hub_repo);
+    std::fs::write(hub_repo.join("shared.txt"), "base\n").unwrap();
+    git_sync(&hub_repo, &["add", "-A"]);
+    git_sync(&hub_repo, &["commit", "-m", "add shared"]);
+    git_sync(
+        &hub_repo,
+        &["remote", "add", "origin", bare_dir.to_str().unwrap()],
+    );
+    git_sync(&hub_repo, &["push", "-u", "origin", "main"]);
+
+    let worker_clone = tmp.join("worker-clone");
+    git_sync(
+        &tmp,
+        &[
+            "clone",
+            bare_dir.to_str().unwrap(),
+            worker_clone.to_str().unwrap(),
+        ],
+    );
+    git_sync(&worker_clone, &["config", "user.name", "Worker"]);
+    git_sync(&worker_clone, &["config", "user.email", "worker@example.com"]);
+    git_sync(&worker_clone, &["checkout", "-b", "roger/conflict-remote"]);
+    std::fs::write(worker_clone.join("shared.txt"), "worker version\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "worker edit"]);
+    git_sync(&worker_clone, &["push", "origin", "roger/conflict-remote"]);
+
+    std::fs::write(hub_repo.join("shared.txt"), "main version\n").unwrap();
+    git_sync(&hub_repo, &["add", "-A"]);
+    git_sync(&hub_repo, &["commit", "-m", "main edit"]);
+    git_sync(&hub_repo, &["push", "origin", "main"]);
+
+    insert_online_worker(&state, "node_merge", "http://127.0.0.1:1");
+
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "RemoteMergeFlow".to_string(),
+            description: String::new(),
+            path: Some(hub_repo.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_merge".to_string()),
+        })
+        .unwrap();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Remote conflict task".to_string(),
+            goal: "Resolve conflict on worker then merge".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/conflict-remote".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_merge".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    let merge_wt = crate::coordination::orchestrator::merging::prepare_merge_worktree(
+        &state,
+        &task,
+        &hub_repo,
+        "",
+        "roger/conflict-remote",
+    )
+    .await
+    .unwrap();
+    assert!(merge_wt.as_os_str().is_empty());
+
+    let err = crate::workspace::git_diff::merge_worktree_to_base_with_options(
+        &hub_repo,
+        &state.db.worktrees_dir,
+        &merge_wt,
+        "roger/conflict-remote",
+        Some("main"),
+        &task.title,
+        crate::workspace::git_diff::MergeWorktreeOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        crate::workspace::git_diff::MergeWorktreeError::Conflict { .. }
+    ));
+    assert!(!state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task.id))
+        .exists());
+
+    git_sync(&worker_clone, &["fetch", "origin", "main"]);
+    git_sync(&worker_clone, &["reset", "--hard", "origin/main"]);
+    std::fs::write(
+        worker_clone.join("shared.txt"),
+        "main version + worker version\n",
+    )
+    .unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "resolved on worker"]);
+    git_sync(
+        &worker_clone,
+        &["push", "--force", "origin", "roger/conflict-remote"],
+    );
+
+    let changed = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task, &project)
+        .await
+        .unwrap();
+    assert!(changed);
+
+    let merge_wt = crate::coordination::orchestrator::merging::prepare_merge_worktree(
+        &state,
+        &task,
+        &hub_repo,
+        "",
+        "roger/conflict-remote",
+    )
+    .await
+    .unwrap();
+    let merged = crate::workspace::git_diff::merge_worktree_to_base_with_options(
+        &hub_repo,
+        &state.db.worktrees_dir,
+        &merge_wt,
+        "roger/conflict-remote",
+        Some("main"),
+        &task.title,
+        crate::workspace::git_diff::MergeWorktreeOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(merged.merged);
+    assert_eq!(
+        std::fs::read_to_string(hub_repo.join("shared.txt")).unwrap(),
+        "main version + worker version\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

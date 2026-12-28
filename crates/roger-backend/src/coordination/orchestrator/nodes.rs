@@ -2503,7 +2503,15 @@ impl WorkerNodeManager {
         };
 
         if git_diff::get_origin_url(repo_dir).await.is_some() {
-            match fetch_branch_from_source(repo_dir, task, branch, "origin").await {
+            match fetch_branch_from_source(
+                repo_dir,
+                &state.db.worktrees_dir,
+                task,
+                branch,
+                "origin",
+            )
+            .await
+            {
                 Ok(()) => {
                     let new_sha =
                         run_git_capture(repo_dir, &["rev-parse", &format!("refs/heads/{branch}")])
@@ -2600,7 +2608,8 @@ impl WorkerNodeManager {
         ));
         std::fs::write(&bundle_path, &bytes)
             .map_err(|e| format!("Failed to write temp bundle: {e}"))?;
-        let fetch_res = fetch_branch(repo_dir, task, branch, &bundle_path).await;
+        let fetch_res =
+            fetch_branch(repo_dir, &state.db.worktrees_dir, task, branch, &bundle_path).await;
         let _ = std::fs::remove_file(&bundle_path);
         fetch_res?;
 
@@ -3726,35 +3735,125 @@ fn has_origin_remote_sync(repo_dir: &Path) -> bool {
 
 async fn fetch_branch(
     repo_dir: &Path,
+    worktrees_dir: &Path,
     task: &OrchTask,
     branch: &str,
     bundle: &Path,
 ) -> Result<(), String> {
     let source = bundle.to_str().unwrap_or("");
-    fetch_branch_from_source(repo_dir, task, branch, source).await
+    fetch_branch_from_source(repo_dir, worktrees_dir, task, branch, source).await
+}
+
+fn is_remote_merge_worktree(worktrees_dir: &Path, wt_path: &Path) -> bool {
+    let inside_root = match (
+        std::fs::canonicalize(worktrees_dir),
+        std::fs::canonicalize(wt_path),
+    ) {
+        (Ok(root), Ok(wt)) => wt.parent() == Some(root.as_path()),
+        _ => wt_path.parent() == Some(worktrees_dir),
+    };
+    inside_root
+        && wt_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("remote-merge-"))
+}
+
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+async fn find_checked_out_worktree_for_fetch(
+    repo_dir: &Path,
+    worktrees_dir: &Path,
+    task: &OrchTask,
+    head: &str,
+) -> Option<PathBuf> {
+    let task_wt = task
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    let mut checked_out: Option<PathBuf> = None;
+    let mut needs_prune = false;
+
+    if let Ok(out) = run_git_capture(repo_dir, &["worktree", "list", "--porcelain"]).await {
+        let mut current_path: Option<PathBuf> = None;
+        for line in out.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                current_path = Some(PathBuf::from(path.trim()));
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                if b.trim() == head {
+                    if let Some(path) = current_path.clone() {
+                        if !path.is_dir() {
+                            needs_prune = true;
+                        } else if is_remote_merge_worktree(worktrees_dir, &path)
+                            && !task_wt.is_some_and(|tw| paths_refer_to_same_dir(tw, &path))
+                        {
+                            let _ = git_diff::remove_git_worktree(
+                                repo_dir,
+                                worktrees_dir,
+                                &path,
+                                None,
+                            )
+                            .await;
+                            if path.is_dir()
+                                && run_git_capture(&path, &["symbolic-ref", "HEAD"])
+                                    .await
+                                    .is_ok_and(|cur| cur.trim() == head)
+                            {
+                                checked_out = Some(path);
+                            }
+                        } else {
+                            checked_out = Some(path);
+                        }
+                    }
+                }
+            } else if line.trim().is_empty() {
+                current_path = None;
+            }
+        }
+    }
+
+    if needs_prune {
+        let _ = run_git_capture(repo_dir, &["worktree", "prune"]).await;
+    }
+
+    if checked_out.is_none() {
+        if let Some(dir) = task_wt.filter(|d| d.is_dir()) {
+            if run_git_capture(dir, &["symbolic-ref", "HEAD"])
+                .await
+                .is_ok_and(|current| current.trim() == head)
+            {
+                checked_out = Some(dir.to_path_buf());
+            }
+        }
+    }
+
+    checked_out
 }
 
 async fn fetch_branch_from_source(
     repo_dir: &Path,
+    worktrees_dir: &Path,
     task: &OrchTask,
     branch: &str,
     source: &str,
 ) -> Result<(), String> {
     let head = format!("refs/heads/{branch}");
-    let checked_out = match task.worktree_path.as_deref().map(Path::new) {
-        Some(dir) if dir.is_dir() => run_git_capture(dir, &["symbolic-ref", "HEAD"])
-            .await
-            .is_ok_and(|current| current.trim() == head)
-            .then_some(dir),
-        _ => None,
-    };
+    let checked_out =
+        find_checked_out_worktree_for_fetch(repo_dir, worktrees_dir, task, &head).await;
     // why: git refuses to fetch into a checked out branch, and only a fast forward is safe there.
     let Some(worktree) = checked_out else {
         run_git_capture(repo_dir, &["fetch", "--force", source, &format!("{head}:{head}")]).await?;
         return Ok(());
     };
-    run_git_capture(worktree, &["fetch", source, &head]).await?;
-    run_git_capture(worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
+    run_git_capture(&worktree, &["fetch", source, &head]).await?;
+    run_git_capture(&worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
     Ok(())
 }
 
