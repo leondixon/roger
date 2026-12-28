@@ -1,172 +1,169 @@
-# roger-rust
+<div align="center">
 
-Roger is a macOS app for running many coding agents at once without losing track of them. You ask for something in plain words. Roger picks the repo and the model, starts an agent in its own git worktree, and comes back to you when there is something to decide. It uses the agents you already have, **Claude Code** and **Antigravity** (Gemini), signed in with your own subscriptions.
+<img src="public/icon.png" alt="Roger, a small gold robot" width="96" />
 
-This is Roger as a native Rust app: a Metal GPU UI (`crates/roger-app`) and the backend it runs (`crates/roger-backend`).
+# Roger
 
-## What you get
+### Your coding agents, in orbit
 
-The orbit shows your whole workload on one screen. Every planet is a repo and every robot is an agent. A robot that needs you holds up a sign:
+Every planet is a repo. Every robot is an agent.<br />
+When one needs you, it holds up a sign.
+
+<a href="https://iz5xnhoxmapi1pru.public.blob.vercel-storage.com/roger/demo-1080p.mp4"><img src="docs/media/roger-preview.webp" alt="Roger in 88 seconds: agents wake into orbit, a robot flies out to a repo, a plan is approved, three designs are compared side by side, and finished work is merged" width="100%" /></a>
+
+**[▶ Watch the 88-second demo (1080p)](https://iz5xnhoxmapi1pru.public.blob.vercel-storage.com/roger/demo-1080p.mp4)**
+
+[The orbit](#the-orbit) ·
+[How it works](#how-it-works) ·
+[What you get](#what-you-get) ·
+[Get started](#get-started) ·
+[Architecture](#architecture)
+
+</div>
+
+---
+
+Roger is a native macOS app for running many coding agents at once without losing track of them. You ask for something in plain words. Roger picks the repo and the model, starts an agent in its own git worktree, and comes back to you only when there is something to decide.
+
+It uses the agents you already have: **Claude Code** and **Antigravity** (Gemini), signed in with your own subscriptions.
+
+## The orbit
+
+The orbit is your whole workload on one screen. You don't open ten chats to find out who is stuck. You look for the sign.
+
+<img src="docs/media/orbit.webp" alt="The 2.5D orbit: Roger in the centre, five repos as planets, and agents circling them. Four hold up signs." width="100%" />
 
 | Sign | What it means |
 | --- | --- |
-| Page | A plan is ready to read |
-| Question mark | It needs a decision |
-| Padlock | It wants permission to run something |
-| Flag with a tick | The work is done and ready to review |
+| 📄 Page | A plan is ready to read |
+| ❓ Question mark | It needs a decision |
+| 🔒 Padlock | It wants permission to run something |
+| ✅ Flag with a tick | The work is done and ready to review |
 
-- **One card for each thing that needs you.** Click a robot or a thread to read the plan, answer the question, allow the command or review the work.
-- **A branch for each change.** Agents work in their own worktrees. Read the diff, then merge from the card. None of Roger's agent tools merges.
-- **Linear and Slack.** See your issues and conversations beside the orbit. Agents read and write them through Roger, and a write waits for your approval.
-- **Quick entry.** <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> opens a prompt from any app.
-- **Credentials stay with Roger.** Linear, Slack and Anthropic keys are removed from the environment agents run in.
+Click a robot to open its card. When you merge, the robot flies home.
 
-## Requirements
+**Pick your style.** The cog beside **Orbit** switches between Classic, 2.5D and 2.5D Light. Prefer something flatter? There is a Board and a Graph too.
 
-- macOS 11 or later on Apple silicon
-- [Rust](https://rustup.rs) (`cargo`), to build it
-- Git
-- At least one agent, installed and signed in: Claude Code (`claude`) or Antigravity (`agy`). Claude Code also needs `npx` (Node.js) or `bunx` (Bun)
+<img src="docs/media/orbits.webp" alt="The three orbit styles side by side: Classic, 2.5D and 2.5D Light" width="100%" />
 
-A packaged `Roger.app` is signed ad hoc, not notarised, so macOS blocks a downloaded copy the first time. Allow it in **System Settings → Privacy & Security → Open Anyway**.
+## How it works
 
-## Quick Start
+1. **Ask.** Type what you want, or start from a Linear issue. <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> opens a prompt from any app.
+2. **Approve the plan.** For a real change, the agent writes a plan first and asks what it can't decide alone.
+3. **Let it work.** Each agent has its own branch and worktree, so agents stay out of each other's way.
+4. **Review and merge.** Read the diff, or let the review guide show you the parts that matter. Then merge from the card.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/plan.webp" alt="A Plan card with a flow diagram, open beside the orbit" /><br /><sub><b>Plan.</b> Read it, edit it, settle the open questions, approve.</sub></td>
+    <td width="50%"><img src="docs/media/results.webp" alt="A Results card with three designs for a product card, two of them ticked" /><br /><sub><b>Results.</b> Several agents try the same job. Compare and pick.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/guide.webp" alt="The review guide, showing 2 of 4 changes that need review" /><br /><sub><b>Review guide.</b> Changes ranked by risk, each with a reason.</sub></td>
+    <td width="50%"><img src="docs/media/models.webp" alt="The Models dialog, with a model and effort level for each kind of work" /><br /><sub><b>Models.</b> A model and effort level for each kind of work.</sub></td>
+  </tr>
+</table>
+
+## What you get
+
+**One card for each thing that needs you.** Plan, Decision, Permission, Review, Reply, Results and MCP setup. You answer on the card and the agent carries on.
+
+**Work you can look at, not only read.** Agents hand in mockups, diagrams, documents, images and diffs. Leave comments on them and the agent makes a new version. On macOS, **Try it live** connects a mockup of Roger to a throwaway sandbox with made-up data.
+
+**Usage in view.** What is left of your Claude and Antigravity limits sits above the thread list.
+
+**Linear built in.** Browse issues beside the orbit and start an agent from one. Each issue shows when its agent needs you.
+
+**Slack when you want it.** Bring a conversation in as context. Roger reads and posts as you, with your own token.
+
+**MCP servers without the config files.** Tell Roger which tool to connect. It finds the server and asks before it adds it.
+
+### You stay in charge
+
+- Agents ask before they write to Linear or post to Slack. You can approve, edit or reject each one.
+- Linear, Slack and Anthropic keys are removed from the environment agents run in. Agents reach Linear and Slack through Roger.
+- Nothing reaches your main branch until you merge it.
+
+## Get started
+
+Roger is an early alpha, built for macOS 11 or later on Apple silicon. You need Git and at least one agent, installed and signed in: Claude Code (`claude`) or Antigravity (`agy`). Claude Code also needs `npx` (Node.js) or `bunx` (Bun).
+
+1. Download the `.dmg` from the [latest release](https://github.com/leondixon/roger/releases/latest) and drag Roger to Applications.
+2. Open Roger. macOS blocks it the first time, because the alpha isn't notarised by Apple.
+3. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### Run from source
+
+You also need [Rust](https://rustup.rs) (`cargo`).
 
 ```bash
-# Build both programs, then run the app. It starts the backend itself and stops it on quit
+git clone https://github.com/leondixon/roger.git
+cd roger
 cargo build --release
 cargo run --release -p roger-app
-
-# Demo data, without a backend
-cargo run --release -p roger-app -- --demo
-
-# Override animation refresh rate (default: active display Hz)
-cargo run --release -p roger-app -- --demo --fps 120
 ```
 
-| Flags | What the app shows |
-| --- | --- |
-| none | Your data, through its own backend |
-| `--read-only` | The same, without changing anything from the UI |
-| `--demo` | Demo data |
-| `--snapshot FILE` | An exported snapshot |
-| `--live`, `--backend-url URL` | A backend you run yourself. `--live` is read-only unless you add `--writable` |
+`roger-app` starts `roger-backend` automatically and stops it on quit. To try the UI with made-up data and no backend:
 
-`test`, `snapshot` and `--bench` never start a backend.
+```bash
+cargo run --release -p roger-app -- --demo
+```
 
-## Backend
-
-The app looks for a backend on port 47821 (`--port` or `ROGER_PORT` to change it). If none answers, it starts one with a random token and restarts it up to three times if it crashes. A backend that is already running is used only if it accepts the app's token (`--token`, `--token-file` or `ROGER_AUTH_TOKEN`), and is left running on quit.
-
-Data lives in `~/Library/Application Support/Clankers`, the same folder as the older Electron app, so do not run both at once. Set `ROGER_DATA_DIR` for separate data.
-
-Inside a Roger thread (`ROGER_SESSION_TOKEN` is set) the app shows demo data unless `ROGER_DATA_DIR` is set, so agents cannot run unfinished code on your data.
-
-`crates/roger-backend` was imported from `roger` at `3d69d5d4`, plus the then-uncommitted video explainer work.
-
-While a thread is running, Roger keeps the Mac from going to sleep by itself, on the hub and on workers. Closing the lid still puts a laptop to sleep.
-
-## Development
+### Development
 
 ```bash
 scripts/dev.sh
 ```
 
-This one command builds and runs the app and its backend with `ROGER_DEV=1`. The app then watches the source and, after you save a file, does the following:
+`scripts/dev.sh` builds and runs both the app and backend with `ROGER_DEV=1` and live reload: edits to `roger-views` hot-swap into the running window, `tokens/default.toml` reloads on save, and `roger-backend` / other crate changes offer an in-app reload or restart button while keeping running threads alive.
 
-| What changed | What happens |
+| Command | What it does |
 | --- | --- |
-| `roger-views` | The views are rebuilt and swapped into the running app. |
-| `tokens/default.toml` | The running app reads it again. |
-| `roger-backend` | A "Backend update" button appears. It rebuilds and swaps the backend, which pauses running threads and then continues them. |
-| Any other crate | The app is rebuilt, and then a "Restart app" button appears. The backend and its threads keep running during the restart. |
-| `Cargo.toml` or `Cargo.lock` of the workspace | Both of the last two. |
+| `scripts/dev.sh` | Runs the app and backend in dev mode with hot reload |
+| `scripts/dev.sh --headless` | Runs without a window, Dock icon, or focus stealing (default in agent sessions) |
+| `scripts/bundle-macos.sh` | Builds `Roger.app`, `.dmg`, `.zip`, and `latest-mac.yml` into `release/` |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Runs workspace lints |
+| `cargo nextest run --workspace` | Runs the test suite (build `roger-backend` bins first) |
 
-Once another crate has changed, edits to views also need the restart, because new views may no longer fit the running app. A failed build shows the compiler error in the same button and leaves everything running. The watcher only runs when the app starts its own backend, so not with `--demo`, `--live` or `--backend-url`.
-
-Dev mode also reports backend crashes and panics in the app to the backend's auto-fix, which starts a thread to fix them. Nothing is reported outside dev mode.
-
-### Without a window
-
-`--headless` (or `ROGER_HEADLESS=1`) runs the whole app, with its backend and hot reload, but shows no window, Dock icon, dialog or notification, never takes the focus, and leaves the clipboard alone. `scripts/dev.sh --headless` works too. Inside an agent session (`CLAUDECODE`, `ROGER_SESSION_TOKEN` and similar variables) this is the default, and `--show` opens a window anyway.
-
-With `--stdin-steps` it reads test steps from stdin, one JSON object a line, and quits at the end of the input. A step waits up to a minute for what it names to appear:
-
-```bash
-printf '%s\n' \
-  '{"op":"click","test_id":"open-settings-btn"}' \
-  '{"op":"shot","path":"/tmp/settings.png"}' \
-  '{"op":"dump_tree"}' | cargo run -p roger-app -- --demo --headless --stdin-steps
-```
-
-Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [bun](https://bun.sh)).
-
-## macOS app
-
-```bash
-scripts/bundle-macos.sh
-```
-
-This empties `release/` and builds into it, on an Apple silicon Mac:
-
-| File | What it is |
-| --- | --- |
-| `Roger.app` | Both programs, the design tokens and the icon, signed ad hoc |
-| `Roger-<version>-arm64.dmg` | The first install |
-| `Roger-<version>-arm64-mac.zip` | What the updater downloads |
-| `latest-mac.yml` | What the updater reads to find the zip and check it |
-
-Nothing is uploaded. To release, attach the last three to a GitHub release tagged `v<version>` in the repository named in `packaging/app-update.yml`. The other bundle settings are in `packaging/Info.plist`.
-
-## Verification & Benchmarks
-
-```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p roger-backend --bins  # the sandbox tests start the real program
-cargo nextest run --workspace        # fast runner (or `cargo test --workspace`)
-cargo run --release -p roger-app -- --demo --bench
-cargo run --release -p roger-app -- --demo --size 1280x820 --test shot /tmp/roger-rust.png
-```
+Sandboxes ("Try it live") inject `crates/roger-backend/src/coordination/sandbox/client.js`, which is committed. After changing `crates/roger-backend/sandbox-client`, rebuild it with `scripts/build-sandbox-client.sh` (needs [Bun](https://bun.sh)).
 
 ### Threads on another Mac
 
 A second Apple silicon Mac can run threads as a worker. It needs Rust, `gh`, [Tailscale](https://tailscale.com) and a signed-in agent:
 
 ```bash
-gh repo clone leondixon/roger-rust && cd roger-rust
+gh repo clone leondixon/roger && cd roger
 cargo build --release -p roger-backend
 mkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/
 ~/.local/bin/roger-backend worker init --name "Mac Mini"
 ```
 
-The last command installs a login service and prints a URL and a pairing token. Paste both into Settings → Workers. Pairing also copies your MCP servers and their keys to that Mac, unless you untick it.
+The last command installs a login service and prints a URL and a pairing token. Paste both into **Settings → Workers**.
 
-After that Roger keeps the worker up to date: when this Mac runs a newer build, it sends that build over once no thread is running there, and the worker restarts with it. Turn off "Keep up to date" on the worker to do it by hand with "Update Roger".
+### Environment variables
 
-## Environment variables
+Everything you need day to day is in **Settings**. These are for development and remote access:
 
 | Variable | Purpose |
 | --- | --- |
-| `ROGER_PORT` | Backend port. Default `47821` |
-| `ROGER_AUTH_TOKEN` | Bearer token for the backend. The app makes a random one when it starts the backend and none is set |
-| `ROGER_BIND` | Address the backend listens on. Default `127.0.0.1`. Any other address also needs `ROGER_AUTH_TOKEN` |
+| `ROGER_PORT` | Backend port. Default `47821`. |
+| `ROGER_BIND` | Address to listen on. Default `127.0.0.1`. Any other address also needs `ROGER_AUTH_TOKEN`. |
+| `ROGER_AUTH_TOKEN` | Bearer token for the backend |
 | `ROGER_BACKEND_URL` | A backend you run yourself, which the app then connects to |
 | `ROGER_DATA_DIR` | Where Roger keeps its data. Default `~/Library/Application Support/Clankers` |
 | `ROGER_CORS_ORIGINS` | Extra origins the backend accepts, separated by commas |
-| `LINEAR_API_KEY` | Linear API key, used when none is saved |
-| `SLACK_USER_TOKEN` | Slack user token, used when none is saved |
-
-The Linear key and Slack token can also be saved in Settings.
+| `LINEAR_API_KEY` | Linear API key, used when none is saved in Settings |
+| `SLACK_USER_TOKEN` | Slack user token, used when none is saved in Settings |
 
 ## Architecture
 
 ```text
 ┌─ roger-app ───────────────────────────────────────────────────┐
-│  native window, drawn on the GPU · menus · quick entry        │
+│  native macOS window · Metal/wgpu GPU UI · menus · quick entry│
 └───────────────────────────────┬───────────────────────────────┘
                                 │ REST · WebSocket
 ┌───────────────────────────────▼───────────────────────────────┐
-│  roger-backend: its own process · Axum · Tokio · SQLite       │
+│  roger-backend: Rust · Axum · Tokio · SQLite                  │
 │                                                               │
 │  coordination/  threads, decisions, sub-threads, sandboxes    │
 │  runtime/       agent processes over ACP, models, usage       │
@@ -175,7 +172,7 @@ The Linear key and Slack token can also be saved in Settings.
 │  integrations/  Linear, Slack, screenshots, approval gate     │
 │  worker/        threads on other machines                     │
 │  creator/       explainer videos                              │
-│  sandbox_mode/  a made-up shop for trying changes to Roger    │
+│  sandbox_mode/  the made-up shop behind Try it live           │
 │  http/          routes and the live event socket              │
 └──────────┬─────────────────────────────────────┬──────────────┘
            │ ACP                                 │ MCP over HTTP
@@ -185,7 +182,9 @@ The Linear key and Slack token can also be saved in Settings.
 └─────────────────────┘               └─────────────────────────┘
 ```
 
-Agents speak [ACP](https://agentclientprotocol.com) and talk back over MCP: `/mcp/orchestrator` is how they publish work, ask for decisions and start sub-threads, and `/mcp/integrations` gives them Linear, Slack and screenshots. Each agent gets its own token.
+- **Agents speak [ACP](https://agentclientprotocol.com).** You can add your own ACP agent in Settings.
+- **Agents talk back over MCP.** `/mcp/orchestrator` is how they publish work, ask for decisions and start sub-threads. `/mcp/integrations` gives them Linear, Slack and screenshots. Each agent gets its own token.
+- **Native GPU UI.** The orbit and interface are rendered directly in Rust via `wgpu` (`crates/roger-gpu`, `crates/roger-views`, `crates/roger-shell`).
 
 | Crate | What it holds |
 | --- | --- |
@@ -204,6 +203,10 @@ Agents speak [ACP](https://agentclientprotocol.com) and talk back over MCP: `/mc
 | `roger-sync` | Keeps the databases of several Macs in step |
 | `roger-backend` | The backend |
 
-How several Macs work together is in [docs/sync.md](docs/sync.md).
+How several Macs work together is in [docs/sync.md](docs/sync.md). Agent guidelines are in [AGENTS.md](AGENTS.md). Roger is [MIT licensed](LICENSE).
 
-Agent guidelines are in [AGENTS.md](AGENTS.md) and deferred ideas in [IDEAS.md](IDEAS.md). Roger is [MIT licensed](LICENSE).
+---
+
+<div align="center">
+<sub>Everything in the video and pictures is made-up data from Roger's sandbox.</sub>
+</div>

@@ -1,7 +1,7 @@
 ---
 name: release
 description: >-
-  Cut a standardized X.Y.Z-alpha.N or X.Y.Z semantic-version release of Roger (leondixon/roger-rust):
+  Cut a standardized X.Y.Z-alpha.N or X.Y.Z semantic-version release of Roger (leondixon/roger):
   bump the workspace version, run lint/test gates, build and verify the macOS Apple
   Silicon DMG/zip + latest-mac.yml locally, confirm external GitHub actions,
   tag vX.Y.Z, publish the GitHub release, and verify the live updater feed.
@@ -12,7 +12,7 @@ argument-hint: "<X.Y.Z-alpha.N | X.Y.Z>"
 
 # Release — Standardized `X.Y.Z` Release Workflow
 
-Follow this checklist whenever cutting a release of Roger (`leondixon/roger-rust`). Never publish a GitHub release, push a release tag, or delete existing releases/tags without explicit user confirmation (either directly in chat or via an approved Plan Card).
+Follow this checklist whenever cutting a release of Roger (`leondixon/roger`). Never publish a GitHub release, push a release tag, or delete existing releases/tags without explicit user confirmation (either directly in chat or via an approved Plan Card).
 
 Nothing here needs a Roger window. Do not launch `release/Roger.app`.
 
@@ -25,7 +25,7 @@ Nothing here needs a Roger window. Do not launch `release/Roger.app`.
   - Never use two-part tags like `v0.1` or `0.1`.
 - **Git tag format:** `vX.Y.Z` (annotated tag, e.g. `v0.1.0-alpha.1`). The updater downloads from the `vX.Y.Z` release, so the tag must match.
 - **Release title:** `Roger X.Y.Z` (e.g. `Roger 0.1.0-alpha.1`).
-- **Canonical GitHub repository:** `leondixon/roger-rust` (matches `packaging/app-update.yml`). Always pass `--repo leondixon/roger-rust` to `gh` commands.
+- **Canonical GitHub repository:** `leondixon/roger` (matches `packaging/app-update.yml`). Always pass `--repo leondixon/roger` to `gh` commands.
 - **Always publish with `--latest`, including alphas.** The updater reads GitHub's `releases/latest`, which skips anything marked `--prerelease`, so installed copies would never see the update.
 
 ## 2. Pre-Flight Inspection
@@ -35,8 +35,8 @@ Nothing here needs a Roger window. Do not launch `release/Roger.app`.
    git status --short
    git branch -vv
    git tag -l
-   gh release list --repo leondixon/roger-rust --limit 20
-   gh repo view leondixon/roger-rust --json visibility
+   gh release list --repo leondixon/roger --limit 20
+   gh repo view leondixon/roger --json visibility
    ```
    The updater downloads without signing in, so installed copies see no updates while the repository is private. Tell the user if it is.
 2. Verify there are no unrelated uncommitted edits in the working tree.
@@ -126,7 +126,7 @@ Unless the user already approved these exact parameters in a Plan Card, pause an
 3. Publish the GitHub release with all three assets:
    ```bash
    gh release create vX.Y.Z \
-     --repo leondixon/roger-rust \
+     --repo leondixon/roger \
      --title "Roger X.Y.Z" \
      --latest \
      --notes-file <release-notes.md> \
@@ -141,7 +141,7 @@ When explicitly asked to remove older releases and their git tags:
 
 ```bash
 # Deletes both the GitHub Release and its remote git tag
-gh release delete <old-tag> --repo leondixon/roger-rust --yes --cleanup-tag
+gh release delete <old-tag> --repo leondixon/roger --yes --cleanup-tag
 
 # Remove local tag copy if present
 git tag -d <old-tag> 2>/dev/null || true
@@ -151,12 +151,12 @@ git tag -d <old-tag> 2>/dev/null || true
 
 1. Verify GitHub release listing and attached assets:
    ```bash
-   gh release list --repo leondixon/roger-rust --limit 20
-   gh release view vX.Y.Z --repo leondixon/roger-rust
+   gh release list --repo leondixon/roger --limit 20
+   gh release view vX.Y.Z --repo leondixon/roger
    ```
 2. Verify the live updater feed that installed copies poll:
    ```bash
-   curl -fsSL https://github.com/leondixon/roger-rust/releases/latest/download/latest-mac.yml
+   curl -fsSL https://github.com/leondixon/roger/releases/latest/download/latest-mac.yml
    ```
    Confirm `version: X.Y.Z` in the response. It fails with 404 while the repository is private.
 3. Verify `git status` is clean.
