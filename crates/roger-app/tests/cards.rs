@@ -605,6 +605,68 @@ Cutover runs with zero downtime via dual-write shadow tables once parity checks 
 }
 
 #[test]
+fn long_floating_refinement_pill_truncates_inside_pill_before_close_button() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let long_title = "For now, it'll only need to support Arch because other distros come later";
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "pill_long".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: long_title.into(),
+        status: "open".into(),
+        working: true,
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    let frame = app.render_frame().expect("a frame");
+    let main_btn = frame
+        .ui_tree
+        .find_by_test_id("plan-pill-pill_long")
+        .expect("pill main button");
+    let close_btn = frame
+        .ui_tree
+        .find_by_test_id("plan-pill-settle-pill_long")
+        .expect("pill close button");
+    assert!(
+        main_btn.bounds.right() <= close_btn.bounds.x,
+        "main button {:?} overlaps close button {:?}",
+        main_btn.bounds,
+        close_btn.bounds
+    );
+    let painted_title = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            roger_core::PaintCommand::Text {
+                text,
+                bounds,
+                style,
+            } if text.starts_with("For now,") => Some((text, bounds, style)),
+            _ => None,
+        })
+        .expect("painted pill title");
+    assert!(
+        painted_title.0.ends_with('…'),
+        "expected truncated pill title, got {:?}",
+        painted_title.0
+    );
+    let measured = roger_text::FontEngine::new()
+        .measure(painted_title.0, painted_title.2, None)
+        .width;
+    assert!(
+        painted_title.1.x + measured <= close_btn.bounds.x,
+        "painted title {:?} (right={}) overlaps close button (x={})",
+        painted_title.0,
+        painted_title.1.x + measured,
+        close_btn.bounds.x
+    );
+    shots(&mut app, "plan-floating-pill-long-title");
+}
+
+#[test]
 fn a_plan_side_chat_is_read_answered_and_merged() {
     let mut state = live();
     three_question_plan(&mut state);

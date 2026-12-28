@@ -145,15 +145,23 @@ impl Element {
             ElementKind::Text { style, .. } => {
                 style.wrap = false;
                 self.style.ellipsis = true;
-                self.style.min_width = Dim::Px(0.0);
-                self.style.max_width = Dim::Percent(100.0);
+                if matches!(self.style.min_width, Dim::Auto) {
+                    self.style.min_width = Dim::Px(0.0);
+                }
+                if matches!(self.style.max_width, Dim::Auto) {
+                    self.style.max_width = Dim::Percent(100.0);
+                }
                 self.style.flex_shrink = 1.0;
             }
             ElementKind::RichText { text, .. } => {
                 Arc::make_mut(text).wrap = false;
                 self.style.ellipsis = true;
-                self.style.min_width = Dim::Px(0.0);
-                self.style.max_width = Dim::Percent(100.0);
+                if matches!(self.style.min_width, Dim::Auto) {
+                    self.style.min_width = Dim::Px(0.0);
+                }
+                if matches!(self.style.max_width, Dim::Auto) {
+                    self.style.max_width = Dim::Percent(100.0);
+                }
                 self.style.flex_shrink = 1.0;
             }
             _ => {}
@@ -321,7 +329,16 @@ impl Element {
         self
     }
 
-    pub fn with_style(mut self, style: LayoutStyle) -> Self {
+    pub fn with_style(mut self, mut style: LayoutStyle) -> Self {
+        if self.style.ellipsis {
+            style.ellipsis = true;
+            if matches!(style.min_width, Dim::Auto) {
+                style.min_width = Dim::Px(0.0);
+            }
+            if matches!(style.max_width, Dim::Auto) {
+                style.max_width = Dim::Percent(100.0);
+            }
+        }
         self.style = style;
         self
     }

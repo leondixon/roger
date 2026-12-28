@@ -51,3 +51,44 @@ fn a_row_cuts_the_text_to_the_room_left_and_keeps_the_full_name() {
     assert_eq!(node.label, long);
     assert!(node.bounds.width <= 160.0, "{:?}", node.bounds);
 }
+
+#[test]
+fn ellipsis_survives_with_style_and_respects_max_width_in_either_order() {
+    let engine = FontEngine::new();
+    let long = "For now, it'll only need to support Arch because we haven't tested Ubuntu yet";
+    let variants = [
+        Element::text(long, style())
+            .ellipsis()
+            .with_style(LayoutStyle::default().max_w(180.0)),
+        Element::text(long, style())
+            .with_style(LayoutStyle::default().max_w(180.0))
+            .ellipsis(),
+    ];
+    for text_el in variants {
+        let root = Element::row(Role::Window)
+            .with_style(LayoutStyle::row().w(600.0))
+            .child(text_el.with_test_id("pill-title"));
+        let frame = compute_frame(&root, Size::new(600.0, 100.0), &engine);
+        let node = frame
+            .ui_tree
+            .find_by_test_id("pill-title")
+            .expect("pill title");
+        assert!(node.bounds.width <= 180.0 + 0.5, "{:?}", node.bounds);
+        let painted = frame
+            .paint_list
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                roger_core::PaintCommand::Text { text, bounds, .. } => Some((text, bounds)),
+                _ => None,
+            })
+            .expect("painted text");
+        assert!(painted.0.ends_with('…'), "expected ellipsis, got {:?}", painted.0);
+        assert!(
+            width(&engine, painted.0) <= painted.1.width + 0.5,
+            "painted text {:?} wider than {:?}",
+            painted.0,
+            painted.1
+        );
+    }
+}
