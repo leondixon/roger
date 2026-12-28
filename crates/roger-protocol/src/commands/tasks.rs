@@ -9,6 +9,7 @@ api_commands! { TaskCommand, TaskReply;
     read Detail { task_id: String } Get route!("/api/orchestrator/tasks/{}", task_id) => TaskDetailResponse, "load this thread";
     read ActivitySummary { task_id: String, refresh: bool } Get with_query(&route!("/api/orchestrator/tasks/{}/activity-summary", task_id), &[("refresh", super::flag(*refresh))]) => OrchActivitySummary, "summarise this thread";
     read CatchUp { task_id: String, body: ThreadCatchUpRequest } Post route!("/api/orchestrator/tasks/{}/catch-up", task_id), json_body(body) => ThreadCatchUp, "catch up on this thread";
+    read Define { body: DefineRequest } Post "/api/orchestrator/define", json_body(body) => DefineResponse, "define this selection";
     write SetAutonomy { task_id: String, autonomy_mode: AutonomyMode } Post route!("/api/orchestrator/tasks/{}/autonomy", task_id), json_body(&SetTaskAutonomyBody { autonomy_mode: *autonomy_mode }) => SetTaskAutonomyResponse, "change autonomous mode";
     write SetLoop { task_id: String, config: Option<OrchLoopConfig> } Post route!("/api/orchestrator/tasks/{}/loop", task_id), json_body(&json!({ "config": config })) => TaskResponse, "change the loop";
     write StopLoop { task_id: String, graceful: bool } Post route!("/api/orchestrator/tasks/{}/loop/stop", task_id), json_body(&json!({ "graceful": graceful })) => TaskResponse, "stop the loop";

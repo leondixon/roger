@@ -22,6 +22,8 @@ pub struct TierChoices {
     pub chat: TierChoice,
     #[serde(default)]
     pub chat_fast: TierChoice,
+    #[serde(default)]
+    pub define: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

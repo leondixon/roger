@@ -4,6 +4,7 @@ pub mod canvas;
 pub mod cards;
 pub mod chats;
 pub mod composer;
+pub mod define;
 pub mod diff;
 pub mod dock;
 pub mod documents;
@@ -35,6 +36,7 @@ pub struct FeatureState {
     pub shell: shell::ShellState,
     pub canvas: canvas::CanvasState,
     pub composer: composer::ComposerState,
+    pub define: define::DefineState,
     pub cards: cards::CardsState,
     pub chats: chats::ChatsState,
     pub inspector: inspector::InspectorState,
@@ -84,6 +86,7 @@ impl AppState {
             FeatureAction::Shell(action) => self.apply_shell(action),
             FeatureAction::Canvas(action) => self.apply_canvas(action),
             FeatureAction::Composer(action) => self.apply_composer(action),
+            FeatureAction::Define(action) => self.apply_define(action),
             FeatureAction::Dock(action) => self.apply_dock(action),
             FeatureAction::Cards(action) => self.apply_cards(action),
             FeatureAction::Chats(action) => self.apply_chats(action),

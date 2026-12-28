@@ -49,6 +49,8 @@ pub struct TierFallbackProfile {
     pub chat: Option<TierChoice>,
     #[serde(default)]
     pub chat_fast: Option<TierChoice>,
+    #[serde(default)]
+    pub define: Option<TierChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -74,6 +76,8 @@ pub struct ModelPreset {
     pub chat: TierChoice,
     #[serde(default)]
     pub chat_fast: TierChoice,
+    #[serde(default)]
+    pub define: TierChoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -152,6 +156,10 @@ pub struct AppSettings {
     pub orchestration_chat_fast_agent: String,
     #[serde(default)]
     pub orchestration_chat_fast_model: String,
+    #[serde(default)]
+    pub orchestration_define_agent: String,
+    #[serde(default)]
+    pub orchestration_define_model: String,
     #[serde(default)]
     pub work_type_index_overrides: WorkTypeIndexOverrides,
     #[serde(default)]

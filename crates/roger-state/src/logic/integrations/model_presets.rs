@@ -31,7 +31,7 @@ const EFFORT_SUFFIXES: [&str; 8] = [
     "max",
 ];
 
-const SUMMARY_ORDER: [TierId; 9] = [
+const SUMMARY_ORDER: [TierId; 10] = [
     TierId::Hardest,
     TierId::Hard,
     TierId::Medium,
@@ -41,6 +41,7 @@ const SUMMARY_ORDER: [TierId; 9] = [
     TierId::Design3d,
     TierId::Chat,
     TierId::ChatFast,
+    TierId::Define,
 ];
 
 fn fallback_choice(preset_id: &str, tier: TierId) -> TierChoice {
@@ -236,6 +237,11 @@ pub fn custom_model_presets(
             } else {
                 preset.chat_fast.clone()
             };
+            let define = if is_missing(&preset.define) {
+                chat_fast.clone()
+            } else {
+                preset.define.clone()
+            };
             let choices = TierChoices {
                 dispatch: preset.dispatch.clone(),
                 easy: preset.easy.clone(),
@@ -246,6 +252,7 @@ pub fn custom_model_presets(
                 design_3d: preset.design_3d.clone(),
                 chat,
                 chat_fast,
+                define,
             };
             resolved(&preset.id, &preset.name, false, choices, provider_models)
         })
@@ -330,6 +337,7 @@ fn preset(id: String, name: String, choices: &TierChoices) -> ModelPreset {
         design_3d: choices.design_3d.clone(),
         chat: choices.chat.clone(),
         chat_fast: choices.chat_fast.clone(),
+        define: choices.define.clone(),
     }
 }
 

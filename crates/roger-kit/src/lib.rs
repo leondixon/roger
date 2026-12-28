@@ -33,7 +33,7 @@ pub use primitives::{
     spacer, status_dot, tone_colors, vstack, Tone,
 };
 pub use rich::markdown_view;
-pub use selection::Selected;
+pub use selection::{Selected, SelectionContext};
 pub use scroll::{
     pannable, quiet_scroll_area, quiet_virtual_list, scroll_area, scroll_axis, scroll_into_view,
     scroll_into_view_smooth, scroll_scope, stick_to_end, virtual_list, virtual_list_around,

@@ -8,7 +8,7 @@ use crate::popover::{
     Popovers, DOCK_HOVER_CLEAR_DELAY, PREVIEW_CLOSE_DELAY, PREVIEW_DELAY, TOOLTIP_DELAY,
 };
 use crate::scroll::{pan_target, Scrolls};
-use crate::selection::{on_link, press_target, PageSelection, Selected};
+use crate::selection::{on_link, press_target, PageSelection, Selected, SelectionContext};
 use roger_core::{
     Anchor, AnchorTo, Color, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
     HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
@@ -253,6 +253,14 @@ impl Interaction {
 
     pub fn selected_text(&self) -> Option<String> {
         self.selection.text()
+    }
+
+    pub fn selection_context(
+        &self,
+        max_before: usize,
+        max_after: usize,
+    ) -> Option<SelectionContext> {
+        self.selection.context(max_before, max_after)
     }
 
     pub fn edit_state(&self, frame: &FrameOutput) -> Option<EditState> {

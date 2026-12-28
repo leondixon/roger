@@ -23,6 +23,7 @@ pub const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:47821";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const CATCH_UP_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const DEFINE_HTTP_TIMEOUT: Duration = Duration::from_secs(18);
 
 #[derive(Debug, Clone)]
 pub struct BackendClient {
@@ -134,6 +135,11 @@ impl BackendClient {
             ApiCommand::Task(roger_protocol::TaskCommand::CatchUp { .. })
         ) {
             builder = builder.timeout(CATCH_UP_HTTP_TIMEOUT);
+        } else if matches!(
+            command,
+            ApiCommand::Task(roger_protocol::TaskCommand::Define { .. })
+        ) {
+            builder = builder.timeout(DEFINE_HTTP_TIMEOUT);
         }
         let raw = read_json(&request.key(), builder).await?;
         command

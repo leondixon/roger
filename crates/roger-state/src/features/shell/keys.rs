@@ -15,10 +15,11 @@ pub struct KeyContext {
     pub passage: Vec<(&'static str, UiAction)>,
 }
 
-const PASSAGE_KEYS: [(&str, &str); 3] = [
+const PASSAGE_KEYS: [(&str, &str); 4] = [
     ("KeyQ", "selection-quote"),
     ("KeyS", "selection-side-chat"),
     ("KeyL", "selection-to-launcher"),
+    ("KeyD", "selection-define"),
 ];
 
 impl KeyContext {
