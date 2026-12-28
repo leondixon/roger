@@ -46,8 +46,7 @@ use roger_core::{
 };
 use roger_protocol::{
     Attachment, OrchDecision, OrchPlanQuote, OrchPlanReply, OrchPlanSideChat,
-    PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, StreamTarget,
-    TierChoice,
+    PermissionRequestEvent, PlanCommand, PlanReplyMessageBody, ResolveDecisionBody, TierChoice,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -286,9 +285,7 @@ impl AppState {
                 chat_id,
                 prompt,
             } => return self.use_plan_side_chat_starter(decision_id, chat_id, prompt),
-            CardsAction::StopSideChat(chat_id) => {
-                return self.stop_stream(StreamTarget::PlanSideChat { chat_id })
-            }
+            CardsAction::StopSideChat(chat_id) => return self.stop_plan_side_chat(chat_id),
             CardsAction::MergeSideChats(decision_id) => self.merge_plan_side_chats(&decision_id),
             CardsAction::SubmitNote => return self.submit_card_note(),
             CardsAction::OpenDeckCard(index) => {

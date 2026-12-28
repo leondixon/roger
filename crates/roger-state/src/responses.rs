@@ -412,6 +412,7 @@ impl AppState {
                 self.apply_plan_side_chat_response(*reply);
             }
             PlanReply::SetSideChatModel(reply)
+            | PlanReply::StopSideChat(reply)
             | PlanReply::RetrySideChat(reply)
             | PlanReply::SettleSideChat(reply)
             | PlanReply::RevertSideChat(reply)

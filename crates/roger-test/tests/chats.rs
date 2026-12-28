@@ -1,14 +1,14 @@
 use roger_core::{
-    ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, KeyCode,
-    Modifiers, Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer, ThemeMode,
-    UiAction, UiCommand, ViewMode,
+    ArtifactsAction, CanvasMode, CardsAction, ChatsAction, FrameOutput, InputEvent, InspectorTab,
+    KeyCode, Modifiers, Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer,
+    ThemeMode, UiAction, UiCommand, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
     ApiCommand, ApiResponse, ArtifactCommand, ArtifactReply, ArtifactSideChatResponse,
     AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand, ChatReply,
     CreateArtifactSideChatBody, DefineResponse, OrchArtifact, OrchArtifactSideChat, OrchDecision,
-    OrchDecisionOption, OrchDecisionQuestion, OrchPlanSideChat, OrchStandaloneChat,
+    OrchDecisionOption, OrchDecisionQuestion, OrchEvent, OrchPlanSideChat, OrchStandaloneChat,
     OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
     OrchTaskMessage, OrchTaskStatus, PlanCommand, PlanReply, PlanSideChatResponse, Project,
     SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, TaskCommand,
@@ -1703,4 +1703,107 @@ fn decision_note_input_matches_flat_option_rows() {
         .find_by_test_id("step-note:plan-q:q1-send")
         .expect("plan step note send button");
     assert!(!send.disabled);
+}
+
+#[test]
+fn stopping_a_working_plan_side_chat_dispatches_cancel_and_clears_stop_button() {
+    let mut harness = with_a_plan();
+    let working_chat = OrchPlanSideChat {
+        id: "ps-stuck".into(),
+        decision_id: "plan-1".into(),
+        task_id: "task-7".into(),
+        status: "open".into(),
+        title: "Add a flush".into(),
+        highlight_text: "Add a flush".into(),
+        working: true,
+        ..Default::default()
+    };
+    harness
+        .state_mut()
+        .apply_orch_event(OrchEvent::PlanSideChatUpdated {
+            side_chat: working_chat.clone(),
+        });
+    harness
+        .state_mut()
+        .apply_orch_event(OrchEvent::PlanSideChatProgress {
+            task_id: "task-7".into(),
+            decision_id: "plan-1".into(),
+            chat_id: "ps-stuck".into(),
+            activity: Some("Reading files…".into()),
+            preview: String::new(),
+        });
+    dispatch(
+        &mut harness,
+        CardsAction::ShowSideChat {
+            decision_id: "plan-1".into(),
+            chat_id: Some("ps-stuck".into()),
+        },
+    );
+    harness.take_effects();
+
+    let field = roger_state::fields::chat_field(&StreamTarget::PlanSideChat {
+        chat_id: "ps-stuck".into(),
+    });
+    let prefix = field.strip_suffix("-input").unwrap_or(&field);
+    let stop_id = format!("{prefix}-stop");
+    let send_id = format!("{prefix}-send");
+
+    let before = frame(&mut harness);
+    assert!(
+        before.ui_tree.find_by_test_id(&stop_id).is_some(),
+        "working plan side chat should show the stop button"
+    );
+    assert!(
+        before.ui_tree.find_by_test_id(&send_id).is_none(),
+        "send button should be replaced by stop while working"
+    );
+
+    click(&mut harness, &stop_id);
+
+    let stop_cmd = harness
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command)
+                if matches!(
+                    *command,
+                    ApiCommand::Plan(PlanCommand::StopSideChat {
+                        ref decision_id,
+                        ref chat_id,
+                    }) if decision_id == "plan-1" && chat_id == "ps-stuck"
+                ) =>
+            {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .expect("clicking side-chat stop button dispatches PlanCommand::StopSideChat");
+
+    assert!(harness
+        .state()
+        .plan_side_chat_progress("ps-stuck")
+        .is_none());
+    let after_click = frame(&mut harness);
+    assert!(
+        after_click.ui_tree.find_by_test_id(&stop_id).is_none(),
+        "stop button should clear immediately on click"
+    );
+    assert!(
+        after_click.ui_tree.find_by_test_id(&send_id).is_some(),
+        "send button should return once stopped"
+    );
+
+    let mut stopped_chat = working_chat;
+    stopped_chat.working = false;
+    harness.state_mut().apply_response(
+        &stop_cmd,
+        ApiResponse::Plan(PlanReply::StopSideChat(Box::new(PlanSideChatResponse {
+            side_chat: stopped_chat,
+            artifact: None,
+            decision: None,
+        }))),
+    );
+    let after_reply = frame(&mut harness);
+    assert!(after_reply.ui_tree.find_by_test_id(&stop_id).is_none());
+    assert!(after_reply.ui_tree.find_by_test_id(&send_id).is_some());
 }

@@ -101,6 +101,45 @@ impl AppState {
         })
     }
 
+    pub(crate) fn stop_plan_side_chat(&mut self, chat_id: String) -> Option<BackendEffect> {
+        let target = StreamTarget::PlanSideChat {
+            chat_id: chat_id.clone(),
+        };
+        let has_local = self.features.chats.is_local(&target);
+        self.features.cards.plan_side_chat_progress.remove(&chat_id);
+        let decision_id = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.decision_id.clone());
+        if let Some(decision_id) = decision_id {
+            let stop = self.request(PlanCommand::StopSideChat {
+                decision_id,
+                chat_id: chat_id.clone(),
+            });
+            if stop.is_some() || !self.connection.is_live() {
+                if let Some(chat) = self
+                    .features
+                    .chats
+                    .plan_side_chats
+                    .iter_mut()
+                    .find(|chat| chat.id == chat_id)
+                {
+                    chat.working = false;
+                }
+            }
+            if let Some(stop) = stop {
+                if has_local {
+                    self.pending_effects.push(BackendEffect::StopStream(target));
+                }
+                return Some(stop);
+            }
+        }
+        has_local.then_some(BackendEffect::StopStream(target))
+    }
+
     fn resolve_question_section_heading(
         &self,
         decision_id: &str,
