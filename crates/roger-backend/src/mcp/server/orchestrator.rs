@@ -68,7 +68,7 @@ pub struct OrchestratorMcpQuery {
 }
 
 const ARTIFACT_LINK_HELP: &str = "Link the words that mention an attached artifact as `[the events board](artifact:<ref>)`.";
-const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Data Contracts when changed, compact `> [!TIP]` Why / Mental model note, and verification results — omit empty sections and skip file-by-file edit lists). task_id defaults to the caller's task.";
+const TASK_COMPLETE_TOOL_DESC: &str = "Mark this task complete with a plain-English, domain-first outcome summary for the Review Card (Capabilities Added, Data Contracts when changed, and a compact `> [!TIP]` Why / Mental model note — attach structured `test_results` artifacts for test/check pills instead of a verbose Verification bullet list, omit empty sections, and skip file-by-file edit lists). task_id defaults to the caller's task.";
 
 fn ref_schema() -> Value {
     json!({
