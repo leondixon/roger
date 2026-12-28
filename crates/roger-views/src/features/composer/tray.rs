@@ -4,7 +4,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, ComposerAction, CursorKind, DocumentsAction, Ease, Edges, FontKind, FontWeight,
     IconKind, InspectorTab, LayerKind, NativeAction, ObjectFit, PixelSpriteKind, Role, Shadow,
-    ShellAction, Size, TextAlign, TextStyle, UiAction,
+    ShellAction, Size, TextAlign, TextStyle, UiAction, Wave,
 };
 use roger_kit::rich::MarkdownView;
 use roger_kit::{
@@ -31,14 +31,6 @@ fn blend(base: Color, top: Color, alpha: f32) -> Color {
         base.b * inv + top.b * alpha,
         1.0,
     )
-}
-
-fn pulse_alpha(ctx: &RenderCtx<'_>) -> f32 {
-    if ctx.ui.motion.reduced {
-        return 1.0;
-    }
-    let phase = (ctx.wall_time_sec() / 1.8) * std::f32::consts::TAU;
-    0.675 + 0.325 * phase.cos()
 }
 
 fn chip_strip(name: &str, items: Vec<(Element, f32)>) -> Element {
@@ -280,15 +272,14 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             .with_background(accent)
             .with_radius(3.5);
         if thread.status_tone == StatusRefTone::Live {
-            dot = dot
-                .with_shadow(Shadow {
-                    offset_x: 0.0,
-                    offset_y: 0.0,
-                    blur: 6.0,
-                    spread: 0.0,
-                    color: accent,
-                })
-                .with_effects(pulse_alpha(ctx), 0.0, 0.0);
+            dot = dot.with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 0.0,
+                blur: 6.0,
+                spread: 0.0,
+                color: accent,
+            });
+            dot = ctx.pulsing(dot, Wave::breathing(1.8));
         }
         meta = meta.child(dot);
     }
@@ -427,24 +418,17 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
     let mut body_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Start));
     if is_live {
-        let pulse = if ctx.ui.motion.reduced {
-            1.0
-        } else {
-            0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
-        };
-        body_row = body_row.child(
-            Element::container(Role::Region)
-                .with_style(
-                    LayoutStyle::default()
-                        .w(6.0)
-                        .h(6.0)
-                        .margin(Edges::new(6.0, 0.0, 0.0, 0.0))
-                        .shrink(0.0),
-                )
-                .with_background(accent)
-                .with_radius(3.0)
-                .with_effects(pulse, 0.0, 0.0),
-        );
+        let dot = Element::container(Role::Region)
+            .with_style(
+                LayoutStyle::default()
+                    .w(6.0)
+                    .h(6.0)
+                    .margin(Edges::new(6.0, 0.0, 0.0, 0.0))
+                    .shrink(0.0),
+            )
+            .with_background(accent)
+            .with_radius(3.0);
+        body_row = body_row.child(ctx.pulsing(dot, Wave::breathing(1.8)));
     }
     body_row = body_row.child(
         paragraph(body_text, 12.0, body_color, 1.45)
@@ -794,7 +778,7 @@ fn thread_context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextI
                 color: accent.with_alpha(0.65),
             });
         if thread.status_tone == StatusRefTone::Live {
-            dot = dot.with_effects(pulse_alpha(ctx), 0.0, 0.0);
+            dot = ctx.pulsing(dot, Wave::breathing(1.8));
         }
         dot
     };

@@ -39,7 +39,7 @@ impl NativeApp {
         session.state.native = Default::default();
         session.state.clear_toast();
         session.sync_window_theme();
-        session.mark_dirty();
+        session.mark_dirty(LayoutCause::Native);
         session.render_now();
         let window = session.window().context("the window did not open")?;
         place_quick_entry_window(window)?;
@@ -179,7 +179,7 @@ impl NativeApp {
         let error = result.clone().err();
         let quick = self.session(id)?;
         quick.state.finish_quick_send(result);
-        quick.mark_dirty();
+        quick.mark_dirty(LayoutCause::Native);
         match error {
             None if visible => {
                 self.hide_quick_entry(false)?;

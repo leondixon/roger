@@ -3,7 +3,7 @@ use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, MdEvent, NativeAction,
-    ResolvedTokens, RichText, Role, TextSpan, TextStyle, UiAction,
+    ResolvedTokens, RichText, Role, TextSpan, TextStyle, UiAction, Wave,
 };
 use std::sync::Arc;
 use roger_kit::rich::{apply_status_mark, hovered_reference, reference_hover, StatusMark};
@@ -120,9 +120,8 @@ pub(crate) fn status_chip(
             .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
             .with_background(ink)
             .with_radius(3.0);
-        if chip.tone == StatusRefTone::Live && !ctx.ui.motion.reduced {
-            let alpha = 0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos();
-            dot = dot.with_effects(alpha, 0.0, 0.0);
+        if chip.tone == StatusRefTone::Live {
+            dot = ctx.pulsing(dot, Wave::breathing(1.8));
         }
         element = element.child(dot);
     }

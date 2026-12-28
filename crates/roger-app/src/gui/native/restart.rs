@@ -223,7 +223,7 @@ impl NativeApp {
                     }
                 }
                 session.state.restore_unsent(&window.state);
-                session.mark_dirty();
+                session.mark_dirty(LayoutCause::Native);
                 self.restart.screens.push((id, window));
             }
         }
@@ -280,7 +280,7 @@ impl NativeApp {
                 remaining = session.input.ui.apply_scroll_snapshot(kit)
                     + session.input.ui.apply_caret_snapshot(kit);
             }
-            session.mark_dirty();
+            session.mark_dirty(LayoutCause::Native);
             remaining > 0 && now < item.deadline
         });
         if self.restart.post_layout.is_empty()
@@ -291,7 +291,7 @@ impl NativeApp {
             self.restart.announced_restore = true;
             if let Some(session) = self.main.and_then(|id| self.sessions.get_mut(&id)) {
                 session.state.set_success_toast("Updated & restored");
-                session.mark_dirty();
+                session.mark_dirty(LayoutCause::Native);
             }
         }
     }

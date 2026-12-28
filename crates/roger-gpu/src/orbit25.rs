@@ -2684,6 +2684,7 @@ mod tests {
 
         params_a.forging = true;
         params_a.bots.push(OrbitBotInput {
+            task_id: String::new(),
             bot_idx: 0,
             palette_idx: 0,
             planet_idx: 0,
