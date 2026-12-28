@@ -1,4 +1,5 @@
 use super::{ApiError, BackendClient};
+use futures_util::StreamExt;
 use roger_protocol::{SseParser, StreamCommand, StreamEvent};
 
 impl BackendClient {
@@ -11,13 +12,14 @@ impl BackendClient {
         let request = command.request();
         let key = request.key();
         let failed = |error: reqwest::Error| ApiError::transport(&key, &error);
-        let mut response = self.prepare(&request)?.send().await.map_err(failed)?;
+        let response = self.prepare(&request)?.send().await.map_err(failed)?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.map_err(failed)?;
             return Err(ApiError::from_body(status.as_u16(), &body));
         }
 
+        let mut body = response.bytes_stream();
         let mut parser = SseParser::default();
         let mut finished = false;
         let mut emit = |(name, data): (String, String)| match StreamEvent::parse(&name, &data) {
@@ -32,7 +34,8 @@ impl BackendClient {
                 tracing::warn!(event = %name, stream = %key, %error, "ignoring a malformed stream event");
             }
         };
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(failed)?;
             parser.push(&chunk).into_iter().for_each(&mut emit);
         }
         parser.finish().into_iter().for_each(&mut emit);

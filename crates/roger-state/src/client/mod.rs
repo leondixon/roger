@@ -1,15 +1,23 @@
 mod bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
 mod discovery;
 mod error;
 pub mod hub;
 mod socket;
+#[cfg(not(target_arch = "wasm32"))]
+mod socket_native;
+#[cfg(target_arch = "wasm32")]
+mod socket_web;
 mod stream;
 mod urls;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use discovery::{default_runtime_manifest_path, discover_runtime_manifest};
 pub use error::ApiError;
-pub use hub::{probe_hub, validate_hub_address, HubProbeOutcome, HUB_PROBE_TIMEOUT};
-pub use socket::{parse_server_event, reconnect_backoff_ms, LinkEvent, WakeCallback};
+#[cfg(not(target_arch = "wasm32"))]
+pub use hub::probe_hub;
+pub use hub::{validate_hub_address, HubProbeOutcome, HUB_PROBE_TIMEOUT};
+pub use socket::{parse_server_event, reconnect_backoff_ms, LinkEvent, LinkHandle, WakeCallback};
 pub use urls::{artifact_preview_token, ArtifactPreviewOptions};
 
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -20,6 +28,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub const DEFAULT_BACKEND_URL: &str = "http://127.0.0.1:47821";
+#[cfg(not(target_arch = "wasm32"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 const CATCH_UP_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -64,11 +73,10 @@ impl BackendClient {
         }
         // why: no total timeout. Replies stream for minutes, and merges, summaries and
         // installs finish in their own time.
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
-            .expect("the HTTP client builds");
+        let builder = reqwest::Client::builder().default_headers(headers);
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = builder.connect_timeout(CONNECT_TIMEOUT);
+        let http = builder.build().expect("the HTTP client builds");
 
         Self {
             base_url,

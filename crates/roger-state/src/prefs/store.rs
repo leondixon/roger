@@ -1,6 +1,5 @@
 use super::UiPrefs;
 use anyhow::{Context, Result};
-use std::io::Write;
 use std::path::Path;
 
 pub const PREFS_FILE: &str = "ui-prefs.json";
@@ -16,41 +15,95 @@ pub enum Notice {
     Error(String),
 }
 
-/// why: only reads: nothing is copied or written.
-pub fn read_prefs(data_dir: &Path) -> Result<Option<UiPrefs>> {
-    let path = data_dir.join(PREFS_FILE);
-    match std::fs::read(&path) {
-        Ok(raw) => serde_json::from_slice(&raw)
-            .map(Some)
-            .with_context(|| format!("{} is damaged", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use super::*;
+    use std::io::Write;
+
+    /// why: only reads: nothing is copied or written.
+    pub fn read_prefs(data_dir: &Path) -> Result<Option<UiPrefs>> {
+        let path = data_dir.join(PREFS_FILE);
+        match std::fs::read(&path) {
+            Ok(raw) => serde_json::from_slice(&raw)
+                .map(Some)
+                .with_context(|| format!("{} is damaged", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// why: fails only when saved preferences cannot be read, so they are never overwritten.
+    pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
+        let prefs = read_prefs(data_dir)?.unwrap_or_default();
+        Ok(OpenedPrefs {
+            prefs,
+            notice: None,
+        })
+    }
+
+    /// why: replaces the file in one step, so a crash leaves either the old or the new preferences.
+    pub fn save_prefs(data_dir: &Path, prefs: &UiPrefs) -> Result<()> {
+        let path = data_dir.join(PREFS_FILE);
+        let staged = data_dir.join(format!("{PREFS_FILE}.{}.tmp", std::process::id()));
+        let write = || -> Result<()> {
+            let mut file = std::fs::File::create(&staged)?;
+            file.write_all(&serde_json::to_vec_pretty(prefs)?)?;
+            file.sync_all()?;
+            std::fs::rename(&staged, &path)?;
+            Ok(())
+        };
+        write().with_context(|| format!("saving {}", path.display()))
     }
 }
 
-/// why: fails only when saved preferences cannot be read, so they are never overwritten.
-pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
-    let prefs = read_prefs(data_dir)?.unwrap_or_default();
-    Ok(OpenedPrefs {
-        prefs,
-        notice: None,
-    })
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{open_prefs, read_prefs, save_prefs};
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+
+    pub const STORAGE_KEY: &str = "roger.ui-prefs";
+
+    fn storage() -> Result<web_sys::Storage> {
+        web_sys::window()
+            .context("no browser window")?
+            .local_storage()
+            .map_err(|error| anyhow::anyhow!("local storage is unavailable: {error:?}"))?
+            .context("local storage is unavailable")
+    }
+
+    /// why: only reads: nothing is copied or written.
+    pub fn read_prefs(_data_dir: &Path) -> Result<Option<UiPrefs>> {
+        let raw = storage()?
+            .get_item(STORAGE_KEY)
+            .map_err(|error| anyhow::anyhow!("reading {STORAGE_KEY}: {error:?}"))?;
+        raw.map(|raw| {
+            serde_json::from_str(&raw).with_context(|| format!("{STORAGE_KEY} is damaged"))
+        })
+        .transpose()
+    }
+
+    /// why: fails only when saved preferences cannot be read, so they are never overwritten.
+    pub fn open_prefs(data_dir: &Path) -> Result<OpenedPrefs> {
+        let prefs = read_prefs(data_dir)?.unwrap_or_default();
+        Ok(OpenedPrefs {
+            prefs,
+            notice: None,
+        })
+    }
+
+    pub fn save_prefs(_data_dir: &Path, prefs: &UiPrefs) -> Result<()> {
+        storage()?
+            .set_item(STORAGE_KEY, &serde_json::to_string_pretty(prefs)?)
+            .map_err(|error| anyhow::anyhow!("saving {STORAGE_KEY}: {error:?}"))
+    }
 }
 
-/// why: replaces the file in one step, so a crash leaves either the old or the new preferences.
-pub fn save_prefs(data_dir: &Path, prefs: &UiPrefs) -> Result<()> {
-    let path = data_dir.join(PREFS_FILE);
-    let staged = data_dir.join(format!("{PREFS_FILE}.{}.tmp", std::process::id()));
-    let write = || -> Result<()> {
-        let mut file = std::fs::File::create(&staged)?;
-        file.write_all(&serde_json::to_vec_pretty(prefs)?)?;
-        file.sync_all()?;
-        std::fs::rename(&staged, &path)?;
-        Ok(())
-    };
-    write().with_context(|| format!("saving {}", path.display()))
-}
+#[cfg(target_arch = "wasm32")]
+pub use web::{open_prefs, read_prefs, save_prefs};
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 mod tests {
     use super::*;

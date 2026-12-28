@@ -5,7 +5,7 @@ use roger_protocol::{
     StateSnapshotBundle, TaskCommand, TaskReply, WorkerCommand, WorkerReply,
     SNAPSHOT_BUNDLE_SCHEMA_VERSION,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 fn unix_timestamp_string() -> String {
     let secs = SystemTime::now()

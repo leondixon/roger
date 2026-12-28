@@ -22,10 +22,11 @@ pub mod side_chat;
 pub mod stick_to_bottom;
 mod threads;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use client::{default_runtime_manifest_path, discover_runtime_manifest, probe_hub};
 pub use client::{
-    default_runtime_manifest_path, discover_runtime_manifest, probe_hub, reconnect_backoff_ms,
-    validate_hub_address, ApiError, BackendClient, HubProbeOutcome, LinkEvent, WakeCallback,
-    DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
+    reconnect_backoff_ms, validate_hub_address, ApiError, BackendClient, HubProbeOutcome,
+    LinkEvent, LinkHandle, WakeCallback, DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
 };
 pub use decisions::PlanStage;
 pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
