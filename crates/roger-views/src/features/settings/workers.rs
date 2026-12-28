@@ -1,4 +1,4 @@
-use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, BtnSize, Field, View};
+use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, wrapping_row, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{
     Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
@@ -1661,7 +1661,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
         || worker.capabilities.can_self_update == Some(false);
     let needs_update = worker.update_available || worker.mismatch.is_some();
-    let mut actions = row(6.0);
+    let mut actions = wrapping_row(6.0);
     match worker.update_status.state {
         WorkerUpdateState::Uploading => {
             actions = actions.child(view.disabled_button_sized(
@@ -1770,11 +1770,11 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             WorkerCommand::Test { id: id.clone() },
             true,
         ))
-        .child(toggle)
-        .child(fill(0.0));
+        .child(toggle);
     let key = format!("worker:{id}");
+    let mut remove = Vec::new();
     if !view.confirming(&key) {
-        actions = actions.child(view.danger_icon_button(
+        remove.push(view.danger_icon_button(
             &format!("worker-delete-{id}"),
             &format!("Remove worker {}", worker.name),
             IconKind::Trash2,
@@ -1782,12 +1782,15 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ));
     }
 
-    let header = view.card_header_titled(
-        IconKind::Server,
-        label(&worker.name, 13.5, FontWeight::SemiBold, tokens.text_strong),
-        badges,
-        Vec::new(),
-    );
+    let title = wrapping_row(7.0)
+        .child(label(
+            &worker.name,
+            13.5,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .children(badges);
+    let header = view.card_header_titled(IconKind::Server, title, Vec::new(), remove);
     let mut card = view
         .card(&format!("worker-{id}"))
         .with_label(worker.name.clone())

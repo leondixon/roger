@@ -137,6 +137,8 @@ pub struct LayoutStyle {
     pub max_lines: Option<usize>,
     #[serde(default)]
     pub grid_columns: u16,
+    #[serde(default)]
+    pub flex_wrap: bool,
 }
 
 impl Default for LayoutStyle {
@@ -162,6 +164,7 @@ impl Default for LayoutStyle {
             ellipsis: false,
             max_lines: None,
             grid_columns: 0,
+            flex_wrap: false,
         }
     }
 }
@@ -309,6 +312,11 @@ impl LayoutStyle {
     pub fn pos_absolute(mut self, inset: AbsoluteInset) -> Self {
         self.inset = Some(inset);
         self.absolute = None;
+        self
+    }
+
+    pub fn wrapping(mut self) -> Self {
+        self.flex_wrap = true;
         self
     }
 
