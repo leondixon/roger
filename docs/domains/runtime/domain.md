@@ -1,4 +1,4 @@
-# Runtime — Sub-Domains & Events
+# Runtime — Domain
 
 ACP JSON-RPC agent session lifecycle, Claude/Antigravity/custom provider adapters, model & usage catalogs, engine setup/readiness, compute & build-slot throttling, shared backend models, and HTTP/session auth.
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)

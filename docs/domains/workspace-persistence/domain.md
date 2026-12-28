@@ -1,4 +1,4 @@
-# Workspace & Persistence — Sub-Domains & Events
+# Workspace & Persistence — Domain
 
 Git worktrees/merges/diffs, deterministic + AI hunk review ranking, repository domain indexing, safe workspace file & PTY terminal hosting, SQLite schema/migrations, `EventHub`, and Axum HTTP/WS server bootstrap.
 

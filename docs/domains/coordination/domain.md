@@ -1,4 +1,4 @@
-# Coordination — Sub-Domains & Events
+# Coordination — Domain
 
 Multi-agent thread orchestration, sub-threads/writers, plan & decision cards, artifacts/side-chats, autonomy/loops, explainer videos, dev auto-fix, and Try-It-Live sandboxes.
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)

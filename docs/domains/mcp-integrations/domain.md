@@ -1,4 +1,4 @@
-# MCP & Integrations — Sub-Domains & Events
+# MCP & Integrations — Domain
 
 Built-in stateless MCP HTTP servers, external MCP registry with AES-256-GCM Keychain secret relay and OAuth 2.1 PKCE, guided MCP setup cards, human-in-the-loop `ApprovalGate`, and Linear/Slack/Browser Capture clients.
 

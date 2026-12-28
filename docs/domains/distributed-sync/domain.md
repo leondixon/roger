@@ -1,4 +1,4 @@
-# Distributed Sync — Sub-Domains & Events
+# Distributed Sync — Domain
 
 Multi-Mac SQLite hub-spoke replication, away-Mac mutation outbox/clashes, hub daemon & backups, and headless remote worker execution over Tailscale.
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)

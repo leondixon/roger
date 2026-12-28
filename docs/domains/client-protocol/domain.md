@@ -1,4 +1,4 @@
-# Client Protocol & State — Sub-Domains & Events
+# Client Protocol & State — Domain
 
 Shared backend/UI wire DTOs, typed REST/SSE/WS command contracts, async backend transport client, client `AppState` reducers, 23 feature sub-states, pure UI logic, and local preferences.
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)

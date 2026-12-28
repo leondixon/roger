@@ -118,10 +118,10 @@ Defined in `crates/roger-backend/src/coordination/orchestrator/types.rs` and `cr
 
 ## Per-Domain Event Details
 
-- [Coordination](domains/coordination/sub-domains.md#condensed-events)
-- [Runtime](domains/runtime/sub-domains.md#condensed-events)
-- [MCP & Integrations](domains/mcp-integrations/sub-domains.md#condensed-events)
-- [Workspace & Persistence](domains/workspace-persistence/sub-domains.md#condensed-events)
-- [Distributed Sync](domains/distributed-sync/sub-domains.md#condensed-events)
-- [Client Protocol & State](domains/client-protocol/sub-domains.md#condensed-events)
-- [Desktop UI & Shell](domains/desktop-ui/sub-domains.md#condensed-events)
+- [Coordination](domains/coordination/domain.md#condensed-events)
+- [Runtime](domains/runtime/domain.md#condensed-events)
+- [MCP & Integrations](domains/mcp-integrations/domain.md#condensed-events)
+- [Workspace & Persistence](domains/workspace-persistence/domain.md#condensed-events)
+- [Distributed Sync](domains/distributed-sync/domain.md#condensed-events)
+- [Client Protocol & State](domains/client-protocol/domain.md#condensed-events)
+- [Desktop UI & Shell](domains/desktop-ui/domain.md#condensed-events)

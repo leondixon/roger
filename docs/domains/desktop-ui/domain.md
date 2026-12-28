@@ -1,4 +1,4 @@
-# Desktop UI & Shell — Sub-Domains & Events
+# Desktop UI & Shell — Domain
 
 Native Rust GPU desktop client, pure view/widget stack, macOS native shell, backend/dev-reload supervisor, and off-screen headless test harness.
 Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
