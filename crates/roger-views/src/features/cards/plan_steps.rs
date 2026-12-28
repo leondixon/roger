@@ -45,7 +45,6 @@ pub(super) fn build_plan_step_decision(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
-    bottom_clearance: f32,
 ) -> Element {
     let tokens = ctx.tokens;
     let mut container = scroll_scope(
@@ -56,7 +55,6 @@ pub(super) fn build_plan_step_decision(
     .with_style(
         LayoutStyle::column()
             .w_full()
-            .padding(Edges::new(0.0, 0.0, bottom_clearance, 0.0))
             .grow(1.0)
             .shrink(1.0)
             .min_h(0.0)
@@ -697,7 +695,6 @@ pub(super) fn build_plan_step_approve(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
-    bottom_clearance: f32,
 ) -> Element {
     let tokens = ctx.tokens;
     let reread_hovered = ctx.is_hovered("plan-reread");
@@ -837,7 +834,6 @@ pub(super) fn build_plan_step_approve(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(0.0, 0.0, bottom_clearance, 0.0))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
