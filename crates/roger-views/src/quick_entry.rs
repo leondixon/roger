@@ -15,11 +15,7 @@ pub fn build_quick_entry_view(ctx: &RenderCtx<'_>) -> Element {
     let dark = tokens.theme == ThemeMode::Dark;
     let quick = &ctx.state.features.shell.quick;
 
-    let surface_bg = if dark {
-        Color::from_rgba8(0x1c, 0x1d, 0x22, 0xff)
-    } else {
-        Color::WHITE
-    };
+    let surface_bg = tokens.bg_composer;
 
     let mut card = Element::column(Role::Region)
         .with_test_id("quick-entry-pill")
@@ -112,7 +108,6 @@ fn message(ctx: &RenderCtx<'_>) -> Element {
 
 fn footer(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let dark = tokens.theme == ThemeMode::Dark;
     let quick = &ctx.state.features.shell.quick;
     let can_send = !quick.sending && !ctx.state.composer_text.trim().is_empty();
     let hint = if quick.sending {
@@ -121,25 +116,12 @@ fn footer(ctx: &RenderCtx<'_>) -> Element {
         "↵ send · ⇧↵ newline · Esc close"
     };
     let hovered = ctx.is_hovered("launcher-send") && can_send;
-    let (bg, fg) = if dark {
-        (
-            if hovered {
-                Color::from_rgba8(0xc9, 0x8a, 0x42, 0xff)
-            } else {
-                Color::from_rgba8(0xd9, 0x9b, 0x52, 0xff)
-            },
-            Color::from_rgba8(0x14, 0x12, 0x10, 0xff),
-        )
+    let bg = if hovered {
+        tokens.accent_hover
     } else {
-        (
-            if hovered {
-                Color::from_rgba8(0x84, 0x51, 0x0f, 0xff)
-            } else {
-                Color::from_rgba8(0x9c, 0x61, 0x18, 0xff)
-            },
-            Color::WHITE,
-        )
+        tokens.accent_color
     };
+    let fg = tokens.text_on_accent;
     let mut send = Element::row(Role::Button)
         .with_test_id("launcher-send")
         .with_label(if quick.sending {

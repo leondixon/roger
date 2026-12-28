@@ -4,6 +4,7 @@ use super::markdown;
 use crate::features::chats::{
     brand_logo, interrupted, side_chat_effort_controls, thread_proposal_list,
 };
+use crate::features::cards::{side_chat_footer_style, ComposerSurface};
 use crate::features::composer::{composer, Composer, Stop};
 use crate::features::inspector::header::xs_icon_button;
 use crate::features::widgets::{banner, icon_button, small_button, text_line, wrapped};
@@ -1726,10 +1727,6 @@ fn said(
         wrap = wrap.child(chips);
     }
     if !content.is_empty() {
-        let bubble_bg = match tokens.theme {
-            ThemeMode::Dark => Color::from_rgba8(28, 29, 34, 255),
-            ThemeMode::Light => Color::from_rgba8(238, 240, 244, 255),
-        };
         let mut bubble_style = LayoutStyle::column()
             .shrink(0.0)
             .padding(Edges::xy(12.0, 7.0));
@@ -1783,7 +1780,7 @@ fn said(
         };
         let bubble = Element::column(Role::Region)
             .with_style(bubble_style)
-            .with_background(bubble_bg)
+            .with_background(tokens.bg_surface_active)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(12.0)
             .child(body);
@@ -2125,15 +2122,7 @@ fn input(
         },
     )
     .with_label(format!("Side chat message for {}", chat.title))
-    .with_radius(tokens.radius_md)
-    .with_border(Border::new(
-        1.0,
-        if focused {
-            tokens.accent_border
-        } else {
-            tokens.border_subtle
-        },
-    ));
+    .with_composer_surface(tokens, focused);
     if is_streaming {
         let stop_id = format!("{}-stop", field.strip_suffix("-input").unwrap_or(&field));
         crate::features::inspector::followup::style_followup_stop(
@@ -2253,14 +2242,7 @@ fn footer(
         ));
     }
     let row = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(18.0, 11.0))
-                .gap(8.0)
-                .align(Align::Center),
-        )
+        .with_style(side_chat_footer_style())
         .child(status_el)
         .child(roger_kit::spacer())
         .child(actions);

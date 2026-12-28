@@ -5,7 +5,7 @@ use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, CommentFilter, CursorKind, DocMode, DocumentAction, Edges, FontKind, FontWeight,
-    IconKind, Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
+    IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{label, scroll_area};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -16,13 +16,6 @@ use roger_state::features::artifacts::documents::{
 use roger_state::logic::threads::age::{format_full_timestamp, format_relative_time};
 
 const RAIL_WIDTH: f32 = 296.0;
-
-fn amber(theme: ThemeMode) -> Color {
-    match theme {
-        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
-        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
-    }
-}
 
 fn mix_color(base: Color, tint: Color, weight: f32) -> Color {
     let inv = 1.0 - weight;
@@ -419,7 +412,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             .design_view(&artifact.id)
             .is_some_and(|view| view.annotate);
         let hint_color = if annotate {
-            amber(tokens.theme)
+            tokens.spark
         } else {
             tokens.text_muted
         };
@@ -444,7 +437,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             .child(roger_kit::paragraph(text, tokens.size_xs, hint_color, 1.4));
         inner = inner.child(hint).child(roger_kit::divider(tokens));
     } else if ctx.state.is_markdown_artifact(&artifact.id) && mode(ctx, artifact) == DocMode::Read {
-        let hint_color = amber(tokens.theme);
+        let hint_color = tokens.spark;
         let hint = Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
@@ -530,7 +523,7 @@ fn card(
                 (tokens.accent_color, tokens.text_on_accent)
             } else {
                 (
-                    amber(tokens.theme),
+                    tokens.spark,
                     Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0),
                 )
             };
@@ -585,7 +578,7 @@ fn card(
                 ctx.state.utc_offset_minutes,
             )),
         );
-    let accent = amber(tokens.theme);
+    let accent = tokens.spark;
     let edit_draft = comment_edit_draft(id);
     let edit_surface = format!("files:{edit_draft}");
     let hovered = ctx.is_hovered(&test_id)
@@ -706,7 +699,7 @@ fn card_foot(
     let (status, status_color) = match comment.status.as_str() {
         "sent" => ("Sent", tokens.accent_text),
         "resolved" => ("Resolved", tokens.success),
-        _ => ("Open", amber(tokens.theme)),
+        _ => ("Open", tokens.spark),
     };
     let mut acts = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0));
@@ -926,7 +919,7 @@ fn footer(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, open: usize) -> Element 
     };
     let disabled = sending || open == 0;
     let send_hovered = !disabled && ctx.is_hovered("comments-send");
-    let cta_bg = amber(tokens.theme);
+    let cta_bg = tokens.spark;
     let cta_fg = Color::rgb(20.0 / 255.0, 18.0 / 255.0, 16.0 / 255.0);
     let mut send = Element::row(Role::Button)
         .with_test_id("comments-send")
