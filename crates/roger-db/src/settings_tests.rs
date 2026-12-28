@@ -482,3 +482,40 @@ fn node_routing_mode_defaults_to_balanced_and_patches() {
         .unwrap();
     assert_eq!(balanced.node_routing_mode, NodeRoutingMode::Balanced);
 }
+
+#[test]
+fn node_routing_excluded_nodes_defaults_empty_normalizes_and_persists() {
+    let db = Database::open_in_memory().unwrap();
+    assert!(db.get_settings().unwrap().node_routing_excluded_nodes.is_empty());
+
+    let patched = db
+        .patch_settings(PatchSettingsReq {
+            node_routing_excluded_nodes: Some(vec![
+                " LOCAL ".to_string(),
+                "auto".to_string(),
+                String::new(),
+                "node_mini".to_string(),
+                "local".to_string(),
+                "NODE_MINI".to_string(),
+            ]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        patched.node_routing_excluded_nodes,
+        vec!["local".to_string(), "node_mini".to_string()]
+    );
+    assert_eq!(
+        db.get_settings().unwrap().node_routing_excluded_nodes,
+        vec!["local".to_string(), "node_mini".to_string()]
+    );
+
+    let cleared = db
+        .patch_settings(PatchSettingsReq {
+            node_routing_excluded_nodes: Some(Vec::new()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(cleared.node_routing_excluded_nodes.is_empty());
+    assert!(db.get_settings().unwrap().node_routing_excluded_nodes.is_empty());
+}

@@ -1386,6 +1386,13 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         if hw.cpu_cores > 0 {
             local_specs.push(format!("{} cores", hw.cpu_cores));
         }
+        if settings
+            .node_routing_excluded_nodes
+            .iter()
+            .any(|id| id.trim().eq_ignore_ascii_case("local"))
+        {
+            local_specs.push("excluded from auto".to_string());
+        }
 
         lines.push(String::new());
         lines.push("### Remote Machines & Node Routing".to_string());
@@ -1468,6 +1475,13 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
                 .collect();
             if !avail_agents.is_empty() {
                 parts.push(format!("agents: {}", avail_agents.join(", ")));
+            }
+            if settings
+                .node_routing_excluded_nodes
+                .iter()
+                .any(|id| id.trim().eq_ignore_ascii_case(&w.id))
+            {
+                parts.push("excluded from auto".to_string());
             }
             lines.push(format!(
                 "  - `{}` — {} ({})",

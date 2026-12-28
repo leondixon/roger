@@ -70,6 +70,10 @@ impl Database {
             normalize_acp_permission_mode(&settings.acp_permission_mode);
         settings.orchestrator_canvas_mode =
             roger_backend_models::models::normalize_orchestrator_canvas_mode(&settings.orchestrator_canvas_mode);
+        settings.node_routing_excluded_nodes =
+            roger_backend_models::models::normalize_node_routing_excluded_nodes(
+                &settings.node_routing_excluded_nodes,
+            );
         Ok(settings)
     }
 
@@ -372,6 +376,10 @@ impl Database {
         if let Some(v) = req.node_routing_instructions {
             s.node_routing_instructions =
                 roger_backend_models::models::normalize_node_routing_instructions(&v);
+        }
+        if let Some(v) = req.node_routing_excluded_nodes {
+            s.node_routing_excluded_nodes =
+                roger_backend_models::models::normalize_node_routing_excluded_nodes(&v);
         }
         self.save_settings(&s)?;
         Ok(s)

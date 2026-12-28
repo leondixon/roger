@@ -469,6 +469,8 @@ pub struct AppSettings {
     pub node_routing_mode: NodeRoutingMode,
     #[serde(default)]
     pub node_routing_instructions: String,
+    #[serde(default)]
+    pub node_routing_excluded_nodes: Vec<String>,
 }
 
 pub const MAX_NODE_ROUTING_INSTRUCTIONS_CHARS: usize = 4000;
@@ -484,6 +486,28 @@ pub fn normalize_node_routing_instructions(raw: &str) -> String {
         .collect::<String>()
         .trim_end()
         .to_string()
+}
+
+pub fn normalize_node_routing_excluded_nodes(raw: &[String]) -> Vec<String> {
+    let mut normalized = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            continue;
+        }
+        let canonical = if trimmed.eq_ignore_ascii_case("local") {
+            "local".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        if !normalized
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&canonical))
+        {
+            normalized.push(canonical);
+        }
+    }
+    normalized
 }
 
 fn default_compute_max_cpu_pct() -> u8 {
@@ -597,6 +621,7 @@ impl Default for AppSettings {
             ticket_manager_move_to_started: false,
             node_routing_mode: NodeRoutingMode::default(),
             node_routing_instructions: String::new(),
+            node_routing_excluded_nodes: Vec::new(),
         }
     }
 }
@@ -670,6 +695,8 @@ pub struct PatchSettingsReq {
     pub node_routing_mode: Option<NodeRoutingMode>,
     #[serde(default)]
     pub node_routing_instructions: Option<String>,
+    #[serde(default)]
+    pub node_routing_excluded_nodes: Option<Vec<String>>,
 }
 
 // ============================================================================

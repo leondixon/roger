@@ -288,6 +288,7 @@ fn changes_compute_or_ticket(req: &PatchSettingsReq) -> bool {
         || req.ticket_manager_autopilot.is_some()
         || req.ticket_manager_move_to_started.is_some()
         || req.node_routing_mode.is_some()
+        || req.node_routing_excluded_nodes.is_some()
 }
 
 fn changes_routing(req: &PatchSettingsReq) -> bool {
