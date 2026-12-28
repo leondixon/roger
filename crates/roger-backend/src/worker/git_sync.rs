@@ -1,5 +1,8 @@
-use crate::worker::protocol::{WorkerRefsResponse, WorkerSeedOriginReq};
-use crate::workspace::git_diff::{slugify_worktree_segment, validate_branch_name};
+use crate::worker::protocol::{
+    OriginSync, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq, WorkerRepoSyncResp,
+    WorkerSeedOriginReq,
+};
+use crate::workspace::git_diff::{is_thread_branch, slugify_worktree_segment, validate_branch_name};
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +15,7 @@ use uuid::Uuid;
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const GIT_LOCAL_TIMEOUT_SECS: u64 = 30;
 const GIT_TRANSFER_TIMEOUT_SECS: u64 = 120;
+const ORIGIN_FETCH_REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
 
 #[derive(Debug, Clone)]
 pub struct ExportBundleOutcome {
@@ -183,6 +187,110 @@ pub async fn list_project_refs(
     })
 }
 
+async fn configure_origin_remote(bare: &Path, origin_url: &str) -> Result<(), String> {
+    if run_git_cmd(Some(bare), &["remote", "get-url", "origin"], 10)
+        .await
+        .is_ok()
+    {
+        run_git_cmd(Some(bare), &["remote", "set-url", "origin", origin_url], 10).await?;
+    } else {
+        run_git_cmd(Some(bare), &["remote", "add", "origin", origin_url], 10).await?;
+    }
+    run_git_cmd(
+        Some(bare),
+        &["config", "remote.origin.fetch", ORIGIN_FETCH_REFSPEC],
+        10,
+    )
+    .await?;
+    Ok(())
+}
+
+fn classify_origin_error(error: String) -> OriginSync {
+    let lower = error.to_ascii_lowercase();
+    let is_auth = [
+        "authentication failed",
+        "permission denied",
+        "could not read username",
+        "terminal prompts disabled",
+        "access denied",
+        "403",
+        "401",
+        "invalid credentials",
+        "publickey",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if is_auth {
+        OriginSync::AuthFailed { error }
+    } else {
+        OriginSync::Unreachable { error }
+    }
+}
+
+async fn fast_forward_branch_from_origin(
+    bare: &Path,
+    branch: &str,
+) -> Result<OriginSync, String> {
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    let remote_commit = format!("{remote_ref}^{{commit}}");
+    let local_ref = format!("refs/heads/{branch}");
+    let local_commit = format!("{local_ref}^{{commit}}");
+
+    let remote_sha = match run_git_cmd(Some(bare), &["rev-parse", "--verify", &remote_commit], 10).await {
+        Ok(s) => s.trim().to_string(),
+        Err(_) => {
+            let local_sha = run_git_cmd(Some(bare), &["rev-parse", "--verify", &local_commit], 10)
+                .await
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            return Ok(OriginSync::UpToDate { sha: local_sha });
+        }
+    };
+
+    let local_sha = match run_git_cmd(Some(bare), &["rev-parse", "--verify", &local_commit], 10).await {
+        Ok(s) => s.trim().to_string(),
+        Err(_) => {
+            run_git_cmd(Some(bare), &["update-ref", &local_ref, &remote_sha], 10).await?;
+            return Ok(OriginSync::FastForwarded {
+                from: String::new(),
+                to: remote_sha,
+            });
+        }
+    };
+
+    let range = format!("{local_ref}...{remote_ref}");
+    let counts = run_git_cmd(
+        Some(bare),
+        &["rev-list", "--left-right", "--count", &range],
+        10,
+    )
+    .await?;
+    let mut parts = counts.split_whitespace();
+    let local_ahead: u64 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("unexpected rev-list output: {}", counts.trim()))?;
+    let remote_ahead: u64 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("unexpected rev-list output: {}", counts.trim()))?;
+
+    if remote_ahead == 0 {
+        Ok(OriginSync::UpToDate { sha: local_sha })
+    } else if local_ahead == 0 {
+        run_git_cmd(Some(bare), &["update-ref", &local_ref, &remote_sha], 10).await?;
+        Ok(OriginSync::FastForwarded {
+            from: local_sha,
+            to: remote_sha,
+        })
+    } else {
+        Ok(OriginSync::Diverged {
+            local_ahead: local_ahead as u32,
+            remote_ahead: remote_ahead as u32,
+        })
+    }
+}
+
 pub async fn seed_from_origin(
     data_dir: &Path,
     project_id: &str,
@@ -210,35 +318,100 @@ pub async fn seed_from_origin(
             GIT_TRANSFER_TIMEOUT_SECS,
         )
         .await?;
+        run_git_cmd(
+            Some(&bare),
+            &["config", "remote.origin.fetch", ORIGIN_FETCH_REFSPEC],
+            10,
+        )
+        .await?;
     } else {
-        if run_git_cmd(Some(&bare), &["remote", "get-url", "origin"], 10)
-            .await
-            .is_ok()
-        {
-            run_git_cmd(Some(&bare), &["remote", "set-url", "origin", origin], 10).await?;
-        } else {
-            run_git_cmd(Some(&bare), &["remote", "add", "origin", origin], 10).await?;
-        }
+        configure_origin_remote(&bare, origin).await?;
+        run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await?;
         if let Some(branch) = req.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let valid = validate_branch_name(branch)?;
-            let refspec = format!("+refs/heads/{valid}:refs/heads/{valid}");
-            run_git_cmd(
-                Some(&bare),
-                &["fetch", "origin", &refspec],
-                GIT_TRANSFER_TIMEOUT_SECS,
-            )
-            .await?;
-        } else {
-            run_git_cmd(
-                Some(&bare),
-                &["fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"],
-                GIT_TRANSFER_TIMEOUT_SECS,
-            )
-            .await?;
+            let _ = fast_forward_branch_from_origin(&bare, valid).await?;
         }
     }
 
     list_project_refs(data_dir, &id).await
+}
+
+pub async fn sync_origin(
+    data_dir: &Path,
+    project_id: &str,
+    req: WorkerRepoSyncReq,
+) -> Result<WorkerRepoSyncResp, String> {
+    let id = validate_project_id(project_id)?;
+    let origin_url = req.origin_url.trim();
+    if origin_url.is_empty() || origin_url.starts_with('-') {
+        return Err("Invalid origin URL".to_string());
+    }
+    let base_branch = validate_branch_name(&req.base_branch)?;
+
+    if let Err(err) = run_git_cmd(
+        None,
+        &["ls-remote", "--", origin_url],
+        GIT_TRANSFER_TIMEOUT_SECS,
+    )
+    .await
+    {
+        let origin = classify_origin_error(err);
+        let refs = list_project_refs(data_dir, &id).await?;
+        return Ok(WorkerRepoSyncResp { refs, origin });
+    }
+
+    let bare = repo_dir(data_dir, &id)?;
+    ensure_bare_repo(&bare).await?;
+    configure_origin_remote(&bare, origin_url).await?;
+
+    if let Err(err) = run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await {
+        let origin = classify_origin_error(err);
+        let refs = list_project_refs(data_dir, &id).await?;
+        return Ok(WorkerRepoSyncResp { refs, origin });
+    }
+
+    let origin = fast_forward_branch_from_origin(&bare, base_branch).await?;
+    let refs = list_project_refs(data_dir, &id).await?;
+    Ok(WorkerRepoSyncResp { refs, origin })
+}
+
+pub async fn push_branch_to_origin(
+    data_dir: &Path,
+    project_id: &str,
+    branch: &str,
+) -> Result<WorkerPushBranchResp, String> {
+    let id = validate_project_id(project_id)?;
+    let valid_branch = validate_branch_name(branch)?;
+    if !is_thread_branch(valid_branch) {
+        return Err(format!(
+            "Refusing to push non-thread branch '{valid_branch}'"
+        ));
+    }
+    let bare = repo_dir(data_dir, &id)?;
+    if !bare.is_dir() || run_git_cmd(Some(&bare), &["rev-parse", "--git-dir"], 10).await.is_err() {
+        return Err(format!("Bare mirror missing for project '{id}'"));
+    }
+    run_git_cmd(Some(&bare), &["remote", "get-url", "origin"], 10)
+        .await
+        .map_err(|_| format!("Bare mirror for project '{id}' has no origin remote"))?;
+
+    let branch_ref = format!("refs/heads/{valid_branch}");
+    let commit_spec = format!("{branch_ref}^{{commit}}");
+    let pushed_sha = run_git_cmd(Some(&bare), &["rev-parse", "--verify", &commit_spec], 10)
+        .await
+        .map_err(|e| format!("Branch '{valid_branch}' not found in mirror: {e}"))?
+        .trim()
+        .to_string();
+
+    let refspec = format!("{branch_ref}:{branch_ref}");
+    run_git_cmd(
+        Some(&bare),
+        &["push", "--force-with-lease", "origin", &refspec],
+        GIT_TRANSFER_TIMEOUT_SECS,
+    )
+    .await?;
+
+    Ok(WorkerPushBranchResp { pushed_sha })
 }
 
 pub async fn apply_bundle(
@@ -440,20 +613,10 @@ pub async fn find_worktree_for_branch(
     None
 }
 
-pub async fn export_task_bundle_at_path(
-    data_dir: &Path,
-    project_id: &str,
-    wt_path: &Path,
-    branch: &str,
-    base_sha: Option<&str>,
-) -> Result<ExportBundleOutcome, String> {
-    let id = validate_project_id(project_id)?;
-    let valid_branch = validate_branch_name(branch)?;
-    let bare = repo_dir(data_dir, &id)?;
+pub async fn commit_dirty_worktree(wt_path: &Path) -> Result<(), String> {
     if !wt_path.is_dir() {
-        return Err(format!("Task worktree not found: {}", wt_path.display()));
+        return Ok(());
     }
-
     let status = run_git_cmd(Some(wt_path), &["status", "--porcelain"], 15).await?;
     if !status.trim().is_empty() {
         run_git_cmd(Some(wt_path), &["add", "-A"], 30).await?;
@@ -472,6 +635,24 @@ pub async fn export_task_bundle_at_path(
         )
         .await?;
     }
+    Ok(())
+}
+
+pub async fn export_task_bundle_at_path(
+    data_dir: &Path,
+    project_id: &str,
+    wt_path: &Path,
+    branch: &str,
+    base_sha: Option<&str>,
+) -> Result<ExportBundleOutcome, String> {
+    let id = validate_project_id(project_id)?;
+    let valid_branch = validate_branch_name(branch)?;
+    let bare = repo_dir(data_dir, &id)?;
+    if !wt_path.is_dir() {
+        return Err(format!("Task worktree not found: {}", wt_path.display()));
+    }
+
+    commit_dirty_worktree(wt_path).await?;
 
     let head_sha = run_git_cmd(Some(wt_path), &["rev-parse", "HEAD"], 10)
         .await?
@@ -751,6 +932,398 @@ mod tests {
         assert!(!wt.exists());
         let refs_after = list_project_refs(&worker_data, "proj1").await.unwrap();
         assert!(!refs_after.refs.contains_key("refs/heads/roger/task-1"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    async fn setup_fake_origin(root: &Path) -> (PathBuf, PathBuf, String) {
+        let origin_bare = root.join("origin.git");
+        let origin_str = origin_bare.to_string_lossy().to_string();
+        run_git_cmd(None, &["init", "--bare", "-b", "main", &origin_str], 10)
+            .await
+            .unwrap();
+        let work = root.join("origin-work");
+        let base_sha = init_sample_repo(&work).await;
+        run_git_cmd(Some(&work), &["remote", "add", "origin", &origin_str], 10)
+            .await
+            .unwrap();
+        run_git_cmd(Some(&work), &["push", "-u", "origin", "main"], 10)
+            .await
+            .unwrap();
+        (origin_bare, work, base_sha)
+    }
+
+    async fn commit_and_push(work: &Path, filename: &str, content: &str, msg: &str) -> String {
+        fs::write(work.join(filename), content).unwrap();
+        run_git_cmd(Some(work), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(Some(work), &["commit", "-m", msg], 10).await.unwrap();
+        let sha = run_git_cmd(Some(work), &["rev-parse", "HEAD"], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git_cmd(Some(work), &["push", "origin", "main"], 10)
+            .await
+            .unwrap();
+        sha
+    }
+
+    #[tokio::test]
+    async fn sync_origin_repairs_originless_bare_mirror() {
+        let root = std::env::temp_dir().join(format!("roger-gs-repair-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+
+        let bundle_path = root.join("init.bundle");
+        let bundle_str = bundle_path.to_string_lossy().to_string();
+        run_git_cmd(Some(&work), &["bundle", "create", &bundle_str, "--all"], 20)
+            .await
+            .unwrap();
+        let bundle_bytes = fs::read(&bundle_path).unwrap();
+        apply_bundle(&worker_data, "proj1", &bundle_bytes, Some("main"), Some(&base_sha))
+            .await
+            .unwrap();
+
+        let bare = repo_dir(&worker_data, "proj1").unwrap();
+        assert!(run_git_cmd(Some(&bare), &["remote", "get-url", "origin"], 10)
+            .await
+            .is_err());
+
+        let new_sha = commit_and_push(&work, "advance.txt", "v2\n", "advance main").await;
+        let origin_url = origin_bare.to_string_lossy().to_string();
+        let resp = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url: origin_url.clone(),
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            resp.origin,
+            OriginSync::FastForwarded {
+                from: base_sha,
+                to: new_sha.clone(),
+            }
+        );
+        assert_eq!(
+            resp.refs.refs.get("refs/heads/main").map(String::as_str),
+            Some(new_sha.as_str())
+        );
+        let configured_url = run_git_cmd(Some(&bare), &["remote", "get-url", "origin"], 10)
+            .await
+            .unwrap();
+        assert_eq!(configured_url.trim(), origin_url);
+        let fetch_spec = run_git_cmd(Some(&bare), &["config", "--get", "remote.origin.fetch"], 10)
+            .await
+            .unwrap();
+        assert_eq!(fetch_spec.trim(), ORIGIN_FETCH_REFSPEC);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sync_origin_fetches_and_fast_forwards_main() {
+        let root = std::env::temp_dir().join(format!("roger-gs-ff-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let origin_url = origin_bare.to_string_lossy().to_string();
+
+        let first = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url: origin_url.clone(),
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            first.origin,
+            OriginSync::FastForwarded {
+                from: String::new(),
+                to: base_sha.clone(),
+            }
+        );
+
+        let up_to_date = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url: origin_url.clone(),
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            up_to_date.origin,
+            OriginSync::UpToDate {
+                sha: base_sha.clone(),
+            }
+        );
+
+        let new_sha = commit_and_push(&work, "second.txt", "second\n", "second").await;
+        let second = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url,
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            second.origin,
+            OriginSync::FastForwarded {
+                from: base_sha,
+                to: new_sha.clone(),
+            }
+        );
+        assert_eq!(
+            second.refs.refs.get("refs/heads/main").map(String::as_str),
+            Some(new_sha.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sync_origin_reports_diverged_without_forcing_main() {
+        let root = std::env::temp_dir().join(format!("roger-gs-div-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, _base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let origin_url = origin_bare.to_string_lossy().to_string();
+
+        sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url: origin_url.clone(),
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let _remote_sha = commit_and_push(&work, "remote.txt", "remote\n", "remote commit").await;
+
+        let local_clone = root.join("local-diverge");
+        let bare = repo_dir(&worker_data, "proj1").unwrap();
+        let bare_str = bare.to_string_lossy().to_string();
+        let local_str = local_clone.to_string_lossy().to_string();
+        run_git_cmd(None, &["clone", &bare_str, &local_str], 10)
+            .await
+            .unwrap();
+        run_git_cmd(Some(&local_clone), &["config", "user.name", "Test"], 10)
+            .await
+            .unwrap();
+        run_git_cmd(
+            Some(&local_clone),
+            &["config", "user.email", "test@example.com"],
+            10,
+        )
+        .await
+        .unwrap();
+        fs::write(local_clone.join("local.txt"), "local\n").unwrap();
+        run_git_cmd(Some(&local_clone), &["add", "-A"], 10)
+            .await
+            .unwrap();
+        run_git_cmd(Some(&local_clone), &["commit", "-m", "local commit"], 10)
+            .await
+            .unwrap();
+        let local_sha = run_git_cmd(Some(&local_clone), &["rev-parse", "HEAD"], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+        run_git_cmd(Some(&local_clone), &["push", "origin", "main"], 10)
+            .await
+            .unwrap();
+
+        let resp = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url,
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            resp.origin,
+            OriginSync::Diverged {
+                local_ahead: 1,
+                remote_ahead: 1,
+            }
+        );
+        assert_eq!(
+            resp.refs.refs.get("refs/heads/main").map(String::as_str),
+            Some(local_sha.as_str())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn push_branch_to_origin_pushes_thread_branch_and_rejects_main() {
+        let root = std::env::temp_dir().join(format!("roger-gs-push-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, _work, base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let origin_url = origin_bare.to_string_lossy().to_string();
+
+        sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url,
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let wt = ensure_task_worktree(&worker_data, "proj1", "repo", "roger/test-branch", &base_sha)
+            .await
+            .unwrap();
+        fs::write(wt.join("thread.txt"), "branch work\n").unwrap();
+        run_git_cmd(Some(&wt), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(
+            Some(&wt),
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "thread commit",
+            ],
+            10,
+        )
+        .await
+        .unwrap();
+        let expected_sha = run_git_cmd(Some(&wt), &["rev-parse", "HEAD"], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let push_resp = push_branch_to_origin(&worker_data, "proj1", "roger/test-branch")
+            .await
+            .unwrap();
+        assert_eq!(push_resp.pushed_sha, expected_sha);
+
+        let origin_sha = run_git_cmd(
+            Some(&origin_bare),
+            &["rev-parse", "refs/heads/roger/test-branch"],
+            10,
+        )
+        .await
+        .unwrap()
+        .trim()
+        .to_string();
+        assert_eq!(origin_sha, expected_sha);
+
+        let err = push_branch_to_origin(&worker_data, "proj1", "main")
+            .await
+            .unwrap_err();
+        assert!(err.contains("non-thread branch"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn live_roger_thread_branches_survive_sync_origin_and_seed_from_origin() {
+        let root = std::env::temp_dir().join(format!("roger-gs-prune-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let origin_url = origin_bare.to_string_lossy().to_string();
+
+        seed_from_origin(
+            &worker_data,
+            "proj1",
+            WorkerSeedOriginReq {
+                origin_url: origin_url.clone(),
+                branch: Some("main".to_string()),
+            },
+        )
+        .await
+        .unwrap();
+
+        let wt = ensure_task_worktree(&worker_data, "proj1", "repo", "roger/live-thread", &base_sha)
+            .await
+            .unwrap();
+        fs::write(wt.join("wip.txt"), "wip\n").unwrap();
+        run_git_cmd(Some(&wt), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(
+            Some(&wt),
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "wip",
+            ],
+            10,
+        )
+        .await
+        .unwrap();
+        let thread_sha = run_git_cmd(Some(&wt), &["rev-parse", "HEAD"], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let new_main = commit_and_push(&work, "main-update.txt", "new\n", "main update").await;
+
+        let sync_resp = sync_origin(
+            &worker_data,
+            "proj1",
+            WorkerRepoSyncReq {
+                origin_url: origin_url.clone(),
+                base_branch: "main".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sync_resp.refs.refs.get("refs/heads/roger/live-thread").map(String::as_str),
+            Some(thread_sha.as_str())
+        );
+        assert_eq!(
+            sync_resp.refs.refs.get("refs/heads/main").map(String::as_str),
+            Some(new_main.as_str())
+        );
+
+        let seed_resp = seed_from_origin(
+            &worker_data,
+            "proj1",
+            WorkerSeedOriginReq {
+                origin_url,
+                branch: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seed_resp.refs.get("refs/heads/roger/live-thread").map(String::as_str),
+            Some(thread_sha.as_str())
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

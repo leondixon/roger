@@ -12,9 +12,10 @@ use crate::worker::config_sync;
 use crate::worker::git_sync;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
 use crate::worker::protocol::{
-    HubToWorkerFrame, RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities,
+    HubToWorkerFrame, OriginSync, RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities,
     WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
-    WorkerSeedOriginReq, WorkerTelemetry, WorkerToHubFrame, WORKER_PROTOCOL_VERSION,
+    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerTelemetry, WorkerToHubFrame,
+    WORKER_PROTOCOL_VERSION,
 };
 use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
@@ -336,12 +337,20 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             post(repo_seed_origin_handler),
         )
         .route(
+            "/worker/repos/{project_id}/sync-origin",
+            post(repo_sync_origin_handler),
+        )
+        .route(
             "/worker/repos/{project_id}/bundle",
             post(repo_bundle_handler).layer(DefaultBodyLimit::max(MAX_BUNDLE_BODY_BYTES)),
         )
         .route(
             "/worker/tasks/{task_id}/export-bundle",
             post(export_bundle_handler),
+        )
+        .route(
+            "/worker/tasks/{task_id}/push-branch",
+            post(push_branch_handler),
         )
         .route("/worker/config/sync", post(config_sync_handler))
         .route(
@@ -443,6 +452,42 @@ async fn repo_seed_origin_handler(
     match git_sync::seed_from_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn repo_sync_origin_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(req): Json<WorkerRepoSyncReq>,
+) -> Response {
+    let _writing = state.repo_writes.lock().await;
+    match git_sync::sync_origin(&state.data_dir, &project_id, req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => {
+            let status = if e.starts_with("Invalid ") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": e }))).into_response()
+        }
+    }
+}
+
+async fn push_branch_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    Json(req): Json<WorkerPushBranchReq>,
+) -> Response {
+    let _writing = state.repo_writes.lock().await;
+    if let Some((_, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
+        if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
+        }
+    }
+    match git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -841,7 +886,45 @@ async fn handle_hub_frame(
                 )
                 .await;
         }
-        HubToWorkerFrame::RepoSync { .. } => {}
+        HubToWorkerFrame::RepoSync {
+            project_id,
+            origin_url,
+            base_branch,
+        } => {
+            tokio::spawn(async move {
+                let _writing = state.repo_writes.lock().await;
+                let req = WorkerRepoSyncReq {
+                    origin_url,
+                    base_branch,
+                };
+                match git_sync::sync_origin(&state.data_dir, &project_id, req).await {
+                    Ok(resp) => match resp.origin {
+                        OriginSync::UpToDate { .. } | OriginSync::FastForwarded { .. } => {}
+                        OriginSync::Diverged {
+                            local_ahead,
+                            remote_ahead,
+                        } => {
+                            eprintln!(
+                                "[worker] repo sync for '{project_id}' diverged (local_ahead={local_ahead}, remote_ahead={remote_ahead})"
+                            );
+                        }
+                        OriginSync::Unreachable { error } => {
+                            eprintln!(
+                                "[worker] repo sync for '{project_id}' unreachable: {error}"
+                            );
+                        }
+                        OriginSync::AuthFailed { error } => {
+                            eprintln!(
+                                "[worker] repo sync for '{project_id}' auth failed: {error}"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        eprintln!("[worker] repo sync for '{project_id}' failed: {err}");
+                    }
+                }
+            });
+        }
     }
 }
 
