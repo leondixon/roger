@@ -87,18 +87,136 @@ pub async fn get_origin_url(repo: &Path) -> Option<String> {
 }
 
 pub async fn sync_primary_base_with_origin(repo: &Path, base: &str) -> BaseSyncOutcome {
-    let _ = (repo, base);
-    BaseSyncOutcome::NoOrigin
+    let base = match validate_branch_name(base) {
+        Ok(valid) => valid,
+        Err(error) => return BaseSyncOutcome::FetchFailed { error },
+    };
+
+    if get_origin_url(repo).await.is_none() {
+        return BaseSyncOutcome::NoOrigin;
+    }
+
+    if let Err(err) = run_git_network(repo, &["fetch", "origin", base], 30).await {
+        if is_missing_remote_ref_error(&err) {
+            return BaseSyncOutcome::UpToDate;
+        }
+        return BaseSyncOutcome::FetchFailed { error: err };
+    }
+
+    let remote_ref = format!("refs/remotes/origin/{base}");
+    let remote_commit_spec = format!("{remote_ref}^{{commit}}");
+    if run_git(repo, &["rev-parse", "--verify", "--quiet", &remote_commit_spec])
+        .await
+        .is_err()
+    {
+        return BaseSyncOutcome::UpToDate;
+    }
+
+    let local_ref = format!("refs/heads/{base}");
+    let local_commit_spec = format!("{local_ref}^{{commit}}");
+    if run_git(repo, &["rev-parse", "--verify", "--quiet", &local_commit_spec])
+        .await
+        .is_err()
+    {
+        return BaseSyncOutcome::FetchFailed {
+            error: format!("Base branch '{base}' does not exist or has no commits"),
+        };
+    }
+
+    let range = format!("{local_ref}...{remote_ref}");
+    let counts_out = match run_git(repo, &["rev-list", "--left-right", "--count", &range]).await {
+        Ok(out) => out,
+        Err(error) => return BaseSyncOutcome::FetchFailed { error },
+    };
+    let Some((local_ahead, remote_ahead)) = parse_rev_list_ahead_behind(&counts_out) else {
+        return BaseSyncOutcome::FetchFailed {
+            error: format!(
+                "Failed to parse divergence counts for '{base}' vs 'origin/{base}': {}",
+                counts_out.trim()
+            ),
+        };
+    };
+
+    if remote_ahead == 0 {
+        return BaseSyncOutcome::UpToDate;
+    }
+
+    if local_ahead > 0 {
+        return BaseSyncOutcome::SkippedDiverged {
+            ahead: local_ahead as u32,
+            behind: remote_ahead as u32,
+        };
+    }
+
+    let from = match run_git(repo, &["rev-parse", &local_ref]).await {
+        Ok(s) => s.trim().to_string(),
+        Err(error) => return BaseSyncOutcome::FetchFailed { error },
+    };
+    let to = match run_git(repo, &["rev-parse", &remote_ref]).await {
+        Ok(s) => s.trim().to_string(),
+        Err(error) => return BaseSyncOutcome::FetchFailed { error },
+    };
+
+    if current_git_branch(repo).await.as_deref() == Some(base) {
+        let status = match run_git(repo, &["status", "--porcelain"]).await {
+            Ok(s) => s,
+            Err(error) => return BaseSyncOutcome::FetchFailed { error },
+        };
+        if !status.trim().is_empty() {
+            return BaseSyncOutcome::SkippedDirty {
+                behind: remote_ahead as u32,
+            };
+        }
+        match run_git_with_timeout(repo, &["merge", "--ff-only", &remote_ref], 20).await {
+            Ok(_) => BaseSyncOutcome::FastForwarded { from, to },
+            Err(error) => BaseSyncOutcome::FetchFailed { error },
+        }
+    } else {
+        let refspec = format!("refs/heads/{base}:refs/heads/{base}");
+        match run_git_network(repo, &["fetch", "origin", &refspec], 30).await {
+            Ok(_) => BaseSyncOutcome::FastForwarded { from, to },
+            Err(error) => BaseSyncOutcome::FetchFailed { error },
+        }
+    }
 }
 
 pub async fn add_and_verify_origin(repo: &Path, origin_url: &str) -> Result<String, String> {
-    let _ = (repo, origin_url);
-    Err("not implemented yet".to_string())
+    let trimmed = origin_url.trim();
+    if trimmed.is_empty() {
+        return Err("Origin URL cannot be empty".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Invalid origin URL: {trimmed}"));
+    }
+
+    run_git_network(repo, &["ls-remote", "--", trimmed], 30).await?;
+
+    if has_git_remote(repo, "origin").await {
+        run_git(repo, &["remote", "set-url", "origin", trimmed]).await?;
+    } else {
+        run_git(repo, &["remote", "add", "origin", trimmed]).await?;
+    }
+
+    Ok(trimmed.to_string())
 }
 
 pub async fn delete_remote_branch(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
-    let _ = (repo, remote, branch);
-    Err("not implemented yet".to_string())
+    let valid_branch = validate_branch_name(branch)?;
+    if !is_thread_branch(valid_branch) {
+        return Err(format!(
+            "Refusing to delete non-thread remote branch '{valid_branch}'"
+        ));
+    }
+
+    if !has_git_remote(repo, remote).await {
+        return Ok(());
+    }
+
+    match run_git_network(repo, &["push", remote, "--delete", valid_branch], 30).await {
+        Ok(_) => Ok(()),
+        Err(err) if err.to_ascii_lowercase().contains("remote ref does not exist") => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn parse_rev_list_ahead_behind(out: &str) -> Option<(usize, usize)> {
@@ -3998,5 +4116,294 @@ mod tests {
         assert!(f_after.truncated, "03_after.txt should be marked truncated");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    async fn init_test_repo(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        run_git(dir, &["init", "-b", "main"]).await.unwrap();
+        run_git(dir, &["config", "user.email", "test@roger.local"])
+            .await
+            .unwrap();
+        run_git(dir, &["config", "user.name", "Roger Test"])
+            .await
+            .unwrap();
+    }
+
+    async fn commit_file(dir: &Path, name: &str, content: &str, message: &str) -> String {
+        fs::write(dir.join(name), content).unwrap();
+        run_git(dir, &["add", name]).await.unwrap();
+        run_git(dir, &["commit", "-m", message]).await.unwrap();
+        run_git(dir, &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    async fn setup_origin_and_clones(prefix: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, String) {
+        let base = std::env::temp_dir().join(format!("roger-sync-{prefix}-{}", Uuid::new_v4()));
+        let origin = base.join("origin.git");
+        let hub = base.join("hub");
+        let peer = base.join("peer");
+        fs::create_dir_all(&origin).unwrap();
+        run_git(&origin, &["init", "--bare", "-b", "main"])
+            .await
+            .unwrap();
+
+        init_test_repo(&hub).await;
+        let initial_sha = commit_file(&hub, "README.md", "v1\n", "initial").await;
+        let origin_str = origin.to_string_lossy().to_string();
+        run_git(&hub, &["remote", "add", "origin", &origin_str])
+            .await
+            .unwrap();
+        run_git(&hub, &["push", "-u", "origin", "main"])
+            .await
+            .unwrap();
+
+        run_git(
+            &base,
+            &["clone", &origin_str, peer.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        run_git(&peer, &["config", "user.email", "peer@roger.local"])
+            .await
+            .unwrap();
+        run_git(&peer, &["config", "user.name", "Peer Test"])
+            .await
+            .unwrap();
+
+        (base, origin, hub, peer, initial_sha)
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_clean_fast_forward_on_main() {
+        let (base, _origin, hub, peer, initial_sha) = setup_origin_and_clones("ff-main").await;
+
+        let new_sha = commit_file(&peer, "remote.txt", "from origin\n", "remote update").await;
+        run_git(&peer, &["push", "origin", "main"]).await.unwrap();
+
+        let outcome = sync_primary_base_with_origin(&hub, "main").await;
+        assert_eq!(
+            outcome,
+            BaseSyncOutcome::FastForwarded {
+                from: initial_sha,
+                to: new_sha.clone(),
+            }
+        );
+        assert_eq!(
+            run_git(&hub, &["rev-parse", "HEAD"]).await.unwrap().trim(),
+            new_sha
+        );
+        assert_eq!(
+            fs::read_to_string(hub.join("remote.txt")).unwrap(),
+            "from origin\n"
+        );
+        assert_eq!(
+            sync_primary_base_with_origin(&hub, "main").await,
+            BaseSyncOutcome::UpToDate
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_other_branch_ref_only_fast_forward() {
+        let (base, _origin, hub, peer, initial_sha) =
+            setup_origin_and_clones("ff-other-branch").await;
+
+        run_git(&hub, &["checkout", "-b", "feature/work"])
+            .await
+            .unwrap();
+
+        let new_sha = commit_file(&peer, "remote.txt", "from origin\n", "remote update").await;
+        run_git(&peer, &["push", "origin", "main"]).await.unwrap();
+
+        let outcome = sync_primary_base_with_origin(&hub, "main").await;
+        assert_eq!(
+            outcome,
+            BaseSyncOutcome::FastForwarded {
+                from: initial_sha,
+                to: new_sha.clone(),
+            }
+        );
+        assert_eq!(
+            current_git_branch(&hub).await.as_deref(),
+            Some("feature/work")
+        );
+        assert_eq!(
+            run_git(&hub, &["rev-parse", "refs/heads/main"])
+                .await
+                .unwrap()
+                .trim(),
+            new_sha
+        );
+        assert!(!hub.join("remote.txt").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_dirty_skip_reports_behind_count() {
+        let (base, _origin, hub, peer, initial_sha) = setup_origin_and_clones("dirty").await;
+
+        commit_file(&peer, "r1.txt", "1\n", "remote 1").await;
+        commit_file(&peer, "r2.txt", "2\n", "remote 2").await;
+        run_git(&peer, &["push", "origin", "main"]).await.unwrap();
+
+        fs::write(hub.join("README.md"), "dirty local edit\n").unwrap();
+
+        let outcome = sync_primary_base_with_origin(&hub, "main").await;
+        assert_eq!(outcome, BaseSyncOutcome::SkippedDirty { behind: 2 });
+        assert_eq!(
+            run_git(&hub, &["rev-parse", "HEAD"]).await.unwrap().trim(),
+            initial_sha
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_diverged_skip_reports_ahead_and_behind() {
+        let (base, _origin, hub, peer, _initial_sha) = setup_origin_and_clones("diverged").await;
+
+        commit_file(&hub, "local.txt", "local\n", "local commit").await;
+
+        commit_file(&peer, "r1.txt", "1\n", "remote 1").await;
+        commit_file(&peer, "r2.txt", "2\n", "remote 2").await;
+        run_git(&peer, &["push", "origin", "main"]).await.unwrap();
+
+        let outcome = sync_primary_base_with_origin(&hub, "main").await;
+        assert_eq!(
+            outcome,
+            BaseSyncOutcome::SkippedDiverged {
+                ahead: 1,
+                behind: 2,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_no_origin() {
+        let base = std::env::temp_dir().join(format!("roger-sync-no-origin-{}", Uuid::new_v4()));
+        let hub = base.join("hub");
+        init_test_repo(&hub).await;
+        commit_file(&hub, "README.md", "v1\n", "initial").await;
+
+        assert_eq!(get_origin_url(&hub).await, None);
+        assert_eq!(
+            sync_primary_base_with_origin(&hub, "main").await,
+            BaseSyncOutcome::NoOrigin
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_sync_primary_base_unreachable_origin_returns_fetch_failed() {
+        let base = std::env::temp_dir().join(format!("roger-sync-unreach-{}", Uuid::new_v4()));
+        let hub = base.join("hub");
+        init_test_repo(&hub).await;
+        commit_file(&hub, "README.md", "v1\n", "initial").await;
+
+        let missing = base.join("does-not-exist.git");
+        run_git(
+            &hub,
+            &["remote", "add", "origin", missing.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+
+        let outcome = sync_primary_base_with_origin(&hub, "main").await;
+        match outcome {
+            BaseSyncOutcome::FetchFailed { error } => assert!(!error.is_empty()),
+            other => panic!("expected FetchFailed, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_add_and_verify_origin_success_and_failure_without_mutating_config() {
+        let base = std::env::temp_dir().join(format!("roger-add-origin-{}", Uuid::new_v4()));
+        let hub = base.join("hub");
+        let origin_a = base.join("origin-a.git");
+        let origin_b = base.join("origin-b.git");
+        let missing = base.join("missing.git");
+
+        init_test_repo(&hub).await;
+        commit_file(&hub, "README.md", "v1\n", "initial").await;
+
+        fs::create_dir_all(&origin_a).unwrap();
+        run_git(&origin_a, &["init", "--bare", "-b", "main"])
+            .await
+            .unwrap();
+        fs::create_dir_all(&origin_b).unwrap();
+        run_git(&origin_b, &["init", "--bare", "-b", "main"])
+            .await
+            .unwrap();
+
+        assert!(add_and_verify_origin(&hub, "   ").await.is_err());
+        assert!(add_and_verify_origin(&hub, "-u=evil").await.is_err());
+        assert!(add_and_verify_origin(&hub, missing.to_str().unwrap())
+            .await
+            .is_err());
+        assert_eq!(get_origin_url(&hub).await, None);
+
+        let origin_a_str = origin_a.to_string_lossy().to_string();
+        let added = add_and_verify_origin(&hub, &format!("  {origin_a_str}  "))
+            .await
+            .unwrap();
+        assert_eq!(added, origin_a_str);
+        assert_eq!(get_origin_url(&hub).await.as_deref(), Some(origin_a_str.as_str()));
+
+        assert!(add_and_verify_origin(&hub, missing.to_str().unwrap())
+            .await
+            .is_err());
+        assert_eq!(get_origin_url(&hub).await.as_deref(), Some(origin_a_str.as_str()));
+
+        let origin_b_str = origin_b.to_string_lossy().to_string();
+        let updated = add_and_verify_origin(&hub, &origin_b_str).await.unwrap();
+        assert_eq!(updated, origin_b_str);
+        assert_eq!(get_origin_url(&hub).await.as_deref(), Some(origin_b_str.as_str()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_delete_remote_branch_deletes_thread_branch_and_refuses_main() {
+        let (base, origin, hub, _peer, _initial_sha) =
+            setup_origin_and_clones("delete-branch").await;
+
+        run_git(&hub, &["checkout", "-b", "roger/test-branch"])
+            .await
+            .unwrap();
+        commit_file(&hub, "thread.txt", "work\n", "thread commit").await;
+        run_git(&hub, &["push", "origin", "roger/test-branch"])
+            .await
+            .unwrap();
+
+        assert!(delete_remote_branch(&hub, "origin", "main").await.is_err());
+        assert!(run_git(&origin, &["rev-parse", "--verify", "refs/heads/main"])
+            .await
+            .is_ok());
+
+        delete_remote_branch(&hub, "origin", "roger/test-branch")
+            .await
+            .unwrap();
+        assert!(run_git(
+            &origin,
+            &["rev-parse", "--verify", "refs/heads/roger/test-branch"]
+        )
+        .await
+        .is_err());
+
+        delete_remote_branch(&hub, "origin", "roger/test-branch")
+            .await
+            .unwrap();
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
