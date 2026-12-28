@@ -1,7 +1,7 @@
 use crate::fields::{chat_field, standalone_tab};
 use crate::logic::plan::standalone_chats::build_standalone_chat_handoff_prompt;
 use crate::{AppState, BackendEffect, DeckCardKind, CHAT_CARD_ID};
-use roger_core::{CanvasMode, CanvasStyle, DockAction, UiAction, UiCommand};
+use roger_core::{CanvasMode, CanvasStyle, ChatPane, DockAction, UiAction, UiCommand};
 use roger_protocol::{
     ChatCommand, CreateStandaloneChatBody, OrchStandaloneChat, OrchStandaloneChatStatus,
     StreamCommand, StreamSideChatBody, StreamTarget,
@@ -44,10 +44,16 @@ impl AppState {
             self.selected_deck_index = index;
             self.features.cards.viewed_card = Some((CHAT_CARD_ID.to_string(), index));
         }
-        self.focus_chat_composer();
+        match self.features.chats.chat_pane {
+            ChatPane::Chat => self.focus_chat_composer(),
+            ChatPane::Terminal => self.focus_selected_terminal(),
+        }
     }
 
     pub(crate) fn focus_chat_composer(&mut self) {
+        if self.features.chats.chat_pane == ChatPane::Terminal {
+            return;
+        }
         let Some(chat) = self.active_standalone_chat() else {
             return;
         };
@@ -75,7 +81,8 @@ impl AppState {
     }
 
     pub(crate) fn close_chat_card_if_empty(&mut self) {
-        if self.open_standalone_chats().is_empty() {
+        if self.features.chats.chat_pane == ChatPane::Chat && self.open_standalone_chats().is_empty()
+        {
             self.close_chat_card();
         }
     }

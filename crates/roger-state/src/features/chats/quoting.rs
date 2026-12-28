@@ -355,6 +355,7 @@ impl AppState {
             if source_open && self.active_standalone_chat_id.as_deref() != Some(source_chat_id) {
                 self.active_standalone_chat_id = Some(source_chat_id.to_string());
                 self.features.chats.standalone_open = true;
+                self.features.chats.chat_pane = roger_core::ChatPane::Chat;
                 self.canvas_mode = roger_core::CanvasMode::Cards;
             }
         }
