@@ -50,7 +50,10 @@ pub(crate) fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
         );
     }
 
-    Element::row(Role::Region)
+    let dev_controls = (!ctx.state.inspector_open())
+        .then(|| super::dev_capture_pill(ctx))
+        .flatten();
+    let mut bar = Element::row(Role::Region)
         .with_test_id("titlebar")
         .with_label("Titlebar")
         .with_style(
@@ -65,7 +68,11 @@ pub(crate) fn build_titlebar(ctx: &RenderCtx<'_>) -> Element {
                 .clip(),
         )
         .with_background(tokens.bg_sidebar)
-        .child(brand)
+        .child(brand);
+    if let Some(controls) = dev_controls {
+        bar = bar.child(roger_kit::spacer()).child(controls);
+    }
+    bar
 }
 
 pub(crate) fn bottom_left_lifted(ctx: &RenderCtx<'_>) -> bool {
