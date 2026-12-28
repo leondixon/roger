@@ -1044,6 +1044,8 @@ pub fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
             "cmd" => modifiers.cmd = true,
+            "mod" if cfg!(target_os = "macos") => modifiers.cmd = true,
+            "mod" => modifiers.ctrl = true,
             "ctrl" => modifiers.ctrl = true,
             "alt" => modifiers.alt = true,
             "shift" => modifiers.shift = true,
