@@ -1,5 +1,5 @@
 use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
-use crate::features::cards::box_composer;
+use crate::features::cards::{box_composer, ComposerSurface};
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
@@ -795,9 +795,7 @@ fn edit_box(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str) -> Element {
         .child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().p(8.0))
-                .with_background(tokens.bg_composer)
-                .with_border(Border::new(1.0, tokens.border_medium))
-                .with_radius(8.0)
+                .with_composer_surface(tokens, false)
                 .child(field),
         )
         .child(buttons)
