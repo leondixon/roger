@@ -319,11 +319,12 @@ fn select_card_text(
 
 pub(crate) const FLOATING_NOTE_CLEARANCE: f32 = 72.0;
 pub(crate) const FLOATING_PILLS_CLEARANCE: f32 = 38.0;
+pub(crate) const FLOATING_PAGER_CLEARANCE: f32 = 42.0;
 
 pub(crate) fn floating_note_layer_with_pills(
     test_id: impl Into<String>,
     body: Element,
-    pills: Option<Element>,
+    above: impl IntoIterator<Item = Element>,
     composer: Element,
 ) -> Element {
     let mut overlay = Element::column(Role::Region)
@@ -334,8 +335,8 @@ pub(crate) fn floating_note_layer_with_pills(
                 .gap(8.0)
                 .shrink(0.0),
         );
-    if let Some(pills) = pills {
-        overlay = overlay.child(pills);
+    for element in above {
+        overlay = overlay.child(element);
     }
     overlay = overlay.child(composer);
     Element::column(Role::Region)

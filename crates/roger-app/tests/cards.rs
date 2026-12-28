@@ -2313,3 +2313,88 @@ Reclaim **~85.0 GB** from `100.87.244.99` via *required* `git worktree prune` in
         "raw markdown leaked into bullet diff: {bullet_text:?}"
     );
 }
+
+fn painted_text(app: &mut TestHarness<impl ViewRenderer>, needle: &str) -> Option<roger_core::Rect> {
+    let frame = app.render_frame().unwrap();
+    frame.paint_list.commands.iter().find_map(|command| match command {
+        PaintCommand::RichText { text, bounds, .. }
+            if text.spans.iter().any(|span| span.text.contains(needle)) =>
+        {
+            Some(*bounds)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_plan_section_pager_stays_above_the_note_bar_while_the_plan_scrolls() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let lines = "Round once, at the end of the sale.\n\n".repeat(40);
+    let artifact = |id: &str, kind: &str, decision: Option<&str>, content: String| OrchArtifact {
+        id: id.into(),
+        task_id: "otask_3".into(),
+        decision_id: decision.map(Into::into),
+        kind: kind.into(),
+        content: Some(content),
+        ..Default::default()
+    };
+    state.artifacts = vec![
+        artifact(
+            "spec",
+            "spec",
+            Some("odec_3"),
+            format!("## Totals\n\n{lines}Last line of totals.\n\n## Coins\n\nPennies count."),
+        ),
+        artifact("notes", "doc", None, "Earlier notes".into()),
+    ];
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Refunds".into(),
+        status: "open".into(),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state.clone());
+
+    for (width, side_chat) in [(1280.0, false), (1100.0, true)] {
+        app = harness(state.clone());
+        app.set_viewport(Size::new(width, 820.0));
+        if side_chat {
+            run(
+                &mut app,
+                json!([{ "op": "click", "test_id": "plan-pill-side_1" }]),
+            );
+        }
+        let body = bounds(&mut app, "plan-document");
+        let dock = bounds(&mut app, "plan-note-dock");
+        assert!(dock.y - body.y > 40.0, "{body:?} {dock:?}");
+        let controls = ["plan-section-previous", "plan-section-next", "stage-more"];
+        let before = controls.map(|id| bounds(&mut app, id));
+        app.scroll("plan-full-screen", 0.0, 100_000.0).unwrap();
+        assert_eq!(controls.map(|id| bounds(&mut app, id)), before);
+        shots(&mut app, &format!("plan-pager-{side_chat}"));
+
+        let last = painted_text(&mut app, "Last line of totals.").unwrap();
+        for control in before {
+            assert!(control.height > 0.0, "{control:?}");
+            assert!(control.y >= dock.y, "{control:?} {dock:?}");
+            assert!(control.y + control.height <= dock.y + dock.height);
+            assert!(last.y + last.height <= control.y, "{last:?} {control:?}");
+        }
+    }
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-section-next" },
+            { "op": "assert_node", "test_id": "plan-section-previous", "label_contains": "Totals" }
+        ]),
+    );
+    let note = bounds(&mut app, "plan-note-dock");
+    let short = painted_text(&mut app, "Pennies count.").unwrap();
+    assert!(short.y + short.height <= bounds(&mut app, "plan-section-next").y);
+    assert!(bounds(&mut app, "plan-section-next").y >= note.y);
+}
