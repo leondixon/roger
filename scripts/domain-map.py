@@ -317,6 +317,151 @@ def read_model():
     return model, list(dict.fromkeys(errors))
 
 
+DECLARATION = re.compile(
+    r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:default|async|unsafe|const(?=\s+(?:async\s+|unsafe\s+)?fn))\s+)*"
+    r"(fn|struct|enum|trait|type|const|static|union)\s+([A-Za-z_]\w*)"
+)
+OWNER = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait)\b(.*)")
+MAX_SNIPPET_LINES = 8
+MAX_SNIPPETS_PER_EDGE = 5
+
+
+class Source:
+    def __init__(self):
+        self.files = {}
+        self.names = {}
+        self.modules = {}
+        for path in sorted((ROOT / "crates").glob("*/src/**/*.rs")):
+            if "tests" in path.relative_to(ROOT).parts or path.name == "tests.rs":
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.files[rel] = lines
+            module = path.parent.name if path.name == "mod.rs" else path.stem
+            self.modules.setdefault(module, []).append(rel)
+            owner = ""
+            for index, line in enumerate(lines):
+                if line == "#[cfg(test)]" and "".join(lines[index + 1 : index + 2]).startswith(("mod ", "pub mod ")):
+                    break
+                header = OWNER.match(line)
+                if header:
+                    subject = re.sub(r"<[^<>]*(?:<[^<>]*>[^<>]*)*>", "", header[1])
+                    subject = subject.split(" for ")[-1].split(" where ")[0].strip(" {:")
+                    owner = re.split(r"[:\s]+", subject)[-1] if subject else ""
+                elif line.startswith("}"):
+                    owner = ""
+                match = DECLARATION.match(line)
+                if match:
+                    self.names.setdefault(match[3], []).append(
+                        (rel, index, match[2], owner if match[1] else "")
+                    )
+
+    def declaration(self, rel, start, kind):
+        kept = []
+        depth = 0
+        cut = False
+        for line in self.files[rel][start:]:
+            stripped = line.strip()
+            if stripped.startswith(("//", "#[")):
+                continue
+            if len(kept) < MAX_SNIPPET_LINES:
+                kept.append(line)
+            else:
+                cut = True
+            depth += line.count("{") - line.count("}")
+            if kind == "fn" and ("{" in line or stripped.endswith(";")):
+                kept[-1] = kept[-1].split("{")[0].rstrip()
+                break
+            if depth <= 0 and (stripped.endswith((";", "}"))):
+                break
+        indent = len(kept[0]) - len(kept[0].lstrip())
+        kept = [line[indent:] for line in kept]
+        if cut:
+            kept += ["    …"] if kind == "fn" else ["    …", "}"]
+        return "\n".join(line for line in kept if line.strip())
+
+    def module_outline(self, rel):
+        found = []
+        for line in self.files[rel]:
+            if line.startswith(("pub fn ", "pub async fn ", "pub(crate) fn ", "pub(crate) async fn ",
+                                "pub struct ", "pub enum ", "pub trait ", "pub(super) fn ", "pub(super) async fn ")):
+                found.append(line.split("{")[0].rstrip(" (;"))
+        if not found:
+            return ""
+        more = ["…"] if len(found) > MAX_SNIPPET_LINES else []
+        return "\n".join(found[:MAX_SNIPPET_LINES] + more)
+
+    def find(self, token, scopes):
+        token = re.sub(r"<.*>|\(.*\)|!$", "", token).removesuffix("::*")
+        if not re.fullmatch(r"(?:[A-Za-z_][\w.]*::)*[A-Za-z_]\w*", token):
+            return None
+        *qualifiers, name = token.split("::")
+        qualifier = qualifiers[-1].removesuffix(".rs") if qualifiers else ""
+
+        def rank(rel):
+            return max((weight for prefix, weight in scopes if rel.startswith(prefix)), default=0)
+
+        def best(candidates, path_of):
+            if not candidates:
+                return None
+            ranked = sorted(candidates, key=lambda c: -rank(path_of(c)))
+            tied = [c for c in ranked if rank(path_of(c)) == rank(path_of(ranked[0]))]
+            return None if rank(path_of(ranked[0])) == 0 and len(tied) > 1 else ranked[0]
+
+        declarations = self.names.get(name, [])
+        if qualifier:
+            declarations = [
+                d for d in declarations
+                if d[3] == qualifier or f"/{qualifier}.rs" in d[0] or f"/{qualifier}/" in d[0]
+            ]
+        types = [d for d in declarations if d[2] != "fn" and not d[3]]
+        if name[0].isupper() and types:
+            declarations = types
+        found = best(declarations, lambda d: d[0])
+        module = best(self.modules.get(name, []), lambda rel: rel) if name not in ("lib", "main", "mod") else None
+        if module and (not found or found[2] == "fn" and not qualifier and rank(module) >= rank(found[0])):
+            code = self.module_outline(module)
+            return {"path": module, "line": 1, "code": code} if code else None
+        if found:
+            rel, index, kind, _ = found
+            return {"path": rel, "line": index + 1, "code": self.declaration(rel, index, kind)}
+        return self.find(qualifier, scopes) if qualifier else None
+
+
+def attach_code(model):
+    source = Source()
+    paths = {}
+    for domain in model["domains"]:
+        paths[domain["id"]] = [(prefix, 2) for prefix in path_prefixes(domain["paths"])]
+    snippets = {}
+    edges = model["seams"] + [edge for domain in model["domains"] for edge in domain["wiring"]]
+    for edge in edges:
+        target = paths[edge["to"].split("/")[0]]
+        origin = [(prefix, 1) for prefix, _ in paths[edge["from"].split("/")[0]]]
+        keys = []
+        for ticked in TICKED.findall(edge["contract"]):
+            for token in expand(ticked):
+                snippet = source.find(token, target + origin)
+                if not snippet or "$(" in snippet["code"]:
+                    continue
+                key = f"{snippet['path']}:{snippet['line']}"
+                snippets[key] = snippet
+                if key not in keys:
+                    keys.append(key)
+        edge["code"] = keys[:MAX_SNIPPETS_PER_EDGE]
+    used = {key for edge in edges for key in edge["code"]}
+    model["snippets"] = {key: value for key, value in snippets.items() if key in used}
+
+
+def path_prefixes(cell):
+    prefixes = []
+    for token in TICKED.findall(cell):
+        prefix = token.split("{")[0]
+        if prefix.startswith("crates/"):
+            prefixes.append(prefix)
+    return prefixes
+
+
 def head_commit():
     result = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
@@ -347,6 +492,8 @@ def main():
     if errors:
         print("\n".join(errors), file=sys.stderr)
         sys.exit(f"{len(errors)} problem(s) in the domain docs")
+    if not args.check:
+        attach_code(model)
     if args.json:
         print(json.dumps(model, ensure_ascii=False, indent=2))
         return

@@ -70,6 +70,13 @@ th { font-size: 12px; color: var(--muted); font-weight: 600; }
 tbody tr:last-child td { border-bottom: 0; }
 .edges th:nth-child(2), .edges td:nth-child(2) { min-width: 0; width: 1%; }
 tbody tr[data-edge]:hover { background: var(--code); }
+.edges tr[data-edge] td { border-bottom: 0; }
+.edges tbody:not(:last-child) .code-row td { border-bottom: 1px solid var(--border); }
+.edges .code-row td { padding-top: 0; }
+.snippets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 8px; margin-top: 6px; }
+.snippet { margin: 0; min-width: 0; }
+.snippet figcaption { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.snippet pre { margin: 2px 0 0; padding: 8px 10px; background: var(--code); }
 .graph { overflow-x: auto; margin-top: 16px; }
 .canvas { position: relative; margin: 0 auto; }
 .canvas svg { position: absolute; left: 0; top: 0; overflow: visible; }
@@ -285,15 +292,23 @@ dd { margin: 2px 0 0; }
     return '<a href="#/' + escapeHtml(id) + '"' + (outside ? ' data-neighbour="' + escapeHtml(domainOf(id)) + '"' : "") + ">" + inline(label) + "</a>";
   }
 
+  function contractBlock(edge) {
+    var code = (edge.code || []).map(function (key) {
+      var snippet = model.snippets[key];
+      return '<figure class="snippet"><figcaption>' + escapeHtml(snippet.path.replace(/^crates\//, "") + ":" + snippet.line) +
+        "</figcaption><pre><code>" + escapeHtml(snippet.code) + "</code></pre></figure>";
+    }).join("");
+    return '<div class="contract">' + inline(edge.contract) + "</div>" + (code ? '<div class="snippets">' + code + "</div>" : "");
+  }
+
   function edgeTable(edges, here, keyOf) {
     if (!edges.length) return '<p class="muted">None.</p>';
-    return table(["From", "", "To", "Contract", "Purpose"], edges.map(function (edge) {
+    return '<div class="scroll"><table class="edges"><thead><tr><th>From</th><th></th><th>To</th><th>Purpose</th></tr></thead>' + edges.map(function (edge) {
       var key = keyOf ? ' data-wire="' + escapeHtml(pairKey(keyOf(edge.from), keyOf(edge.to))) + '"' : "";
-      return {
-        attrs: ' data-edge="' + escapeHtml(edge.from + " " + edge.to) + '"' + key,
-        cells: [endpoint(edge.from, here), edge.twoWay ? "&harr;" : "&rarr;", endpoint(edge.to, here), inline(edge.contract), inline(edge.purpose)]
-      };
-    }), "edges");
+      return '<tbody><tr data-edge="' + escapeHtml(edge.from + " " + edge.to) + '"' + key + "><td>" + endpoint(edge.from, here) +
+        "</td><td>" + (edge.twoWay ? "&harr;" : "&rarr;") + "</td><td>" + endpoint(edge.to, here) + "</td><td>" + inline(edge.purpose) +
+        '</td></tr><tr class="code-row"><td colspan="4">' + contractBlock(edge) + "</td></tr></tbody>";
+    }).join("") + "</table></div>";
   }
 
   function eventTables(list, withSub) {
