@@ -377,6 +377,7 @@ pub async fn resume_after_restart(state: AppState) {
             prepared.effective_agent_id,
             prepared.auto_routed,
             prepared.context_items,
+            prepared.requested_node_id,
             stream_id,
             cancel_rx,
             initial_snapshot,
@@ -432,6 +433,7 @@ struct PreparedChatSend {
     effective_agent_id: String,
     auto_routed: bool,
     context_items: Vec<AttachedContextItem>,
+    requested_node_id: Option<String>,
 }
 
 fn prepare_chat_send(
@@ -510,10 +512,11 @@ fn prepare_chat_send(
         }
     }
 
+    let requested_node_id = req.requested_node_id.clone();
     if chat.is_orchestrator {
         state
             .workers
-            .set_pending_launcher_node(req.requested_node_id.clone());
+            .set_pending_launcher_node(requested_node_id.clone());
     }
     let context_items = req.context_items.clone();
     let user_message = state
@@ -539,6 +542,7 @@ fn prepare_chat_send(
         effective_agent_id,
         auto_routed,
         context_items,
+        requested_node_id,
     })
 }
 
@@ -597,8 +601,13 @@ async fn try_register_active_stream(
     Ok((stream_id, cancel_rx, snapshot))
 }
 
-async fn chat_context_block(state: &AppState, chat: &Chat, attached_context: &str) -> String {
-    let primary = if chat.is_orchestrator {
+async fn chat_context_block(
+    state: &AppState,
+    chat: &Chat,
+    attached_context: &str,
+    requested_node_id: Option<&str>,
+) -> String {
+    let mut primary = if chat.is_orchestrator {
         crate::coordination::orchestrator::build_orchestrator_context_block(state).await
     } else {
         crate::coordination::orchestrator::domain_context::format_project_domain_context(
@@ -608,6 +617,16 @@ async fn chat_context_block(state: &AppState, chat: &Chat, attached_context: &st
         )
         .unwrap_or_default()
     };
+    if chat.is_orchestrator {
+        if let Some(pin) = requested_node_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        {
+            primary.push_str(&format!(
+                "\n\nNote: The user explicitly pinned execution to `{pin}` in the launcher for this turn."
+            ));
+        }
+    }
     [primary.as_str(), attached_context]
         .into_iter()
         .filter(|part| !part.trim().is_empty())
@@ -619,6 +638,7 @@ async fn retarget_orchestrator_chat(
     state: &AppState,
     chat: Chat,
     attached_context: &str,
+    requested_node_id: Option<&str>,
 ) -> Option<Retarget> {
     let (agent_id, model) = resolve_orchestrator_dispatcher_agent_and_model(&state.db);
     if LimitProvider::from_agent(&agent_id)
@@ -644,7 +664,7 @@ async fn retarget_orchestrator_chat(
     state.events.publish(ServerEvent::ChatUpdated(chat.clone()));
     state.acp_manager.evict_chat_sessions(&chat.id).await;
     Some(Retarget {
-        context_block: chat_context_block(state, &chat, attached_context).await,
+        context_block: chat_context_block(state, &chat, attached_context, requested_node_id).await,
         agent_id: chat.agent_id,
         model: chat.model,
     })
@@ -660,6 +680,7 @@ fn spawn_chat_stream_task(
     effective_agent_id: String,
     auto_routed: bool,
     attached_context_items: Vec<AttachedContextItem>,
+    requested_node_id: Option<String>,
     stream_id: String,
     cancel_rx: oneshot::Receiver<()>,
     initial_snapshot: ActiveStreamSnapshot,
@@ -749,7 +770,9 @@ fn spawn_chat_stream_task(
             }
         }
         let attached_context = context_parts.join("\n\n");
-        let context_block = chat_context_block(&state, &chat, &attached_context).await;
+        let context_block =
+            chat_context_block(&state, &chat, &attached_context, requested_node_id.as_deref())
+                .await;
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
         let workspace_override = chat
@@ -774,8 +797,17 @@ fn spawn_chat_stream_task(
         let acp_mgr = state.acp_manager.clone();
         let turn_handle = if auto_routed && turn_req.agent_id != "mock" {
             let retarget = {
-                let (state, chat) = (state.clone(), chat.clone());
-                move || async move { retarget_orchestrator_chat(&state, chat, &attached_context).await }
+                let (state, chat, requested_node_id) =
+                    (state.clone(), chat.clone(), requested_node_id.clone());
+                move || async move {
+                    retarget_orchestrator_chat(
+                        &state,
+                        chat,
+                        &attached_context,
+                        requested_node_id.as_deref(),
+                    )
+                    .await
+                }
             };
             tokio::spawn(fallback::run_turn_with_fallback(
                 state.clone(),
@@ -1033,6 +1065,7 @@ async fn spawn_sse_chat_stream(
     effective_agent_id: String,
     auto_routed: bool,
     attached_context_items: Vec<AttachedContextItem>,
+    requested_node_id: Option<String>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let (sse_tx, sse_rx) = mpsc::channel::<Result<Event, Infallible>>(128);
     let (stream_id, cancel_rx, initial_snapshot) = insert_active_stream(&state, &chat).await;
@@ -1046,6 +1079,7 @@ async fn spawn_sse_chat_stream(
         effective_agent_id,
         auto_routed,
         attached_context_items,
+        requested_node_id,
         stream_id,
         cancel_rx,
         initial_snapshot,
@@ -1111,6 +1145,7 @@ async fn send_chat_message(
         prepared.effective_agent_id,
         prepared.auto_routed,
         prepared.context_items,
+        prepared.requested_node_id,
         stream_id,
         cancel_rx,
         initial_snapshot,
@@ -1163,6 +1198,7 @@ async fn stream_chat_message(
         prepared.effective_agent_id,
         prepared.auto_routed,
         prepared.context_items,
+        prepared.requested_node_id,
     )
     .await
     .into_response()

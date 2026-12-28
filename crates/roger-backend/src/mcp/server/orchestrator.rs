@@ -437,6 +437,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     "unclassified_reason": { "type": "string" },
                     "routing_slot": { "type": "string", "enum": worker_slot_enum_json() },
                     "parent_task_id": { "type": "string", "description": "Existing thread to add the sub-threads to, instead of title, goal and project_id." },
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target for the parent and its sub-threads: 'auto', 'local', or a paired worker node id ('node_...')." },
                     "items": subthread_items_schema()
                 },
                 "required": ["items"],
@@ -1287,6 +1288,18 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
             .map(str::to_string)
             .unwrap_or(resolved.work_type)
     };
+    let pending_launcher_node = state
+        .workers
+        .take_pending_launcher_node()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let arg_node = arg_str(args, "requested_node_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let requested_node_id = match pending_launcher_node {
+        Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
+        pending => arg_node.or(pending),
+    };
     let parent = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -1299,6 +1312,7 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
             routing_slot: Some(resolved.slot),
             base_routing_slot: Some(resolved.base_slot),
             slot_escalation_reason: resolved.escalation_reason,
+            requested_node_id,
             ..Default::default()
         },
     )?;
