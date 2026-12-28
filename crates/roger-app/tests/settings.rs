@@ -838,7 +838,7 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
         shots(&mut app, "workers-busy-update");
         assert_eq!(
             clicked(&mut app, button),
-            UiAction::Settings(SettingsAction::UpdateBusyWorker {
+            UiAction::from(SettingsAction::UpdateBusyWorker {
                 id: "omarchy".into(),
                 force
             })
