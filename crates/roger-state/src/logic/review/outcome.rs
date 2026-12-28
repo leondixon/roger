@@ -84,6 +84,41 @@ fn is_file_list_section(line: &str) -> bool {
         .is_some_and(|(title, _)| is_file_list_title(&ascii_words(title)))
 }
 
+fn is_domains_section_title(words: &str) -> bool {
+    matches!(
+        words,
+        "domains & subdomains"
+            | "domains and subdomains"
+            | "domains & subdomains touched"
+            | "domains and subdomains touched"
+            | "touched domains"
+            | "domains touched"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DomainsSectionLine {
+    HeadingOnly,
+    Inline,
+}
+
+fn match_domains_section_line(line: &str) -> Option<DomainsSectionLine> {
+    let plain = runs_to_plain_text(&parse_outcome_inline_runs(line));
+    if let Some((title, rest)) = plain.split_once(':') {
+        if is_domains_section_title(&ascii_words(title)) {
+            return Some(if trim(rest).is_empty() {
+                DomainsSectionLine::HeadingOnly
+            } else {
+                DomainsSectionLine::Inline
+            });
+        }
+    }
+    if is_domains_section_title(&filler_words(&plain)) {
+        return Some(DomainsSectionLine::HeadingOnly);
+    }
+    None
+}
+
 fn filler_words(text: &str) -> String {
     ascii_words(text.trim_end_matches(|c| is_space(c) || c == ':' || c == '-'))
 }
@@ -741,11 +776,20 @@ struct RawOutcome {
     truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum DomainsSkip {
+    #[default]
+    None,
+    AfterHeading,
+    InList,
+}
+
 #[derive(Default)]
 struct BlockReader<'a> {
     blocks: Vec<RawBlock>,
     paragraph: Vec<&'a str>,
     in_file_list: bool,
+    domains_skip: DomainsSkip,
     truncated: bool,
 }
 
@@ -799,9 +843,17 @@ impl<'a> BlockReader<'a> {
         self.flush_paragraph();
         let plain = runs_to_plain_text(&parse_outcome_inline_runs(title));
         self.in_file_list = is_file_list_section(&format!("{plain}:"));
+        self.domains_skip = if is_domains_section_title(&filler_words(&plain)) {
+            DomainsSkip::AfterHeading
+        } else {
+            DomainsSkip::None
+        };
         if self.in_file_list {
             self.truncated = true;
-        } else if !plain.is_empty() && !is_filler_heading(&plain) {
+        } else if self.domains_skip == DomainsSkip::None
+            && !plain.is_empty()
+            && !is_filler_heading(&plain)
+        {
             self.blocks.push(RawBlock::Heading(title.to_string()));
         }
     }
@@ -868,10 +920,14 @@ impl<'a> BlockReader<'a> {
         if line.is_empty() {
             self.flush_paragraph();
             self.in_file_list = false;
+            if self.domains_skip == DomainsSkip::InList {
+                self.domains_skip = DomainsSkip::None;
+            }
             return 1;
         }
         let fence = &line[..line.len() - line.trim_start_matches('`').len()];
         if fence.len() >= 3 {
+            self.domains_skip = DomainsSkip::None;
             return self.read_fence(fence, lines);
         }
         if let Some(title) = match_heading(line) {
@@ -881,10 +937,28 @@ impl<'a> BlockReader<'a> {
         if is_file_list_section(line) {
             self.flush_paragraph();
             self.in_file_list = true;
+            self.domains_skip = DomainsSkip::None;
             self.truncated = true;
             return 1;
         }
+        if let Some(kind) = match_domains_section_line(line) {
+            self.flush_paragraph();
+            self.in_file_list = false;
+            self.domains_skip = match kind {
+                DomainsSectionLine::HeadingOnly => DomainsSkip::AfterHeading,
+                DomainsSectionLine::Inline => DomainsSkip::None,
+            };
+            return 1;
+        }
         let bullet = strip_bullet(line);
+        if self.domains_skip != DomainsSkip::None {
+            let indented = lines[0].chars().take_while(|c| is_space(*c)).count() >= 2;
+            if bullet.is_some() || (self.domains_skip == DomainsSkip::InList && indented) {
+                self.domains_skip = DomainsSkip::InList;
+                return 1;
+            }
+            self.domains_skip = DomainsSkip::None;
+        }
         if self.in_file_list {
             if bullet.is_some() || is_pure_path_line(line) {
                 self.truncated = true;
