@@ -1,5 +1,6 @@
 use crate::features::composer::{
-    attach_button, field, menus, note_attach_button, send, surface_id, unpadded_tray, Composer,
+    attach_button, field, menus, note_attach_button, prefix, send, subtle_note_attach_button,
+    subtle_note_send, surface_id, unpadded_tray, Composer,
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -319,14 +320,6 @@ fn select_card_text(
 pub(crate) const FLOATING_NOTE_CLEARANCE: f32 = 72.0;
 pub(crate) const FLOATING_PILLS_CLEARANCE: f32 = 38.0;
 
-pub(crate) fn floating_note_layer(
-    test_id: impl Into<String>,
-    body: Element,
-    composer: Element,
-) -> Element {
-    floating_note_layer_with_pills(test_id, body, None, composer)
-}
-
 pub(crate) fn floating_note_layer_with_pills(
     test_id: impl Into<String>,
     body: Element,
@@ -358,18 +351,16 @@ pub(crate) fn floating_note_layer_with_pills(
         .child(overlay)
 }
 
-fn floating_note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>, show_send: bool) -> Element {
+fn floating_note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let surface = surface_id(props);
     let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
     let chips = unpadded_tray(ctx, props.draft);
-    let mut row = Element::row(Role::Region)
+    let row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::End).gap(7.0))
         .child(compact_field(ctx, props, None))
-        .child(note_attach_button(ctx, props));
-    if show_send {
-        row = row.child(send(ctx, props));
-    }
+        .child(note_attach_button(ctx, props))
+        .child(send(ctx, props));
     let shadow = Shadow {
         offset_x: 0.0,
         offset_y: 4.0,
@@ -416,7 +407,109 @@ fn floating_note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>, show_send: 
     box_el.child(row).children(menus(ctx, props))
 }
 
-pub(crate) fn floating_note_dock(
+pub(crate) fn flat_note_dock_layer(
+    test_id: impl Into<String>,
+    body: Element,
+    pills: Option<Element>,
+    composer: Element,
+) -> Element {
+    let mut dock = Element::column(Role::Region)
+        .with_test_id(test_id.into())
+        .with_style(LayoutStyle::column().w_full().shrink(0.0));
+    if let Some(pills) = pills {
+        dock = dock.child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::new(6.0, 16.0, 6.0, 16.0))
+                        .shrink(0.0),
+                )
+                .child(pills),
+        );
+    }
+    dock = dock.child(composer);
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .child(body)
+        .child(dock)
+}
+
+fn flat_decision_note_composer(
+    ctx: &RenderCtx<'_>,
+    props: &Composer<'_>,
+    show_send: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let surface = surface_id(props);
+    let pref = prefix(props);
+    let attach_id = format!("{pref}-attach");
+    let send_id = format!("{pref}-send");
+    let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
+    let hovered = ctx.is_hovered(&surface)
+        || ctx.is_hovered(props.field)
+        || ctx.is_hovered(&attach_id)
+        || ctx.is_hovered(&send_id);
+    let active = focused || hovered || props.has_content(ctx);
+    let chips = unpadded_tray(ctx, props.draft);
+    let mut row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().align(Align::End).gap(6.0))
+        .child(compact_field(ctx, props, None))
+        .child(subtle_note_attach_button(ctx, props, active));
+    if show_send {
+        row = row.child(subtle_note_send(ctx, props, active));
+    }
+    let top_rule = Element::container(Role::Separator)
+        .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
+        .with_background(if focused {
+            tokens.accent_border
+        } else if hovered {
+            tokens.border_medium
+        } else {
+            tokens.border_subtle
+        });
+    let mut inner = Element::column(Role::Region).with_style(
+        LayoutStyle::column()
+            .w_full()
+            .gap(6.0)
+            .padding(Edges::new(8.0, 18.0, 8.0, 22.0))
+            .shrink(0.0),
+    );
+    if let Some(chips) = chips {
+        inner = inner.child(chips);
+    }
+    let mut container = Element::column(Role::Region)
+        .with_test_id(surface)
+        .with_normal_tracking()
+        .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .with_action(UiAction::Ui(UiCommand::Focus {
+            id: props.field.to_string(),
+        }))
+        .accepts_files()
+        .child(top_rule)
+        .child(inner.child(row))
+        .children(menus(ctx, props));
+    let bg = if focused {
+        tokens.accent_color.with_alpha(0.06)
+    } else if hovered {
+        tokens.bg_surface_hover
+    } else {
+        Color::TRANSPARENT
+    };
+    if bg.a > 0.0 {
+        container = container.with_background(bg);
+    }
+    container
+}
+
+pub(crate) fn flat_decision_note_dock(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
     placeholder: &str,
@@ -435,10 +528,10 @@ pub(crate) fn floating_note_dock(
         stop: None,
         catch_all: false,
     };
-    floating_note_composer(ctx, &props, true)
+    flat_decision_note_composer(ctx, &props, true)
 }
 
-pub(crate) fn floating_step_note(
+pub(crate) fn flat_step_note(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
     question_id: &str,
@@ -459,5 +552,27 @@ pub(crate) fn floating_step_note(
         stop: None,
         catch_all: false,
     };
-    floating_note_composer(ctx, &props, show_send)
+    flat_decision_note_composer(ctx, &props, show_send)
+}
+
+pub(crate) fn floating_note_dock(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    placeholder: &str,
+    send_label: &str,
+) -> Element {
+    let field = note_field(decision_id);
+    let draft = decision_draft_key(decision_id);
+    let props = Composer {
+        field: &field,
+        draft: &draft,
+        value: ctx.state.decision_note(decision_id),
+        placeholder,
+        lines: 1..=5,
+        submit: CardsAction::SubmitNote.into(),
+        send_label,
+        stop: None,
+        catch_all: false,
+    };
+    floating_note_composer(ctx, &props)
 }

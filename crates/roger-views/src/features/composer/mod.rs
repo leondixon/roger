@@ -42,7 +42,7 @@ impl Composer<'_> {
         ctx.state.features.composer.extras.get(self.draft)
     }
 
-    fn has_content(&self, ctx: &RenderCtx<'_>) -> bool {
+    pub(crate) fn has_content(&self, ctx: &RenderCtx<'_>) -> bool {
         !self.value.trim().is_empty() || self.extras(ctx).is_some_and(|e| *e != Default::default())
     }
 
@@ -263,6 +263,100 @@ pub fn note_attach_button(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element 
     button
 }
 
+pub fn subtle_note_attach_button(
+    ctx: &RenderCtx<'_>,
+    props: &Composer<'_>,
+    active: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let id = format!("{}-attach", prefix(props));
+    let hovered = ctx.is_hovered(&id);
+    let ink = if hovered {
+        tokens.text_primary
+    } else if active {
+        tokens.text_muted
+    } else {
+        tokens.text_muted.with_alpha(0.45)
+    };
+    let pick = ComposerAction::PickFiles {
+        draft: props.draft.to_string(),
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label("Attach files or images")
+        .with_tooltip("Attach files or images (⌘U)")
+        .with_action(pick.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_radius(13.0)
+        .with_style(
+            LayoutStyle::row()
+                .w(26.0)
+                .h(26.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(IconKind::Paperclip, ink, 13.0));
+    if hovered {
+        button = button.with_background(tokens.bg_surface_hover);
+    }
+    button
+}
+
+pub fn subtle_note_send(ctx: &RenderCtx<'_>, props: &Composer<'_>, active: bool) -> Element {
+    let tokens = ctx.tokens;
+    let enabled = props.has_content(ctx) && props.files_ready(ctx);
+    let id = format!("{}-send", prefix(props));
+    let hovered = ctx.is_hovered(&id);
+    let key = if ctx.state.send_with_cmd_enter {
+        "⌘Enter"
+    } else {
+        "Enter"
+    };
+    let tooltip = format!("{} ({key})", props.send_label);
+    if enabled {
+        return send_button(
+            &id,
+            true,
+            false,
+            26.0,
+            props.submit.clone(),
+            hovered,
+            tokens,
+        )
+        .with_label(props.send_label)
+        .with_tooltip(tooltip);
+    }
+    let icon_color = if active {
+        tokens.text_muted.with_alpha(0.75)
+    } else {
+        tokens.text_muted.with_alpha(0.35)
+    };
+    let mut button = Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(props.send_label)
+        .with_tooltip(tooltip)
+        .with_style(
+            LayoutStyle::row()
+                .w(26.0)
+                .h(26.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .with_radius(13.0)
+        .with_action(props.submit.clone())
+        .with_disabled(true)
+        .with_focusable(false)
+        .with_cursor(CursorKind::Default)
+        .child(Element::icon(IconKind::ArrowUp, icon_color, 14.0));
+    if active {
+        button = button.with_background(tokens.bg_surface_active.with_alpha(0.45));
+    }
+    button
+}
+
 pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     let tokens = ctx.tokens;
     let has_content = props.has_content(ctx);
@@ -325,7 +419,7 @@ pub fn send(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
     .with_tooltip(tooltip)
 }
 
-fn prefix<'a>(props: &Composer<'a>) -> &'a str {
+pub(crate) fn prefix<'a>(props: &Composer<'a>) -> &'a str {
     props.field.strip_suffix("-input").unwrap_or(props.field)
 }
 
