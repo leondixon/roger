@@ -447,7 +447,7 @@ pub(super) fn build_plan_step_decision(
             .filter(|status| status.step_updated && inline_diff_open)
             .map(|status| build_question_inline_diff_drawer(ctx, &dec.id, question_id, status));
 
-        let list = decision_option_list_with(ctx, dec, "Plan decision options", true, false)
+        let list = decision_option_list_with(ctx, dec, "Plan decision options", true)
             .child(divider(tokens));
 
         container = container
@@ -975,7 +975,7 @@ pub(super) fn build_plan_step_approve(
         body = body.child(settled_list);
     } else if let Some(dec) = decision.filter(|d| !d.options.is_empty()) {
         body = body
-            .child(decision_option_list_with(ctx, dec, "Plan options", false, false))
+            .child(decision_option_list_with(ctx, dec, "Plan options", false))
             .child(divider(tokens));
     }
 
