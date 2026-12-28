@@ -51,10 +51,18 @@ pub mod field {
     pub const WORKER_URL: &str = "settings-field-worker-url";
     pub const WORKER_TOKEN: &str = "settings-field-worker-token";
     pub const WORKER_MAX_SLOTS_PREFIX: &str = "settings-field-worker-max-slots-";
+    pub const WORKER_PROJECTS_ROOT_PREFIX: &str = "settings-field-worker-projects-root-";
+    pub const PROJECTS_ROOT: &str = "settings-field-projects-root";
+    pub const GITHUB_TOKEN_OWNER: &str = "settings-field-github-token-owner";
+    pub const GITHUB_TOKEN_VALUE: &str = "settings-field-github-token-value";
     pub const WORKER: [&str; 3] = [WORKER_NAME, WORKER_URL, WORKER_TOKEN];
 
     pub fn worker_max_slots(id: &str) -> String {
         format!("{WORKER_MAX_SLOTS_PREFIX}{id}")
+    }
+
+    pub fn worker_projects_root(id: &str) -> String {
+        format!("{WORKER_PROJECTS_ROOT_PREFIX}{id}")
     }
     pub const HUB_ADDRESS: &str = "settings-field-hub-address";
     pub const HUB_TOKEN: &str = "settings-field-hub-token";
@@ -158,6 +166,14 @@ impl AppState {
         if id == field::HUB_ADDRESS {
             return self.prefs.hub.address.as_deref().unwrap_or("");
         }
+        if id == field::PROJECTS_ROOT
+            && self.settings_open
+            && self.features.shell.project_editor.is_none()
+        {
+            if let Some(picked) = self.native.picked_directory.as_deref() {
+                return picked;
+            }
+        }
         let Some(settings) = &self.settings else {
             return "";
         };
@@ -167,6 +183,7 @@ impl AppState {
             field::LINEAR_KEY => &settings.linear_api_key,
             field::SLACK_TOKEN => &settings.slack_user_token,
             field::NODE_ROUTING_INSTRUCTIONS => &settings.node_routing_instructions,
+            field::PROJECTS_ROOT => &settings.projects_root,
             _ => "",
         }
     }
@@ -189,6 +206,7 @@ impl AppState {
             field::LINEAR_KEY => &settings.linear_api_key,
             field::SLACK_TOKEN => &settings.slack_user_token,
             field::NODE_ROUTING_INSTRUCTIONS => &settings.node_routing_instructions,
+            field::PROJECTS_ROOT => &settings.projects_root,
             _ => "",
         }
     }

@@ -12,7 +12,8 @@ use roger_protocol::{
     WorkerPairProbePreview, WorkerPairProbeState,
 };
 use roger_state::features::cards::worker_pair::{
-    worker_pair_name_field, worker_pair_token_field, worker_pair_url_field,
+    worker_pair_name_field, worker_pair_projects_root_field, worker_pair_token_field,
+    worker_pair_url_field,
 };
 use roger_state::DeckCard;
 
@@ -146,6 +147,14 @@ pub fn build_worker_pair_card(
 
     content = content
         .child(view.token_section())
+        .child(view.field_block(
+            "worker-pair-projects-root",
+            "Projects folder on that machine",
+            &worker_pair_projects_root_field(&pair_card.id),
+            ctx.state.effective_projects_root(pair_card),
+            "~/coding",
+            Secrecy::Open,
+        ))
         .child(view.auto_sync_checkbox());
 
     if let Some(WorkerPairProbeState::Passed(preview)) = &pair_card.probe {
@@ -647,5 +656,53 @@ fn mismatch_warning(kind: WorkerMismatchKind) -> &'static str {
         }
         WorkerMismatchKind::DifferentBuild => "Warning: worker is on a different build lineage.",
         WorkerMismatchKind::Unknown => "Warning: worker version mismatch detected.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render_view;
+    use roger_core::{AccentName, CanvasMode, Size, ThemeMode, UiAction, ViewMode};
+    use roger_protocol::WorkerPairCard;
+    use roger_state::features::cards::worker_pair::worker_pair_projects_root_field;
+    use roger_state::{AppState, ConnectionStatus};
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn worker_pair_card_renders_projects_folder_field() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.features.settings.worker_pair_cards = vec![WorkerPairCard {
+            id: "wpair-1".to_string(),
+            name: "Mac Mini".to_string(),
+            worker_url: "http://100.64.1.2:47822".to_string(),
+            has_token: true,
+            auto_sync_configs: true,
+            projects_root: None,
+            ..Default::default()
+        }];
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 900.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let field = frame
+            .ui_tree
+            .find_by_test_id(&worker_pair_projects_root_field("wpair-1"))
+            .expect("projects root field");
+        assert_eq!(field.label, "Projects folder on that machine");
+        assert_eq!(field.value.as_deref(), Some("~/coding"));
     }
 }
