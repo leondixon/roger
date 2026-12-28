@@ -890,3 +890,107 @@ fn actively_building_threads_stay_out_of_card_deck_and_open_inspector() {
             .any(|card| card.task_id == "t3")
     );
 }
+
+#[test]
+fn compute_popover_shows_worker_load_stages_bars_and_omits_gpu_when_absent() {
+    let mut state = loaded();
+    state.tasks[3].node_id = Some("w-pausing".into());
+    state.tasks[3].node_name = Some("Mac Studio".into());
+    state.workers = vec![
+        WorkerNodeView {
+            id: "w-open".into(),
+            name: "Mac Mini".into(),
+            status: WorkerNodeStatus::Online,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 38.0,
+                gpu_pct: Some(25.0),
+                ram_pct: 52.0,
+                active_slots: 1,
+                max_slots: 4,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Open,
+                    reason: None,
+                    since: None,
+                    caps: LoadCaps {
+                        cpu_pct: 90,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "w-holding".into(),
+            name: "Linux Box".into(),
+            status: WorkerNodeStatus::Online,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 88.0,
+                gpu_pct: None,
+                ram_pct: 64.0,
+                active_slots: 2,
+                max_slots: 4,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Holding,
+                    reason: Some("CPU at 88% (cap 85%)".into()),
+                    since: None,
+                    caps: LoadCaps {
+                        cpu_pct: 85,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "w-pausing".into(),
+            name: "Mac Studio".into(),
+            status: WorkerNodeStatus::Online,
+            telemetry: WorkerTelemetry {
+                cpu_pct: 94.0,
+                gpu_pct: Some(91.0),
+                ram_pct: 89.0,
+                active_slots: 1,
+                max_slots: 6,
+                load: Some(WorkerLoad {
+                    stage: LoadStage::Pausing,
+                    reason: Some("RAM at 89% (cap 85%)".into()),
+                    since: None,
+                    caps: LoadCaps {
+                        cpu_pct: 90,
+                        gpu_pct: 85,
+                        ram_pct: 85,
+                    },
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ];
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-compute-strip" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "assert_node", "test_id": "dock-worker-stage-w-open", "label_contains": "Open" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-w-open-cpu", "label_contains": "38% (cap 90%)" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-w-open-gpu", "label_contains": "25% (cap 85%)" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-w-open-ram", "label_contains": "52% (cap 85%)" },
+            { "op": "assert_node", "test_id": "dock-worker-counts-w-open", "label_contains": "1 running" },
+            { "op": "assert_absent", "test_id": "dock-worker-reason-w-open" },
+            { "op": "assert_node", "test_id": "dock-worker-stage-w-holding", "label_contains": "Holding" },
+            { "op": "assert_node", "test_id": "dock-worker-reason-w-holding", "label_contains": "CPU at 88% (cap 85%)" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-w-holding-cpu", "label_contains": "88% (cap 85%)" },
+            { "op": "assert_absent", "test_id": "dock-worker-bar-w-holding-gpu" },
+            { "op": "assert_node", "test_id": "dock-worker-bar-w-holding-ram", "label_contains": "64% (cap 85%)" },
+            { "op": "assert_node", "test_id": "dock-worker-stage-w-pausing", "label_contains": "Pausing" },
+            { "op": "assert_node", "test_id": "dock-worker-reason-w-pausing", "label_contains": "RAM at 89% (cap 85%)" },
+            { "op": "assert_node", "test_id": "dock-worker-counts-w-pausing", "label_contains": "1 running · 1 paused" }
+        ]),
+    );
+}

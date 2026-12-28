@@ -465,17 +465,17 @@ impl AppState {
         }
     }
 
-    fn save_worker_max_slots_value(&mut self, id: &str, current: u32, value: u32) {
+    fn save_worker_max_slots_value(&mut self, id: &str, current: Option<u32>, value: Option<u32>) {
         let field_id = field::worker_max_slots(id);
-        self.features
-            .shell
-            .fields
-            .insert(field_id, value.to_string());
+        self.features.shell.fields.insert(
+            field_id,
+            value.map(|v| v.to_string()).unwrap_or_default(),
+        );
         if value != current {
             let effect = self.request(WorkerCommand::Update {
                 id: id.to_string(),
                 body: PatchWorkerReq {
-                    max_slots_override: Some(Some(value)),
+                    max_slots_override: Some(value),
                     ..Default::default()
                 },
             });
@@ -495,24 +495,31 @@ impl AppState {
             });
             self.save_number(setting, value);
         }
-        let workers: Vec<(String, u32)> = self
+        let workers: Vec<(String, Option<u32>)> = self
             .workers
             .iter()
-            .map(|w| (w.id.clone(), effective_worker_max_slots(w)))
+            .map(|w| (w.id.clone(), w.max_slots_override))
             .collect();
         for (id, current) in workers {
             let field_id = field::worker_max_slots(&id);
             if !self.features.shell.fields.contains_key(&field_id) {
                 continue;
             }
-            let typed = self.form_text(&field_id).parse::<i64>().ok();
-            let value = typed.map_or(current, |typed| {
-                let clamped = typed.clamp(
-                    i64::from(WORKER_MAX_SLOTS_MIN),
-                    i64::from(WORKER_MAX_SLOTS_MAX),
-                );
-                u32::try_from(clamped).unwrap_or(current)
-            });
+            let text = self.form_text(&field_id);
+            let value = if text.is_empty() {
+                None
+            } else {
+                match text.parse::<i64>().ok() {
+                    Some(typed) => {
+                        let clamped = typed.clamp(
+                            i64::from(WORKER_MAX_SLOTS_MIN),
+                            i64::from(WORKER_MAX_SLOTS_MAX),
+                        );
+                        u32::try_from(clamped).ok().or(current)
+                    }
+                    None => current,
+                }
+            };
             self.save_worker_max_slots_value(&id, current, value);
         }
     }
@@ -534,19 +541,28 @@ impl AppState {
                 self.save_number(setting, value);
             }
         }
-        let workers: Vec<(String, u32)> = self
+        let workers: Vec<(String, Option<u32>)> = self
             .workers
             .iter()
-            .map(|w| (w.id.clone(), effective_worker_max_slots(w)))
+            .map(|w| (w.id.clone(), w.max_slots_override))
             .collect();
         for (id, current) in workers {
             let field_id = field::worker_max_slots(&id);
-            let text = self.form_text(&field_id);
-            let value = text.parse::<u32>().ok();
-            let Some(value) =
-                value.filter(|v| (WORKER_MAX_SLOTS_MIN..=WORKER_MAX_SLOTS_MAX).contains(v))
-            else {
+            if !self.features.shell.fields.contains_key(&field_id) {
                 continue;
+            }
+            let text = self.form_text(&field_id);
+            let value = if text.is_empty() {
+                None
+            } else {
+                let Some(parsed) = text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|v| (WORKER_MAX_SLOTS_MIN..=WORKER_MAX_SLOTS_MAX).contains(v))
+                else {
+                    continue;
+                };
+                Some(parsed)
             };
             if value == current {
                 continue;

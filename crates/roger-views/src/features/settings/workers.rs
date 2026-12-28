@@ -7,13 +7,13 @@ use roger_core::{
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCapabilities, WorkerCommand,
-    WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus, WorkerNodeView, WorkerPairReq,
-    WorkerTelemetry, WorkerUpdateState,
+    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCapabilities,
+    WorkerCommand, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus, WorkerNodeView,
+    WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
-    effective_worker_max_slots, field, status_label, HubBusy, HubStatus, HubStatusTone,
-    HUB_ACTION_CONNECT, HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+    field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
+    HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
 };
 
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
@@ -154,16 +154,48 @@ fn pct(value: f32) -> String {
     }
 }
 
-fn ram(telemetry: &WorkerTelemetry) -> String {
-    let total = telemetry.ram_total_gb;
-    let used = pct(telemetry.ram_pct);
-    if !total.is_finite() || total <= 0.0 {
-        return used;
-    }
-    if total >= 10.0 {
-        format!("{used} ({} GB)", total.round())
+fn format_gb(value: f32) -> String {
+    if value >= 10.0 {
+        format!("{value:.0}")
     } else {
-        format!("{used} ({total:.1} GB)")
+        format!("{value:.1}")
+    }
+}
+
+fn format_gpu_mem(used_mb: u64, total_mb: Option<u64>) -> String {
+    let fmt = |mb: u64| {
+        if mb >= 1024 {
+            format!("{} GB", format_gb(mb as f32 / 1024.0))
+        } else {
+            format!("{mb} MB")
+        }
+    };
+    match total_mb.filter(|total| *total > 0) {
+        Some(total) if used_mb >= 1024 && total >= 1024 => {
+            format!(
+                "{}/{} GB",
+                format_gb(used_mb as f32 / 1024.0),
+                format_gb(total as f32 / 1024.0)
+            )
+        }
+        Some(total) => format!("{} / {}", fmt(used_mb), fmt(total)),
+        None => fmt(used_mb),
+    }
+}
+
+fn ram(telemetry: &WorkerTelemetry) -> String {
+    let used_pct = pct(telemetry.ram_pct);
+    let has_used = telemetry.ram_used_gb.is_finite() && telemetry.ram_used_gb > 0.0;
+    let has_total = telemetry.ram_total_gb.is_finite() && telemetry.ram_total_gb > 0.0;
+    match (has_used, has_total) {
+        (true, true) => format!(
+            "{used_pct} ({}/{} GB)",
+            format_gb(telemetry.ram_used_gb),
+            format_gb(telemetry.ram_total_gb)
+        ),
+        (true, false) => format!("{used_pct} ({} GB)", format_gb(telemetry.ram_used_gb)),
+        (false, true) => format!("{used_pct} ({} GB)", format_gb(telemetry.ram_total_gb)),
+        (false, false) => used_pct,
     }
 }
 
@@ -902,6 +934,20 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         view.status_badge(tone, status_label(worker.status)),
         view.status_badge(sync_tone, sync_label),
     ];
+    if let Some(load) = worker.telemetry.load.as_ref() {
+        let stage_badge = match load.stage {
+            LoadStage::Open => Some((Tone::Success, "Open")),
+            LoadStage::Holding => Some((Tone::Warning, "Holding")),
+            LoadStage::Pausing => Some((Tone::Danger, "Pausing")),
+            LoadStage::Unknown => None,
+        };
+        if let Some((stage_tone, stage_text)) = stage_badge {
+            badges.push(
+                view.status_badge(stage_tone, stage_text)
+                    .with_test_id(format!("worker-load-stage-{id}")),
+            );
+        }
+    }
     match worker.mismatch {
         Some(WorkerMismatchKind::ProtocolMismatch) => {
             badges.push(view.status_badge(Tone::Danger, "Protocol mismatch"));
@@ -1164,19 +1210,59 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ));
     }
 
-    let telemetry = &worker.telemetry;
-    let effective_slots = effective_worker_max_slots(worker);
-    let mut metrics = row(6.0)
-        .child(metric(
-            view,
-            "Slots",
-            format!("{}/{}", telemetry.active_slots, effective_slots),
-        ))
-        .child(metric(view, "CPU", pct(telemetry.cpu_pct)));
-    if let Some(gpu) = telemetry.gpu_pct {
-        metrics = metrics.child(metric(view, "GPU", pct(gpu)));
+    if let Some(load) = worker.telemetry.load.as_ref() {
+        if matches!(load.stage, LoadStage::Holding | LoadStage::Pausing) {
+            if let Some(reason) =
+                load.reason.as_deref().map(str::trim).filter(|r| !r.is_empty())
+            {
+                let load_tone = if load.stage == LoadStage::Pausing {
+                    Tone::Danger
+                } else {
+                    Tone::Warning
+                };
+                card = card.child(
+                    view.banner_simple(load_tone, reason, None)
+                        .with_test_id(format!("worker-load-reason-{id}")),
+                );
+            }
+        }
     }
-    metrics = metrics.child(metric(view, "RAM", ram(telemetry)));
+
+    let telemetry = &worker.telemetry;
+    let running_value = match worker.max_slots_override {
+        Some(limit) => format!("{}/{limit}", telemetry.active_slots),
+        None => format!("{} · Auto", telemetry.active_slots),
+    };
+    let mut metrics = row(6.0)
+        .child(
+            metric(view, "Running", running_value)
+                .with_test_id(format!("worker-metric-running-{id}")),
+        )
+        .child(metric(view, "CPU", pct(telemetry.cpu_pct)));
+    match (telemetry.gpu_pct, telemetry.gpu_mem_used_mb) {
+        (Some(gpu), Some(used_mb)) => {
+            let mem = format_gpu_mem(used_mb, telemetry.gpu_mem_total_mb);
+            metrics = metrics.child(
+                metric(view, "GPU", format!("{} ({mem})", pct(gpu)))
+                    .with_test_id(format!("worker-metric-gpu-{id}")),
+            );
+        }
+        (Some(gpu), None) => {
+            metrics = metrics.child(
+                metric(view, "GPU", pct(gpu)).with_test_id(format!("worker-metric-gpu-{id}")),
+            );
+        }
+        (None, Some(used_mb)) => {
+            let mem = format_gpu_mem(used_mb, telemetry.gpu_mem_total_mb);
+            metrics = metrics.child(
+                metric(view, "GPU", mem).with_test_id(format!("worker-metric-gpu-{id}")),
+            );
+        }
+        (None, None) => {}
+    }
+    metrics = metrics.child(
+        metric(view, "RAM", ram(telemetry)).with_test_id(format!("worker-metric-ram-{id}")),
+    );
     card = card.child(address).child(metrics);
 
     if !worker.capabilities.agents.is_empty() {
@@ -1209,31 +1295,27 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         );
     }
 
-    let default_slots = if worker.telemetry.max_slots > 0 {
-        worker.telemetry.max_slots
-    } else {
-        worker.capabilities.max_concurrent_tasks.max(1)
-    };
-    let default_slots_text = default_slots.to_string();
     let slots_field = field::worker_max_slots(&id);
-    let current_slots = effective_worker_max_slots(worker);
     let slots_value = match view.state.typed_text(&slots_field) {
         Some(text) => text.to_string(),
-        None => current_slots.to_string(),
+        None => worker
+            .max_slots_override
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
     };
-    let max_threads_input = view.field(
-        Field::new(&slots_field, "Max threads", &default_slots_text)
+    let thread_limit_input = view.field(
+        Field::new(&slots_field, "Thread limit", "Auto")
             .value(slots_value)
             .secrecy(Secrecy::Open)
             .align_right()
             .submit(SettingsAction::SaveTypedFields),
     );
-    let max_threads_row = view.setting_custom(
-        "Max threads",
-        "Maximum concurrent threads Roger will schedule on this worker (1–32).",
+    let thread_limit_row = view.setting_custom(
+        "Thread limit",
+        "Optional cap on concurrent threads for this worker (1–32). Leave blank for automatic load-based scheduling.",
         row(0.0)
             .with_style(LayoutStyle::row().w(84.0).shrink(0.0))
-            .child(max_threads_input),
+            .child(thread_limit_input),
         true,
     );
 
@@ -1247,7 +1329,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     };
     let switch = format!("worker-autosync-{id}");
     card.child(divider(tokens))
-        .child(max_threads_row)
+        .child(thread_limit_row)
         .child(divider(tokens))
         .child(view.setting_custom(
             auto_sync,
@@ -1494,7 +1576,9 @@ mod tests {
     }
 
     #[test]
-    fn worker_card_renders_max_threads_input() {
+    fn worker_card_renders_thread_limit_load_stage_and_memory_metrics() {
+        use roger_protocol::{LoadCaps, LoadStage, WorkerLoad};
+
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
         state.connection = ConnectionStatus::Connected;
         state.settings_open = true;
@@ -1509,6 +1593,23 @@ mod tests {
                 telemetry: WorkerTelemetry {
                     active_slots: 1,
                     max_slots: 4,
+                    cpu_pct: 88.0,
+                    gpu_pct: Some(72.0),
+                    gpu_mem_used_mb: Some(4096),
+                    gpu_mem_total_mb: Some(16384),
+                    ram_pct: 65.0,
+                    ram_used_gb: 20.8,
+                    ram_total_gb: 32.0,
+                    load: Some(WorkerLoad {
+                        stage: LoadStage::Holding,
+                        reason: Some("CPU at 88% (cap 85%)".to_string()),
+                        since: None,
+                        caps: LoadCaps {
+                            cpu_pct: 85,
+                            gpu_pct: 85,
+                            ram_pct: 85,
+                        },
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1520,8 +1621,23 @@ mod tests {
                 status: WorkerNodeStatus::Online,
                 max_slots_override: None,
                 telemetry: WorkerTelemetry {
-                    active_slots: 0,
+                    active_slots: 2,
                     max_slots: 8,
+                    cpu_pct: 32.0,
+                    gpu_pct: None,
+                    ram_pct: 40.0,
+                    ram_used_gb: 25.6,
+                    ram_total_gb: 64.0,
+                    load: Some(WorkerLoad {
+                        stage: LoadStage::Open,
+                        reason: None,
+                        since: None,
+                        caps: LoadCaps {
+                            cpu_pct: 90,
+                            gpu_pct: 85,
+                            ram_pct: 85,
+                        },
+                    }),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1534,7 +1650,7 @@ mod tests {
         let frame = render_view(
             &state,
             &tokens,
-            Size::new(1280.0, 960.0),
+            Size::new(1280.0, 1200.0),
             ViewMode::Main,
             0.0,
             None,
@@ -1546,14 +1662,61 @@ mod tests {
         let mini = frame
             .ui_tree
             .find_by_test_id("settings-field-worker-max-slots-mini")
-            .expect("mini max slots field");
+            .expect("mini thread limit field");
+        assert_eq!(mini.label, "Thread limit");
         assert_eq!(mini.value.as_deref(), Some("6"));
 
         let studio = frame
             .ui_tree
             .find_by_test_id("settings-field-worker-max-slots-studio")
-            .expect("studio max slots field");
-        assert_eq!(studio.value.as_deref(), Some("8"));
+            .expect("studio thread limit field");
+        assert_eq!(studio.label, "Thread limit");
+        assert_eq!(studio.value.as_deref(), Some(""));
+
+        let mini_running = frame
+            .ui_tree
+            .find_by_test_id("worker-metric-running-mini")
+            .expect("mini running metric");
+        assert_eq!(mini_running.label, "Running");
+        assert_eq!(mini_running.value.as_deref(), Some("1/6"));
+
+        let studio_running = frame
+            .ui_tree
+            .find_by_test_id("worker-metric-running-studio")
+            .expect("studio running metric");
+        assert_eq!(studio_running.label, "Running");
+        assert_eq!(studio_running.value.as_deref(), Some("2 · Auto"));
+
+        let mini_stage = frame
+            .ui_tree
+            .find_by_test_id("worker-load-stage-mini")
+            .expect("mini load stage");
+        assert_eq!(mini_stage.label, "Holding");
+        let mini_reason = frame
+            .ui_tree
+            .find_by_test_id("worker-load-reason-mini")
+            .expect("mini load reason");
+        assert!(mini_reason.label.contains("CPU at 88% (cap 85%)"));
+
+        let studio_stage = frame
+            .ui_tree
+            .find_by_test_id("worker-load-stage-studio")
+            .expect("studio load stage");
+        assert_eq!(studio_stage.label, "Open");
+        assert!(frame.ui_tree.find_by_test_id("worker-load-reason-studio").is_none());
+
+        let mini_gpu = frame
+            .ui_tree
+            .find_by_test_id("worker-metric-gpu-mini")
+            .expect("mini gpu metric");
+        assert_eq!(mini_gpu.value.as_deref(), Some("72% (4.0/16 GB)"));
+        assert!(frame.ui_tree.find_by_test_id("worker-metric-gpu-studio").is_none());
+
+        let mini_ram = frame
+            .ui_tree
+            .find_by_test_id("worker-metric-ram-mini")
+            .expect("mini ram metric");
+        assert_eq!(mini_ram.value.as_deref(), Some("65% (21/32 GB)"));
     }
 
     #[test]
