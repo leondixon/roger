@@ -1275,11 +1275,17 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         ));
     }
     if origin_auth_failed {
-        card = card.child(view.error(&format!("{} can't push to origin", worker.name)));
+        card = card.child(
+            view.error(&format!("{} can't push to origin", worker.name))
+                .with_test_id(format!("worker-origin-error-{id}")),
+        );
     }
     if worker.update_status.state != WorkerUpdateState::Restarting {
         if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
-            card = card.child(view.error(error));
+            card = card.child(
+                view.error(error)
+                    .with_test_id(format!("worker-last-error-{id}")),
+            );
         }
     }
     if let Some(compare) = build_comparison(view, worker) {

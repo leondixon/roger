@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_UPDATE_TIMEOUT: Duration = Duration::from_secs(900);
@@ -69,6 +70,26 @@ pub fn is_worker_offline_error(err: &str) -> bool {
 
 pub fn parse_worker_paused_for_load_error(err: &str) -> Option<&str> {
     err.strip_prefix(WORKER_PAUSED_FOR_LOAD_ERR_PREFIX)
+}
+
+fn format_ws_connect_error(err: &tokio_tungstenite::tungstenite::Error) -> String {
+    use std::io::ErrorKind;
+    use tokio_tungstenite::tungstenite::Error;
+    match err {
+        Error::Io(io_err) => match io_err.kind() {
+            ErrorKind::TimedOut => "Worker unreachable (connection timed out)".to_string(),
+            ErrorKind::ConnectionRefused => "Worker offline (connection refused)".to_string(),
+            ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::UnexpectedEof => "Worker unreachable (connection closed)".to_string(),
+            ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::AddrNotAvailable => "Worker unreachable".to_string(),
+            _ => format!("Worker connection failed: {io_err}"),
+        },
+        Error::Http(resp) => format!("Worker rejected connection (HTTP {})", resp.status()),
+        other => format!("Worker WS connect failed: {other}"),
+    }
 }
 
 fn format_ws_disconnect_reason(err: &tokio_tungstenite::tungstenite::Error) -> String {
@@ -161,6 +182,7 @@ struct LiveConnection {
     tx: mpsc::UnboundedSender<HubToWorkerFrame>,
     last_heartbeat_at: Instant,
     stop_tx: watch::Sender<bool>,
+    connected: bool,
 }
 
 struct RemotePermissionEntry {
@@ -240,6 +262,7 @@ pub struct WorkerNodeManager {
     update_trackers: Arc<std::sync::Mutex<HashMap<String, NodeUpdateTracker>>>,
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
+    ws_connect_timeout: Duration,
     origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
     recent_dispatches: RecentDispatchesMap,
     #[cfg(test)]
@@ -270,6 +293,7 @@ impl WorkerNodeManager {
             update_trackers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
             restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
+            ws_connect_timeout: WS_CONNECT_TIMEOUT,
             origin_statuses: Arc::new(RwLock::new(HashMap::new())),
             recent_dispatches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -336,6 +360,12 @@ impl WorkerNodeManager {
     }
 
     #[cfg(test)]
+    fn with_ws_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.ws_connect_timeout = timeout;
+        self
+    }
+
+    #[cfg(test)]
     fn set_test_build_reader(&self, reader: Option<TestBuildReader>) {
         *self
             .test_build_reader
@@ -383,7 +413,7 @@ impl WorkerNodeManager {
             let guard = self.connections.lock().await;
             guard
                 .iter()
-                .filter(|(id, _)| enabled_ids.contains(*id))
+                .filter(|(id, conn)| conn.connected && enabled_ids.contains(*id))
                 .map(|(_, conn)| conn.tx.clone())
                 .collect()
         };
@@ -504,6 +534,7 @@ impl WorkerNodeManager {
                     tx: frame_tx,
                     last_heartbeat_at: Instant::now(),
                     stop_tx,
+                    connected: false,
                 },
             );
         }
@@ -636,18 +667,32 @@ impl WorkerNodeManager {
             req.headers_mut().insert("authorization", auth_header);
 
             let connect_res = tokio::select! {
-                res = tokio_tungstenite::connect_async(req) => res,
+                res = tokio::time::timeout(self.ws_connect_timeout, tokio_tungstenite::connect_async(req)) => res,
                 _ = stop_rx.changed() => break,
             };
 
             let (ws_stream, _) = match connect_res {
-                Ok(pair) => {
+                Ok(Ok(pair)) => {
                     backoff = RECONNECT_MIN_BACKOFF;
                     pair
                 }
-                Err(err) => {
-                    let msg = format!("Worker WS connect failed: {err}");
+                Ok(Err(err)) => {
+                    let msg = format_ws_connect_error(&err);
                     self.mark_node_offline(&state, &node_id, &msg).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = stop_rx.changed() => break,
+                    }
+                    backoff = (backoff * 2).min(RECONNECT_MAX_BACKOFF);
+                    continue;
+                }
+                Err(_) => {
+                    self.mark_node_offline(
+                        &state,
+                        &node_id,
+                        "Worker unreachable (connection timed out)",
+                    )
+                    .await;
                     tokio::select! {
                         _ = tokio::time::sleep(backoff) => {}
                         _ = stop_rx.changed() => break,
@@ -666,6 +711,7 @@ impl WorkerNodeManager {
                 if let Some(entry) = guard.get_mut(&node_id) {
                     entry.tx = frame_tx;
                     entry.last_heartbeat_at = Instant::now();
+                    entry.connected = true;
                 } else {
                     break;
                 }
@@ -741,6 +787,12 @@ impl WorkerNodeManager {
                 break;
             }
             writer_task.abort();
+            {
+                let mut guard = self.connections.lock().await;
+                if let Some(entry) = guard.get_mut(&node_id) {
+                    entry.connected = false;
+                }
+            }
             if let Some(reason) = disconnect_reason {
                 self.mark_node_offline(&state, &node_id, &reason).await;
             }
@@ -761,7 +813,11 @@ impl WorkerNodeManager {
             let now = Instant::now();
             guard
                 .iter()
-                .filter(|(_, conn)| now.saturating_duration_since(conn.last_heartbeat_at) > HEARTBEAT_STALE_TIMEOUT)
+                .filter(|(_, conn)| {
+                    conn.connected
+                        && now.saturating_duration_since(conn.last_heartbeat_at)
+                            > HEARTBEAT_STALE_TIMEOUT
+                })
                 .map(|(id, _)| id.clone())
                 .collect()
         };
@@ -1486,7 +1542,10 @@ impl WorkerNodeManager {
     async fn send_frame(&self, node_id: &str, frame: HubToWorkerFrame) -> Result<(), String> {
         let tx = {
             let guard = self.connections.lock().await;
-            guard.get(node_id).map(|c| c.tx.clone())
+            guard
+                .get(node_id)
+                .filter(|c| c.connected)
+                .map(|c| c.tx.clone())
         };
         let Some(tx) = tx else {
             return Err("Worker is not connected".to_string());
@@ -2551,7 +2610,13 @@ impl WorkerNodeManager {
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         let next = if node.status == WorkerNodeStatus::Draining {
-            if self.connections.lock().await.contains_key(node_id) {
+            if self
+                .connections
+                .lock()
+                .await
+                .get(node_id)
+                .is_some_and(|c| c.connected)
+            {
                 WorkerNodeStatus::Online
             } else {
                 WorkerNodeStatus::Offline
@@ -8499,6 +8564,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn ws_connect_timeout_marks_unreachable_and_skips_stale_heartbeat_clobber() {
+        let dir = std::env::temp_dir().join(format!("roger-ws-timeout-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        state.workers = Arc::new(
+            WorkerNodeManager::new().with_ws_connect_timeout(Duration::from_millis(80)),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        insert_worker_in_db(
+            &state,
+            "node_hang",
+            "Sleeping Mini",
+            &format!("http://{addr}"),
+            "tok",
+            false,
+        );
+        let mut events_rx = state.events.subscribe();
+        state
+            .workers
+            .ensure_connection(state.clone(), "node_hang".to_string())
+            .await;
+
+        let offline_err = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match events_rx.recv().await {
+                    Ok(ServerEvent::WorkersUpdated(views)) => {
+                        if let Some(view) = views.into_iter().find(|v| v.id == "node_hang") {
+                            if view.status == WorkerNodeStatus::Offline && view.last_error.is_some()
+                            {
+                                return view.last_error;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => return None,
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for offline connect timeout event");
+
+        assert_eq!(
+            offline_err.as_deref(),
+            Some("Worker unreachable (connection timed out)")
+        );
+
+        {
+            let mut guard = state.workers.connections.lock().await;
+            if let Some(conn) = guard.get_mut("node_hang") {
+                conn.last_heartbeat_at = Instant::now() - Duration::from_secs(60);
+            }
+        }
+        state.workers.check_stale_heartbeats(&state).await;
+        let persisted = state.db.get_worker_node("node_hang").unwrap().unwrap();
+        assert_eq!(
+            persisted.last_error.as_deref(),
+            Some("Worker unreachable (connection timed out)")
+        );
+
+        state.workers.disconnect_node("node_hang").await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn format_ws_connect_error_formats_common_io_errors() {
+        let timed_out = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "Operation timed out (os error 60)",
+        ));
+        assert_eq!(
+            format_ws_connect_error(&timed_out),
+            "Worker unreachable (connection timed out)"
+        );
+
+        let refused = tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "Connection refused (os error 61)",
+        ));
+        assert_eq!(
+            format_ws_connect_error(&refused),
+            "Worker offline (connection refused)"
+        );
+    }
+
     #[expect(clippy::too_many_arguments, reason = "test builder helper")]
     fn make_load_node(
         id: &str,
@@ -8922,6 +9084,7 @@ mod tests {
                 tx: frame_tx,
                 last_heartbeat_at: Instant::now(),
                 stop_tx,
+                connected: true,
             },
         );
 
