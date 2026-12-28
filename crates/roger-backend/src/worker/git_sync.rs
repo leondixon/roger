@@ -902,31 +902,6 @@ pub async fn apply_bundle(
     list_project_refs(data_dir, &id).await
 }
 
-async fn find_seed_source_worktree(bare: &Path, exclude: &Path) -> Option<PathBuf> {
-    let out = run_git_cmd(Some(bare), &["worktree", "list", "--porcelain"], 10)
-        .await
-        .ok()?;
-    let mut is_bare = false;
-    let mut cur_path: Option<PathBuf> = None;
-    for line in out.lines().chain(std::iter::once("")) {
-        if line.is_empty() {
-            if let Some(p) = cur_path.take() {
-                if !is_bare && p != exclude && p.is_dir() {
-                    return Some(p);
-                }
-            }
-            is_bare = false;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            cur_path = Some(PathBuf::from(rest.trim()));
-        } else if line == "bare" {
-            is_bare = true;
-        }
-    }
-    None
-}
-
 pub async fn ensure_task_worktree(
     data_dir: &Path,
     project_id: &str,
@@ -994,9 +969,7 @@ pub async fn ensure_task_worktree(
         .await?;
     }
 
-    if let Some(seed_src) = find_seed_source_worktree(&bare, &wt_path).await {
-        crate::workspace::cargo_seed::seed(&seed_src, &wt_path).await;
-    }
+    crate::workspace::cargo_seed::seed(&bare, &wt_path).await;
 
     Ok(wt_path)
 }
@@ -1097,10 +1070,7 @@ pub async fn ensure_task_worktree_from_checkout(
         .await?;
     }
 
-    let seed_src = find_seed_source_worktree(checkout_path, &wt_path)
-        .await
-        .unwrap_or_else(|| checkout_path.to_path_buf());
-    crate::workspace::cargo_seed::seed(&seed_src, &wt_path).await;
+    crate::workspace::cargo_seed::seed(checkout_path, &wt_path).await;
 
     Ok(wt_path)
 }
