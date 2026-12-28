@@ -10,7 +10,7 @@ use crate::worker::protocol::{
     WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerTelemetry,
 };
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, State as AxumState};
+use axum::extract::{Path as AxumPath, Query, State as AxumState};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -1654,6 +1654,119 @@ async fn bring_home_recovers_from_locked_rebasing_and_bisecting_remote_merge_wor
         git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/bisect-wt"]),
         expected_bisect_sha
     );
+
+    worker_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+const BROKEN_TRACKING_REF_BODY: &str = r#"{"error":"fatal: git show-ref: bad ref refs/remotes/origin/roger/broken (0000000000000000000000000000000000000000)"}"#;
+
+#[tokio::test]
+async fn sync_project_to_worker_gets_past_a_broken_tracking_ref_on_an_older_worker() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let origin_dir = tmp.join("origin-broken.git");
+    std::fs::create_dir_all(&origin_dir).unwrap();
+    git_sync(&origin_dir, &["init", "--bare"]);
+    let repo_dir = tmp.join("hub-repo-broken");
+    init_temp_git_repo(&repo_dir);
+    let origin_url = origin_dir.to_string_lossy().to_string();
+    git_sync(&repo_dir, &["remote", "add", "origin", &origin_url]);
+    git_sync(&repo_dir, &["push", "-u", "origin", "main"]);
+    let base_sha = git_stdout(&repo_dir, &["rev-parse", "refs/heads/main"]);
+
+    let worker_data = tmp.join("older-worker");
+    let mirror = worker_data.join("repos").join("mirror.git");
+    std::fs::create_dir_all(&mirror).unwrap();
+    git_sync(&mirror, &["init", "--bare"]);
+    let broken_ref = mirror.join("refs/remotes/origin/roger/broken");
+    std::fs::create_dir_all(broken_ref.parent().unwrap()).unwrap();
+    std::fs::write(&broken_ref, "").unwrap();
+
+    let sync_body = Arc::new(Mutex::new(BROKEN_TRACKING_REF_BODY.to_string()));
+    let sync_body_route = sync_body.clone();
+    let uploads = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let uploads_route = uploads.clone();
+    let worker_app = Router::new()
+        .route(
+            "/worker/repos/{id}/sync-origin",
+            post(move || {
+                let body = sync_body_route.lock().unwrap().clone();
+                async move { (StatusCode::INTERNAL_SERVER_ERROR, body) }
+            }),
+        )
+        .route(
+            "/worker/repos/{id}/bundle",
+            post(
+                move |Query(q): Query<BTreeMap<String, String>>, body: Bytes| {
+                    let worker_data = worker_data.clone();
+                    let uploads = uploads_route.clone();
+                    async move {
+                        uploads.lock().unwrap().push(body.len());
+                        let err = crate::worker::git_sync::apply_bundle(
+                            &worker_data,
+                            "mirror",
+                            &body,
+                            q.get("base_branch").map(String::as_str),
+                            q.get("base_sha").map(String::as_str),
+                        )
+                        .await
+                        .expect_err("the broken ref keeps this worker from listing refs");
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": err })),
+                        )
+                    }
+                },
+            ),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        axum::serve(listener, worker_app).await.unwrap();
+    });
+    insert_online_worker(&state, "node_broken", &format!("http://{worker_addr}"));
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "BrokenRef".to_string(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_broken".to_string()),
+        })
+        .unwrap();
+
+    for _ in 0..2 {
+        let synced = state
+            .workers
+            .sync_project_to_worker(&state, "node_broken", &project, "main")
+            .await
+            .unwrap();
+        assert_eq!(synced, base_sha);
+        assert_eq!(git_stdout(&mirror, &["rev-parse", "refs/heads/main"]), base_sha);
+    }
+    let sizes = uploads.lock().unwrap().clone();
+    assert_eq!(sizes.len(), 3, "{sizes:?}");
+    assert_eq!(sizes[0], 0);
+    assert!(sizes[1] > 0);
+    assert_eq!(sizes[2], 0, "a commit the worker holds is not sent again");
+
+    *sync_body.lock().unwrap() =
+        BROKEN_TRACKING_REF_BODY.replace("refs/remotes/origin/", "refs/heads/");
+    let err = state
+        .workers
+        .sync_project_to_worker(&state, "node_broken", &project, "main")
+        .await
+        .unwrap_err();
+    assert!(err.contains("bad ref refs/heads/roger/broken"), "{err}");
+    assert_eq!(uploads.lock().unwrap().len(), 3);
 
     worker_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
