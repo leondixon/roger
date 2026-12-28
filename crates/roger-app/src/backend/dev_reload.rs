@@ -644,7 +644,11 @@ impl DevBuild {
         }
         let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
         let layout = linux_build_layout(&self.root, &self.exe, cargo_target_dir.as_deref())?;
-        let path = augmented_path(&self.home, std::env::var_os("PATH"));
+        let mut path = augmented_path(&self.home, std::env::var_os("PATH"));
+        // why: apps opened from Finder lack this folder, and it goes last so the build-slot
+        // cargo still wins.
+        path.push(":");
+        path.push(self.home.join(".cargo/bin"));
         let mut command = low_priority_cargo_command(Path::new("/bin/sh"));
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
