@@ -63,6 +63,13 @@ pub fn worktree_path(data_dir: &Path, repo_slug: &str, branch: &str) -> Result<P
     Ok(data_dir.join("worktrees").join(safe_repo).join(safe_branch))
 }
 
+pub fn ensure_task_scratch_dir(data_dir: &Path, task_id: &str) -> Result<PathBuf, String> {
+    let id = validate_project_id(task_id).map_err(|_| format!("Invalid task id '{task_id}'"))?;
+    let dir = data_dir.join("research-scratch").join(id);
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 async fn run_git_bytes(
     dir: Option<&Path>,
     args: &[&str],
