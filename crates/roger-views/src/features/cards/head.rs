@@ -2,8 +2,8 @@ use super::deck::deck_card_inner_width;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
-    UiCommand,
+    InspectorTab, ResolvedTokens, Role, SettingsAction, TextAlign, TextMeasurer, TextStyle,
+    ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
@@ -295,6 +295,54 @@ pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> O
     Some(worker_status_color(worker.status, ctx.tokens))
 }
 
+fn is_node_excluded(ctx: &RenderCtx<'_>, node_id: &str) -> bool {
+    ctx.state.settings.as_ref().is_some_and(|s| {
+        s.node_routing_excluded_nodes
+            .iter()
+            .any(|id| id.trim().eq_ignore_ascii_case(node_id))
+    })
+}
+
+fn toggle_node_excluded_action(ctx: &RenderCtx<'_>, node_id: &str) -> UiAction {
+    let mut next: Vec<String> = ctx
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.node_routing_excluded_nodes.clone())
+        .unwrap_or_default();
+    if let Some(pos) = next
+        .iter()
+        .position(|id| id.trim().eq_ignore_ascii_case(node_id))
+    {
+        next.remove(pos);
+    } else {
+        next.push(node_id.to_string());
+    }
+    SettingsAction::Patch(serde_json::json!({
+        "node_routing_excluded_nodes": next,
+    }))
+    .into()
+}
+
+fn apply_auto_exclusion_state(
+    ctx: &RenderCtx<'_>,
+    entry: MenuItem,
+    node_id: &str,
+) -> MenuItem {
+    let excluded = is_node_excluded(ctx, node_id);
+    let entry = entry
+        .on_context(toggle_node_excluded_action(ctx, node_id))
+        .muted(excluded)
+        .strikethrough(excluded);
+    if excluded {
+        entry
+            .badge("Excluded")
+            .tooltip("Excluded from Auto — right-click to include")
+    } else {
+        entry.tooltip("Right-click to exclude from Auto")
+    }
+}
+
 pub(crate) fn node_menu_items(
     ctx: &RenderCtx<'_>,
     id_prefix: &str,
@@ -315,6 +363,16 @@ pub(crate) fn node_menu_items(
         NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
         NodeRoutingMode::LocalFirst => "Auto (overflow)",
     };
+    let local_item = apply_auto_exclusion_state(
+        ctx,
+        MenuItem::new(
+            format!("{id_prefix}-local"),
+            "This Mac",
+            make_action(Some(LOCAL_NODE.to_string())),
+        )
+        .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
+        LOCAL_NODE,
+    );
     let mut items = vec![
         MenuItem::new(
             format!("{id_prefix}-auto"),
@@ -322,12 +380,7 @@ pub(crate) fn node_menu_items(
             make_action(None),
         )
         .checked(chosen.is_none()),
-        MenuItem::new(
-            format!("{id_prefix}-local"),
-            "This Mac",
-            make_action(Some(LOCAL_NODE.to_string())),
-        )
-        .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
+        local_item,
     ];
     items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
         let slots = format!(
@@ -335,13 +388,17 @@ pub(crate) fn node_menu_items(
             worker.telemetry.active_slots,
             effective_worker_max_slots(worker)
         );
-        let mut entry = MenuItem::new(
-            format!("{id_prefix}-{}", worker.id),
-            worker.name.clone(),
-            make_action(Some(worker.id.clone())),
-        )
-        .checked(chosen == Some(worker.id.as_str()))
-        .hint(slots);
+        let mut entry = apply_auto_exclusion_state(
+            ctx,
+            MenuItem::new(
+                format!("{id_prefix}-{}", worker.id),
+                worker.name.clone(),
+                make_action(Some(worker.id.clone())),
+            )
+            .checked(chosen == Some(worker.id.as_str()))
+            .hint(slots),
+            &worker.id,
+        );
         entry.icon = Some(IconKind::Server);
         entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
         entry.separator_before = index == 0;

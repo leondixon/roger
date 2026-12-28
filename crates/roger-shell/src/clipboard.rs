@@ -204,6 +204,7 @@ mod unsupported {
     use super::Paste;
     use crate::ShellError;
     use anyhow::Result;
+    use std::path::PathBuf;
 
     pub fn read_paste() -> Result<Paste> {
         Err(ShellError::Unsupported("pasting pictures and files").into())

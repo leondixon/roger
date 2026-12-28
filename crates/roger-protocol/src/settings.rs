@@ -208,6 +208,8 @@ pub struct AppSettings {
     pub node_routing_mode: NodeRoutingMode,
     #[serde(default)]
     pub node_routing_instructions: String,
+    #[serde(default)]
+    pub node_routing_excluded_nodes: Vec<String>,
 }
 
 impl AppSettings {

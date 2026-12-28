@@ -2757,7 +2757,10 @@ impl WorkerNodeManager {
             task,
             project,
             &local,
-            settings.node_routing_mode,
+            AutoRoutingPolicy {
+                mode: settings.node_routing_mode,
+                excluded_nodes: &settings.node_routing_excluded_nodes,
+            },
             is_turbo_slice,
         )
     }
@@ -4373,6 +4376,18 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
         .unwrap_or("auto")
 }
 
+#[derive(Clone, Copy)]
+struct AutoRoutingPolicy<'a> {
+    mode: NodeRoutingMode,
+    excluded_nodes: &'a [String],
+}
+
+fn is_node_excluded_from_auto(excluded_nodes: &[String], node_id: &str) -> bool {
+    excluded_nodes
+        .iter()
+        .any(|id| id.trim().eq_ignore_ascii_case(node_id))
+}
+
 #[cfg(test)]
 pub fn select_node_from_list_with_policy(
     nodes: &[WorkerNodeRecord],
@@ -4388,7 +4403,10 @@ pub fn select_node_from_list_with_policy(
         task,
         project,
         local,
-        routing_mode,
+        AutoRoutingPolicy {
+            mode: routing_mode,
+            excluded_nodes: &[],
+        },
         is_turbo_slice,
     )
 }
@@ -4399,9 +4417,11 @@ fn select_node_from_list_with_pending(
     task: &OrchTask,
     project: Option<&Project>,
     local: &LocalNodeState,
-    routing_mode: NodeRoutingMode,
+    policy: AutoRoutingPolicy<'_>,
     is_turbo_slice: bool,
 ) -> NodePlacement {
+    let routing_mode = policy.mode;
+    let excluded_nodes = policy.excluded_nodes;
     if task.is_turbo_lead() {
         return NodePlacement::Local;
     }
@@ -4421,33 +4441,61 @@ fn select_node_from_list_with_pending(
         if !is_remote_eligible(task, project) {
             return NodePlacement::Local;
         }
+        let local_excluded = is_node_excluded_from_auto(excluded_nodes, "local");
+        let auto_nodes: Vec<WorkerNodeRecord> = nodes
+            .iter()
+            .filter(|n| !is_node_excluded_from_auto(excluded_nodes, &n.id))
+            .cloned()
+            .collect();
         let eligible_workers = rank_overflow_candidates_with_pending(
-            nodes,
+            &auto_nodes,
             pending_by_node,
             &task.agent_id,
             task.project_id.as_deref(),
             caps,
         );
+        let wait_when_local_excluded = || NodePlacement::WaitForNode {
+            node_id: "auto".to_string(),
+            reason: if auto_nodes.is_empty() {
+                "All devices are excluded from Auto routing".to_string()
+            } else {
+                "Waiting for an available non-excluded worker (This Mac excluded from Auto)"
+                    .to_string()
+            },
+        };
 
         return match routing_mode {
             NodeRoutingMode::PreferWorkers => eligible_workers
                 .into_iter()
                 .next()
                 .map(|(n, _, _)| NodePlacement::Remote(n.id))
-                .unwrap_or(NodePlacement::Local),
+                .unwrap_or_else(|| {
+                    if local_excluded {
+                        wait_when_local_excluded()
+                    } else {
+                        NodePlacement::Local
+                    }
+                }),
             NodeRoutingMode::LocalFirst => {
-                if local.admission_err.is_none() && !local.metric_throttled {
+                if !local_excluded && local.admission_err.is_none() && !local.metric_throttled {
                     NodePlacement::Local
                 } else {
                     eligible_workers
                         .into_iter()
                         .next()
                         .map(|(n, _, _)| NodePlacement::Remote(n.id))
-                        .unwrap_or(NodePlacement::Local)
+                        .unwrap_or_else(|| {
+                            if local_excluded {
+                                wait_when_local_excluded()
+                            } else {
+                                NodePlacement::Local
+                            }
+                        })
                 }
             }
             NodeRoutingMode::Balanced => {
-                let local_ready_for_pool = local.admission_err.is_none()
+                let local_ready_for_pool = !local_excluded
+                    && local.admission_err.is_none()
                     && !local.metric_throttled
                     && local.active_slots < local.max_slots;
                 let mut candidates = Vec::with_capacity(eligible_workers.len() + 1);
@@ -4482,6 +4530,9 @@ fn select_node_from_list_with_pending(
                 }
                 if let Some(best) = pick_best_candidate(&candidates) {
                     return best.placement.clone();
+                }
+                if local_excluded {
+                    return wait_when_local_excluded();
                 }
                 if is_turbo_slice && local.admission_err.is_some() {
                     return NodePlacement::WaitForNode {
@@ -8508,7 +8559,10 @@ mod tests {
                 &task,
                 Some(&project),
                 &local,
-                NodeRoutingMode::Balanced,
+                AutoRoutingPolicy {
+                    mode: NodeRoutingMode::Balanced,
+                    excluded_nodes: &[],
+                },
                 false,
             );
             let NodePlacement::Remote(id) = placement else {
@@ -8524,6 +8578,108 @@ mod tests {
         assert_eq!(studio_count + mini_count, 12);
         assert!(studio_count >= 5, "expected Studio to receive >=5 threads, got {studio_count}");
         assert!(mini_count >= 4, "expected Mini to receive >=4 threads, got {mini_count}");
+    }
+
+    #[test]
+    fn auto_routing_skips_excluded_devices_but_explicit_selection_still_targets_them() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let auto_task = make_task(Some("proj_1"));
+        let local = make_local(0, 4, 15.0, 20.0);
+        let nodes = vec![
+            make_load_node("n_studio", "Studio", 16, 64.0, 0, 5.0, 10.0, None, LoadStage::Open, None),
+            make_load_node("n_mini", "Mini", 10, 32.0, 0, 10.0, 20.0, None, LoadStage::Open, None),
+        ];
+
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &auto_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::PreferWorkers,
+                excluded_nodes: &["n_studio".to_string()],
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_mini".to_string()));
+
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &auto_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::LocalFirst,
+                excluded_nodes: &["local".to_string()],
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
+
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &auto_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::Balanced,
+                excluded_nodes: &["local".to_string(), "n_studio".to_string()],
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_mini".to_string()));
+
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &auto_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::Balanced,
+                excluded_nodes: &["local".to_string(), "n_studio".to_string(), "n_mini".to_string()],
+            },
+            false,
+        );
+        assert!(
+            matches!(placement, NodePlacement::WaitForNode { ref node_id, .. } if node_id == "auto"),
+            "expected WaitForNode(auto) when all devices are excluded, got {placement:?}"
+        );
+
+        let mut explicit_worker_task = make_task(Some("proj_1"));
+        explicit_worker_task.requested_node_id = Some("n_studio".to_string());
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &explicit_worker_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::Balanced,
+                excluded_nodes: &["n_studio".to_string()],
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
+
+        let mut explicit_local_task = make_task(Some("proj_1"));
+        explicit_local_task.requested_node_id = Some("local".to_string());
+        let placement = select_node_from_list_with_pending(
+            &nodes,
+            &HashMap::new(),
+            &explicit_local_task,
+            Some(&project),
+            &local,
+            AutoRoutingPolicy {
+                mode: NodeRoutingMode::Balanced,
+                excluded_nodes: &["local".to_string()],
+            },
+            false,
+        );
+        assert_eq!(placement, NodePlacement::Local);
     }
 
     #[test]
