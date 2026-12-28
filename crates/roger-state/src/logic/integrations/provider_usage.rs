@@ -342,7 +342,11 @@ fn lowest(groups: &[UsageGroupView], kind: Option<WindowKind>) -> Option<Grouped
         .min_by(|(_, a), (_, b)| a.remaining_pct.total_cmp(&b.remaining_pct))
 }
 
-fn window_splits(groups: &[UsageGroupView], tightest: GroupedBucket) -> Vec<UsageWindowSplit> {
+fn window_splits(
+    provider: UsageProvider,
+    groups: &[UsageGroupView],
+    tightest: GroupedBucket,
+) -> Vec<UsageWindowSplit> {
     let split = |key, label: String, (group, bucket): GroupedBucket| UsageWindowSplit {
         key,
         label,
@@ -370,8 +374,16 @@ fn window_splits(groups: &[UsageGroupView], tightest: GroupedBucket) -> Vec<Usag
     };
     match (five_hour, weekly) {
         (None, None) => {
-            let label = fallback_split_label(tightest.1);
-            vec![split(UsageWindowKey::Other, label, tightest)]
+            let other = split(
+                UsageWindowKey::Other,
+                fallback_split_label(tightest.1),
+                tightest,
+            );
+            if provider == UsageProvider::Claude {
+                vec![untouched_five_hour(), other]
+            } else {
+                vec![other]
+            }
         }
         (Some(five_hour), None) => vec![five_hour],
         (five_hour, Some(weekly)) => {
@@ -430,7 +442,7 @@ pub fn summarize_provider_usage(
             headline_pct: Some(round(bucket.remaining_pct)),
             headline_window_label: Some(headline).filter(|label| !label.is_empty()),
             tone: bucket.tone,
-            windows: window_splits(&groups, tightest),
+            windows: window_splits(provider, &groups, tightest),
             groups,
             ..summary(UsageState::Ready, None, false)
         };

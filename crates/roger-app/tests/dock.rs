@@ -382,6 +382,49 @@ fn usage_and_load_are_shown_and_can_be_changed() {
 }
 
 #[test]
+fn claude_usage_defaults_missing_5h_window_to_100_percent() {
+    let mut state = loaded();
+    state.features.settings.claude_usage = Some(AntigravityUsageResponse {
+        available: true,
+        fetched_at: RECENT.into(),
+        groups: vec![AntigravityQuotaGroup {
+            name: "Claude".into(),
+            buckets: vec![AntigravityQuotaBucket {
+                id: "claude-extra-usage".into(),
+                name: "Extra usage".into(),
+                window: "monthly".into(),
+                remaining_pct: 77.0,
+                remaining_fraction: 0.77,
+                used_pct: 23.0,
+                reset_time: Some("2027-01-15T11:00:00Z".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let available = IntegrationCheck {
+        available: true,
+        ..Default::default()
+    };
+    state.features.settings.integrations = Some(IntegrationsStatusResponse {
+        claude_code: available.clone(),
+        antigravity: available,
+    });
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            {
+                "op": "assert_node",
+                "test_id": "dock-usage-chip-claude",
+                "label_contains": "5h 100% left · monthly 77% left"
+            }
+        ]),
+    );
+}
+
+#[test]
 fn a_dock_with_nothing_yet_says_so() {
     let mut app = harness(live());
     run(
