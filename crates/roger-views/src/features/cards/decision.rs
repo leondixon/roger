@@ -84,6 +84,10 @@ pub(super) fn build_decision_card(
         )
         .child(eyebrow_row);
     if let Some(title) = title_text.filter(|t| t.trim() != question_text.trim()) {
+        let question_key = match asked {
+            Some(question) => format!("decision-question-{decision_id}-{}", question.id),
+            None => format!("decision-question-{decision_id}"),
+        };
         top_body = top_body
             .child(make_selectable(
                 Element::text(
@@ -102,23 +106,13 @@ pub(super) fn build_decision_card(
                 .with_role(Role::Heading),
                 format!("decision-title-{decision_id}"),
             ))
-            .child(make_selectable(
-                crate::features::status_chips::status_linked_text(
-                    ctx,
-                    &card.task_id,
-                    question_text,
-                    TextStyle {
-                        font: FontKind::Sans,
-                        size: 13.5,
-                        weight: FontWeight::Regular,
-                        line_height: 1.55,
-                        color: tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                    false,
-                ),
-                format!("decision-question-{decision_id}"),
+            .child(decision_markdown(
+                ctx,
+                question_key,
+                &card.task_id,
+                question_text,
+                13.5,
+                1.55,
             ));
     } else {
         top_body = top_body.child(make_selectable(
@@ -145,30 +139,14 @@ pub(super) fn build_decision_card(
         .filter(|s| !s.is_empty() && s.trim() != question_text.trim())
         .unwrap_or(card.summary.as_str());
     if !summary_src.trim().is_empty() && summary_src.trim() != question_text.trim() {
-        let key = format!("decision-summary-{decision_id}");
-        let view = ctx.state.features.documents.view(&key);
-        let doc_key = key.clone();
-        let doc_task = card.task_id.clone();
-        let events = move |event| {
-            Some(
-                roger_core::DocumentsAction::Event {
-                    document: doc_key.clone(),
-                    task_id: Some(doc_task.clone()),
-                    chat_id: None,
-                    event,
-                }
-                .into(),
-            )
-        };
-        let marks = crate::features::status_chips::status_marks(ctx);
-        let summary = MarkdownView {
-            options: crate::features::status_chips::md_options(ctx),
-            statuses: Some(&marks),
-            events: Some(&events),
-            state: Some(&view),
-            ..MarkdownView::new(&key)
-        };
-        top_body = top_body.child(summary.view(summary_src, tokens));
+        top_body = top_body.child(decision_markdown(
+            ctx,
+            format!("decision-summary-{decision_id}"),
+            &card.task_id,
+            summary_src,
+            14.0,
+            1.62,
+        ));
     }
 
     let radio_list = decision.map_or_else(
@@ -318,6 +296,41 @@ pub(super) fn build_decision_card(
         .child(dec_stage)
         .child(divider(tokens))
         .child(footer)
+}
+
+fn decision_markdown(
+    ctx: &RenderCtx<'_>,
+    key: String,
+    task_id: &str,
+    text: &str,
+    size: f32,
+    line_height: f32,
+) -> Element {
+    let view = ctx.state.features.documents.view(&key);
+    let doc_key = key.clone();
+    let doc_task = task_id.to_string();
+    let events = move |event| {
+        Some(
+            roger_core::DocumentsAction::Event {
+                document: doc_key.clone(),
+                task_id: Some(doc_task.clone()),
+                chat_id: None,
+                event,
+            }
+            .into(),
+        )
+    };
+    let marks = crate::features::status_chips::status_marks(ctx);
+    let md = MarkdownView {
+        options: crate::features::status_chips::md_options(ctx),
+        size,
+        line_height,
+        statuses: Some(&marks),
+        events: Some(&events),
+        state: Some(&view),
+        ..MarkdownView::new(&key)
+    };
+    md.view(text, ctx.tokens)
 }
 
 fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
