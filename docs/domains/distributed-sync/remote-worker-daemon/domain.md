@@ -1,0 +1,26 @@
+# Remote Worker Daemon — Sub-Domain
+
+Part of [Distributed Sync](../domain.md). Global maps: [domain.md](../../../domain.md) · [event.md](../../../event.md)
+
+## Owning Paths
+
+`crates/roger-backend/src/worker/{cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs`
+
+## Core Types
+
+`WorkerServerState`, `WorkerServerConfig`, `WorkerConfigFile`, `WorkerMcpProxy`, `HubToWorkerFrame`, `WorkerToHubFrame`, `RemoteTurnDispatch`, `WorkerHeartbeat`, `WorkerNodeView`, `WorkerConfigSyncBundle`, `WorkerUpdatePlan`, `BuildsManifest`, `UpdateTarget`
+
+## Events
+
+### Consumed
+
+| Event | Transport | Producer -> Consumer | Payload Summary |
+|---|---|---|---|
+| `ServerEvent::PermissionRequested` & `AcpStreamEvent` (on worker) | Worker `EventHub` / ACP | Worker `AcpSessionManager` -> `worker/server.rs` | Forwarded to hub as `task:permission_requested` and 200ms-batched `task:progress` |
+
+### Internal & Wire Channels
+
+| Event | Transport | Producer -> Consumer | Payload Summary |
+|---|---|---|---|
+| `WorkerToHubFrame` — telemetry & turns | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `worker:heartbeat` (3s), `task:progress` (200ms), `task:permission_requested`, `task:turn_finished` |
+| `WorkerToHubFrame` — RPC & MCP | WS `/worker/session` JSON (v2) | `worker/server.rs` -> `WorkerNodeManager` (`nodes.rs`) | `task:{diff,file,image,cleanup}_response`, `worktree:cleanup_response`, `config:sync_response`, `mcp:http_request` (`StagedMediaFile[]`) |
