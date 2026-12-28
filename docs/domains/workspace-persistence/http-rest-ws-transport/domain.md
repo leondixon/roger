@@ -4,7 +4,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-backend/src/http/{mod,ws,chats,projects,settings,system,workers,workspace,integrations}.rs`
+`crates/roger-backend/src/http/{mod,ws,chats,projects,settings,system,workers,workspace,integrations,devices,web}.rs`
 
 ## Core Types
 
@@ -19,6 +19,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 | `chat:stream_snapshot` (`ChatStreamSnapshot`) | `EventHub` / direct WS (`http/ws.rs`, `http/chats.rs`) | `http/ws.rs` (connect), `http/chats.rs` (resume) -> `roger-state` | `ActiveStreamSnapshot` (in-flight assistant text, thoughts, tool calls, plan, usage) |
 | `chat:{user_message,updated,delta,thought,tool_call,plan,usage,done,error}` | `EventHub` -> `/api/ws` & Chat SSE | `http/chats.rs` -> `roger-state` | `ChatMessage`, `Chat`, streaming text/thought/tool/plan/usage deltas, terminal `done`/`error` |
 | `repo_index:updated` (`RepoIndexUpdated`) | `EventHub` -> `/api/ws` | `http/projects.rs` (reindex/refine), `orchestrator/task_lifecycle.rs` -> `roger-state` | `ProjectRepoIndex` |
+| `devices:updated` (`DevicesUpdated`) | `EventHub` -> `/api/ws` (desktop only) | `http/devices.rs` (`POST /m/pair`, `DELETE /api/devices/{id}`) | `DevicesResponse` |
 | `settings:updated` (`SettingsUpdated`) | `EventHub` -> `/api/ws` | `http/settings.rs` (`PATCH /api/settings`) -> `roger-state` | `AppSettings` |
 
 ### Consumed
@@ -37,3 +38,5 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 |---|---|---|---|
 | Chat SSE stream | `POST /api/chats/{id}/messages/stream` (`http/chats.rs`) | `http/chats.rs::emit_sse` -> `roger-state` (`SseParser`) | `user_message`, `chat_updated`, `delta`, `thought`, `tool_call`, `plan`, `usage`, `done`, `error` |
 | Reload / Shutdown Handoff | File `<data_dir>/dev-reload-resume.json` (`http/chats.rs`) | `prepare_dev_reload` / `hand_off_threads_for_shutdown` -> `server.rs::spawn_startup_recovery` -> `resume_after_restart` | `DevReloadHandoff { chat_ids, orchestrator_task_ids, shutdown_task_ids, created_at_unix }` |
+
+- **Devices & PWA shell:** `http/devices.rs` serves `POST /api/devices/pairings`, `GET /api/devices`, `DELETE /api/devices/{id}`, `GET /api/devices/me` and the unauthenticated `POST /m/pair`; `http/web.rs` serves the PWA from `ROGER_WEB_DIR` | `<exe>/web` | `<exe>/../web` at `GET /m[/*]` with CSP/nosniff headers and an `index.html` fallback. The `devices` table (`roger-db`) is never synced.
