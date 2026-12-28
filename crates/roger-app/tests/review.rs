@@ -731,6 +731,59 @@ fn a_touched_domain_filters_the_diff_to_its_files() {
 }
 
 #[test]
+fn review_card_strips_domains_and_subdomains_section_while_keeping_domain_pills() {
+    let mut state = live();
+    state.repo_indexes = vec![ProjectRepoIndex {
+        project_id: "p1".into(),
+        domains: vec![RepoDomainNode {
+            id: "till".into(),
+            label: "Till".into(),
+            layer: "core".into(),
+            summary: "Sales and refunds".into(),
+            globs: vec!["src/till/**".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let mut review_task = task();
+    review_task.latest_summary = [
+        "### Capabilities Added",
+        "- Updated till totals for refund receipts.",
+        "",
+        "### Domains & Subdomains",
+        "- **Core / Till** (Refunds) — Redundant domain bullet.",
+        "",
+        "> [!TIP]",
+        "> **Why / Mental model:** Refunds adjust the net total directly.",
+        "",
+        "- `cargo test`: passed.",
+    ]
+    .join("\n");
+
+    let mut app = harness(showing_in(state, review_task, changes()));
+    let rendered = app.dump_tree().expect("tree");
+    assert!(
+        !rendered.contains("Domains & Subdomains"),
+        "expected redundant heading to be stripped:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("Redundant domain bullet"),
+        "expected redundant domain bullet to be stripped:\n{rendered}"
+    );
+    assert!(rendered.contains("Updated till totals for refund receipts."));
+    assert!(rendered.contains("Refunds adjust the net total directly."));
+    assert!(rendered.contains("cargo test"));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-domain-till", "label_contains": "Till" },
+            { "op": "assert_absent", "test_id": "review-raw-toggle" }
+        ]),
+    );
+}
+
+#[test]
 fn read_only_mode_sends_nothing() {
     let mut state = live();
     state.read_only = true;

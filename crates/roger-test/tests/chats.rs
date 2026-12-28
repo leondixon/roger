@@ -1120,7 +1120,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
             title: "First review card".into(),
             status: OrchTaskStatus::Completed,
             changed_code: true,
-            latest_summary: "### Domains & Subdomains\n- **Shared Packages / Roger Kit** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `Role::Alert` is for live errors.".into(),
+            latest_summary: "### Capabilities Added\n- **Shared Packages / Roger Kit** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `Role::Alert` is for live errors.".into(),
             ..Default::default()
         },
         OrchTask {
@@ -1129,7 +1129,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
             title: "Second review card".into(),
             status: OrchTaskStatus::Completed,
             changed_code: true,
-            latest_summary: "### Domains & Subdomains\n- **Shared Packages / Roger State** (Core Source)\n- **Shared Packages / Roger App** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `TaskActivitySummaryUpdated` refreshes cached summaries.".into(),
+            latest_summary: "### Capabilities Added\n- **Shared Packages / Roger State** (Core Source)\n- **Shared Packages / Roger App** (Core Source)\n\n> [!TIP]\n> **Why / Mental model:** `TaskActivitySummaryUpdated` refreshes cached summaries.".into(),
             ..Default::default()
         },
     ];

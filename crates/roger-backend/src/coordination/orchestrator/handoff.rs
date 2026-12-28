@@ -468,7 +468,7 @@ pub fn build_inherited_context_prompt(
 
     if start_in_plan_mode {
         parts.push(String::new());
-        parts.push("Start in Stage 1 (read-only — do NOT edit repository files yet). Produce a clear domain-first proposed Plan (`spec` artifact structured around Domains & Subdomains, Data Contracts, and a compact 1–2 line Why / Mental model note in Overview) and pause via `task_request_decision` (`kind: \"plan\"`, setting `section_heading` on any discrete open questions in `questions[]`) so the user can walk through and approve the plan before implementation.".to_string());
+        parts.push("Start in Stage 1 (read-only — do NOT edit repository files yet). Produce a clear domain-first proposed Plan (`spec` artifact structured around Domain Boundaries, Data Contracts, and a compact 1–2 line Why / Mental model note in Overview) and pause via `task_request_decision` (`kind: \"plan\"`, setting `section_heading` on any discrete open questions in `questions[]`) so the user can walk through and approve the plan before implementation.".to_string());
     }
 
     Ok(parts.join("\n"))

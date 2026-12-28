@@ -322,7 +322,7 @@ pub(super) async fn resolve_decision_locked(
                         format!("\n\n{artifact_ctx}")
                     };
                     format!(
-                        "Plan approved for \"{}\" (decision_id: `{}`).{wt_note}\n\nSettled decisions & guidance:\n{}{extra_block}\n\nImplement the approved plan, verify end-to-end, and call `task_complete` with a domain-first summary (Capabilities Added, Domains & Subdomains, Data Contracts when changed, a compact 1–2 line `> [!TIP]` Why / Mental model note, and verification results — omit empty sections and skip file-by-file edit lists).",
+                        "Plan approved for \"{}\" (decision_id: `{}`).{wt_note}\n\nSettled decisions & guidance:\n{}{extra_block}\n\nImplement the approved plan, verify end-to-end, and call `task_complete` with a domain-first summary (Capabilities Added, Data Contracts when changed, a compact 1–2 line `> [!TIP]` Why / Mental model note, and verification results — omit empty sections and skip file-by-file edit lists).",
                         resolved.title, resolved.id, final_answer
                     )
                 } else {
