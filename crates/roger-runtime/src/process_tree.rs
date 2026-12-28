@@ -342,7 +342,10 @@ impl ProcessSnapshot {
 }
 
 #[cfg(all(test, unix))]
-#[expect(clippy::unwrap_used, reason = "test helpers")]
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::unwrap_used, reason = "test helpers")
+)]
 mod tests {
     use super::*;
     use std::process::Stdio;

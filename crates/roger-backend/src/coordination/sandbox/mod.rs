@@ -336,7 +336,7 @@ impl SandboxManager {
     }
 
     /// The folder a sandbox runs in, for tests that look inside one.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn root_of(&self, id: &str) -> std::path::PathBuf {
         self.config.roots.join(id)
     }
