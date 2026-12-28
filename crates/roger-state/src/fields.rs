@@ -67,6 +67,10 @@ pub fn terminal_env_value_field(card_id: &str) -> String {
     format!("{TERMINAL_ENV_VALUE}{card_id}")
 }
 
+pub fn terminal_title_field(card_id: &str) -> String {
+    format!("terminal-title-field:{card_id}")
+}
+
 pub(crate) fn parse_terminal_env_name_field(id: &str) -> Option<&str> {
     id.strip_prefix(TERMINAL_ENV_NAME)
 }

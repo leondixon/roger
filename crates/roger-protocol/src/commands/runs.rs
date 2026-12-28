@@ -17,6 +17,7 @@ api_commands! { RunCommand, RunReply;
     write EndTerminalCard { id: String } Post route!("/api/terminal-cards/{}/end", id) => TerminalCard, "end the terminal";
     write CloseTerminalCard { id: String, body: CloseTerminalCardReq } Post route!("/api/terminal-cards/{}/close", id), json_body(body) => Ack, "close the terminal card";
     write HandOverTerminalEnv { id: String, body: HandOverTerminalEnvReq } Post route!("/api/terminal-cards/{}/handover-env", id), json_body(body) => TerminalCard, "share the session key";
+    write RenameTerminalCard { id: String, body: RenameTerminalCardReq } Post route!("/api/terminal-cards/{}/rename", id), json_body(body) => TerminalCard, "rename the terminal";
     read ListSandboxes {} Get "/api/sandboxes" => SandboxListResponse, "load previews";
     write CreateSandbox { artifact_id: String } Post "/api/sandboxes", json_body(&json!({ "artifact_id": artifact_id })) => Sandbox, "start the live preview";
     read GetSandbox { id: String } Get route!("/api/sandboxes/{}", id) => Sandbox, "load the live preview";

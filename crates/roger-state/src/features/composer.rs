@@ -776,6 +776,10 @@ impl AppState {
             self.close_chat_card();
             return None;
         }
+        if self.chat_pane() == roger_core::ChatPane::Terminal {
+            self.show_chat_card();
+            return None;
+        }
         if let Some(chat_id) = self.active_standalone_chat().map(|chat| chat.id.clone()) {
             self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
             self.show_chat_card();

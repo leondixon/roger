@@ -359,8 +359,15 @@ fn the_palette_is_driven_from_the_keyboard() {
         ..Default::default()
     }];
     let mut harness = harness(state);
-    let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
-    harness.press_key(&format!("{primary}+k")).expect("the palette shortcut");
+    let open_search = if cfg!(target_os = "macos") {
+        "cmd+k"
+    } else {
+        "ctrl+k"
+    };
+    run(
+        &mut harness,
+        &format!(r#"[{{"op":"press_key","key":"{open_search}"}}]"#),
+    );
     run(
         &mut harness,
         r#"[
@@ -395,7 +402,10 @@ fn the_palette_is_driven_from_the_keyboard() {
             {"op":"assert_absent","test_id":"search-card"}
         ]"#,
     );
-    harness.press_key(&format!("{primary}+k")).expect("the palette shortcut");
+    run(
+        &mut harness,
+        &format!(r#"[{{"op":"press_key","key":"{open_search}"}}]"#),
+    );
     run(
         &mut harness,
         r#"[

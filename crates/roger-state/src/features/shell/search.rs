@@ -174,6 +174,9 @@ impl AppState {
         self.features.shell.search = None;
         let command = match target {
             SearchTarget::Thread(task_id) => {
+                if self.opens_paused_card(&task_id) {
+                    return self.open_thread_card(task_id);
+                }
                 return self.apply_action_inner(UiAction::OpenInspector {
                     task_id,
                     tab: InspectorTab::Activity,

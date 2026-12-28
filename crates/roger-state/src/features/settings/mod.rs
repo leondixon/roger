@@ -538,6 +538,7 @@ impl AppState {
             .terminal_card(id)
             .and_then(crate::features::cards::terminal::terminal_card_session_id)
             .map(str::to_string);
+        self.leave_terminal_tab(id);
         let cards = &mut self.features.settings.terminal_cards;
         cards.retain(|card| card.id != id);
         self.forget_terminal_card_draft(id);

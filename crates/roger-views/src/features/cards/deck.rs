@@ -23,8 +23,8 @@ use super::worker_pair::build_worker_pair_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CanvasMode, CanvasStyle, Color, CursorKind, Ease, Edges, FontKind, FontWeight,
-    IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
+    Border, CanvasMode, CanvasStyle, ChatPane, Color, CursorKind, Ease, Edges, FontKind,
+    FontWeight, IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
@@ -185,6 +185,9 @@ pub(super) fn deck_card_inner_width(
 }
 
 fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
+    if card.kind == DeckCardKind::Chat {
+        return (ctx.state.features.chats.chat_pane == ChatPane::Terminal, false);
+    }
     let Some(decision_id) = card.decision_id.as_deref() else {
         return (false, false);
     };

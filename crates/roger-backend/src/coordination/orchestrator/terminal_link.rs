@@ -112,6 +112,15 @@ impl RemoteTerminalRelay {
         .map_err(|_| "Remote terminal stream is closed".to_string())
     }
 
+    #[cfg(test)]
+    pub(crate) fn drop_links(&self) {
+        let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, link) in links.drain() {
+            let guard = link.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = guard.stop_tx.send(true);
+        }
+    }
+
     pub async fn close_and_delete(&self, id: &str, http: &reqwest::Client) -> bool {
         let removed = self
             .links
@@ -152,10 +161,37 @@ impl RemoteTerminalRelay {
         state: AppState,
         params: RemoteTerminalOpenParams,
     ) -> Result<(), String> {
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
+        let terminal_id = params.terminal_id.clone();
+        self.spawn_link(state, params, Some(ready_tx))?;
+
+        match ready_rx.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => {
+                self.remove_and_wipe(&self.links, &terminal_id);
+                Err(err)
+            }
+            Err(_) => Err("Remote terminal link ended before connecting".to_string()),
+        }
+    }
+
+    pub fn reattach_link(
+        &self,
+        state: AppState,
+        params: RemoteTerminalOpenParams,
+    ) -> Result<(), String> {
+        self.spawn_link(state, params, None)
+    }
+
+    fn spawn_link(
+        &self,
+        state: AppState,
+        params: RemoteTerminalOpenParams,
+        ready_tx: Option<oneshot::Sender<Result<(), String>>>,
+    ) -> Result<(), String> {
         let ws_url = http_to_ws_terminal_url(&params.worker_url, &params.terminal_id)?;
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = watch::channel(false);
-        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
 
         let inner = Arc::new(Mutex::new(LinkInner {
             terminal_id: params.terminal_id.clone(),
@@ -173,7 +209,6 @@ impl RemoteTerminalRelay {
             links.insert(params.terminal_id.clone(), inner.clone());
         }
 
-        let terminal_id_for_err = params.terminal_id.clone();
         let relay = self.clone();
         tokio::spawn(async move {
             relay
@@ -188,15 +223,7 @@ impl RemoteTerminalRelay {
                 )
                 .await;
         });
-
-        match ready_rx.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(err)) => {
-                self.remove_and_wipe(&self.links, &terminal_id_for_err);
-                Err(err)
-            }
-            Err(_) => Err("Remote terminal link ended before connecting".to_string()),
-        }
+        Ok(())
     }
 
     fn remove_and_wipe(&self, links: &LinkMap, terminal_id: &str) {
@@ -221,12 +248,11 @@ impl RemoteTerminalRelay {
         inner: Arc<Mutex<LinkInner>>,
         mut outbound_rx: mpsc::UnboundedReceiver<OutboundCmd>,
         mut stop_rx: watch::Receiver<bool>,
-        ready_tx: oneshot::Sender<Result<(), String>>,
+        mut ready_tx: Option<oneshot::Sender<Result<(), String>>>,
     ) {
-        let mut ready_tx = Some(ready_tx);
         let mut backoff = RECONNECT_MIN_BACKOFF;
         let mut reconnect_started_at: Option<Instant> = None;
-        let mut ever_connected = false;
+        let mut ever_connected = ready_tx.is_none();
 
         loop {
             if *stop_rx.borrow() {
@@ -380,7 +406,7 @@ impl RemoteTerminalRelay {
                                                 id: params.terminal_id.clone(),
                                                 exit_code,
                                             });
-                                            state.terminal_cards.on_remote_exit(
+                                            state.terminal_cards.on_session_ended(
                                                 &state,
                                                 &params.card_id,
                                                 &params.terminal_id,
@@ -471,7 +497,7 @@ impl RemoteTerminalRelay {
             id: terminal_id.to_string(),
             exit_code: None,
         });
-        state.terminal_cards.on_remote_exit(
+        state.terminal_cards.on_session_ended(
             state,
             card_id,
             terminal_id,

@@ -1,8 +1,22 @@
-use roger_protocol::{CreateStandaloneChatBody, StreamTarget};
+use roger_protocol::{CreateStandaloneChatBody, StreamTarget, TerminalTarget};
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChatPane {
+    #[default]
+    Chat,
+    Terminal,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ChatsAction {
+    ShowPane(ChatPane),
+    NewTerminal(TerminalTarget),
+    SelectTerminal(String),
+    CloseTerminal(String),
+    StartTerminalRename(String),
+    CommitTerminalRename,
+    CancelTerminalRename,
     Draft {
         target: StreamTarget,
         text: String,

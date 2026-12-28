@@ -1,6 +1,7 @@
+// why: this is the macOS shell; elsewhere it builds only so the workspace does.
 #![cfg_attr(
     not(target_os = "macos"),
-    expect(dead_code, unused_imports, reason = "only the macOS build uses these")
+    allow(dead_code, unused_imports, reason = "only the macOS modules use these")
 )]
 
 pub mod a11y;
