@@ -1138,8 +1138,10 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     if origin_auth_failed {
         card = card.child(view.error(&format!("{} can't push to origin", worker.name)));
     }
-    if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
-        card = card.child(view.error(error));
+    if worker.update_status.state != WorkerUpdateState::Restarting {
+        if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
+            card = card.child(view.error(error));
+        }
     }
     if let Some(compare) = build_comparison(view, worker) {
         card = card.child(compare);
@@ -1661,7 +1663,8 @@ mod tests {
                 id: "restarting".into(),
                 name: "Restarting Pro".into(),
                 enabled: true,
-                status: WorkerNodeStatus::Online,
+                status: WorkerNodeStatus::Offline,
+                last_error: Some("Worker disconnected".into()),
                 update_available: true,
                 mismatch: Some(WorkerMismatchKind::BuildMismatch),
                 hub_build: Some(hub_build.clone()),
@@ -1809,6 +1812,14 @@ mod tests {
                 .ui_tree
                 .find_by_test_id("worker-update-state-restarting")
                 .is_some());
+            assert!(
+                !frame
+                    .ui_tree
+                    .nodes
+                    .iter()
+                    .any(|n| n.role == Role::Alert && n.label.contains("Worker disconnected")),
+                "restarting worker must not show a disconnect alert banner"
+            );
 
             let old404 = frame
                 .ui_tree

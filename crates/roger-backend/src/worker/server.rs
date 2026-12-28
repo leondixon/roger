@@ -21,7 +21,7 @@ use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
     body::Bytes,
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, Path as AxumPath, Query, State,
     },
     http::{header, HeaderValue, Method, Request, StatusCode},
@@ -40,7 +40,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
 
 const MAX_BUNDLE_BODY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
@@ -88,6 +88,8 @@ pub struct WorkerServerState {
     repo_writes: Arc<Mutex<()>>,
     task_worktrees: Arc<Mutex<HashMap<String, TaskWorktreeEntry>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
+    ws_shutdown: watch::Sender<Option<String>>,
+    ws_session_closed: Arc<Notify>,
     cached_agent_caps: Arc<Mutex<Option<CachedAgentCaps>>>,
 }
 
@@ -135,6 +137,8 @@ impl WorkerServerState {
             repo_writes: Arc::new(Mutex::new(())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
             ws_outbound: Arc::new(RwLock::new(None)),
+            ws_shutdown: watch::channel(None).0,
+            ws_session_closed: Arc::new(Notify::new()),
             cached_agent_caps: Arc::new(Mutex::new(None)),
         };
         Ok((state, proxy_handle))
@@ -441,12 +445,23 @@ async fn update_handler(
         return refuse(StatusCode::BAD_REQUEST, e);
     }
     let active_tasks = state.active_tasks.clone();
+    let ws_outbound = state.ws_outbound.clone();
+    let ws_shutdown = state.ws_shutdown.clone();
+    let ws_session_closed = state.ws_session_closed.clone();
     tokio::spawn(async move {
         // why: the reply has to leave first, and a thread may have started during the upload.
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let running = active_tasks.lock().await;
             if running.is_empty() {
+                let notified = ws_session_closed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let had_ws = ws_outbound.read().is_ok_and(|g| g.is_some());
+                let _ = ws_shutdown.send(Some("Worker restarting".to_string()));
+                if had_ws {
+                    let _ = tokio::time::timeout(Duration::from_millis(500), notified).await;
+                }
                 (target.restart)();
                 return;
             }
@@ -806,6 +821,7 @@ async fn session_ws_handler(
 async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WorkerToHubFrame>();
+    let mut shutdown_rx = state.ws_shutdown.subscribe();
 
     {
         if let Ok(mut guard) = state.ws_outbound.write() {
@@ -814,13 +830,27 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     }
     state.mcp_proxy.set_outbound(Some(tx.clone()));
 
+    let (close_tx, mut close_rx) = oneshot::channel::<Option<CloseFrame>>();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = rx.recv().await {
-            if let Ok(text) = serde_json::to_string(&frame) {
-                if sender.send(Message::Text(text.into())).await.is_err() {
-                    break;
+        let close_frame = loop {
+            tokio::select! {
+                biased;
+                res = &mut close_rx => break res.ok(),
+                frame = rx.recv() => match frame {
+                    Some(frame) => {
+                        if let Ok(text) = serde_json::to_string(&frame) {
+                            if sender.send(Message::Text(text.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    None => break None,
                 }
             }
+        };
+        if let Some(frame) = close_frame {
+            let _ = sender.send(Message::Close(frame)).await;
+            let _ = sender.close().await;
         }
     });
 
@@ -858,21 +888,44 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
         }
     });
 
-    while let Some(Ok(msg)) = receiver.next().await {
-        match msg {
-            Message::Text(text) => {
-                if let Ok(frame) = serde_json::from_str::<HubToWorkerFrame>(&text) {
-                    handle_hub_frame(state.clone(), tx.clone(), frame).await;
+    let mut close_reason = shutdown_rx.borrow().clone();
+    if close_reason.is_none() {
+        loop {
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_ok() {
+                        close_reason = shutdown_rx.borrow().clone();
+                    }
+                    break;
+                }
+                incoming = receiver.next() => match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(frame) = serde_json::from_str::<HubToWorkerFrame>(&text) {
+                            handle_hub_frame(state.clone(), tx.clone(), frame).await;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
                 }
             }
-            Message::Close(_) => break,
-            _ => {}
         }
     }
 
     heartbeat.abort();
     perm_forwarder.abort();
-    writer.abort();
+    let frame = close_reason.map(|reason| CloseFrame {
+        code: close_code::AWAY,
+        reason: reason.into(),
+    });
+    let _ = close_tx.send(frame);
+    let mut writer = writer;
+    tokio::select! {
+        _ = &mut writer => {}
+        _ = tokio::time::sleep(Duration::from_millis(500)) => {
+            writer.abort();
+        }
+    }
     drop(tx);
 
     if let Ok(mut guard) = state.ws_outbound.write() {
@@ -882,6 +935,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     }
     state.mcp_proxy.clear_outbound_if_closed();
     state.mcp_proxy.fail_all_pending().await;
+    state.ws_session_closed.notify_waiters();
 }
 
 async fn handle_hub_frame(
@@ -1434,13 +1488,17 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let _keep_awake = crate::runtime::keep_awake::spawn_keep_awake(move || {
         active_tasks.try_lock().map_or(true, |tasks| !tasks.is_empty())
     });
+    let ws_shutdown = state.ws_shutdown.clone();
     let app = build_worker_router(state);
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("Failed to bind worker on {bind_addr}: {e}"))?;
     println!("roger-worker '{worker_name}' listening on http://{bind_addr} (mcp-proxy :{proxy_port})");
     let res = axum::serve(listener, app)
-        .with_graceful_shutdown(worker_shutdown_signal())
+        .with_graceful_shutdown(async move {
+            worker_shutdown_signal().await;
+            let _ = ws_shutdown.send(Some("Worker shutting down".to_string()));
+        })
         .await
         .map_err(|e| format!("Worker server error: {e}"));
     proxy_handle.abort();
@@ -1574,6 +1632,95 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(probe2.synced_config_hash.as_deref(), Some("deadbeef"));
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worker_update_closes_websocket_cleanly_before_restart() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-ws-close-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe_path = dir.join("roger-worker-bin");
+        let restarted = Arc::new(AtomicBool::new(false));
+        let restarted_flag = restarted.clone();
+        let (restarted_tx, restarted_rx) = oneshot::channel();
+        let restarted_tx = Arc::new(std::sync::Mutex::new(Some(restarted_tx)));
+
+        let token = "rgw_ws_close_test".to_string();
+        let (addr, handle) = spawn_updatable_worker_for_test(
+            dir.clone(),
+            token.clone(),
+            false,
+            Some(UpdateTarget {
+                exe: exe_path,
+                restart: Arc::new(move || {
+                    restarted_flag.store(true, Ordering::SeqCst);
+                    if let Some(tx) = restarted_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut req = format!("ws://{addr}/worker/session")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), ws_stream.next())
+            .await
+            .expect("initial heartbeat")
+            .expect("ws frame")
+            .expect("ok frame");
+        assert!(matches!(first, WsMessage::Text(_)));
+
+        let fake_bin = b"#!/bin/sh\nexit 0\n".to_vec();
+        let build_hash = self_update::fingerprint(&fake_bin);
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/worker/update"))
+            .bearer_auth(&token)
+            .header(self_update::BUILD_HEADER, &build_hash)
+            .body(fake_bin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let close_frame = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(item) = ws_stream.next().await {
+                match item {
+                    Ok(WsMessage::Close(frame)) => return Ok(frame),
+                    Ok(_) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            panic!("ws closed without Close frame");
+        })
+        .await
+        .expect("timed out waiting for close frame")
+        .expect("expected clean close frame instead of WS error");
+
+        let frame = close_frame.expect("close frame payload");
+        assert_eq!(frame.code, CloseCode::Away);
+        assert_eq!(frame.reason.as_str(), "Worker restarting");
+
+        tokio::time::timeout(Duration::from_secs(5), restarted_rx)
+            .await
+            .expect("restart callback did not run")
+            .unwrap();
+        assert!(restarted.load(Ordering::SeqCst));
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
