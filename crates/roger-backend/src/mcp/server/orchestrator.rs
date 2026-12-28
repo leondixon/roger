@@ -2877,6 +2877,7 @@ async fn execute_tool(
                         metadata,
                         author: "agent".to_string(),
                         summary: arg_str(&args, "summary"),
+                        ..Default::default()
                     },
                 ) {
                     Ok(Some(artifact)) => {

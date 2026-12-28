@@ -44,7 +44,7 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
     }
     let text: String = text.chars().take(LONGEST).collect();
     let tokens = ctx.tokens;
-    let bar = Element::row(Role::Menu)
+    let mut bar = Element::row(Role::Menu)
         .with_test_id("artifact-selection")
         .with_label("Selected passage")
         .with_style(LayoutStyle::row().p(4.0).gap(4.0).align(Align::Center))
@@ -52,31 +52,47 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .children(crate::features::chats::quote_actions(ctx, &text))
-        .children(crate::features::define::define_button(ctx, selected))
-        .child(small_button(
-            ctx,
-            "artifact-quote",
-            "Quote in side chat",
-            ButtonVariant::Ghost,
-            Some(IconKind::MessageSquare),
-            action(DocumentAction::DiscussPassage {
-                artifact_id: artifact.id.clone(),
-                text: text.clone(),
-                heading: None,
-            }),
-        ))
-        .child(small_button(
+        .children(crate::features::define::define_button(ctx, selected));
+    if ctx.state.is_document_artifact(artifact) {
+        bar = bar.child(small_button(
             ctx,
             "artifact-annotate",
-            "Annotate selection",
+            "+ Add note",
             ButtonVariant::Secondary,
             Some(IconKind::Edit),
-            action(DocumentAction::QuoteSelection {
+            action(DocumentAction::DiscussPassage {
                 artifact_id: artifact.id.clone(),
-                quote: text,
+                text,
                 heading: None,
             }),
         ));
+    } else {
+        bar = bar
+            .child(small_button(
+                ctx,
+                "artifact-quote",
+                "Quote in side chat",
+                ButtonVariant::Ghost,
+                Some(IconKind::MessageSquare),
+                action(DocumentAction::DiscussPassage {
+                    artifact_id: artifact.id.clone(),
+                    text: text.clone(),
+                    heading: None,
+                }),
+            ))
+            .child(small_button(
+                ctx,
+                "artifact-annotate",
+                "Annotate selection",
+                ButtonVariant::Secondary,
+                Some(IconKind::Edit),
+                action(DocumentAction::QuoteSelection {
+                    artifact_id: artifact.id.clone(),
+                    quote: text,
+                    heading: None,
+                }),
+            ));
+    }
     let bounds = selected.bounds;
     Some(bar.with_layer(LayerSpec {
         kind: LayerKind::Popover,

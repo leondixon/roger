@@ -140,7 +140,7 @@ pub fn header_actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Vec<Element> {
         }
     }
     actions.extend(script::header_actions(ctx, task, artifact));
-    if versioned {
+    if versioned && !ctx.state.is_document_artifact(artifact) {
         actions.push(revisions::trigger(ctx, artifact));
     }
     actions.extend(document::header_actions(ctx, task, artifact));
@@ -425,6 +425,9 @@ fn rail_item(
 
 pub fn side_chat_pane(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
     let artifact = ctx.state.effective_artifact(&task.id)?;
+    if ctx.state.is_annotation_history_open(&artifact.id) {
+        return Some(chat::history_pane(ctx, task, artifact));
+    }
     let shown = ctx.state.shown_side_chat(&artifact.id)?;
     Some(chat::pane(ctx, task, artifact, shown))
 }
@@ -626,6 +629,7 @@ pub fn markdown(
     root
 }
 
+#[expect(clippy::too_many_arguments, reason = "markdown virtual render parameters")]
 pub fn markdown_virtual(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
@@ -634,6 +638,7 @@ pub fn markdown_virtual(
     reading_width: f32,
     source: &str,
     selection_region: String,
+    marks: &[roger_kit::rich::HighlightMark<'_>],
 ) -> Option<Element> {
     let view = ctx.state.features.documents.view(&key);
     let events = |event: MdEvent| {
@@ -672,8 +677,8 @@ pub fn markdown_virtual(
             top -= 2.0;
         }
         normalize_artifact_markdown(&mut el, tokens);
-        if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
-            roger_kit::rich::highlight_text(&mut el, &[quote], tokens.warning.with_alpha(0.24));
+        if !marks.is_empty() {
+            roger_kit::rich::highlight_marks(&mut el, marks);
         }
         Element::row(Role::ListItem)
             .with_style(

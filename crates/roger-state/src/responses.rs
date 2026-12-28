@@ -557,6 +557,7 @@ impl AppState {
                     .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
             (_, ArtifactReply::SetSideChatModel(reply))
+            | (_, ArtifactReply::SetSideChatStatus(reply))
             | (_, ArtifactReply::UndoSideChatEdit(reply))
             | (_, ArtifactReply::DiscardSideChat(reply)) => {
                 self.upsert_artifact_side_chat(reply.side_chat);
@@ -566,6 +567,35 @@ impl AppState {
                 self.upsert_artifact_side_chat(reply.side_chat);
                 for chat in reply.rebased_side_chats {
                     self.upsert_artifact_side_chat(chat);
+                }
+            }
+            (_, ArtifactReply::ApplySideChatEdit(reply)) => {
+                let artifact_id = reply.artifact.id.clone();
+                self.features.artifacts.contents.remove(&artifact_id);
+                self.receive_artifact(reply.artifact);
+                if let Some(rev) = reply.revision {
+                    let list = self
+                        .features
+                        .artifacts
+                        .revisions
+                        .entry(artifact_id.clone())
+                        .or_default();
+                    if let Some(existing) = list.iter_mut().find(|r| r.id == rev.id) {
+                        *existing = rev;
+                    } else {
+                        list.insert(0, rev);
+                    }
+                }
+                self.upsert_artifact_side_chat(reply.side_chat);
+                for chat in reply.rebased_side_chats {
+                    self.upsert_artifact_side_chat(chat);
+                }
+                self.document_changed(&artifact_id);
+                if let Some(error) = reply
+                    .file_sync_error
+                    .filter(|error| !error.trim().is_empty())
+                {
+                    self.set_warning_toast(format!("Saved here, but not to the file: {error}"));
                 }
             }
             (_, ArtifactReply::SendSideChatToThread(reply)) => {

@@ -467,29 +467,54 @@ pub fn comparison_parts(
         align: TextAlign::Left,
         wrap: false,
     };
-    let mut bold_v1 = TextSpan::new(format!("v{}", compared.version), &base_style);
-    bold_v1.weight = FontWeight::SemiBold;
-    bold_v1.color = tokens.text_strong;
-    let current_ver = artifact.version.max(1);
-    let mut bold_v2 = TextSpan::new(format!("v{current_ver}"), &base_style);
-    bold_v2.weight = FontWeight::SemiBold;
-    bold_v2.color = tokens.text_strong;
-    let title_text = format!(
-        "Comparing v{} ({}) → v{current_ver}",
-        compared.version,
-        author(compared.by_user),
-    );
-    let title = Element::rich_text(RichText::new(
-        &base_style,
-        vec![
-            TextSpan::new("Comparing ", &base_style),
-            bold_v1,
-            TextSpan::new(format!(" ({}) → ", author(compared.by_user)), &base_style),
-            bold_v2,
-        ],
-    ))
-    .with_test_id("compare-title")
-    .with_label(title_text);
+    let is_doc = ctx.state.is_document_artifact(artifact);
+    let title = if is_doc {
+        let mut bold_prev = TextSpan::new("earlier commit", &base_style);
+        bold_prev.weight = FontWeight::SemiBold;
+        bold_prev.color = tokens.text_strong;
+        let mut bold_curr = TextSpan::new("Current", &base_style);
+        bold_curr.weight = FontWeight::SemiBold;
+        bold_curr.color = tokens.text_strong;
+        let title_text = format!(
+            "Comparing earlier commit ({}) → Current",
+            author(compared.by_user),
+        );
+        Element::rich_text(RichText::new(
+            &base_style,
+            vec![
+                TextSpan::new("Comparing ", &base_style),
+                bold_prev,
+                TextSpan::new(format!(" ({}) → ", author(compared.by_user)), &base_style),
+                bold_curr,
+            ],
+        ))
+        .with_test_id("compare-title")
+        .with_label(title_text)
+    } else {
+        let mut bold_v1 = TextSpan::new(format!("v{}", compared.version), &base_style);
+        bold_v1.weight = FontWeight::SemiBold;
+        bold_v1.color = tokens.text_strong;
+        let current_ver = artifact.version.max(1);
+        let mut bold_v2 = TextSpan::new(format!("v{current_ver}"), &base_style);
+        bold_v2.weight = FontWeight::SemiBold;
+        bold_v2.color = tokens.text_strong;
+        let title_text = format!(
+            "Comparing v{} ({}) → v{current_ver}",
+            compared.version,
+            author(compared.by_user),
+        );
+        Element::rich_text(RichText::new(
+            &base_style,
+            vec![
+                TextSpan::new("Comparing ", &base_style),
+                bold_v1,
+                TextSpan::new(format!(" ({}) → ", author(compared.by_user)), &base_style),
+                bold_v2,
+            ],
+        ))
+        .with_test_id("compare-title")
+        .with_label(title_text)
+    };
     let close_id = "compare-close";
     let close_hovered = ctx.is_hovered(close_id);
     let close_btn = Element::row(Role::Button)
@@ -582,6 +607,7 @@ fn sections(
     diff: &PlanDiff,
 ) -> Element {
     let tokens = ctx.tokens;
+    let is_doc = ctx.state.is_document_artifact(artifact);
     let curr_version = artifact.version.max(1);
     let mut list = scroll_area(ctx.ui, "compare-sections", tokens);
     list.style.flex_grow = 1.0;
@@ -591,6 +617,11 @@ fn sections(
         "section"
     } else {
         "sections"
+    };
+    let range_label = if is_doc {
+        "Earlier commit → Current".to_string()
+    } else {
+        format!("v{prev_version} → v{curr_version}")
     };
     let mut strip = Element::row(Role::Region)
         .with_style(
@@ -602,7 +633,7 @@ fn sections(
                 .align(Align::Center),
         )
         .child(Element::text(
-            format!("v{prev_version} → v{curr_version}"),
+            range_label,
             TextStyle {
                 font: FontKind::Mono,
                 size: tokens.size_xs,
@@ -622,6 +653,16 @@ fn sections(
                 tokens.text_muted,
             ));
     }
+    let prev_head_label = if is_doc {
+        "Earlier commit".to_string()
+    } else {
+        format!("v{prev_version} · Previous")
+    };
+    let curr_head_label = if is_doc {
+        "Current".to_string()
+    } else {
+        format!("v{curr_version} · Current")
+    };
     let col_heads = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().shrink(0.0).align(Align::Stretch))
         .child(
@@ -634,7 +675,7 @@ fn sections(
                         .align(Align::Center),
                 )
                 .child(Element::text(
-                    format!("v{prev_version} · Previous"),
+                    prev_head_label,
                     TextStyle {
                         font: FontKind::Mono,
                         size: tokens.size_xs,
@@ -661,7 +702,7 @@ fn sections(
                         .align(Align::Center),
                 )
                 .child(Element::text(
-                    format!("v{curr_version} · Current"),
+                    curr_head_label,
                     TextStyle {
                         font: FontKind::Mono,
                         size: tokens.size_xs,
@@ -710,7 +751,14 @@ fn sections(
                 align: TextAlign::Left,
                 wrap: true,
             };
-            let mut span = TextSpan::new(format!("Not in v{prev_version}"), &empty_style);
+            let mut span = TextSpan::new(
+                if is_doc {
+                    "Not in earlier commit".to_string()
+                } else {
+                    format!("Not in v{prev_version}")
+                },
+                &empty_style,
+            );
             span.italic = true;
             prev_cell = prev_cell.child(Element::rich_text(RichText::new(
                 &empty_style,
@@ -769,7 +817,14 @@ fn sections(
                 align: TextAlign::Left,
                 wrap: true,
             };
-            let mut span = TextSpan::new(format!("Removed in v{curr_version}"), &empty_style);
+            let mut span = TextSpan::new(
+                if is_doc {
+                    "Removed in current".to_string()
+                } else {
+                    format!("Removed in v{curr_version}")
+                },
+                &empty_style,
+            );
             span.italic = true;
             curr_cell = curr_cell.child(Element::rich_text(RichText::new(
                 &empty_style,
@@ -816,19 +871,30 @@ fn sections(
 }
 
 fn panes(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, compared: &Comparison) -> Element {
+    let is_doc = ctx.state.is_document_artifact(artifact);
+    let prev_title = if is_doc {
+        "Earlier commit".to_string()
+    } else {
+        format!("v{} · Previous", compared.version)
+    };
+    let curr_title = if is_doc {
+        "Current".to_string()
+    } else {
+        format!("v{} · Current", artifact.version)
+    };
     Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().grow(1.0).min_h(0.0).gap(1.0))
         .with_background(ctx.tokens.border_subtle)
         .child(pane(
             ctx,
             "compare-previous",
-            format!("v{} · Previous", compared.version),
+            prev_title,
             &compared.previous_lines,
         ))
         .child(pane(
             ctx,
             "compare-current",
-            format!("v{} · Current", artifact.version),
+            curr_title,
             &compared.current_lines,
         ))
 }

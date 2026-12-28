@@ -622,6 +622,8 @@ pub struct OrchArtifactSideChat {
     pub edits: Vec<OrchArtifactSideChatEdit>,
     pub conflict_note: Option<String>,
     pub sent_to_thread_at: Option<String>,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
     pub position: i64,
     pub created_at: String,
     pub updated_at: String,

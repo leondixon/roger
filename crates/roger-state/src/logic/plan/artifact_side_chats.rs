@@ -21,6 +21,26 @@ pub fn side_chats_for_artifact<'a>(
     tabs
 }
 
+pub fn open_artifact_side_chats<'a>(
+    chats: &'a [OrchArtifactSideChat],
+    artifact_id: &str,
+) -> Vec<&'a OrchArtifactSideChat> {
+    side_chats_for_artifact(chats, artifact_id)
+        .into_iter()
+        .filter(|chat| chat.status == "open")
+        .collect()
+}
+
+pub fn resolved_artifact_side_chats<'a>(
+    chats: &'a [OrchArtifactSideChat],
+    artifact_id: &str,
+) -> Vec<&'a OrchArtifactSideChat> {
+    side_chats_for_artifact(chats, artifact_id)
+        .into_iter()
+        .filter(|chat| matches!(chat.status.as_str(), "resolved" | "applied"))
+        .collect()
+}
+
 pub fn upsert_artifact_side_chat(
     chats: &mut Vec<OrchArtifactSideChat>,
     incoming: OrchArtifactSideChat,
@@ -35,7 +55,9 @@ pub fn upsert_artifact_side_chat(
 pub fn active_artifact_side_chat_edits(
     chat: &OrchArtifactSideChat,
 ) -> impl Iterator<Item = &OrchArtifactSideChatEdit> {
-    chat.edits.iter().filter(|edit| !edit.undone)
+    chat.edits
+        .iter()
+        .filter(|edit| !edit.undone && edit.applied_at.is_none())
 }
 
 pub fn active_artifact_edit_count(chat: &OrchArtifactSideChat) -> usize {

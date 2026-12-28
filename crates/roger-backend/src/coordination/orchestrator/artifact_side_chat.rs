@@ -83,8 +83,18 @@ pub struct CreateArtifactSideChatBody {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct PatchArtifactSideChatBody {
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub model_override: Option<Option<String>>,
     #[serde(default)]
-    pub model_override: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ApplyArtifactSideChatBody {
+    #[serde(default)]
+    pub edit_id: Option<String>,
+    #[serde(default)]
+    pub keep_open: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,7 +181,10 @@ fn recompute_artifact_branch(
     base_content: Option<&str>,
     edits: &[OrchArtifactSideChatEdit],
 ) -> RecomputedArtifactBranch {
-    let active: Vec<&OrchArtifactSideChatEdit> = edits.iter().filter(|e| !e.undone).collect();
+    let active: Vec<&OrchArtifactSideChatEdit> = edits
+        .iter()
+        .filter(|e| !e.undone && e.applied_at.is_none())
+        .collect();
     if active.is_empty() {
         return RecomputedArtifactBranch {
             draft_content: None,
@@ -669,22 +682,36 @@ pub(super) async fn api_patch_side_chat(
         Err((status, msg)) => return err_resp(status, msg),
     };
     let prev_model = existing.model_override.clone();
-    let updated = match store::update_artifact_side_chat_model(
-        &state.db,
-        &existing.id,
-        body.model_override.as_deref(),
-    ) {
-        Ok(Some(c)) => c,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Side chat not found"),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    if updated.model_override != prev_model {
-        let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
-        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+    if let Some(ref next_status) = body.status {
+        let normalized = next_status.trim().to_ascii_lowercase();
+        if !matches!(normalized.as_str(), "open" | "resolved") {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported status '{next_status}'; expected 'open' or 'resolved'"),
+            );
+        }
+        if let Err(e) = store::set_artifact_side_chat_status(&state.db, &existing.id, &normalized) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
     }
-    let updated = match with_clean_messages(&state.db, updated) {
+    if let Some(requested_model) = body.model_override {
+        let updated_model = match store::update_artifact_side_chat_model(
+            &state.db,
+            &existing.id,
+            requested_model.as_deref(),
+        ) {
+            Ok(Some(c)) => c,
+            Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Side chat not found"),
+            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        if updated_model.model_override != prev_model {
+            let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        }
+    }
+    let updated = match load_side_chat(&state.db, &artifact_id, &chat_id) {
         Ok(c) => c,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err((status, msg)) => return err_resp(status, msg),
     };
     state.orchestrator.publish_event(
         &state,
@@ -724,6 +751,8 @@ async fn apply_live_edit_block(
         undone: false,
         message_id: None,
         created_at: Utc::now().to_rfc3339(),
+        applied_at: None,
+        applied_revision_id: None,
     };
     side_chat.edits.push(edit.clone());
     let base_content = resolve_base_artifact_content(state, task, &artifact);
@@ -1121,6 +1150,39 @@ pub(super) async fn api_stream_side_chat(
         .into_response()
 }
 
+fn update_anchor_for_edits(
+    anchor: &mut OrchSideChatQuote,
+    edits: &[OrchPlanEdit],
+) -> bool {
+    let Some(current) = anchor.text.as_deref() else {
+        return false;
+    };
+    let mut updated = current.to_string();
+    let mut changed = false;
+    for edit in edits {
+        if !edit.before.is_empty() && updated.contains(&edit.before) {
+            updated = updated.replacen(&edit.before, &edit.after, 1);
+            changed = true;
+        }
+    }
+    if changed {
+        anchor.text = Some(updated);
+    }
+    changed
+}
+
+fn invert_edits(edits: &[OrchPlanEdit]) -> Vec<OrchPlanEdit> {
+    edits
+        .iter()
+        .rev()
+        .map(|e| OrchPlanEdit {
+            section_heading: e.section_heading.clone(),
+            before: e.after.clone(),
+            after: e.before.clone(),
+        })
+        .collect()
+}
+
 pub(super) async fn api_undo_side_chat_edit(
     State(state): State<AppState>,
     Path((artifact_id, chat_id, edit_id)): Path<(String, String, String)>,
@@ -1141,17 +1203,68 @@ pub(super) async fn api_undo_side_chat_edit(
         .await;
     let _guard = lock.lock().await;
     let result = (|| -> Result<OrchArtifactSideChat, ApiError> {
-        let (artifact, task) = load_artifact_and_task(&state.db, &artifact_id)?;
+        let (mut artifact, task) = load_artifact_and_task(&state.db, &artifact_id)?;
         let mut side_chat = load_side_chat(&state.db, &artifact_id, &chat_id)?;
-        let edit = side_chat
+        let edit_idx = side_chat
             .edits
-            .iter_mut()
-            .find(|e| e.id == edit_id)
+            .iter()
+            .position(|e| e.id == edit_id)
             .ok_or_else(|| not_found(format!("Edit '{edit_id}' not found")))?;
-        edit.undone = explicit_undone.unwrap_or(!edit.undone);
+        let was_applied = side_chat.edits[edit_idx].applied_at.is_some();
+        let next_undone = explicit_undone.unwrap_or(!side_chat.edits[edit_idx].undone);
 
-        let base_content = resolve_base_artifact_content(&state, &task, &artifact);
-        let recomputed = recompute_artifact_branch(base_content.as_deref(), &side_chat.edits);
+        let mut next_base_content = resolve_base_artifact_content(&state, &task, &artifact);
+        if was_applied && next_undone {
+            let revert_edits = invert_edits(&side_chat.edits[edit_idx].content_edits);
+            let base_text = next_base_content.as_deref().unwrap_or("");
+            let (reverted, _) = apply_spec_edits(base_text, &revert_edits);
+            if reverted != base_text {
+                let summary = format!("Reverted: {}", side_chat.edits[edit_idx].summary);
+                let (updated_art, _) = store::update_artifact_with_revision(
+                    &state.db,
+                    &artifact.id,
+                    UpdateOrchArtifactParams {
+                        content: Some(reverted.clone()),
+                        author: "user".to_string(),
+                        summary: Some(summary),
+                        side_chat_id: Some(side_chat.id.clone()),
+                        content_edits: revert_edits.clone(),
+                        ..Default::default()
+                    },
+                )
+                .map_err(internal)?
+                .ok_or_else(|| not_found("Artifact not found"))?;
+                if let (Some(path), Some(text)) =
+                    (artifact.path.as_ref(), updated_art.content.as_ref())
+                {
+                    let settings = state.db.get_settings().unwrap_or_default();
+                    let workspace = resolve_task_workspace(&state, &task, &settings);
+                    let _ = write_safe_workspace_text(&workspace, path, text);
+                }
+                state.orchestrator.publish_event(
+                    &state,
+                    OrchEvent::ArtifactUpdated {
+                        artifact: updated_art.clone(),
+                        task_title: task.title.clone(),
+                        by_roger: false,
+                    },
+                );
+                artifact = updated_art;
+                next_base_content = Some(reverted);
+            }
+            side_chat.edits[edit_idx].applied_at = None;
+            side_chat.edits[edit_idx].applied_revision_id = None;
+            side_chat.edits[edit_idx].undone = false;
+            if let Some(ref mut anchor) = side_chat.anchor {
+                if update_anchor_for_edits(anchor, &revert_edits) {
+                    let _ = store::update_artifact_side_chat_anchor(&state.db, &side_chat.id, anchor);
+                }
+            }
+        } else {
+            side_chat.edits[edit_idx].undone = next_undone;
+        }
+
+        let recomputed = recompute_artifact_branch(next_base_content.as_deref(), &side_chat.edits);
         let saved = store::save_artifact_side_chat_branch(
             &state.db,
             &side_chat.id,
@@ -1168,6 +1281,7 @@ pub(super) async fn api_undo_side_chat_edit(
                 side_chat: cleaned.clone(),
             },
         );
+        let _ = artifact;
         Ok(cleaned)
     })();
     respond(result.map(|side_chat| Json(json!({ "side_chat": side_chat }))))
@@ -1192,7 +1306,17 @@ fn build_apply_summary(
 pub(super) async fn api_apply_side_chat(
     State(state): State<AppState>,
     Path((artifact_id, chat_id)): Path<(String, String)>,
+    body: Bytes,
 ) -> Response {
+    let req: ApplyArtifactSideChatBody = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        ApplyArtifactSideChatBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(e) => return err_resp(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")),
+        }
+    };
+
     let lock = state
         .orchestrator
         .plan_reply_lock_for(&lock_key(&artifact_id))
@@ -1203,7 +1327,7 @@ pub(super) async fn api_apply_side_chat(
         Ok(v) => v,
         Err((status, msg)) => return err_resp(status, msg),
     };
-    let side_chat = match load_side_chat(&state.db, &artifact_id, &chat_id) {
+    let mut side_chat = match load_side_chat(&state.db, &artifact_id, &chat_id) {
         Ok(c) => c,
         Err((status, msg)) => return err_resp(status, msg),
     };
@@ -1214,8 +1338,32 @@ pub(super) async fn api_apply_side_chat(
         );
     }
 
-    let active: Vec<&OrchArtifactSideChatEdit> =
-        side_chat.edits.iter().filter(|e| !e.undone).collect();
+    let target_ids: HashSet<String> = if let Some(ref edit_id) = req.edit_id {
+        let Some(found) = side_chat
+            .edits
+            .iter()
+            .find(|e| e.id == *edit_id && !e.undone && e.applied_at.is_none())
+        else {
+            return err_resp(
+                StatusCode::NOT_FOUND,
+                format!("Unapplied edit '{edit_id}' not found"),
+            );
+        };
+        HashSet::from([found.id.clone()])
+    } else {
+        side_chat
+            .edits
+            .iter()
+            .filter(|e| !e.undone && e.applied_at.is_none())
+            .map(|e| e.id.clone())
+            .collect()
+    };
+
+    let active: Vec<&OrchArtifactSideChatEdit> = side_chat
+        .edits
+        .iter()
+        .filter(|e| target_ids.contains(&e.id))
+        .collect();
     let content_edits: Vec<OrchPlanEdit> = active
         .iter()
         .flat_map(|e| e.content_edits.iter().cloned())
@@ -1223,6 +1371,7 @@ pub(super) async fn api_apply_side_chat(
 
     let base_content = resolve_base_artifact_content(&state, &task, &artifact);
     let mut final_artifact = artifact.clone();
+    let mut created_revision = None;
     let mut next_base_content = base_content.clone();
     let mut file_synced = false;
     let mut file_sync_error: Option<String> = None;
@@ -1232,17 +1381,19 @@ pub(super) async fn api_apply_side_chat(
         let (next_content, _) = apply_spec_edits(base_text, &content_edits);
         if next_content != base_text {
             let summary = build_apply_summary(&side_chat, &active);
-            match store::update_artifact(
+            match store::update_artifact_with_revision(
                 &state.db,
                 &artifact.id,
                 UpdateOrchArtifactParams {
                     content: Some(next_content.clone()),
                     author: "user".to_string(),
                     summary: Some(summary),
+                    side_chat_id: Some(side_chat.id.clone()),
+                    content_edits: content_edits.clone(),
                     ..Default::default()
                 },
             ) {
-                Ok(Some(updated_art)) => {
+                Ok(Some((updated_art, rev))) => {
                     if let (Some(path), Some(text)) =
                         (artifact.path.as_ref(), updated_art.content.as_ref())
                     {
@@ -1265,6 +1416,7 @@ pub(super) async fn api_apply_side_chat(
                         },
                     );
                     final_artifact = updated_art;
+                    created_revision = Some(rev);
                     next_base_content = Some(next_content);
                 }
                 Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Artifact not found"),
@@ -1273,11 +1425,37 @@ pub(super) async fn api_apply_side_chat(
         }
     }
 
-    if let Err(e) = store::set_artifact_side_chat_status(&state.db, &side_chat.id, "applied") {
+    let now = Utc::now().to_rfc3339();
+    let rev_id = created_revision.as_ref().map(|r| r.id.clone());
+    for edit in &mut side_chat.edits {
+        if target_ids.contains(&edit.id) {
+            edit.applied_at = Some(now.clone());
+            edit.applied_revision_id = rev_id.clone();
+        }
+    }
+    if let Some(ref mut anchor) = side_chat.anchor {
+        if update_anchor_for_edits(anchor, &content_edits) {
+            let _ = store::update_artifact_side_chat_anchor(&state.db, &side_chat.id, anchor);
+        }
+    }
+    let recomputed = recompute_artifact_branch(next_base_content.as_deref(), &side_chat.edits);
+    if let Err(e) = store::save_artifact_side_chat_branch(
+        &state.db,
+        &side_chat.id,
+        recomputed.draft_content.as_deref(),
+        &side_chat.edits,
+        recomputed.conflict_note.as_deref(),
+    ) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
-    let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
-    let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+
+    if !req.keep_open {
+        if let Err(e) = store::set_artifact_side_chat_status(&state.db, &side_chat.id, "applied") {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+        let session_id = artifact_side_chat_session_id(&artifact_id, &chat_id);
+        let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+    }
     let applied_chat = match load_side_chat(&state.db, &artifact_id, &chat_id) {
         Ok(c) => c,
         Err((status, msg)) => return err_resp(status, msg),
@@ -1295,7 +1473,7 @@ pub(super) async fn api_apply_side_chat(
         if other.id == side_chat.id || other.status != "open" {
             continue;
         }
-        if !other.edits.iter().any(|e| !e.undone) {
+        if !other.edits.iter().any(|e| !e.undone && e.applied_at.is_none()) {
             continue;
         }
         let recomputed = recompute_artifact_branch(next_base_content.as_deref(), &other.edits);
@@ -1321,6 +1499,7 @@ pub(super) async fn api_apply_side_chat(
     Json(json!({
         "artifact": final_artifact,
         "side_chat": applied_chat,
+        "revision": created_revision,
         "rebased_side_chats": rebased_side_chats,
         "file_synced": file_synced,
         "file_sync_error": file_sync_error,
@@ -1588,6 +1767,8 @@ mod tests {
             undone: false,
             message_id: None,
             created_at: Utc::now().to_rfc3339(),
+            applied_at: None,
+            applied_revision_id: None,
         };
         let edit2 = OrchArtifactSideChatEdit {
             id: "e2".into(),
@@ -1600,6 +1781,8 @@ mod tests {
             undone: false,
             message_id: None,
             created_at: Utc::now().to_rfc3339(),
+            applied_at: None,
+            applied_revision_id: None,
         };
 
         let r1 = recompute_artifact_branch(Some(base), &[edit1.clone(), edit2.clone()]);
@@ -1666,6 +1849,7 @@ mod tests {
             edits: vec![],
             conflict_note: None,
             sent_to_thread_at: None,
+            resolved_at: None,
             position: 0,
             created_at: Utc::now().to_rfc3339(),
             updated_at: Utc::now().to_rfc3339(),
@@ -1810,6 +1994,8 @@ mod tests {
             undone: false,
             message_id: None,
             created_at: Utc::now().to_rfc3339(),
+            applied_at: None,
+            applied_revision_id: None,
         };
         store::save_artifact_side_chat_branch(
             &state.db,
@@ -1831,6 +2017,8 @@ mod tests {
             undone: false,
             message_id: None,
             created_at: Utc::now().to_rfc3339(),
+            applied_at: None,
+            applied_revision_id: None,
         };
         store::save_artifact_side_chat_branch(
             &state.db,
@@ -2011,6 +2199,144 @@ mod tests {
 
         let session_id = artifact_side_chat_session_id(&artifact.id, &chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn artifact_side_chat_keep_open_apply_revert_and_resolve_history() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let (task, artifact) = seed_artifact(
+            &state,
+            "spec",
+            "Sync Spec",
+            Some("# Sync\n\nRetries use a 30s ceiling.\n"),
+            None,
+        );
+
+        let created: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats",
+                artifact.id
+            ))
+            .json(&json!({
+                "title": "Backoff ceiling",
+                "anchor_kind": "text",
+                "anchor": {
+                    "id": "q1",
+                    "kind": "text",
+                    "label": "30s ceiling",
+                    "text": "Retries use a 30s ceiling.",
+                    "section_heading": "Sync"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        let (edit, _) = apply_live_edit_block(
+            &state,
+            &artifact.id,
+            &chat_id,
+            &task,
+            ParsedArtifactEdit {
+                summary: "Reset backoff on wake".into(),
+                content_edits: vec![OrchPlanEdit {
+                    section_heading: None,
+                    before: "Retries use a 30s ceiling.".into(),
+                    after: "Retries reset immediately on OS wake.".into(),
+                }],
+            },
+        )
+        .await
+        .expect("live edit");
+
+        let applied: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats/{chat_id}/apply",
+                artifact.id
+            ))
+            .json(&json!({ "edit_id": edit.id, "keep_open": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(applied["side_chat"]["status"], "open");
+        assert_eq!(
+            applied["artifact"]["content"],
+            "# Sync\n\nRetries reset immediately on OS wake.\n"
+        );
+        assert_eq!(
+            applied["side_chat"]["anchor"]["text"],
+            "Retries reset immediately on OS wake."
+        );
+        assert!(applied["side_chat"]["edits"][0]["applied_at"].is_string());
+        assert_eq!(
+            applied["revision"]["side_chat_id"],
+            chat_id
+        );
+        assert_eq!(
+            applied["revision"]["content_edits"][0]["after"],
+            "Retries reset immediately on OS wake."
+        );
+
+        let resolved: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats/{chat_id}",
+                artifact.id
+            ))
+            .json(&json!({ "status": "resolved" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resolved["side_chat"]["status"], "resolved");
+        assert!(resolved["side_chat"]["resolved_at"].is_string());
+
+        let reopened: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats/{chat_id}",
+                artifact.id
+            ))
+            .json(&json!({ "status": "open" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reopened["side_chat"]["status"], "open");
+        assert!(reopened["side_chat"]["resolved_at"].is_null());
+
+        let reverted: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/artifacts/{}/side-chats/{chat_id}/edits/{}/undo",
+                artifact.id, edit.id
+            ))
+            .json(&json!({ "undone": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(reverted["side_chat"]["edits"][0]["applied_at"].is_null());
+        let revs = store::list_artifact_revisions(&state.db, &artifact.id).unwrap();
+        assert_eq!(revs.len(), 3);
+        assert_eq!(revs[0].side_chat_id.as_deref(), Some(chat_id.as_str()));
+        assert_eq!(
+            revs[0].content.as_deref(),
+            Some("# Sync\n\nRetries use a 30s ceiling.\n")
+        );
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

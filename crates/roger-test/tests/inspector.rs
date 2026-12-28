@@ -465,7 +465,7 @@ fn a_document_keeps_its_side_chat_button_on_screen_in_a_narrow_window() {
         harness.set_viewport(Size::new(width, 700.0));
         harness.state_mut().features.artifacts.open = Some("plan".into());
         let frame = harness.render_frame().expect("a frame");
-        for id in ["artifact-side-chat", "inspector-close"] {
+        for id in ["artifact-notes-chip", "inspector-close"] {
             let node = frame.ui_tree.find_by_test_id(id).expect(id);
             let right = node.bounds.x + node.bounds.width;
             assert!(right <= width, "{id} ends at {right} of {width}");
@@ -579,14 +579,17 @@ fn view_in_artifact_scrolls_from_the_side_chat_to_its_passage() {
 #[test]
 fn picking_a_comment_scrolls_the_document_to_its_passage() {
     let mut state = long_plan();
-    let comment = serde_json::from_value(json!({
-        "id": "c1", "artifact_id": "plan", "task_id": "t1", "kind": "comment",
-        "status": "open", "body": "Why ten?", "quote": "Ten minutes per city.",
+    let chat = serde_json::from_value(json!({
+        "id": "c1", "artifact_id": "plan", "task_id": "t1", "status": "open",
+        "title": "Why ten?",
+        "anchor_kind": "text",
+        "anchor": {
+            "id": "a1", "kind": "text", "label": "Passage", "text": "Ten minutes per city."
+        },
         "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:00:00Z"
     }))
     .unwrap();
-    let annotations = &mut state.features.artifacts.annotations;
-    annotations.insert("plan".into(), vec![comment]);
+    state.features.chats.artifact_side_chats = vec![chat];
     let mut harness = harness(state);
     open(&mut harness, InspectorTab::Activity);
     run(
@@ -596,7 +599,7 @@ fn picking_a_comment_scrolls_the_document_to_its_passage() {
     assert!(!scrolled_down(&mut harness), "starts at the top");
     run(
         &mut harness,
-        r#"[{"op":"click","test_id":"comment-c1"}]"#,
+        r#"[{"op":"click","test_id":"artifact-notes-chip"},{"op":"click","test_id":"artifact-chat-view"}]"#,
     );
     assert!(scrolled_down(&mut harness), "scrolled to the passage");
     shoot(&mut harness, "artifact-passage");

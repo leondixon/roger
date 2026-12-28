@@ -143,8 +143,16 @@ pub fn hovered_reference(test_id: &str) -> Option<&str> {
     Some(reference)
 }
 
-pub fn highlight_text(root: &mut Element, quotes: &[&str], fill: Color) {
-    if quotes.is_empty() {
+pub struct HighlightMark<'a> {
+    pub quote: &'a str,
+    pub fill: Color,
+    pub border: Option<Border>,
+    pub hover_id: Option<String>,
+    pub action: Option<UiAction>,
+}
+
+pub fn highlight_marks(root: &mut Element, marks: &[HighlightMark<'_>]) {
+    if marks.is_empty() {
         return;
     }
     let mut shown = String::new();
@@ -153,12 +161,13 @@ pub fn highlight_text(root: &mut Element, quotes: &[&str], fill: Color) {
             shown.extend(span.text.chars().filter(|c| !c.is_whitespace()));
         }
     });
-    let ranges: Vec<Range<usize>> = quotes
+    let ranges: Vec<(Range<usize>, usize)> = marks
         .iter()
-        .filter_map(|quote| {
-            let quote: String = quote.split_whitespace().collect();
+        .enumerate()
+        .filter_map(|(idx, mark)| {
+            let quote: String = mark.quote.split_whitespace().collect();
             let start = shown.find(&quote).filter(|_| !quote.is_empty())?;
-            Some(start..start + quote.len())
+            Some((start..start + quote.len(), idx))
         })
         .collect();
     if ranges.is_empty() {
@@ -168,10 +177,24 @@ pub fn highlight_text(root: &mut Element, quotes: &[&str], fill: Color) {
     each_selectable(root, &mut |text| {
         let marked = std::mem::take(&mut text.spans)
             .into_iter()
-            .flat_map(|span| mark_span(span, &mut at, &ranges, fill))
+            .flat_map(|span| mark_span_styled(span, &mut at, &ranges, marks))
             .collect();
         text.spans = marked;
     });
+}
+
+pub fn highlight_text(root: &mut Element, quotes: &[&str], fill: Color) {
+    let marks: Vec<HighlightMark<'_>> = quotes
+        .iter()
+        .map(|quote| HighlightMark {
+            quote,
+            fill,
+            border: None,
+            hover_id: None,
+            action: None,
+        })
+        .collect();
+    highlight_marks(root, &marks);
 }
 
 fn each_selectable(element: &mut Element, visit: &mut impl FnMut(&mut RichText)) {
@@ -187,51 +210,72 @@ fn each_selectable(element: &mut Element, visit: &mut impl FnMut(&mut RichText))
     }
 }
 
-fn mark_span(
+fn mark_span_styled(
     span: TextSpan,
     at: &mut usize,
-    ranges: &[Range<usize>],
-    fill: Color,
+    ranges: &[(Range<usize>, usize)],
+    marks: &[HighlightMark<'_>],
 ) -> Vec<TextSpan> {
-    let mut runs: Vec<(bool, String)> = Vec::new();
+    let mut runs: Vec<(Option<usize>, String)> = Vec::new();
     for c in span.text.chars() {
-        let marked = if c.is_whitespace() {
-            ranges.iter().any(|r| r.start < *at && *at < r.end)
+        let hit = if c.is_whitespace() {
+            ranges
+                .iter()
+                .find(|(r, _)| r.start < *at && *at < r.end)
+                .map(|(_, idx)| *idx)
         } else {
-            let marked = ranges.iter().any(|r| r.contains(at));
+            let hit = ranges
+                .iter()
+                .find(|(r, _)| r.contains(at))
+                .map(|(_, idx)| *idx);
             *at += c.len_utf8();
-            marked
+            hit
         };
         match runs.last_mut() {
-            Some((last, run)) if *last == marked => run.push(c),
-            _ => runs.push((marked, c.to_string())),
+            Some((last, run)) if *last == hit => run.push(c),
+            _ => runs.push((hit, c.to_string())),
         }
     }
-    if !runs.iter().any(|(marked, _)| *marked) {
+    let Some(first_hit) = runs.iter().find_map(|(hit, _)| *hit) else {
         return vec![span];
-    }
+    };
     // why: a chip is one box, so it is tinted whole instead of being cut in two.
     if let Some(chip) = &span.chip {
+        let mark = &marks[first_hit];
         let chip = SpanChip {
-            fill,
+            fill: mark.fill,
+            border: mark.border.or(chip.border),
             ..*chip
         };
         return vec![TextSpan {
             chip: Some(chip),
+            action: mark.action.clone().or(span.action),
+            hover: mark.hover_id.clone().or(span.hover),
             ..span
         }];
     }
     runs.into_iter()
-        .map(|(marked, text)| TextSpan {
-            text,
-            underline: span.underline || marked,
-            chip: marked.then_some(SpanChip {
-                fill,
-                border: None,
-                radius: 0.0,
-                pad_x: 0.0,
-            }),
-            ..span.clone()
+        .map(|(hit, text)| match hit {
+            Some(idx) => {
+                let mark = &marks[idx];
+                TextSpan {
+                    text,
+                    underline: true,
+                    chip: Some(SpanChip {
+                        fill: mark.fill,
+                        border: mark.border,
+                        radius: 2.0,
+                        pad_x: 1.0,
+                    }),
+                    action: mark.action.clone().or_else(|| span.action.clone()),
+                    hover: mark.hover_id.clone().or_else(|| span.hover.clone()),
+                    ..span.clone()
+                }
+            }
+            None => TextSpan {
+                text,
+                ..span.clone()
+            },
         })
         .collect()
 }

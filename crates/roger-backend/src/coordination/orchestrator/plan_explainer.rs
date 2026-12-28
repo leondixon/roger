@@ -881,6 +881,7 @@ async fn execute_task_pipeline(
                 metadata: Some(metadata.clone()),
                 author: "agent".to_string(),
                 summary: Some("Regenerated showcase video".to_string()),
+                ..Default::default()
             },
         )?
         .ok_or_else(|| "Existing research explainer artifact vanished".to_string())?

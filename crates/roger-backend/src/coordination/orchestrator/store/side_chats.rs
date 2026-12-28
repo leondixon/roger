@@ -312,7 +312,7 @@ pub fn set_plan_side_chat_applied_live(
 }
 
 
-const ARTIFACT_SIDE_CHAT_COLS: &str = "id, artifact_id, task_id, title, anchor_kind, anchor_json, status, model_override, draft_content, edits_json, conflict_note, sent_to_thread_at, position, created_at, updated_at";
+const ARTIFACT_SIDE_CHAT_COLS: &str = "id, artifact_id, task_id, title, anchor_kind, anchor_json, status, model_override, draft_content, edits_json, conflict_note, sent_to_thread_at, resolved_at, position, created_at, updated_at";
 
 
 fn row_to_artifact_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchArtifactSideChat> {
@@ -331,9 +331,10 @@ fn row_to_artifact_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchArtifactSideCh
         edits: serde_json::from_str(&edits_json).unwrap_or_default(),
         conflict_note: r.get(10)?,
         sent_to_thread_at: r.get(11)?,
-        position: r.get(12)?,
-        created_at: r.get(13)?,
-        updated_at: r.get(14)?,
+        resolved_at: r.get(12)?,
+        position: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
         messages: Vec::new(),
     })
 }
@@ -489,14 +490,39 @@ pub fn set_artifact_side_chat_status(
     id: &str,
     status: &str,
 ) -> Result<bool, String> {
+    let now = now_rfc3339();
+    let resolved_at = (status == "resolved").then_some(now.clone());
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_artifact_side_chats SET status = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, status, now_rfc3339()],
+            "UPDATE orch_artifact_side_chats
+             SET status = ?2,
+                 resolved_at = CASE WHEN ?2 = 'resolved' THEN COALESCE(resolved_at, ?3) WHEN ?2 = 'open' THEN NULL ELSE resolved_at END,
+                 updated_at = ?4
+             WHERE id = ?1",
+            params![id, status, resolved_at, now],
         )
         .map(|affected| affected > 0)
         .map_err(|e| format!("set artifact side chat status: {e}"))
     })
+}
+
+pub fn update_artifact_side_chat_anchor(
+    db: &Database,
+    id: &str,
+    anchor: &OrchSideChatQuote,
+) -> Result<Option<OrchArtifactSideChat>, String> {
+    let anchor_json = serde_json::to_string(anchor).map_err(|e| e.to_string())?;
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_artifact_side_chats SET anchor_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, anchor_json, now_rfc3339()],
+        )
+        .map_err(|e| format!("update artifact side chat anchor: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_artifact_side_chat(db, id)
 }
 
 
