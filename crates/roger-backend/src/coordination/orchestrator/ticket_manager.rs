@@ -1,7 +1,8 @@
 use super::turbo;
 use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{
-    spawn_restart_resume_turn, spawn_task_turn, spawn_task_turn_with_attachments,
+    spawn_pinned_task_turn, spawn_restart_resume_turn, spawn_task_turn,
+    spawn_task_turn_with_attachments,
 };
 use super::store::{self, CreateOrchTaskParams, QueuedStart, UpdateOrchTaskParams};
 use super::ticket_graph::{
@@ -417,11 +418,12 @@ pub(super) async fn start_or_hold(
                     &state.db,
                     task_id,
                     UpdateOrchTaskParams {
-                        node_id: Some(Some(node_id)),
+                        node_id: Some(Some(node_id.clone())),
                         ..Default::default()
                     },
                 );
             }
+            state.workers.record_dispatch(&node_id, task_id);
             None
         }
         NodePlacement::WaitForNode { reason, .. } => Some(reason),
@@ -487,11 +489,12 @@ pub(super) async fn start_held_or_wait(
                     &state.db,
                     &task.id,
                     UpdateOrchTaskParams {
-                        node_id: Some(Some(node_id)),
+                        node_id: Some(Some(node_id.clone())),
                         ..Default::default()
                     },
                 );
             }
+            state.workers.record_dispatch(&node_id, &task.id);
         }
         NodePlacement::WaitForNode { reason, .. } => {
             if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason)
@@ -532,9 +535,28 @@ async fn next_cap_queued(
 ) -> Result<Option<(OrchTask, QueuedStart)>, String> {
     let settings = state.db.get_settings().unwrap_or_default();
     let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
-    for task in store::list_compute_queued_tasks(&state.db)? {
+    let all_queued = store::list_compute_queued_tasks(&state.db)?;
+    let mut paused_remote_nodes: HashSet<String> = HashSet::new();
+    for t in &all_queued {
+        if t.compute_paused_at.is_some()
+            && !t.is_blocked()
+            && !state.orchestrator.is_task_busy(&t.id).await
+            && !state.orchestrator.is_merge_active(&t.id).await
+        {
+            if let Some(nid) = t.node_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                paused_remote_nodes.insert(nid.to_string());
+            }
+        }
+    }
+    for task in all_queued {
         if except == Some(task.id.as_str())
-            || !can_leave_queue(state, &task, local_err.as_deref()).await
+            || !can_leave_queue_avoiding_paused_nodes(
+                state,
+                &task,
+                local_err.as_deref(),
+                &paused_remote_nodes,
+            )
+            .await
         {
             continue;
         }
@@ -545,7 +567,12 @@ async fn next_cap_queued(
     Ok(None)
 }
 
-async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&str>) -> bool {
+async fn can_leave_queue_avoiding_paused_nodes(
+    state: &AppState,
+    task: &OrchTask,
+    local_err: Option<&str>,
+    paused_remote_nodes: &HashSet<String>,
+) -> bool {
     let project = task
         .project_id
         .as_deref()
@@ -559,12 +586,19 @@ async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&s
     ) {
         NodePlacement::WaitForNode { .. } => false,
         NodePlacement::Local => local_err.is_none(),
-        NodePlacement::Remote(_) => true,
+        NodePlacement::Remote(node_id) => {
+            task.compute_paused_at.is_some() || !paused_remote_nodes.contains(&node_id)
+        }
     };
     placed
         && !task.is_blocked()
         && !state.orchestrator.is_task_busy(&task.id).await
         && !state.orchestrator.is_merge_active(&task.id).await
+}
+
+async fn can_leave_queue(state: &AppState, task: &OrchTask, local_err: Option<&str>) -> bool {
+    let empty = HashSet::new();
+    can_leave_queue_avoiding_paused_nodes(state, task, local_err, &empty).await
 }
 
 pub async fn admit_or_queue_task(
@@ -602,11 +636,12 @@ pub async fn admit_or_queue_task(
                         &state.db,
                         task_id,
                         UpdateOrchTaskParams {
-                            node_id: Some(Some(node_id)),
+                            node_id: Some(Some(node_id.clone())),
                             ..Default::default()
                         },
                     );
                 }
+                state.workers.record_dispatch(&node_id, task_id);
                 None
             }
             NodePlacement::WaitForNode { reason, .. } => Some(reason),
@@ -735,13 +770,25 @@ pub async fn maybe_auto_pause_running_task(state: &AppState) -> bool {
     pause_running_task_for_compute_trigger(state, &trigger).await
 }
 
+fn is_remote_pinned_task(task: &OrchTask) -> bool {
+    if task.node_id.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        return true;
+    }
+    task.requested_node_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|n| {
+            !n.is_empty() && !n.eq_ignore_ascii_case("local") && !n.eq_ignore_ascii_case("auto")
+        })
+}
+
 pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
     let Ok(queued) = store::list_compute_queued_tasks(&state.db) else {
         return;
     };
     let formatted = format!("Paused for compute: {reason}");
     for task in queued {
-        if task.compute_paused_at.is_none() {
+        if task.compute_paused_at.is_none() || is_remote_pinned_task(&task) {
             continue;
         }
         if task.queue_reason.as_deref() != Some(formatted.as_str()) {
@@ -779,8 +826,35 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
         }
     }
     let Some(task) = next_task else {
-        if let Some(reason) = local_err {
-            for queued_task in compute_queued {
+        for queued_task in compute_queued {
+            if is_remote_pinned_task(&queued_task) {
+                if queued_task.compute_paused_at.is_none() {
+                    let proj = queued_task
+                        .project_id
+                        .as_deref()
+                        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+                    if let NodePlacement::WaitForNode { reason, .. } =
+                        WorkerNodeManager::select_node_for_task(
+                            state,
+                            &queued_task,
+                            proj.as_ref(),
+                            local_err.as_deref(),
+                        )
+                    {
+                        if queued_task.queue_reason.as_deref() != Some(reason.as_str()) {
+                            let _ =
+                                store::set_queue_reason(&state.db, &queued_task.id, Some(&reason));
+                            if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+                                state
+                                    .orchestrator
+                                    .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(ref reason) = local_err {
                 if queued_task.compute_paused_at.is_none() {
                     continue;
                 }
@@ -813,32 +887,49 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
                     &state.db,
                     &task.id,
                     UpdateOrchTaskParams {
-                        node_id: Some(Some(node_id)),
+                        node_id: Some(Some(node_id.clone())),
                         ..Default::default()
                     },
                 );
             }
+            state.workers.record_dispatch(&node_id, &task.id);
             None
         }
-        NodePlacement::WaitForNode { reason, .. } => Some(reason),
-        NodePlacement::Local => local_err,
+        NodePlacement::WaitForNode { reason, .. } => Some((true, reason)),
+        NodePlacement::Local => local_err.map(|r| (false, r)),
     };
-    if let Some(reason) = wait_reason {
-        for queued_task in compute_queued {
-            if queued_task.id != task.id && queued_task.compute_paused_at.is_none() {
-                continue;
-            }
-            let formatted = if queued_task.compute_paused_at.is_some() {
-                format!("Paused for compute: {reason}")
-            } else {
-                reason.clone()
-            };
-            if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
-                let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
-                if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+    if let Some((is_remote_reason, reason)) = wait_reason {
+        if is_remote_reason {
+            if task.compute_paused_at.is_none()
+                && task.queue_reason.as_deref() != Some(reason.as_str())
+            {
+                let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
+                if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
                     state
                         .orchestrator
                         .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                }
+            }
+        } else {
+            for queued_task in compute_queued {
+                if is_remote_pinned_task(&queued_task) {
+                    continue;
+                }
+                if queued_task.id != task.id && queued_task.compute_paused_at.is_none() {
+                    continue;
+                }
+                let formatted = if queued_task.compute_paused_at.is_some() {
+                    format!("Paused for compute: {reason}")
+                } else {
+                    reason.clone()
+                };
+                if queued_task.queue_reason.as_deref() != Some(formatted.as_str()) {
+                    let _ = store::set_queue_reason(&state.db, &queued_task.id, Some(&formatted));
+                    if let Ok(Some(updated)) = store::get_task(&state.db, &queued_task.id) {
+                        state
+                            .orchestrator
+                            .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+                    }
                 }
             }
         }
@@ -879,9 +970,19 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
     let was_compute_paused = task.compute_paused_at.is_some();
     let restart_resume =
         store::queued_start(&state.db, &task.id)?.is_some_and(|s| s.restart_resume);
-    start_held(state, &task, restart_resume).await?;
+    let prompt = resolve_held_or_goal_prompt(state, &task)?;
+    if let Some(ref node_id) = task.node_id {
+        if !node_id.trim().is_empty() {
+            state.workers.record_dispatch(node_id, &task.id);
+        }
+    }
+    state.compute.record_spawn();
     if was_compute_paused {
-        state.orchestrator.mark_task_compute_pinned(&task.id).await;
+        spawn_pinned_task_turn(state.clone(), task.id.clone(), prompt, restart_resume).await?;
+    } else if restart_resume {
+        spawn_restart_resume_turn(state.clone(), task.id.clone(), prompt).await?;
+    } else {
+        spawn_task_turn(state.clone(), task.id.clone(), prompt).await?;
     }
 
     state.compute.notify_change();
@@ -1514,10 +1615,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        let blocker = f.thread();
+        let local_thread = |title: &str| {
+            store::create_task(
+                &f.state.db,
+                CreateOrchTaskParams {
+                    title: title.into(),
+                    goal: "Work".into(),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    requested_node_id: Some("local".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+
+        let blocker = local_thread("Local blocker");
         assert_eq!(f.start(&blocker, Vec::new()).await.status, OrchTaskStatus::Running);
 
-        let local_only_cap = f.thread();
+        let local_only_cap = local_thread("Local cap");
         assert_eq!(f.start(&local_only_cap, Vec::new()).await.status, OrchTaskStatus::Queued);
 
         let auto_cap = store::create_task(
@@ -1573,7 +1690,7 @@ mod tests {
             .ingest_sample(99.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
         assert!(f.state.compute.is_metric_throttled(&settings));
 
-        let local_only_compute = f.thread();
+        let local_only_compute = local_thread("Local compute");
         assert!(admit_or_queue_task(&f.state, &local_only_compute, "local".into(), false)
             .await
             .unwrap());

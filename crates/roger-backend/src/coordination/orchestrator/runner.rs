@@ -641,12 +641,76 @@ pub(crate) fn resolve_turn_join_error(
 
 pub(super) const COMPUTE_PAUSE_RESUME_PROMPT: &str = "This thread was briefly paused by Roger's compute cap to free system resources. Review your recent progress in this workspace and continue from where you left off.";
 
+pub(super) fn build_pause_resume_prompt(tool_calls: &[ToolCallRecord]) -> String {
+    let running_cmd = tool_calls.iter().rev().find_map(|tc| {
+        let status = tc.status.trim().to_ascii_lowercase();
+        if matches!(
+            status.as_str(),
+            "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
+        ) {
+            return None;
+        }
+        let from_input = tc.input.as_ref().and_then(|v| {
+            v.get("command")
+                .or_else(|| v.get("cmd"))
+                .and_then(|c| c.as_str())
+                .map(|s| compact_single_line(s, 160))
+                .filter(|s| !s.is_empty())
+        });
+        let label = from_input
+            .or_else(|| {
+                let t = compact_single_line(&tc.title, 160);
+                (!t.is_empty() && t != "Tool call").then_some(t)
+            })
+            .or_else(|| {
+                let act = roger_protocol::format_tool_activity_parts(
+                    &tc.kind,
+                    &tc.title,
+                    tc.input.as_ref(),
+                );
+                let c = compact_single_line(&act, 160);
+                (!c.is_empty()).then_some(c)
+            });
+        label
+    });
+    match running_cmd {
+        Some(cmd) => format!(
+            "Paused while running `{cmd}`. Check its state and run it again if you still need it."
+        ),
+        None => COMPUTE_PAUSE_RESUME_PROMPT.to_string(),
+    }
+}
+
 pub async fn spawn_task_turn(
     state: AppState,
     task_id: String,
     prompt: String,
 ) -> Result<OrchTask, String> {
     spawn_task_turn_with_attachments(state, task_id, prompt, Vec::new()).await
+}
+
+pub(super) async fn spawn_pinned_task_turn(
+    state: AppState,
+    task_id: String,
+    prompt: String,
+    restart_resume: bool,
+) -> Result<OrchTask, String> {
+    let (resolution, after_restart, supersede) = if restart_resume {
+        (ResolutionChange::Keep, true, false)
+    } else {
+        (ResolutionChange::Clear, false, true)
+    };
+    start_turn(
+        state,
+        task_id,
+        prompt,
+        Vec::new(),
+        resolution,
+        after_restart,
+        supersede,
+        true,
+    )
+    .await
 }
 
 /// Starts a turn on new instructions, which end any conflict resolution: the work changed, so it
@@ -665,6 +729,7 @@ pub async fn spawn_task_turn_with_attachments(
         ResolutionChange::Clear,
         false,
         true,
+        false,
     )
     .await
 }
@@ -788,6 +853,7 @@ pub(super) async fn spawn_restart_resume_turn(
         ResolutionChange::Keep,
         true,
         false,
+        false,
     )
     .await
 }
@@ -807,6 +873,7 @@ pub async fn continue_task_turn(
         ResolutionChange::Keep,
         false,
         false,
+        false,
     )
     .await
 }
@@ -818,7 +885,7 @@ pub(super) async fn spawn_resolution_turn(
     resolution: ConflictResolution,
 ) -> Result<OrchTask, String> {
     let change = ResolutionChange::Set(resolution);
-    start_turn(state, task_id, prompt, Vec::new(), change, false, false).await
+    start_turn(state, task_id, prompt, Vec::new(), change, false, false, false).await
 }
 
 enum ResolutionChange {
@@ -981,6 +1048,7 @@ async fn supersede_pending_decisions_for_new_turn(
     Ok(resolved_any)
 }
 
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
 async fn start_turn(
     state: AppState,
     task_id: String,
@@ -989,6 +1057,7 @@ async fn start_turn(
     resolution: ResolutionChange,
     after_restart: bool,
     supersede_pending_decisions: bool,
+    compute_pinned: bool,
 ) -> Result<OrchTask, String> {
     let effective_prompt = if prompt.trim().is_empty() {
         if attachments.is_empty() {
@@ -1050,6 +1119,9 @@ async fn start_turn(
     else {
         return Err(format!("Task '{task_id}' is already running"));
     };
+    if compute_pinned {
+        state.orchestrator.mark_task_compute_pinned(&task_id).await;
+    }
     if state.orchestrator.is_merge_active(&task_id).await {
         state.orchestrator.finish_active_task(&task_id, &run_id).await;
         return Err(format!(
@@ -1459,6 +1531,7 @@ async fn start_turn(
         let outcome = turn_handle.await;
         stream_err = resolve_turn_join_error(outcome, stream_err);
 
+        let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
         let final_content = accumulated.trim_end().to_string();
         let has_assistant_payload =
             !final_content.is_empty() || !thoughts.is_empty() || !tool_calls.is_empty();
@@ -1507,7 +1580,7 @@ async fn start_turn(
                         "Paused for compute: {}",
                         compute_pause_reason.unwrap_or_else(|| "High compute load".to_string())
                     );
-                    let _ = store::hold_prompt(&state.db, &task.id, COMPUTE_PAUSE_RESUME_PROMPT);
+                    let _ = store::hold_prompt(&state.db, &task.id, &pause_resume_prompt);
                     let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
                     if let Ok(Some(updated)) = store::update_task(
                         &state.db,
@@ -1560,6 +1633,37 @@ async fn start_turn(
         if let Some(err) = stream_err {
             let current = store::get_task(&state.db, &task.id).ok().flatten();
             if current.as_ref().is_some_and(|t| t.status == OrchTaskStatus::Cancelled) {
+                return;
+            }
+            if let Some(pause_reason) = super::nodes::parse_worker_paused_for_load_error(&err) {
+                if !current.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.status,
+                        OrchTaskStatus::Cancelled
+                            | OrchTaskStatus::Completed
+                            | OrchTaskStatus::Failed
+                            | OrchTaskStatus::Paused
+                    )
+                }) {
+                    let _ = store::hold_prompt(&state.db, &task.id, &pause_resume_prompt);
+                    let _ = store::set_queue_reason(&state.db, &task.id, Some(pause_reason));
+                    if let Ok(Some(updated)) = store::update_task(
+                        &state.db,
+                        &task.id,
+                        UpdateOrchTaskParams {
+                            status: Some(OrchTaskStatus::Queued),
+                            current_activity: Some(None),
+                            error: Some(None),
+                            compute_paused_at: Some(Some(store::now_rfc3339())),
+                            ..Default::default()
+                        },
+                    ) {
+                        state
+                            .orchestrator
+                            .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                    }
+                    state.compute.notify_change();
+                }
                 return;
             }
             if super::nodes::is_worker_offline_error(&err) {
