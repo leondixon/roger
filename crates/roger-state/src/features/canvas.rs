@@ -139,7 +139,8 @@ fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
         | DeckCardKind::Thread
         | DeckCardKind::Chat
         | DeckCardKind::Reply
-        | DeckCardKind::McpSetup => None,
+        | DeckCardKind::McpSetup
+        | DeckCardKind::WorkerPair => None,
     }
 }
 

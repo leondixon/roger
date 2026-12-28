@@ -11,6 +11,7 @@ pub mod plan_edit;
 mod settle;
 mod side_chats;
 pub mod ticket;
+pub mod worker_pair;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
@@ -98,6 +99,8 @@ impl ExplainerStatus {
 pub struct CardsState {
     #[serde(skip)]
     pub mcp: mcp::McpCards,
+    #[serde(skip)]
+    pub worker_pair: worker_pair::WorkerPairCards,
     #[serde(skip)]
     pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
@@ -246,6 +249,9 @@ impl AppState {
             }
             CardsAction::Hold(action) => return self.apply_hold(action),
             CardsAction::Mcp { setup_id, action } => return self.apply_mcp_card(&setup_id, action),
+            CardsAction::WorkerPair { card_id, action } => {
+                return self.apply_worker_pair_card(&card_id, action)
+            }
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
                 decision_id,
@@ -419,6 +425,7 @@ impl AppState {
             | DeckCardKind::Approval
             | DeckCardKind::Blocked
             | DeckCardKind::McpSetup
+            | DeckCardKind::WorkerPair
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }

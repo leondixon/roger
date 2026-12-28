@@ -102,6 +102,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
             Some(note_field(decision.unwrap_or(card.id.as_str())))
         }
         DeckCardKind::McpSetup
+        | DeckCardKind::WorkerPair
         | DeckCardKind::Permission
         | DeckCardKind::Approval
         | DeckCardKind::Failed
