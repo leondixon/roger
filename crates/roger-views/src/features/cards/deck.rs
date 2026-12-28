@@ -882,9 +882,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
         | DeckCardKind::Terminal
-        | DeckCardKind::VaultSecret => {
-            tokens.accent_text
-        }
+        | DeckCardKind::VaultSecret => tokens.accent_text,
     }
 }
 

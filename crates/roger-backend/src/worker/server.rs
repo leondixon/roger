@@ -193,6 +193,7 @@ impl WorkerServerState {
         let mcp = McpRegistry::open(&cfg.data_dir)?;
         let initial_settings = db.get_settings().unwrap_or_default();
         crate::runtime::build_slots::install(&cfg.data_dir, &initial_settings);
+        crate::vault::drops::DropFileStore::new(&cfg.data_dir).shred_leftover_handovers();
         let session_tokens = SessionTokenStore::new();
         let events = EventHub::new();
         let compute = Arc::new(ComputeMonitor::new());
@@ -2185,23 +2186,23 @@ async fn handle_hub_frame(
             };
             let _ = tx.send(frame);
         }
-        HubToWorkerFrame::VaultConsumeDrop {
+        HubToWorkerFrame::VaultReadDrop {
             req_id,
             task_id,
             drop_id,
             explicit_key,
         } => {
             let store = crate::vault::drops::DropFileStore::new(&state.data_dir);
-            let frame = match store.consume_drop(&task_id, &drop_id, explicit_key.as_deref()) {
-                Ok(consumed) => WorkerToHubFrame::VaultConsumeDropResponse {
+            let frame = match store.read_drop(&task_id, &drop_id, explicit_key.as_deref()) {
+                Ok(contents) => WorkerToHubFrame::VaultReadDropResponse {
                     req_id,
-                    key: Some(consumed.key),
-                    value: Some(consumed.value),
-                    byte_len: Some(consumed.byte_len),
-                    sha256_prefix: Some(consumed.sha256_prefix),
+                    key: Some(contents.key),
+                    value: Some(contents.value),
+                    byte_len: Some(contents.byte_len),
+                    sha256_prefix: Some(contents.sha256_prefix),
                     error: None,
                 },
-                Err(e) => WorkerToHubFrame::VaultConsumeDropResponse {
+                Err(e) => WorkerToHubFrame::VaultReadDropResponse {
                     req_id,
                     key: None,
                     value: None,

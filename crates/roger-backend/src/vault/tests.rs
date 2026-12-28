@@ -1,13 +1,15 @@
 use super::*;
 use crate::app::{AppState, AuthContext};
 use crate::coordination::orchestrator::store::{self, CreateOrchTaskParams};
-use crate::coordination::orchestrator::types::OrchTaskStatus;
+use crate::coordination::orchestrator::types::{OrchTask, OrchTaskStatus};
+use crate::coordination::orchestrator::vault_cards::{resolve_turn_secrets, VaultCardError};
 use crate::db::Database;
 use crate::mcp::secrets::SecretStore;
 use crate::models::CreateProjectReq;
 use crate::runtime::acp_manager::AcpTurnRequest;
 use crate::runtime::acp_transport::{strip_integration_credentials, STRIPPED_CREDENTIAL_ENV_VARS};
 use crate::runtime::agent_registry::AgentRegistry;
+use crate::worker::protocol::WorkerNodeRecord;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use roger_protocol::{
@@ -19,6 +21,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -64,6 +67,10 @@ if token != expected_token:
 
 args = [a for a in sys.argv[1:] if a != "--output" and a != "json"]
 data = json.load(open(store_path))
+
+if data.get("fail_" + "_".join(args[:2])):
+    sys.stderr.write(f"bws unreachable token={{token}}\n")
+    sys.exit(3)
 
 if args[:2] == ["project", "list"]:
     print(json.dumps(data["projects"]))
@@ -164,7 +171,8 @@ async fn vault_broker_bws_roundtrip_and_redaction() {
 
     let env = broker
         .resolve_env_for_keys(&["GEMINI_API_KEY".to_string()], None)
-        .await;
+        .await
+        .env;
     assert_eq!(
         env.get("GEMINI_API_KEY").map(String::as_str),
         Some(raw_secret)
@@ -177,7 +185,8 @@ async fn vault_broker_bws_roundtrip_and_redaction() {
         .unwrap();
     let env2 = broker
         .resolve_env_for_keys(&["GEMINI_API_KEY".to_string()], None)
-        .await;
+        .await
+        .env;
     assert_eq!(
         env2.get("GEMINI_API_KEY").map(String::as_str),
         Some(updated_secret)
@@ -199,13 +208,13 @@ async fn vault_broker_bws_roundtrip_and_redaction() {
         model: None,
         project: None,
         workspace_override: None,
+        extra_dirs: Vec::new(),
         branch: None,
         history: Vec::new(),
         context_block: String::new(),
         settings: Default::default(),
         attachments_dir: tmp.clone(),
         env_overrides: env2,
-        extra_dirs: Vec::new(),
     };
     let debug_str = format!("{turn_req:?}");
     assert!(debug_str.contains("GEMINI_API_KEY"));
@@ -257,6 +266,8 @@ fn env_stripping_and_key_denylist_protect_vault_credentials() {
         "PATH",
         "LD_PRELOAD",
         "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "BASH_ENV",
         "lowercase_key",
         "BAD-KEY",
     ] {
@@ -576,4 +587,389 @@ async fn drop_file_capture_approve_dismiss_and_security_guards() {
     assert!(!bad_path.exists());
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+const FAKE_TOKEN: &str = "0.fake-bws-token";
+
+fn vault_state(tmp: &Path) -> (AppState, PathBuf) {
+    let (mock_bws, store_path) = create_mock_bws(tmp, FAKE_TOKEN);
+    let db = Database::open(tmp).unwrap();
+    let agents = AgentRegistry::open(tmp).unwrap();
+    let mut state = AppState::new_with_data_dir(db, agents, tmp.to_path_buf(), 0);
+    state.vault = Arc::new(VaultBroker::open_with_bws(
+        tmp,
+        state.mcp.secrets().clone(),
+        Some(mock_bws),
+    ));
+    state
+        .vault
+        .save_config(VaultConfigUpdateReq {
+            bws_access_token: Some(FAKE_TOKEN.to_string()),
+            default_project_id: Some("bws-proj-1".to_string()),
+        })
+        .unwrap();
+    (state, store_path)
+}
+
+fn set_mock_flag(store_path: &Path, flag: &str, on: bool) {
+    let mut data: Value = serde_json::from_str(&fs::read_to_string(store_path).unwrap()).unwrap();
+    data[flag] = json!(on);
+    fs::write(store_path, data.to_string()).unwrap();
+}
+
+fn mock_secret_count(store_path: &Path) -> usize {
+    let data: Value = serde_json::from_str(&fs::read_to_string(store_path).unwrap()).unwrap();
+    data["secrets"].as_array().unwrap().len()
+}
+
+async fn capture_fake_drop(state: &AppState, task_id: &str, key: &str) -> (String, PathBuf) {
+    let auth = AuthContext::AgentSession(state.session_tokens.mint(task_id, "claude", "/tmp"));
+    let prepared = unwrap_tool_json(
+        state
+            .vault_cards
+            .tool_prepare_drop(state, &auth, &json!({}))
+            .await,
+    );
+    let path = PathBuf::from(prepared["path"].as_str().unwrap());
+    fs::write(&path, format!("{key}=fake-drop-value\n")).unwrap();
+    let captured = unwrap_tool_json(
+        state
+            .vault_cards
+            .tool_capture_drop(state, &auth, &json!({ "drop_id": prepared["drop_id"] }))
+            .await,
+    );
+    (captured["card_id"].as_str().unwrap().to_string(), path)
+}
+
+fn task_with_keys(state: &AppState, keys: &[&str]) -> OrchTask {
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Use keys".into(),
+            goal: "Use keys".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for key in keys {
+        store::add_task_vault_secret_key(&state.db, &task.id, key).unwrap();
+    }
+    store::get_task(&state.db, &task.id).unwrap().unwrap()
+}
+
+fn approve_req() -> VaultApproveCardReq {
+    VaultApproveCardReq {
+        target_project_id: None,
+        grant_to_project: None,
+    }
+}
+
+#[tokio::test]
+async fn failed_store_keeps_drop_file_until_a_retry_succeeds() {
+    let tmp = make_temp_dir("roger-vault-retry");
+    let (state, store_path) = vault_state(&tmp);
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Provision key".into(),
+            goal: "Provision key".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (card_id, drop_path) = capture_fake_drop(&state, &task.id, "DEMO_API_KEY").await;
+
+    set_mock_flag(&store_path, "fail_secret_create", true);
+    let err = state
+        .vault_cards
+        .approve_card(&state, &card_id, approve_req())
+        .await
+        .unwrap_err();
+    assert!(!err.message().contains("fake-drop-value"));
+    assert!(!err.message().contains(FAKE_TOKEN));
+    assert!(drop_path.exists());
+    assert_eq!(state.vault_cards.list_pending().len(), 1);
+
+    set_mock_flag(&store_path, "fail_secret_create", false);
+    let (first, second) = tokio::join!(
+        state
+            .vault_cards
+            .approve_card(&state, &card_id, approve_req()),
+        state
+            .vault_cards
+            .approve_card(&state, &card_id, approve_req()),
+    );
+    assert_eq!(first.unwrap().status, VaultCardStatus::Stored);
+    assert!(matches!(second, Err(VaultCardError::Conflict(_))));
+    assert_eq!(mock_secret_count(&store_path), 1);
+    assert!(!drop_path.exists());
+
+    assert!(matches!(
+        state.vault_cards.dismiss_card(&state, &card_id).await,
+        Err(VaultCardError::Conflict(_))
+    ));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn card_counts_as_stored_when_the_drop_file_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = make_temp_dir("roger-vault-shred-fail");
+    let (state, _) = vault_state(&tmp);
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Provision key".into(),
+            goal: "Provision key".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (card_id, drop_path) = capture_fake_drop(&state, &task.id, "DEMO_API_KEY").await;
+    let drop_dir = drop_path.parent().unwrap();
+
+    fs::set_permissions(drop_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let card = state
+        .vault_cards
+        .approve_card(&state, &card_id, approve_req())
+        .await;
+    fs::set_permissions(drop_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(card.unwrap().status, VaultCardStatus::Stored);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn unreadable_bitwarden_names_missing_keys_in_the_turn_note() {
+    let tmp = make_temp_dir("roger-vault-missing");
+    let (state, store_path) = vault_state(&tmp);
+    state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-stored-value", None, None)
+        .await
+        .unwrap();
+    let task = task_with_keys(&state, &["DEMO_API_KEY", "ABSENT_API_KEY"]);
+
+    let (env, note) = resolve_turn_secrets(&state, &task, None).await;
+    assert_eq!(env.len(), 1);
+    let note = note.unwrap();
+    assert!(note.contains("ABSENT_API_KEY"));
+    assert!(!note.contains("DEMO_API_KEY"));
+
+    set_mock_flag(&store_path, "fail_secret_list", true);
+    let resolved = state
+        .vault
+        .resolve_env_for_keys(&task.vault_secret_keys, None)
+        .await;
+    assert!(resolved.env.is_empty());
+    assert_eq!(resolved.missing, task.vault_secret_keys);
+    assert!(resolved.reason.unwrap().contains("bws unreachable"));
+
+    let (env, note) = resolve_turn_secrets(&state, &task, None).await;
+    assert!(env.is_empty());
+    let note = note.unwrap();
+    assert!(note.contains("DEMO_API_KEY, ABSENT_API_KEY"));
+    assert!(note.contains("NOT set"));
+    assert!(!note.contains(FAKE_TOKEN));
+    assert!(!note.contains("fake-stored-value"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn failed_lookup_does_not_create_a_duplicate_secret() {
+    let tmp = make_temp_dir("roger-vault-lookup");
+    let (state, store_path) = vault_state(&tmp);
+    state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-first-value", None, None)
+        .await
+        .unwrap();
+
+    set_mock_flag(&store_path, "fail_secret_list", true);
+    let err = state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-second-value", None, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("bws unreachable"), "{err}");
+    assert!(!err.contains("fake-second-value"));
+    assert_eq!(mock_secret_count(&store_path), 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hanging_bws_times_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = make_temp_dir("roger-vault-hang");
+    let script = tmp.join("hanging-bws");
+    fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut broker = VaultBroker::open_with_bws(&tmp, SecretStore::open(&tmp), Some(script));
+    broker.bws.timeout = Duration::from_millis(200);
+    broker
+        .save_config(VaultConfigUpdateReq {
+            bws_access_token: Some(FAKE_TOKEN.to_string()),
+            default_project_id: None,
+        })
+        .unwrap();
+
+    let started = Instant::now();
+    let tested = broker.test_connection().await;
+    assert!(!tested.ok);
+    assert!(tested.error.unwrap().contains("timed out"));
+    let resolved = broker
+        .resolve_env_for_keys(&["DEMO_API_KEY".to_string()], None)
+        .await;
+    assert_eq!(resolved.missing, ["DEMO_API_KEY"]);
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn unencrypted_worker_gets_no_secrets_and_no_drop_read() {
+    let tmp = make_temp_dir("roger-vault-plaintext-worker");
+    let (state, store_path) = vault_state(&tmp);
+    state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-stored-value", None, None)
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().to_rfc3339();
+    state
+        .db
+        .insert_worker_node(&WorkerNodeRecord {
+            id: "node_plain".into(),
+            name: "Plain Box".into(),
+            tailscale_url: "http://192.168.1.50:47822".into(),
+            token_secret_key: "worker/node_plain".into(),
+            enabled: true,
+            auto_sync_configs: false,
+            routing_priority: 0,
+            max_slots_override: None,
+            status: Default::default(),
+            capabilities: Default::default(),
+            telemetry: Default::default(),
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: None,
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .unwrap();
+    let task = task_with_keys(&state, &["DEMO_API_KEY"]);
+
+    let (acp_tx, _acp_rx) = tokio::sync::mpsc::channel(4);
+    let (_cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let err = state
+        .workers
+        .execute_remote_turn(
+            state.clone(),
+            task.clone(),
+            "run_1".into(),
+            "node_plain".into(),
+            "go".into(),
+            String::new(),
+            acp_tx,
+            cancel_rx,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("Plain Box") && err.contains("unencrypted"), "{err}");
+    assert!(!err.contains("fake-stored-value"));
+
+    let (card_id, _) = capture_fake_drop(&state, &task.id, "OTHER_API_KEY").await;
+    store::update_task(
+        &state.db,
+        &task.id,
+        store::UpdateOrchTaskParams {
+            node_id: Some(Some("node_plain".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let err = state
+        .vault_cards
+        .approve_card(&state, &card_id, approve_req())
+        .await
+        .unwrap_err();
+    assert!(err.message().contains("Plain Box"), "{}", err.message());
+    assert!(err.message().contains("unencrypted"));
+    assert_eq!(mock_secret_count(&store_path), 1);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn a_stored_key_is_reused_or_allowed_instead_of_pasted_again() {
+    let tmp = make_temp_dir("roger-vault-reuse");
+    let (state, store_path) = vault_state(&tmp);
+    state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-stored-value", None, None)
+        .await
+        .unwrap();
+    let task = task_with_keys(&state, &[]);
+    let auth = AuthContext::AgentSession(state.session_tokens.mint(&task.id, "claude", "/tmp"));
+    let ask = |args: Value| {
+        let (state, auth) = (&state, &auth);
+        async move {
+            unwrap_tool_json(state.vault_cards.tool_request_secret(state, auth, &args).await)
+        }
+    };
+
+    let asked = ask(json!({ "key": "DEMO_API_KEY" })).await;
+    let card = state.vault_cards.list_pending().remove(0);
+    assert_eq!(card.id, asked["card_id"]);
+    assert_eq!(card.kind, VaultCardKind::AllowStored);
+    let (env, _) = resolve_turn_secrets(&state, &task, None).await;
+    assert!(env.is_empty(), "nothing is given before Allow");
+
+    let allowed = state
+        .vault_cards
+        .approve_card(&state, &card.id, approve_req())
+        .await
+        .unwrap();
+    assert_eq!(allowed.status, VaultCardStatus::Stored);
+    let task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+    let (env, note) = resolve_turn_secrets(&state, &task, None).await;
+    assert!(env.contains_key("DEMO_API_KEY") && note.is_none());
+    assert_eq!(mock_secret_count(&store_path), 1);
+
+    let again = ask(json!({ "key": "DEMO_API_KEY" })).await;
+    assert_eq!(again["status"], "available");
+    assert!(!again.to_string().contains("fake-stored-value"));
+    assert!(state.vault_cards.list_pending().is_empty());
+
+    ask(json!({ "key": "DEMO_API_KEY", "replace": true })).await;
+    ask(json!({ "key": "OTHER_API_KEY" })).await;
+    set_mock_flag(&store_path, "fail_secret_list", true);
+    ask(json!({ "key": "THIRD_API_KEY" })).await;
+    let pending = state.vault_cards.list_pending();
+    assert_eq!(pending.len(), 3);
+    assert!(pending.iter().all(|c| c.kind == VaultCardKind::RequestSecret));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_named_key_file_may_hold_any_text() {
+    for (raw, value) in [
+        ("QUJDREVG=\n", "QUJDREVG="),
+        ("BW_SESSION=abc==\n", "abc=="),
+        ("export BW_SESSION='abc'", "abc"),
+        ("{\"BW_SESSION\":\"abc\"}", "abc"),
+        ("{\"key\":\"OTHER\",\"value\":\"x\"}", "{\"key\":\"OTHER\",\"value\":\"x\"}"),
+    ] {
+        let (key, read) = drops::parse_drop_payload(raw, Some("BW_SESSION")).unwrap();
+        assert_eq!((key.as_str(), read.as_str()), ("BW_SESSION", value));
+    }
+    assert!(drops::parse_drop_payload("BW_SESSION=", Some("BW_SESSION")).is_err());
+    assert!(drops::parse_drop_payload("BW_SESSION=abc", None).is_err());
 }

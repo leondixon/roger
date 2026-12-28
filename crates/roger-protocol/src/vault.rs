@@ -7,6 +7,7 @@ pub enum VaultCardKind {
     #[default]
     RequestSecret,
     AddToVault,
+    AllowStored,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

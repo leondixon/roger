@@ -19,6 +19,8 @@ const LEGACY_THREAD_BRANCH_PREFIX: &str = "clankers/";
 
 pub async fn run_git_with_timeout(dir: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut cmd = Command::new("git");
+    // why: reading status must not take the index lock from the user's own git commands.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd.args(args)
         .current_dir(dir)
         .stdout(Stdio::piped())
@@ -46,6 +48,7 @@ pub(super) async fn run_git(dir: &Path, args: &[&str]) -> Result<String, String>
 
 async fn run_git_network(dir: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd.args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -889,6 +892,7 @@ pub async fn find_merge_conflicts(
     branch: &str,
 ) -> Result<Vec<String>, String> {
     let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd.args([
         "merge-tree",
         "--write-tree",

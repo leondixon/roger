@@ -43,6 +43,7 @@ pub mod store;
 pub mod subthreads;
 pub(crate) mod task_lifecycle;
 pub mod terminal_card;
+pub(crate) mod terminal_handover;
 pub mod terminal_link;
 pub mod test_runner;
 pub mod thread_catch_up;

@@ -2,9 +2,10 @@ use crate::worker::protocol::{
     WorkerCreateTerminalReq, WorkerCreateTerminalResp, WorkerTerminalHubMsg,
     WorkerTerminalWorkerMsg,
 };
+use crate::vault::drops::{KEYS_DONE_ENV, KEY_FILE_ENV_PREFIX};
 use crate::workspace::terminal::{
     default_shell, pty_left_canonical_mode, resolve_cwd, run_pty_batch_reader, set_pty_size,
-    spawn_pty_shell, terminate_pid_tree, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
+    spawn_pty_shell_with_env, terminate_pid_tree, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
 };
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::StatusCode;
@@ -199,6 +200,19 @@ impl WorkerTerminalManager {
             Some(raw) => validate_terminal_command(raw).map_err(WorkerTerminalError::BadRequest)?,
             None => None,
         };
+        let key_files: Vec<(&str, &str)> = req
+            .key_files
+            .iter()
+            .map(|(name, path)| (name.as_str(), path.as_str()))
+            .collect();
+        if let Some((name, _)) = key_files
+            .iter()
+            .find(|(name, _)| *name != KEYS_DONE_ENV && !name.starts_with(KEY_FILE_ENV_PREFIX))
+        {
+            return Err(WorkerTerminalError::BadRequest(format!(
+                "'{name}' is not a key file variable"
+            )));
+        }
 
         {
             let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,12 +236,12 @@ impl WorkerTerminalManager {
         let rows = req.rows.clamp(2, 200);
         let cwd = resolve_cwd(None);
 
-        let (master_fd, read_fd, mut child) = spawn_pty_shell(&cwd, cols, rows)
+        let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, &key_files)
             .map_err(WorkerTerminalError::Internal)?;
         let child_pid = child.id();
-        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_shell`.
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_shell_with_env`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
-        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell`.
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell_with_env`.
         let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let now = Instant::now();
@@ -724,6 +738,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .send()
@@ -890,6 +905,7 @@ mod tests {
                     command: None,
                     cols: 80,
                     rows: 24,
+                    key_files: Default::default(),
                     idle_timeout_secs: None,
                 })
                 .send()
@@ -907,6 +923,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .send()
@@ -978,6 +995,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .await
@@ -1012,6 +1030,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .await
@@ -1054,6 +1073,7 @@ mod tests {
             command: None,
             cols: 80,
             rows: 24,
+            key_files: Default::default(),
             idle_timeout_secs,
         };
         let long_default = manager(Duration::from_secs(60));
@@ -1182,6 +1202,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .send()
@@ -1252,6 +1273,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                key_files: Default::default(),
                 idle_timeout_secs: None,
             })
             .send()
@@ -1291,6 +1313,37 @@ mod tests {
 
         let _ = state.terminals.delete_session("hold-upd").await;
         handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn key_files_reach_the_command_and_no_other_variable_does() {
+        let dir = std::env::temp_dir().join(format!("roger-wterm-keys-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("key");
+        let mgr = WorkerTerminalManager::with_config(WorkerTerminalConfig::default());
+        let open = |id: &str, name: &str| WorkerCreateTerminalReq {
+            id: id.to_string(),
+            command: Some("echo fake-worker-value > \"$ROGER_KEY_FILE_DEMO_SESSION\"".to_string()),
+            cols: 80,
+            rows: 24,
+            idle_timeout_secs: None,
+            key_files: [(name.to_string(), file.to_string_lossy().into_owned())].into(),
+        };
+        assert!(mgr.create_session(open("bad", "LD_PRELOAD")).await.is_err());
+        mgr.create_session(open("good", "ROGER_KEY_FILE_DEMO_SESSION"))
+            .await
+            .unwrap();
+        let mut written = String::new();
+        for _ in 0..300 {
+            written = std::fs::read_to_string(&file).unwrap_or_default();
+            if !written.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(written.trim(), "fake-worker-value");
+        mgr.delete_session("good").await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

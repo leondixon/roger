@@ -1140,6 +1140,7 @@ fn terminal_card_renders_states_handover_and_dispatches_commands() {
         command: Some("bw unlock".into()),
         source_task_id: Some("otask_1".into()),
         source_title: Some("Deploy service".into()),
+        expected_keys: vec!["BW_SESSION".into()],
         state: TerminalCardStatus::Ready,
         ..Default::default()
     }];
@@ -1153,6 +1154,9 @@ fn terminal_card_renders_states_handover_and_dispatches_commands() {
             { "op": "assert_node", "test_id": "terminal-card-dismiss:tc1" }
         ]),
     );
+    let ready_tree = ready_app.dump_tree().unwrap();
+    assert!(ready_tree.contains("BW_SESSION"));
+    assert!(ready_tree.contains("“Deploy service” and no other chat"));
     shots(&mut ready_app, "terminal-card-ready");
     sent_run(&mut ready_app);
     run(
@@ -1235,6 +1239,27 @@ fn terminal_card_renders_states_handover_and_dispatches_commands() {
         ]),
     );
     shots(&mut ended_app, "terminal-card-ended");
+
+    let mut passed_state = live();
+    passed_state.features.settings.terminal_cards = vec![TerminalCard {
+        id: "tc4".into(),
+        target: TerminalTarget::Local,
+        machine_name: "This Mac".into(),
+        reason: "Unlock Bitwarden vault".into(),
+        source_title: Some("Deploy service".into()),
+        expected_keys: vec!["BW_SESSION".into()],
+        passed_keys: vec!["BW_SESSION".into()],
+        state: TerminalCardStatus::Ended {
+            reason: TerminalEndReason::Exited,
+            exit_code: Some(0),
+        },
+        ..Default::default()
+    }];
+    let mut passed_app = harness(passed_state);
+    let passed_tree = passed_app.dump_tree().unwrap();
+    assert!(passed_tree.contains("Passed: BW_SESSION"));
+    assert!(!passed_tree.contains("no other chat"));
+    shots(&mut passed_app, "terminal-card-passed");
 }
 
 fn deck_of(cards: i64) -> AppState {

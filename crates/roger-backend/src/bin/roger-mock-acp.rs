@@ -857,6 +857,12 @@ fn main() {
                     ));
                 }
 
+                // why: the redaction tests need an agent that prints a key it was given (`printenv: <name>`).
+                for name in prompt_text.lines().filter_map(|l| l.strip_prefix("printenv: ")) {
+                    let value = env::var(name.trim()).unwrap_or_else(|_| "unset".into());
+                    extra_notes.push(format!("{}={value};", name.trim()));
+                }
+
                 if lower.contains("promptcheck") {
                     extra_notes.push(format!("Prompt echo: {prompt_text}"));
                 }

@@ -9,6 +9,7 @@ use super::fallback::{self, Retarget};
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
+use super::vault_cards;
 use super::types::{
     compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, OrchEvent, OrchLoopState,
     OrchTask, OrchTaskMessage, OrchTaskStatus,
@@ -1497,22 +1498,16 @@ async fn start_turn(
                     .await
             })
         } else {
-            let mut vault_keys: Vec<String> = project
-                .as_ref()
-                .map(|p| p.vault_secret_keys.clone())
-                .unwrap_or_default();
-            for key in &task.vault_secret_keys {
-                if !vault_keys.contains(key) {
-                    vault_keys.push(key.clone());
-                }
+            let (env_overrides, missing_note) = Box::pin(vault_cards::resolve_turn_secrets(
+                &state,
+                &task,
+                project.as_ref(),
+            ))
+            .await;
+            if let Some(note) = &missing_note {
+                context_block.push_str("\n\n");
+                context_block.push_str(note);
             }
-            let project_vault_id = project
-                .as_ref()
-                .and_then(|p| p.vault_project_id.as_deref());
-            let env_overrides = state
-                .vault
-                .resolve_env_for_keys(&vault_keys, project_vault_id)
-                .await;
             let turn_req = AcpTurnRequest {
                 chat_id: task.id.clone(),
                 agent_id: task.agent_id.clone(),
@@ -1529,7 +1524,14 @@ async fn start_turn(
             };
             let retarget = {
                 let (state, task_id) = (state.clone(), task.id.clone());
-                move || async move { retarget_thread(&state, &task_id).await }
+                move || async move {
+                    let mut next = retarget_thread(&state, &task_id).await?;
+                    if let Some(note) = missing_note {
+                        next.context_block.push_str("\n\n");
+                        next.context_block.push_str(&note);
+                    }
+                    Some(next)
+                }
             };
             let st = state.clone();
             tokio::spawn(async move {

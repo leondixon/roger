@@ -1,14 +1,19 @@
 use crate::app::{AppState, AuthContext};
 use crate::coordination::orchestrator::runner::send_or_queue_task_message;
 use crate::coordination::orchestrator::store;
+use crate::coordination::orchestrator::terminal_handover::{
+    report_when_done, validate_expected_keys, Handover, TerminalHandovers,
+};
 use crate::coordination::orchestrator::terminal_link::{
     RemoteTerminalOpenParams, RemoteTerminalRelay,
 };
 use crate::coordination::orchestrator::turbo;
+use crate::coordination::orchestrator::vault_cards::require_secret_safe_worker;
 use crate::coordination::orchestrator::types::{compact_single_line, AutonomyMode, OrchEvent};
 use crate::events::ServerEvent;
 use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
+use crate::vault::drops::DropFileStore;
 use crate::worker::protocol::{
     is_encrypted_or_local_worker_url, validate_runtime_env_name, WorkerCreateTerminalReq,
     WorkerCreateTerminalResp, WorkerNodeStatus, WorkerNodeView, WorkerSetRuntimeEnvReq,
@@ -31,6 +36,7 @@ use roger_protocol::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +47,8 @@ use uuid::Uuid;
 
 const MAX_BODY: usize = 64 * 1024;
 const CARDS_FILENAME: &str = "terminal_cards.json";
+const LOCAL_HANDOVER_POLL: Duration = Duration::from_millis(500);
+const WORKER_HANDOVER_POLL: Duration = Duration::from_secs(2);
 const LOCAL_IDLE_REAP_INTERVAL: Duration = Duration::from_secs(60);
 const LOCAL_MACHINE_NAME: &str = "This Mac";
 const UPDATE_WORKER_FOR_TERMINAL_ERR: &str = "Update this worker to open a terminal";
@@ -192,6 +200,7 @@ pub struct NewTerminalCard {
     pub command: Option<String>,
     pub source_task_id: Option<String>,
     pub source_title: Option<String>,
+    pub expected_keys: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -202,6 +211,7 @@ pub struct TerminalCards {
     exit_watcher_started: Arc<AtomicBool>,
     http: reqwest::Client,
     sandbox_mode: bool,
+    handovers: TerminalHandovers,
 }
 
 impl TerminalCards {
@@ -215,7 +225,12 @@ impl TerminalCards {
                 continue;
             }
             let worker_terminal_id = match card.target {
-                TerminalTarget::Worker { .. } if !sandbox_mode => active_terminal_id(&card.state),
+                // why: a pending key hand-over lives in memory, so it cannot survive the restart.
+                TerminalTarget::Worker { .. }
+                    if !sandbox_mode && card.expected_keys.len() == card.passed_keys.len() =>
+                {
+                    active_terminal_id(&card.state)
+                }
                 _ => None,
             };
             card.state = match worker_terminal_id {
@@ -241,7 +256,9 @@ impl TerminalCards {
             exit_watcher_started: Arc::new(AtomicBool::new(false)),
             http,
             sandbox_mode,
+            handovers: TerminalHandovers::default(),
         };
+        DropFileStore::new(data_dir).shred_leftover_handovers();
         if changed {
             let snapshot = mgr.lock().clone();
             let _ = mgr.persist(&snapshot);
@@ -614,6 +631,8 @@ impl TerminalCards {
                 state: TerminalCardStatus::Ready,
                 error: None,
                 handed_over_keys: Vec::new(),
+                expected_keys: new.expected_keys,
+                passed_keys: Vec::new(),
                 created_at: now.clone(),
                 updated_at: now,
                 title,
@@ -647,6 +666,7 @@ impl TerminalCards {
                 command: req.command,
                 source_task_id: None,
                 source_title: None,
+                expected_keys: Vec::new(),
             },
             TerminalCardOrigin::User,
             req.start_immediately,
@@ -697,7 +717,7 @@ impl TerminalCards {
     ) -> Result<TerminalCard, TerminalCardError> {
         self.ensure_sandbox_allowed()?;
 
-        let (target, command, source_task_id, origin) = {
+        let (target, command, source_task_id, expected_keys, origin) = {
             let mut cards = self.lock();
             let idx = cards
                 .iter()
@@ -724,6 +744,7 @@ impl TerminalCards {
 
             cards[idx].state = TerminalCardStatus::Connecting;
             cards[idx].error = None;
+            cards[idx].passed_keys.clear();
             cards[idx].updated_at = Utc::now().to_rfc3339();
             self.persist(&cards)?;
             let snapshot = cards[idx].clone();
@@ -732,6 +753,7 @@ impl TerminalCards {
                 snapshot.target,
                 snapshot.command,
                 snapshot.source_task_id,
+                snapshot.expected_keys,
                 snapshot.origin,
             )
         };
@@ -739,19 +761,76 @@ impl TerminalCards {
         let cols = req.cols.unwrap_or(80).clamp(10, 500);
         let rows = req.rows.unwrap_or(24).clamp(2, 200);
 
+        let run = match (&command, &source_task_id) {
+            (Some(_), Some(task_id)) if !expected_keys.is_empty() => {
+                let prepared = self
+                    .handovers
+                    .prepare(state, card_id, task_id, &target, &expected_keys)
+                    .await;
+                match prepared {
+                    Ok(run) => Some(run),
+                    Err(err) => {
+                        let msg = format!(
+                            "Roger couldn't make a private file for {}: {err}",
+                            expected_keys.join(", ")
+                        );
+                        self.mark_failed(state, card_id, &msg);
+                        return Err(TerminalCardError::Failed(msg));
+                    }
+                }
+            }
+            _ => None,
+        };
+        let command = match &run {
+            Some(_) => command.as_deref().map(report_when_done),
+            None => command,
+        };
+        let key_files = run.as_ref().map(|run| run.env.clone()).unwrap_or_default();
+        let started = self
+            .open_session(state, card_id, target.clone(), command, source_task_id, origin, key_files, (cols, rows))
+            .await;
+        if let Some(run) = run {
+            if started.is_ok() {
+                self.watch_handover(state, card_id, run.run_id, &target);
+            } else {
+                self.handovers.finish(state, card_id, Some(&run.run_id)).await;
+            }
+        }
+        started
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
+    async fn open_session(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        target: TerminalTarget,
+        command: Option<String>,
+        source_task_id: Option<String>,
+        origin: TerminalCardOrigin,
+        key_files: BTreeMap<String, String>,
+        (cols, rows): (u16, u16),
+    ) -> Result<TerminalCard, TerminalCardError> {
         match target {
             TerminalTarget::Local => {
                 self.ensure_local_exit_watcher(state);
                 let home = dirs::home_dir().map(|p| p.to_string_lossy().to_string());
+                let env: Vec<(&str, &str)> = key_files
+                    .iter()
+                    .map(|(name, path)| (name.as_str(), path.as_str()))
+                    .collect();
                 match state
                     .terminals
-                    .create_session(CreateTerminalReq {
-                        chat_id: source_task_id,
-                        cwd: home,
-                        initial_command: command,
-                        cols: Some(cols),
-                        rows: Some(rows),
-                    })
+                    .create_session_with_env(
+                        CreateTerminalReq {
+                            chat_id: source_task_id,
+                            cwd: home,
+                            initial_command: command,
+                            cols: Some(cols),
+                            rows: Some(rows),
+                        },
+                        &env,
+                    )
                     .await
                 {
                     Ok(info) => {
@@ -781,6 +860,7 @@ impl TerminalCards {
                     command,
                     cols,
                     rows,
+                    key_files,
                     idle_timeout_secs: (origin == TerminalCardOrigin::User)
                         .then_some(USER_TERMINAL_IDLE_SECS),
                 };
@@ -858,6 +938,105 @@ impl TerminalCards {
                 Err(TerminalCardError::Invalid(msg))
             }
         }
+    }
+
+    pub fn passed_env(&self, task_id: &str) -> BTreeMap<String, String> {
+        self.handovers.env_for_task(task_id)
+    }
+
+    pub fn forget_task(&self, task_id: &str) {
+        self.handovers.forget_task(task_id);
+    }
+
+    fn update_card(&self, state: &AppState, card_id: &str, change: impl FnOnce(&mut TerminalCard)) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+                return;
+            };
+            let before = card.clone();
+            change(card);
+            if *card == before {
+                return;
+            }
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            if let Err(err) = self.persist(&cards) {
+                eprintln!("[terminal-card] {}", err.message());
+            }
+            snapshot
+        };
+        Self::publish(state, card_id, Some(updated));
+    }
+
+    fn watch_handover(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        run_id: String,
+        target: &TerminalTarget,
+    ) {
+        let poll = match target {
+            TerminalTarget::Worker { .. } => WORKER_HANDOVER_POLL,
+            _ => LOCAL_HANDOVER_POLL,
+        };
+        let (cards, state, card_id) = (self.clone(), state.clone(), card_id.to_string());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(poll).await;
+                // why: read before collecting, so an ended terminal still gets one last look.
+                let running = cards
+                    .lock()
+                    .iter()
+                    .any(|c| c.id == card_id && active_terminal_id(&c.state).is_some());
+                match cards.collect_handover(&state, &card_id, Some(&run_id)).await {
+                    Handover::Gone | Handover::Passed { .. } => return,
+                    Handover::Waiting | Handover::Refused(_) if running => {}
+                    Handover::Waiting | Handover::Refused(_) => {
+                        cards.handovers.finish(&state, &card_id, Some(&run_id)).await;
+                        cards.update_card(&state, &card_id, |card| {
+                            card.error.get_or_insert_with(|| {
+                                "The terminal ended before the command finished, so nothing was passed. Start it again or use Share key….".into()
+                            });
+                        });
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn collect_handover(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        run_id: Option<&str>,
+    ) -> Handover {
+        let outcome = self.handovers.collect(state, card_id, run_id).await;
+        match &outcome {
+            Handover::Gone | Handover::Waiting => {}
+            Handover::Refused(why) => self.update_card(state, card_id, |card| {
+                card.error = Some(format!("{why} Run it again or use Share key…."));
+            }),
+            Handover::Passed { task_id, keys } => {
+                self.update_card(state, card_id, |card| {
+                    card.passed_keys = keys.clone();
+                    card.error = None;
+                });
+                state.acp_manager.detach_idle_chat(task_id).await;
+                let note = format!(
+                    "The user ran the command. Now set as environment variables for this thread only, until Roger restarts: {}. Use them by name and never print them.",
+                    keys.join(", ")
+                );
+                if let Err(err) =
+                    send_or_queue_task_message(state.clone(), task_id.clone(), note, Vec::new())
+                        .await
+                {
+                    eprintln!("[terminal-card] could not resume {task_id}: {err}");
+                }
+            }
+        }
+        outcome
     }
 
     async fn mark_live(
@@ -958,6 +1137,9 @@ impl TerminalCards {
         card_id: &str,
         req: CloseTerminalCardReq,
     ) -> Result<(), TerminalCardError> {
+        if req.outcome == TerminalCardCloseOutcome::Done {
+            self.collect_handover(state, card_id, None).await;
+        }
         let removed = {
             let mut cards = self.lock();
             let idx = cards
@@ -973,14 +1155,13 @@ impl TerminalCards {
             self.stop_session(state, &removed.target, terminal_id).await;
         }
 
+        self.handovers.finish(state, card_id, None).await;
+
         Self::publish(state, card_id, None);
 
-        if let Some(task_id) = removed.source_task_id {
-            let note = format_close_notification(
-                req.outcome,
-                &removed.machine_name,
-                &removed.handed_over_keys,
-            );
+        let already_told = !removed.passed_keys.is_empty() && removed.handed_over_keys.is_empty();
+        if let Some(task_id) = removed.source_task_id.clone().filter(|_| !already_told) {
+            let note = format_close_notification(req.outcome, &removed);
             let _ = send_or_queue_task_message(state.clone(), task_id, note, Vec::new()).await;
         }
 
@@ -1101,6 +1282,12 @@ impl TerminalCards {
         let reason = arg_required_str(args, &["reason"])?;
         let command = arg_str(args, "command");
         let machine = arg_str(args, "machine");
+        let keys: Vec<String> = match args.get("keys") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(raw) => serde_json::from_value(raw.clone())
+                .map_err(|_| "'keys' must be a list of environment variable names".to_string())?,
+        };
+        let expected_keys = validate_expected_keys(&keys, command.as_deref())?;
 
         let (source_task_id, source_title, caller_node_id) = match auth {
             AuthContext::AgentSession(info) if info.chat_id.starts_with("otask_") => {
@@ -1130,6 +1317,15 @@ impl TerminalCards {
             _ => (None, None, None),
         };
 
+        if !expected_keys.is_empty() {
+            if source_task_id.is_none() {
+                return Err("Only a thread can ask for 'keys'.".to_string());
+            }
+            if let Some(node_id) = &caller_node_id {
+                require_secret_safe_worker(state, node_id)?;
+            }
+        }
+
         let target = match machine
             .as_deref()
             .map(str::trim)
@@ -1155,6 +1351,7 @@ impl TerminalCards {
                     command,
                     source_task_id,
                     source_title,
+                    expected_keys,
                 },
             )
             .map_err(|e| e.message().to_string())?;
@@ -1163,6 +1360,7 @@ impl TerminalCards {
             "opened": true,
             "card_id": card.id,
             "status": "Waiting for the user",
+            "keys": card.expected_keys,
         }))
     }
 }
@@ -1308,26 +1506,25 @@ fn active_terminal_id(state: &TerminalCardStatus) -> Option<&str> {
     }
 }
 
-fn format_close_notification(
-    outcome: TerminalCardCloseOutcome,
-    machine_name: &str,
-    handed_over_keys: &[String],
-) -> String {
-    match outcome {
-        TerminalCardCloseOutcome::Done => {
-            if handed_over_keys.is_empty() {
-                format!("The user finished in the terminal on {machine_name}.")
-            } else {
-                format!(
-                    "The user finished in the terminal on {machine_name}. Shared keys: {}.",
-                    handed_over_keys.join(", ")
-                )
-            }
-        }
-        TerminalCardCloseOutcome::Dismissed => {
-            format!("The user dismissed the terminal on {machine_name}.")
-        }
+fn format_close_notification(outcome: TerminalCardCloseOutcome, card: &TerminalCard) -> String {
+    let machine_name = &card.machine_name;
+    if outcome == TerminalCardCloseOutcome::Dismissed {
+        return format!("The user dismissed the terminal on {machine_name}.");
     }
+    let mut note = format!("The user finished in the terminal on {machine_name}.");
+    if !card.handed_over_keys.is_empty() {
+        note.push_str(&format!(" Shared keys: {}.", card.handed_over_keys.join(", ")));
+    }
+    let missing: Vec<&str> = card
+        .expected_keys
+        .iter()
+        .filter(|key| !card.passed_keys.contains(key) && !card.handed_over_keys.contains(key))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        note.push_str(&format!(" Not passed: {}.", missing.join(", ")));
+    }
+    note
 }
 
 fn local_machine_name() -> String {
@@ -1514,6 +1711,7 @@ mod tests {
             command: None,
             source_task_id: None,
             source_title: None,
+            expected_keys: Vec::new(),
         }
     }
 
@@ -1649,6 +1847,8 @@ mod tests {
             state,
             error: None,
             handed_over_keys: Vec::new(),
+            expected_keys: Vec::new(),
+            passed_keys: Vec::new(),
             title: None,
             origin: Default::default(),
             created_at: now.clone(),
@@ -2023,7 +2223,6 @@ mod tests {
         assert!(!cards_json.contains(secret_marker));
         assert!(!cards_json.contains(bw_secret));
     }
-
 
     #[tokio::test]
     async fn two_terminals_on_one_worker_stay_independent() {
@@ -2414,6 +2613,37 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_ends_a_worker_terminal_still_waiting_for_its_key() {
+        let tmp = std::env::temp_dir().join(format!("roger-term-keys-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let card = |id: &str, passed: Value| {
+            json!({
+                "id": id,
+                "target": { "kind": "worker", "node_id": "node-1" },
+                "state": { "status": "live", "terminal_id": id },
+                "expected_keys": ["DEMO_SESSION"],
+                "passed_keys": passed,
+            })
+        };
+        std::fs::write(
+            tmp.join(CARDS_FILENAME),
+            json!([card("waiting", json!([])), card("passed", json!(["DEMO_SESSION"]))]).to_string(),
+        )
+        .unwrap();
+
+        let cards = TerminalCards::open(&tmp, false).list();
+        assert!(matches!(
+            cards[0].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::RogerRestarted,
+                ..
+            }
+        ));
+        assert!(matches!(cards[1].state, TerminalCardStatus::Reconnecting { .. }));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn cards_saved_without_title_or_origin_still_load() {
         let tmp = std::env::temp_dir().join(format!("roger-term-old-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -2430,5 +2660,190 @@ mod tests {
         assert_eq!(cards[0].title, None);
         assert_eq!(cards[0].origin, TerminalCardOrigin::Agent);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn asking_task(fx: &Fixture, title: &str) -> (String, AuthContext) {
+        let task = store::create_task(
+            &fx.state.db,
+            CreateOrchTaskParams {
+                title: title.into(),
+                goal: title.into(),
+                agent_id: "no-such-agent".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let session = fx.state.session_tokens.mint(&task.id, "no-such-agent", "/tmp");
+        (task.id, AuthContext::AgentSession(session))
+    }
+
+    async fn run_for_keys(fx: &Fixture, auth: &AuthContext, command: &str) -> TerminalCard {
+        let cards = &fx.state.terminal_cards;
+        let opened = match cards.open_tool(
+            &fx.state,
+            auth,
+            &json!({ "reason": "Sign in", "command": command, "keys": ["DEMO_SESSION"] }),
+        ) {
+            ToolOutput::Json(value) => value,
+            ToolOutput::Error(err) => panic!("{err}"),
+        };
+        let card_id = opened["card_id"].as_str().unwrap();
+        cards
+            .start_card(&fx.state, card_id, StartTerminalCardReq::default())
+            .await
+            .unwrap()
+    }
+
+    async fn wait_for_card(
+        fx: &Fixture,
+        card_id: &str,
+        ready: impl Fn(&TerminalCard) -> bool,
+    ) -> TerminalCard {
+        // why: a login shell sources the user's profile, which takes seconds on a loaded machine.
+        for _ in 0..300 {
+            let found = fx.state.terminal_cards.list().into_iter().find(|c| c.id == card_id);
+            if let Some(card) = found.filter(|card| ready(card)) {
+                return card;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("card never got there: {:?}", fx.state.terminal_cards.list());
+    }
+
+    fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_holding(&path, needle));
+            } else if fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|part| part == needle.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    fn key_files(fx: &Fixture, task_id: &str) -> usize {
+        fs::read_dir(fx.state.data_dir.join("vault-drops").join(task_id))
+            .map(|files| files.count())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_command_hands_its_key_to_the_asking_thread_only() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let fx = setup_fixture().await;
+        let (task_id, auth) = asking_task(&fx, "Unlock");
+        let (other_id, _) = asking_task(&fx, "Unrelated");
+        let value = "fake-session-value-314159";
+        let source = fx.tmp.join("login-output");
+        fs::write(&source, value).unwrap();
+
+        let mut events = fx.state.events.subscribe();
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = seen.clone();
+        let listener = tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                let mut sink = sink.lock().unwrap();
+                if let ServerEvent::TerminalOutput { data_b64, .. } = &event {
+                    sink.extend(STANDARD.decode(data_b64).unwrap());
+                } else {
+                    sink.extend(format!("{event:?}").into_bytes());
+                }
+            }
+        });
+
+        let command = format!("cat {} > \"$ROGER_KEY_FILE_DEMO_SESSION\"", source.display());
+        let card = run_for_keys(&fx, &auth, &command).await;
+        assert_eq!(card.expected_keys, ["DEMO_SESSION"]);
+        let card = wait_for_card(&fx, &card.id, |c| !c.passed_keys.is_empty()).await;
+        assert_eq!(card.passed_keys, ["DEMO_SESSION"]);
+        assert_eq!(card.error, None);
+
+        let cards = &fx.state.terminal_cards;
+        assert_eq!(
+            cards.passed_env(&task_id).get("DEMO_SESSION").map(String::as_str),
+            Some(value)
+        );
+        assert!(cards.passed_env(&other_id).is_empty());
+        assert!(!fx.state.acp_manager.runtime_env_snapshot().contains_key("DEMO_SESSION"));
+        let task = store::get_task(&fx.state.db, &task_id).unwrap().unwrap();
+        let (env, note) =
+            crate::coordination::orchestrator::vault_cards::resolve_turn_secrets(&fx.state, &task, None)
+                .await;
+        assert_eq!(env.get("DEMO_SESSION").map(String::as_str), Some(value));
+        assert!(note.is_none());
+
+        let mut told = String::new();
+        for _ in 0..50 {
+            told = serde_json::to_string(&store::list_task_messages(&fx.state.db, &task_id).unwrap())
+                .unwrap();
+            if told.contains("DEMO_SESSION") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(told.contains("DEMO_SESSION"));
+
+        cards.end_card(&fx.state, &card.id).await.unwrap();
+        listener.abort();
+        let seen = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(seen.contains("ROGER_KEYS_DONE"), "the listener saw the terminal");
+        assert!(!seen.contains(value));
+        assert_eq!(files_holding(&fx.state.data_dir, value), Vec::<PathBuf>::new());
+        assert_eq!(key_files(&fx, &task_id), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_passes_nothing_and_leaves_no_file() {
+        let fx = setup_fixture().await;
+        let (task_id, auth) = asking_task(&fx, "Unlock");
+        let command = "sh -c 'echo fake-partial-value; exit 3' > \"$ROGER_KEY_FILE_DEMO_SESSION\"";
+        let card = run_for_keys(&fx, &auth, command).await;
+        let failed = wait_for_card(&fx, &card.id, |c| c.error.is_some()).await;
+        assert!(failed.error.unwrap().contains("Share key"));
+        assert!(failed.passed_keys.is_empty());
+        assert!(fx.state.terminal_cards.passed_env(&task_id).is_empty());
+
+        fx.state
+            .terminal_cards
+            .close_card(
+                &fx.state,
+                &card.id,
+                CloseTerminalCardReq {
+                    outcome: TerminalCardCloseOutcome::Done,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(key_files(&fx, &task_id), 0);
+        assert!(fx.state.terminal_cards.passed_env(&task_id).is_empty());
+        let told =
+            serde_json::to_string(&store::list_task_messages(&fx.state.db, &task_id).unwrap()).unwrap();
+        assert!(told.contains("Not passed: DEMO_SESSION"));
+    }
+
+    #[tokio::test]
+    async fn keys_need_a_command_that_writes_them_and_an_allowed_name() {
+        let fx = setup_fixture().await;
+        let (_, auth) = asking_task(&fx, "Unlock");
+        for (keys, command) in [
+            (json!(["DEMO_SESSION"]), "some-login"),
+            (json!(["NODE_OPTIONS"]), "x > $ROGER_KEY_FILE_NODE_OPTIONS"),
+            (json!(["BWS_ACCESS_TOKEN"]), "x > $ROGER_KEY_FILE_BWS_ACCESS_TOKEN"),
+            (json!("DEMO_SESSION"), "x > $ROGER_KEY_FILE_DEMO_SESSION"),
+        ] {
+            let out = fx.state.terminal_cards.open_tool(
+                &fx.state,
+                &auth,
+                &json!({ "reason": "Sign in", "command": command, "keys": keys }),
+            );
+            assert!(matches!(out, ToolOutput::Error(_)), "{keys} with {command}");
+        }
+        assert!(fx.state.terminal_cards.list().is_empty());
     }
 }
