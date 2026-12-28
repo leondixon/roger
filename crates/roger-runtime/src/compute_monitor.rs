@@ -1,4 +1,5 @@
 use roger_backend_models::models::{AppSettings, ComputeSnapshot};
+use roger_protocol::{LoadCaps, LoadStage, WorkerLoad};
 use chrono::Utc;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -10,12 +11,46 @@ const ROLLING_WINDOW: usize = 3;
 const RESUME_HYSTERESIS_PCT: u8 = 10;
 const RESUME_STREAK_REQUIRED: u8 = 2;
 const SPAWN_COOLDOWN: Duration = Duration::from_secs(5);
-const STARVATION_RAM_SAFETY_CAP_PCT: f32 = 92.0;
+pub const STARVATION_RAM_SAFETY_CAP_PCT: f32 = 92.0;
 const AUTO_PAUSE_GRACE: Duration = Duration::from_secs(15);
+const RAM_PAUSE_GRACE: Duration = Duration::from_secs(15);
+const CPU_GPU_PAUSE_GRACE: Duration = Duration::from_secs(120);
 const AUTO_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
 const AUTO_RESUME_DWELL: Duration = Duration::from_secs(20);
 const POST_PAUSE_SPAWN_COOLDOWN: Duration = Duration::from_secs(10);
 const POST_PAUSE_RECOVERY_WINDOW: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GpuSample {
+    pub pct: Option<f32>,
+    pub memory_used_mb: Option<u64>,
+    pub memory_total_mb: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawComputeSample {
+    pub cpu_pct: f32,
+    pub gpu_pct: Option<f32>,
+    pub gpu_memory_used_mb: Option<u64>,
+    pub gpu_memory_total_mb: Option<u64>,
+    pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkerLoadSnapshot {
+    pub cpu_pct: f32,
+    pub gpu_pct: Option<f32>,
+    pub gpu_memory_used_mb: Option<u64>,
+    pub gpu_memory_total_mb: Option<u64>,
+    pub ram_pct: f32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+    pub load: WorkerLoad,
+    pub ram_throttled: bool,
+    pub sampled_at: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoPauseTrigger {
@@ -80,8 +115,14 @@ struct MonitorInner {
     ram: MetricHysteresis,
     last_spawn_at: Option<Instant>,
     over_cap_since: Option<Instant>,
+    ram_over_cap_since: Option<Instant>,
+    cpu_over_cap_since: Option<Instant>,
+    gpu_over_cap_since: Option<Instant>,
     ram_safety_over_since: Option<Instant>,
     last_auto_pause_at: Option<Instant>,
+    load_stage: LoadStage,
+    load_stage_since: Option<String>,
+    gpu_memory_total_mb: Option<u64>,
     latest: Option<ComputeSnapshot>,
 }
 
@@ -93,9 +134,120 @@ impl MonitorInner {
             ram: MetricHysteresis::default(),
             last_spawn_at: None,
             over_cap_since: None,
+            ram_over_cap_since: None,
+            cpu_over_cap_since: None,
+            gpu_over_cap_since: None,
             ram_safety_over_since: None,
             last_auto_pause_at: None,
+            load_stage: LoadStage::Open,
+            load_stage_since: None,
+            gpu_memory_total_mb: None,
             latest: None,
+        }
+    }
+
+    fn load_caps(settings: &AppSettings) -> LoadCaps {
+        LoadCaps {
+            cpu_pct: settings.compute_max_cpu_pct,
+            gpu_pct: settings.compute_max_gpu_pct,
+            ram_pct: settings.compute_max_ram_pct,
+        }
+    }
+
+    fn evaluate_load_stage(
+        &self,
+        settings: &AppSettings,
+        now: Instant,
+    ) -> (LoadStage, Option<String>) {
+        if !settings.compute_caps_enabled {
+            return (LoadStage::Open, None);
+        }
+
+        let ram_avg = self.ram.average();
+        let cpu_avg = self.cpu.average();
+        let gpu_avg = (!self.gpu.window.is_empty()).then(|| self.gpu.average());
+
+        if settings.compute_auto_pause_enabled {
+            if ram_avg >= settings.compute_max_ram_pct as f32
+                && self
+                    .ram_over_cap_since
+                    .is_some_and(|t| now.saturating_duration_since(t) >= RAM_PAUSE_GRACE)
+            {
+                return (
+                    LoadStage::Pausing,
+                    Some(format!(
+                        "RAM {ram_avg:.0}% >= {}% cap",
+                        settings.compute_max_ram_pct
+                    )),
+                );
+            }
+            if cpu_avg >= settings.compute_max_cpu_pct as f32
+                && self
+                    .cpu_over_cap_since
+                    .is_some_and(|t| now.saturating_duration_since(t) >= CPU_GPU_PAUSE_GRACE)
+            {
+                return (
+                    LoadStage::Pausing,
+                    Some(format!(
+                        "CPU {cpu_avg:.0}% >= {}% cap",
+                        settings.compute_max_cpu_pct
+                    )),
+                );
+            }
+            if let Some(gpu) = gpu_avg {
+                if gpu >= settings.compute_max_gpu_pct as f32
+                    && self
+                        .gpu_over_cap_since
+                        .is_some_and(|t| now.saturating_duration_since(t) >= CPU_GPU_PAUSE_GRACE)
+                {
+                    return (
+                        LoadStage::Pausing,
+                        Some(format!(
+                            "GPU {gpu:.0}% >= {}% cap",
+                            settings.compute_max_gpu_pct
+                        )),
+                    );
+                }
+            }
+        }
+
+        if let Some(reason) = self.metric_throttle_reason(settings) {
+            return (LoadStage::Holding, Some(reason));
+        }
+
+        (LoadStage::Open, None)
+    }
+
+    fn build_worker_load_snapshot(
+        &self,
+        settings: &AppSettings,
+        stage: LoadStage,
+        reason: Option<String>,
+    ) -> WorkerLoadSnapshot {
+        let base = self.latest.as_ref();
+        let since = if stage == LoadStage::Open {
+            None
+        } else {
+            self.load_stage_since.clone()
+        };
+        WorkerLoadSnapshot {
+            cpu_pct: base.map(|s| s.cpu_pct).unwrap_or(0.0),
+            gpu_pct: base.and_then(|s| s.gpu_pct),
+            gpu_memory_used_mb: base.and_then(|s| s.gpu_memory_used_mb),
+            gpu_memory_total_mb: self.gpu_memory_total_mb,
+            ram_pct: base.map(|s| s.ram_pct).unwrap_or(0.0),
+            ram_used_gb: base.map(|s| s.ram_used_gb).unwrap_or(0.0),
+            ram_total_gb: base.map(|s| s.ram_total_gb).unwrap_or(0.0),
+            load: WorkerLoad {
+                stage,
+                reason,
+                since,
+                caps: Self::load_caps(settings),
+            },
+            ram_throttled: settings.compute_caps_enabled && self.ram.throttled,
+            sampled_at: base
+                .map(|s| s.sampled_at.clone())
+                .unwrap_or_else(|| Utc::now().to_rfc3339()),
         }
     }
 
@@ -239,14 +391,19 @@ impl ComputeMonitor {
         inner.build_snapshot(settings, active_tasks, queued_tasks, auto_paused_tasks)
     }
 
-    pub async fn sample_once(
-        &self,
-        settings: &AppSettings,
-        active_tasks: usize,
-        queued_tasks: usize,
-        auto_paused_tasks: usize,
-    ) -> ComputeSnapshot {
-        let (gpu_pct, gpu_memory_used_mb) = sample_gpu().await;
+    pub fn has_sample(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.latest.is_some()
+    }
+
+    pub fn latest_worker_load(&self, settings: &AppSettings) -> WorkerLoadSnapshot {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (stage, reason) = inner.evaluate_load_stage(settings, Instant::now());
+        inner.build_worker_load_snapshot(settings, stage, reason)
+    }
+
+    pub async fn sample_raw(&self) -> RawComputeSample {
+        let gpu = sample_gpu().await;
         let (cpu_pct, ram_pct, ram_used_gb, ram_total_gb) = {
             let mut system = self.system.lock().unwrap_or_else(|e| e.into_inner());
             system.refresh_cpu_usage();
@@ -263,19 +420,61 @@ impl ComputeMonitor {
             };
             (cpu, ram, used_gb, total_gb)
         };
-
-        self.ingest_sample_with_paused(
+        RawComputeSample {
             cpu_pct,
-            gpu_pct,
-            gpu_memory_used_mb,
+            gpu_pct: gpu.pct,
+            gpu_memory_used_mb: gpu.memory_used_mb,
+            gpu_memory_total_mb: gpu.memory_total_mb,
             ram_pct,
             ram_used_gb,
             ram_total_gb,
+        }
+    }
+
+    pub async fn sample_worker_load(
+        &self,
+        settings: &AppSettings,
+        active_tasks: usize,
+    ) -> WorkerLoadSnapshot {
+        let raw = self.sample_raw().await;
+        self.ingest_worker_sample_at(raw, settings, active_tasks, Instant::now())
+    }
+
+    pub fn ingest_worker_sample_at(
+        &self,
+        sample: RawComputeSample,
+        settings: &AppSettings,
+        active_tasks: usize,
+        now: Instant,
+    ) -> WorkerLoadSnapshot {
+        let (_snap, worker_load) = self.ingest_sample_full_at(
+            sample,
+            settings,
+            active_tasks,
+            0,
+            0,
+            now,
+        );
+        worker_load
+    }
+
+    pub async fn sample_once(
+        &self,
+        settings: &AppSettings,
+        active_tasks: usize,
+        queued_tasks: usize,
+        auto_paused_tasks: usize,
+    ) -> ComputeSnapshot {
+        let raw = self.sample_raw().await;
+        self.ingest_sample_full_at(
+            raw,
             settings,
             active_tasks,
             queued_tasks,
             auto_paused_tasks,
+            Instant::now(),
         )
+        .0
     }
 
     #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
@@ -349,19 +548,68 @@ impl ComputeMonitor {
         auto_paused_tasks: usize,
         now: Instant,
     ) -> ComputeSnapshot {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let cpu_avg = inner.cpu.push(cpu_pct, settings.compute_max_cpu_pct);
-        let ram_avg = inner.ram.push(ram_pct, settings.compute_max_ram_pct);
-        let (gpu_avg, gpu_mem) = match gpu_pct {
-            Some(val) => (
-                Some(inner.gpu.push(val, settings.compute_max_gpu_pct)),
+        self.ingest_sample_full_at(
+            RawComputeSample {
+                cpu_pct,
+                gpu_pct,
                 gpu_memory_used_mb,
-            ),
+                gpu_memory_total_mb: None,
+                ram_pct,
+                ram_used_gb,
+                ram_total_gb,
+            },
+            settings,
+            active_tasks,
+            queued_tasks,
+            auto_paused_tasks,
+            now,
+        )
+        .0
+    }
+
+    fn ingest_sample_full_at(
+        &self,
+        sample: RawComputeSample,
+        settings: &AppSettings,
+        active_tasks: usize,
+        queued_tasks: usize,
+        auto_paused_tasks: usize,
+        now: Instant,
+    ) -> (ComputeSnapshot, WorkerLoadSnapshot) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let cpu_avg = inner.cpu.push(sample.cpu_pct, settings.compute_max_cpu_pct);
+        let ram_avg = inner.ram.push(sample.ram_pct, settings.compute_max_ram_pct);
+        let gpu_avg = match sample.gpu_pct {
+            Some(val) => Some(inner.gpu.push(val, settings.compute_max_gpu_pct)),
             None => {
                 inner.gpu.clear();
-                (None, None)
+                None
             }
         };
+        let gpu_mem = sample.gpu_memory_used_mb;
+        inner.gpu_memory_total_mb = sample.gpu_memory_total_mb;
+
+        if !settings.compute_caps_enabled {
+            inner.ram_over_cap_since = None;
+            inner.cpu_over_cap_since = None;
+            inner.gpu_over_cap_since = None;
+        } else {
+            if ram_avg >= settings.compute_max_ram_pct as f32 {
+                inner.ram_over_cap_since.get_or_insert(now);
+            } else {
+                inner.ram_over_cap_since = None;
+            }
+            if cpu_avg >= settings.compute_max_cpu_pct as f32 {
+                inner.cpu_over_cap_since.get_or_insert(now);
+            } else {
+                inner.cpu_over_cap_since = None;
+            }
+            if gpu_avg.is_some_and(|g| g >= settings.compute_max_gpu_pct as f32) {
+                inner.gpu_over_cap_since.get_or_insert(now);
+            } else {
+                inner.gpu_over_cap_since = None;
+            }
+        }
 
         if !settings.compute_caps_enabled
             || !settings.compute_auto_pause_enabled
@@ -385,14 +633,26 @@ impl ComputeMonitor {
             }
         }
 
+        let (stage, load_reason) = inner.evaluate_load_stage(settings, now);
+        let sampled_at = Utc::now().to_rfc3339();
+        if stage == LoadStage::Open {
+            inner.load_stage = LoadStage::Open;
+            inner.load_stage_since = None;
+        } else if inner.load_stage != stage {
+            inner.load_stage = stage;
+            inner.load_stage_since = Some(sampled_at.clone());
+        } else if inner.load_stage_since.is_none() {
+            inner.load_stage_since = Some(sampled_at.clone());
+        }
+
         let (throttled, throttle_reason) = inner.snapshot_throttle_status(settings, active_tasks);
         let snapshot = ComputeSnapshot {
             cpu_pct: cpu_avg,
             gpu_pct: gpu_avg,
             gpu_memory_used_mb: gpu_mem,
             ram_pct: ram_avg,
-            ram_used_gb,
-            ram_total_gb,
+            ram_used_gb: sample.ram_used_gb,
+            ram_total_gb: sample.ram_total_gb,
             active_tasks,
             queued_tasks,
             auto_paused_tasks,
@@ -404,10 +664,11 @@ impl ComputeMonitor {
             queue_paused: settings.compute_queue_paused,
             throttled,
             throttle_reason,
-            sampled_at: Utc::now().to_rfc3339(),
+            sampled_at,
         };
         inner.latest = Some(snapshot.clone());
-        snapshot
+        let worker_load = inner.build_worker_load_snapshot(settings, stage, load_reason);
+        (snapshot, worker_load)
     }
 
     pub fn evaluate_admission(
@@ -607,9 +868,9 @@ impl ComputeMonitor {
 }
 
 #[cfg(target_os = "macos")]
-async fn sample_gpu() -> (Option<f32>, Option<u64>) {
+async fn sample_gpu() -> GpuSample {
     if roger_backend_models::sandbox_env::sandbox_enabled() {
-        return (None, None);
+        return GpuSample::default();
     }
     let output = tokio::time::timeout(
         Duration::from_millis(1500),
@@ -620,25 +881,30 @@ async fn sample_gpu() -> (Option<f32>, Option<u64>) {
     .await;
 
     let Ok(Ok(output)) = output else {
-        return (None, None);
+        return GpuSample::default();
     };
     if !output.status.success() {
-        return (None, None);
+        return GpuSample::default();
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    parse_ioaccelerator_stats(&text)
+    let (pct, memory_used_mb) = parse_ioaccelerator_stats(&text);
+    GpuSample {
+        pct,
+        memory_used_mb,
+        memory_total_mb: None,
+    }
 }
 
 #[cfg(target_os = "linux")]
-async fn sample_gpu() -> (Option<f32>, Option<u64>) {
+async fn sample_gpu() -> GpuSample {
     if roger_backend_models::sandbox_env::sandbox_enabled() {
-        return (None, None);
+        return GpuSample::default();
     }
     if let Ok(Ok(output)) = tokio::time::timeout(
         Duration::from_millis(1500),
         tokio::process::Command::new("nvidia-smi")
             .args([
-                "--query-gpu=utilization.gpu",
+                "--query-gpu=utilization.gpu,memory.used,memory.total",
                 "--format=csv,noheader,nounits",
             ])
             .output(),
@@ -647,34 +913,55 @@ async fn sample_gpu() -> (Option<f32>, Option<u64>) {
     {
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(pct) = parse_nvidia_smi_gpu_pct(&text) {
-                return (Some(pct), None);
+            let sample = parse_nvidia_smi_csv(&text);
+            if sample.pct.is_some()
+                || sample.memory_used_mb.is_some()
+                || sample.memory_total_mb.is_some()
+            {
+                return sample;
             }
         }
     }
 
-    if let Some(pct) = sample_linux_sysfs_gpu_pct() {
-        return (Some(pct), None);
-    }
-    (None, None)
+    sample_linux_sysfs_gpu()
 }
 
 #[cfg(target_os = "linux")]
-fn sample_linux_sysfs_gpu_pct() -> Option<f32> {
-    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
-    let mut best: Option<f32> = None;
+fn sample_linux_sysfs_gpu() -> GpuSample {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return GpuSample::default();
+    };
+    let mut best = GpuSample::default();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !name_str.starts_with("card") {
+        if !name_str.starts_with("card") || name_str.contains('-') {
             continue;
         }
-        let busy_path = entry.path().join("device").join("gpu_busy_percent");
-        if let Ok(contents) = std::fs::read_to_string(&busy_path) {
+        let dev = entry.path().join("device");
+        if let Ok(contents) = std::fs::read_to_string(dev.join("gpu_busy_percent")) {
             if let Some(pct) = parse_sysfs_gpu_busy_percent(&contents) {
-                best = Some(best.map_or(pct, |cur| cur.max(pct)));
+                best.pct = Some(best.pct.map_or(pct, |cur| cur.max(pct)));
+            }
+        }
+        let used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|c| parse_sysfs_vram_mb(&c));
+        let total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
+            .ok()
+            .and_then(|c| parse_sysfs_vram_mb(&c));
+        if used.is_some() || total.is_some() {
+            let replace_mem = match (best.memory_used_mb, used) {
+                (None, Some(_)) => true,
+                (Some(cur), Some(cand)) => cand > cur,
+                (None, None) => best.memory_total_mb.is_none() && total.is_some(),
+                _ => false,
+            };
+            if replace_mem {
+                best.memory_used_mb = used;
+                best.memory_total_mb = total;
             }
         }
     }
@@ -682,8 +969,55 @@ fn sample_linux_sysfs_gpu_pct() -> Option<f32> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-async fn sample_gpu() -> (Option<f32>, Option<u64>) {
-    (None, None)
+async fn sample_gpu() -> GpuSample {
+    GpuSample::default()
+}
+
+pub fn parse_nvidia_smi_csv(output: &str) -> GpuSample {
+    let mut best = GpuSample::default();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut cols = trimmed.split(',').map(str::trim);
+        if let Some(util_col) = cols.next() {
+            if let Ok(val) = util_col.parse::<f32>() {
+                if val.is_finite() {
+                    let pct = val.clamp(0.0, 100.0);
+                    best.pct = Some(best.pct.map_or(pct, |cur| cur.max(pct)));
+                }
+            }
+        }
+        let used = cols
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u64);
+        let total = cols
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v.round() as u64);
+        if used.is_some() || total.is_some() {
+            let replace_mem = match (best.memory_used_mb, used) {
+                (None, Some(_)) => true,
+                (Some(cur), Some(cand)) => cand > cur,
+                (None, None) => best.memory_total_mb.is_none() && total.is_some(),
+                _ => false,
+            };
+            if replace_mem {
+                best.memory_used_mb = used;
+                best.memory_total_mb = total;
+            }
+        }
+    }
+    best
+}
+
+pub fn parse_sysfs_vram_mb(contents: &str) -> Option<u64> {
+    let bytes = contents.trim().parse::<u64>().ok()?;
+    Some(bytes / (1024 * 1024))
 }
 
 pub fn parse_nvidia_smi_gpu_pct(output: &str) -> Option<f32> {
@@ -803,7 +1137,29 @@ fn extract_numeric_field(block: &str, key: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_nvidia_smi_gpu_pct, parse_sysfs_gpu_busy_percent};
+    use super::*;
+
+    fn test_settings() -> AppSettings {
+        let mut s = AppSettings::default();
+        s.compute_caps_enabled = true;
+        s.compute_auto_pause_enabled = true;
+        s.compute_max_cpu_pct = 90;
+        s.compute_max_gpu_pct = 85;
+        s.compute_max_ram_pct = 85;
+        s
+    }
+
+    fn raw(cpu: f32, gpu: Option<f32>, ram: f32) -> RawComputeSample {
+        RawComputeSample {
+            cpu_pct: cpu,
+            gpu_pct: gpu,
+            gpu_memory_used_mb: None,
+            gpu_memory_total_mb: None,
+            ram_pct: ram,
+            ram_used_gb: ram * 0.32,
+            ram_total_gb: 32.0,
+        }
+    }
 
     #[test]
     fn parse_nvidia_smi_single_and_multi_gpu() {
@@ -814,6 +1170,14 @@ mod tests {
         assert_eq!(parse_nvidia_smi_gpu_pct("[N/A]\n42\n"), Some(42.0));
         assert_eq!(parse_nvidia_smi_gpu_pct("[N/A]\n\n"), None);
         assert_eq!(parse_nvidia_smi_gpu_pct(""), None);
+
+        let multi = parse_nvidia_smi_csv("12, 2048, 24576\n88, 12288, 24576\n");
+        assert_eq!(multi.pct, Some(88.0));
+        assert_eq!(multi.memory_used_mb, Some(12288));
+        assert_eq!(multi.memory_total_mb, Some(24576));
+
+        let partial = parse_nvidia_smi_csv("[N/A], [N/A], [N/A]\n");
+        assert_eq!(partial, GpuSample::default());
     }
 
     #[test]
@@ -825,5 +1189,157 @@ mod tests {
         assert_eq!(parse_sysfs_gpu_busy_percent("-3\n"), Some(0.0));
         assert_eq!(parse_sysfs_gpu_busy_percent(""), None);
         assert_eq!(parse_sysfs_gpu_busy_percent("N/A\n"), None);
+        assert_eq!(parse_sysfs_vram_mb("17179869184\n"), Some(16384));
+        assert_eq!(parse_sysfs_vram_mb("bad\n"), None);
+    }
+
+    #[test]
+    fn load_stage_hysteresis_prevents_flapping_between_cap_and_resume() {
+        let monitor = ComputeMonitor::new();
+        let settings = test_settings();
+        let t0 = Instant::now();
+
+        let s1 = monitor.ingest_worker_sample_at(raw(20.0, None, 88.0), &settings, 2, t0);
+        assert_eq!(s1.load.stage, LoadStage::Holding);
+        assert!(s1.load.since.is_some());
+        assert!(s1.ram_throttled);
+
+        let s2 = monitor.ingest_worker_sample_at(
+            raw(20.0, None, 80.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(3),
+        );
+        assert_eq!(s2.load.stage, LoadStage::Holding);
+
+        let s3 = monitor.ingest_worker_sample_at(
+            raw(20.0, None, 76.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(6),
+        );
+        assert_eq!(s3.load.stage, LoadStage::Holding);
+
+        let s4 = monitor.ingest_worker_sample_at(
+            raw(20.0, None, 75.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(9),
+        );
+        assert_eq!(s4.load.stage, LoadStage::Holding);
+
+        let s5 = monitor.ingest_worker_sample_at(
+            raw(20.0, None, 74.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(12),
+        );
+        assert_eq!(s5.load.stage, LoadStage::Open);
+        assert_eq!(s5.load.reason, None);
+        assert_eq!(s5.load.since, None);
+        assert!(!s5.ram_throttled);
+    }
+
+    #[test]
+    fn ram_pauses_after_15s_while_cpu_and_gpu_require_120s() {
+        let settings = test_settings();
+        let t0 = Instant::now();
+
+        let ram_monitor = ComputeMonitor::new();
+        let h1 = ram_monitor.ingest_worker_sample_at(raw(10.0, None, 88.0), &settings, 2, t0);
+        assert_eq!(h1.load.stage, LoadStage::Holding);
+        let h2 = ram_monitor.ingest_worker_sample_at(
+            raw(10.0, None, 88.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(14),
+        );
+        assert_eq!(h2.load.stage, LoadStage::Holding);
+        let p = ram_monitor.ingest_worker_sample_at(
+            raw(10.0, None, 88.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(15),
+        );
+        assert_eq!(p.load.stage, LoadStage::Pausing);
+        assert!(p.load.reason.as_deref().unwrap_or("").starts_with("RAM "));
+
+        let cpu_monitor = ComputeMonitor::new();
+        let c1 = cpu_monitor.ingest_worker_sample_at(raw(95.0, None, 40.0), &settings, 2, t0);
+        assert_eq!(c1.load.stage, LoadStage::Holding);
+        let c2 = cpu_monitor.ingest_worker_sample_at(
+            raw(95.0, None, 40.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(119),
+        );
+        assert_eq!(c2.load.stage, LoadStage::Holding);
+        let c3 = cpu_monitor.ingest_worker_sample_at(
+            raw(95.0, None, 40.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(120),
+        );
+        assert_eq!(c3.load.stage, LoadStage::Pausing);
+        assert!(c3.load.reason.as_deref().unwrap_or("").starts_with("CPU "));
+
+        let gpu_monitor = ComputeMonitor::new();
+        let g1 = gpu_monitor.ingest_worker_sample_at(raw(20.0, Some(90.0), 40.0), &settings, 2, t0);
+        assert_eq!(g1.load.stage, LoadStage::Holding);
+        let g2 = gpu_monitor.ingest_worker_sample_at(
+            raw(20.0, Some(90.0), 40.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(119),
+        );
+        assert_eq!(g2.load.stage, LoadStage::Holding);
+        let g3 = gpu_monitor.ingest_worker_sample_at(
+            raw(20.0, Some(90.0), 40.0),
+            &settings,
+            2,
+            t0 + Duration::from_secs(120),
+        );
+        assert_eq!(g3.load.stage, LoadStage::Pausing);
+        assert!(g3.load.reason.as_deref().unwrap_or("").starts_with("GPU "));
+
+        let mut no_pause = settings.clone();
+        no_pause.compute_auto_pause_enabled = false;
+        let still_holding = ram_monitor.ingest_worker_sample_at(
+            raw(10.0, None, 88.0),
+            &no_pause,
+            2,
+            t0 + Duration::from_secs(30),
+        );
+        assert_eq!(still_holding.load.stage, LoadStage::Holding);
+    }
+
+    #[test]
+    fn missing_gpu_metric_and_gpu_memory_never_trigger_hold_or_pause() {
+        let monitor = ComputeMonitor::new();
+        let settings = test_settings();
+        let t0 = Instant::now();
+
+        let sample = RawComputeSample {
+            cpu_pct: 30.0,
+            gpu_pct: None,
+            gpu_memory_used_mb: Some(24000),
+            gpu_memory_total_mb: Some(24576),
+            ram_pct: 40.0,
+            ram_used_gb: 12.8,
+            ram_total_gb: 32.0,
+        };
+        let out = monitor.ingest_worker_sample_at(sample.clone(), &settings, 2, t0);
+        assert_eq!(out.load.stage, LoadStage::Open);
+        assert_eq!(out.gpu_pct, None);
+        assert_eq!(out.gpu_memory_used_mb, Some(24000));
+        assert_eq!(out.gpu_memory_total_mb, Some(24576));
+
+        let later = monitor.ingest_worker_sample_at(
+            sample,
+            &settings,
+            2,
+            t0 + Duration::from_secs(180),
+        );
+        assert_eq!(later.load.stage, LoadStage::Open);
     }
 }

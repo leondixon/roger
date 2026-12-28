@@ -61,6 +61,41 @@ pub fn apply_settings(settings: &AppSettings) {
     }
 }
 
+pub fn effective_slot_limit(settings: &AppSettings, throttled: bool) -> u32 {
+    let base = slot_limit(settings);
+    if base == 0 {
+        0
+    } else if throttled {
+        1
+    } else {
+        base
+    }
+}
+
+pub fn apply_throttled_limit(data_dir: &Path, settings: &AppSettings, throttled: bool) {
+    let slots_dir = match std::path::absolute(data_dir) {
+        Ok(abs) => abs.join("build-slots"),
+        Err(e) => {
+            eprintln!("[build_slots] cannot resolve {}: {e}", data_dir.display());
+            return;
+        }
+    };
+    if !slots_dir.exists() {
+        if let Err(e) = fs::create_dir_all(&slots_dir) {
+            eprintln!("[build_slots] cannot create {}: {e}", slots_dir.display());
+            return;
+        }
+    }
+    if let Err(e) = write_limit(&slots_dir, effective_slot_limit(settings, throttled)) {
+        eprintln!("[build_slots] the throttled limit was not applied: {e}");
+    }
+}
+
+pub fn read_current_limit(data_dir: &Path) -> Option<u32> {
+    let slots_dir = std::path::absolute(data_dir).ok()?.join("build-slots");
+    read_limit(&slots_dir).ok()
+}
+
 pub fn shim_dir() -> Option<&'static Path> {
     SHIM_DIR.get().map(PathBuf::as_path)
 }
@@ -981,7 +1016,30 @@ shift 3
     fn turning_caps_off_means_unlimited() {
         let mut settings = AppSettings::default();
         assert_eq!(slot_limit(&settings), 2);
+        assert_eq!(effective_slot_limit(&settings, false), 2);
+        assert_eq!(effective_slot_limit(&settings, true), 1);
         settings.compute_caps_enabled = false;
         assert_eq!(slot_limit(&settings), 0);
+        assert_eq!(effective_slot_limit(&settings, true), 0);
+    }
+
+    #[test]
+    fn throttle_lowers_limit_to_one_and_restores_configured_limit() {
+        let dir = env::temp_dir().join(format!("roger-slot-throttle-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut settings = AppSettings::default();
+        settings.compute_caps_enabled = true;
+        settings.compute_max_heavy_commands = 3;
+
+        apply_throttled_limit(&dir, &settings, false);
+        assert_eq!(read_current_limit(&dir), Some(3));
+
+        apply_throttled_limit(&dir, &settings, true);
+        assert_eq!(read_current_limit(&dir), Some(1));
+
+        apply_throttled_limit(&dir, &settings, false);
+        assert_eq!(read_current_limit(&dir), Some(3));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
