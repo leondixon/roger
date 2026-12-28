@@ -258,6 +258,11 @@ impl RogerAppHandler {
         self.live_client.is_none() || self.state.chat.is_some()
     }
 
+    /// why: restoring before the initial bootstrap arrives would drop the user into an empty screen.
+    pub(super) fn is_ready_for_restore(&self) -> bool {
+        self.live_client.is_none() || self.state.is_loaded()
+    }
+
     pub(super) fn restore_screen(&mut self, restart: &RestartState) {
         self.state.tick(now_ms());
         self.state.restore_screen(restart);

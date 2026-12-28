@@ -273,12 +273,20 @@ impl Interaction {
         }
     }
 
-    pub fn restore_focus_and_carets(&mut self, snap: &KitSnapshot) {
+    pub fn restore_focus(&mut self, snap: &KitSnapshot) {
         if snap.focused_test_id.is_some() {
             self.focus.focused_test_id = snap.focused_test_id.clone();
             self.text_focused = snap.text_focused;
         }
-        self.editors.apply_caret_snapshot(&snap.editors);
+    }
+
+    pub fn apply_caret_snapshot(&mut self, snap: &KitSnapshot) -> usize {
+        self.editors.apply_caret_snapshot(&snap.editors)
+    }
+
+    pub fn restore_focus_and_carets(&mut self, snap: &KitSnapshot) {
+        self.restore_focus(snap);
+        let _ = self.apply_caret_snapshot(snap);
     }
 
     pub fn apply_scroll_snapshot(&mut self, snap: &KitSnapshot) -> usize {

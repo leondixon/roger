@@ -175,7 +175,7 @@ impl AppState {
         self.read_linked_file()
     }
 
-    fn read_linked_file(&mut self) -> Option<BackendEffect> {
+    pub(crate) fn read_linked_file(&mut self) -> Option<BackendEffect> {
         let open = self.features.inspector.open_file.as_ref()?;
         let path = open.path.clone();
         match open.task_id.clone() {

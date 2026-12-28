@@ -596,6 +596,7 @@ impl NativeApp {
                     self.apply_pending = false;
                     self.safe_point_deadline = None;
                     self.is_restarting = true;
+                    self.carry_over();
                     event_loop.exit();
                 }
                 BackendEvent::ApplyReady => {
@@ -1241,7 +1242,7 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
                 tracing::warn!("{error:#}");
             }
         }
-        if self.is_restarting {
+        if self.is_restarting && self.restart.carried_out.is_none() {
             self.carry_over();
         }
         self.sessions.clear();
