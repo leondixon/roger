@@ -127,6 +127,7 @@ async fn missing_origin_auto_stays_local_and_pinned_remote_fails_dispatch() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -330,6 +331,7 @@ async fn sync_project_to_worker_uses_sync_origin_and_falls_back_on_404_and_misma
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_1".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -519,6 +521,7 @@ async fn bring_home_fetches_from_origin_first_and_falls_back_to_export_bundle() 
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_export".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -669,6 +672,7 @@ async fn bring_home_recovers_from_stale_remote_merge_worktree_and_other_checked_
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_stale".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -970,6 +974,7 @@ async fn remote_merge_conflict_then_rebase_and_merge_leaves_no_remote_merge_work
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_merge".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1121,6 +1126,7 @@ async fn spawn_origin_sync_poller_is_deduplicated_and_respects_active_gate() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1232,6 +1238,7 @@ async fn worker_reconnect_triggers_immediate_repo_sync_and_surfaces_auth_failed(
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1387,6 +1394,7 @@ async fn bring_home_recovers_from_locked_rebasing_and_bisecting_remote_merge_wor
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_edge".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1740,6 +1748,7 @@ async fn sync_project_to_worker_gets_past_a_broken_tracking_ref_on_an_older_work
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_broken".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1840,6 +1849,7 @@ async fn sync_project_to_worker_recovers_from_sync_origin_timeout_and_transient_
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_timeout".to_string()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1953,6 +1963,7 @@ async fn execute_remote_turn_marks_worker_offline_when_sync_origin_unreachable()
             ticket_prefix: None,
             run_commands: None,
             default_node_id: Some("node_down".to_string()),
+            ..Default::default()
         })
         .unwrap();
     let task = store::create_task(

@@ -645,6 +645,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("migrate orch_tasks.source_task_ids_json: {e}"))?;
     }
+    if !task_cols.iter().any(|c| c == "vault_secret_keys_json") {
+        conn.execute(
+            "ALTER TABLE orch_tasks ADD COLUMN vault_secret_keys_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_tasks.vault_secret_keys_json: {e}"))?;
+    }
     // why: a trigger also numbers rows inserted by an older build that shares this database file.
     conn.execute_batch(
         "BEGIN IMMEDIATE;

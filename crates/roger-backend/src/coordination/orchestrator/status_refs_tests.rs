@@ -913,6 +913,7 @@ async fn internal_ticket_ids_resolve_in_status_refs_search_and_mcp() {
                 ticket_prefix: None,
                 run_commands: None,
                 default_node_id: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(proj.ticket_prefix, "ROGER");
