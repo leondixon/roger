@@ -8865,6 +8865,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "a Linux worker is only cross-platform for a macOS hub")]
     async fn cross_target_missing_linux_build_marks_unsupported_with_message() {
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
@@ -10365,6 +10366,7 @@ for raw in sys.stdin:
     }
 
     #[tokio::test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "a Linux worker is only cross-platform for a macOS hub")]
     async fn cross_platform_linux_worker_auto_updates_via_git_endpoint() {
         let (state, dir) =
             make_test_state_with_timings(Duration::from_millis(15), Duration::from_secs(5));

@@ -377,6 +377,12 @@ fn secrets_are_typed_without_reaching_the_accessibility_tree() {
     assert!(!tree.contains("hunter"), "{tree}");
 }
 
+const PRIMARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
 #[test]
 fn a_shortcut_is_recorded_from_the_keyboard() {
     let mut state = live();
@@ -389,7 +395,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
         json!([
             { "op": "click", "test_id": "shortcut-add" },
             { "op": "assert_focus", "test_id": "shortcut-new-keys" },
-            { "op": "press_key", "key": "cmd+k" }
+            { "op": "press_key", "key": format!("{PRIMARY}+k") }
         ]),
     );
     assert!(app.state().is_recording_shortcut());
@@ -401,7 +407,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
     run(
         &mut app,
         json!([
-            { "op": "press_key", "key": "cmd+shift+u" },
+            { "op": "press_key", "key": format!("{PRIMARY}+shift+u") },
             { "op": "click", "test_id": "shortcut-save" },
             { "op": "assert_absent", "test_id": "shortcut-new" }
         ]),
