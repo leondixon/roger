@@ -155,7 +155,7 @@ pub struct WorkerServerState {
     last_turn_pause_at: Arc<Mutex<Option<Instant>>>,
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// why: git cannot create or change one repository from two turns at once.
-    repo_writes: Arc<Mutex<()>>,
+    repo_writes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     task_worktrees: Arc<Mutex<HashMap<String, TaskWorktreeEntry>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
     ws_shutdown: watch::Sender<Option<String>>,
@@ -233,7 +233,7 @@ impl WorkerServerState {
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             last_turn_pause_at: Arc::new(Mutex::new(None)),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
-            repo_writes: Arc::new(Mutex::new(())),
+            repo_writes: Arc::new(Mutex::new(HashMap::new())),
             task_worktrees: Arc::new(Mutex::new(HashMap::new())),
             ws_outbound: Arc::new(RwLock::new(None)),
             ws_shutdown: watch::channel(None).0,
@@ -251,6 +251,14 @@ impl WorkerServerState {
             .filter(|s| !s.trim().is_empty())
             .or_else(sysinfo::System::host_name)
             .unwrap_or_else(|| "roger-worker".to_string())
+    }
+
+    async fn repo_write_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        let mut guard = self.repo_writes.lock().await;
+        guard
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     fn projects_root_path(&self) -> PathBuf {
@@ -1372,7 +1380,8 @@ async fn repo_seed_origin_handler(
     AxumPath(project_id): AxumPath<String>,
     Json(req): Json<WorkerSeedOriginReq>,
 ) -> Response {
-    let _writing = state.repo_writes.lock().await;
+    let lock = state.repo_write_lock(&format!("bare:{project_id}")).await;
+    let _writing = lock.lock().await;
     match git_sync::seed_from_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
@@ -1384,7 +1393,8 @@ async fn repo_sync_origin_handler(
     AxumPath(project_id): AxumPath<String>,
     Json(req): Json<WorkerRepoSyncReq>,
 ) -> Response {
-    let _writing = state.repo_writes.lock().await;
+    let lock = state.repo_write_lock(&format!("bare:{project_id}")).await;
+    let _writing = lock.lock().await;
     match git_sync::sync_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
@@ -1396,7 +1406,13 @@ async fn push_branch_handler(
     AxumPath(task_id): AxumPath<String>,
     Json(req): Json<WorkerPushBranchReq>,
 ) -> Response {
-    let _writing = state.repo_writes.lock().await;
+    let checkout_path = state.resolve_checkout_path_for_keys(&[&req.project_id]);
+    let lock_key = match checkout_path {
+        Some(ref path) => format!("checkout:{}", path.display()),
+        None => format!("bare:{}", req.project_id),
+    };
+    let lock = state.repo_write_lock(&lock_key).await;
+    let _writing = lock.lock().await;
     if let Some((kp, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
         if !kp.is_empty() {
             if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
@@ -1404,9 +1420,7 @@ async fn push_branch_handler(
             }
         }
     }
-    let push_res = if let Some(checkout_path) =
-        state.resolve_checkout_path_for_keys(&[&req.project_id])
-    {
+    let push_res = if let Some(checkout_path) = checkout_path {
         git_sync::push_branch_to_origin_in_repo(&checkout_path, &req.branch).await
     } else {
         git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await
@@ -1429,7 +1443,8 @@ async fn repo_bundle_handler(
     Query(q): Query<BundleUploadQuery>,
     body: Bytes,
 ) -> Response {
-    let _writing = state.repo_writes.lock().await;
+    let lock = state.repo_write_lock(&format!("bare:{project_id}")).await;
+    let _writing = lock.lock().await;
     match git_sync::apply_bundle(
         &state.data_dir,
         &project_id,
@@ -1978,10 +1993,14 @@ async fn handle_hub_frame(
         } => {
             tokio::spawn(async move {
                 let res = {
-                    let _writing = state.repo_writes.lock().await;
-                    if let Some(checkout_path) =
-                        state.resolve_checkout_path_for_keys(&[&project_id])
-                    {
+                    let checkout_path = state.resolve_checkout_path_for_keys(&[&project_id]);
+                    let lock_key = match checkout_path {
+                        Some(ref path) => format!("checkout:{}", path.display()),
+                        None => format!("bare:{project_id}"),
+                    };
+                    let lock = state.repo_write_lock(&lock_key).await;
+                    let _writing = lock.lock().await;
+                    if let Some(checkout_path) = checkout_path {
                         git_sync::cleanup_worktree_in_repo(&state.data_dir, &checkout_path, &branch)
                             .await
                     } else {
@@ -2070,7 +2089,8 @@ async fn handle_hub_frame(
             base_branch,
         } => {
             tokio::spawn(async move {
-                let _writing = state.repo_writes.lock().await;
+                let lock = state.repo_write_lock(&format!("bare:{project_id}")).await;
+                let _writing = lock.lock().await;
                 let req = WorkerRepoSyncReq {
                     origin_url,
                     base_branch,
@@ -2160,14 +2180,20 @@ async fn run_remote_turn(
     let made = if is_repoless {
         git_sync::ensure_task_scratch_dir(&state.data_dir, &task_id)
     } else {
-        let _writing = state.repo_writes.lock().await;
         let lookup_keys: Vec<&str> = dispatch
             .repo_id
             .as_deref()
             .into_iter()
             .chain(std::iter::once(dispatch.project_id.as_str()))
             .collect();
-        if let Some(checkout_path) = state.resolve_checkout_path_for_keys(&lookup_keys) {
+        let checkout_path = state.resolve_checkout_path_for_keys(&lookup_keys);
+        let lock_key = match checkout_path {
+            Some(ref path) => format!("checkout:{}", path.display()),
+            None => format!("bare:{}", dispatch.project_id),
+        };
+        let lock = state.repo_write_lock(&lock_key).await;
+        let _writing = lock.lock().await;
+        if let Some(checkout_path) = checkout_path {
             git_sync::ensure_task_worktree_from_checkout(
                 &state.data_dir,
                 &checkout_path,
