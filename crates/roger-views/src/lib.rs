@@ -1799,4 +1799,106 @@ mod tests {
             slack.x
         );
     }
+
+    #[test]
+    fn renders_decision_card_question_markdown_code_blocks_and_inline_code() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(0));
+
+        let cards = state.deck_cards();
+        let active = cards
+            .iter()
+            .find(|c| c.kind == roger_state::DeckCardKind::Decision)
+            .expect("demo decision card")
+            .clone();
+        let dec_id = active.decision_id.as_deref().expect("decision id");
+        let decision = state
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == dec_id)
+            .expect("decision");
+        decision.title = "Run sudo command to dump unlinked lifehub.db from PID 2785".into();
+        decision.question = concat!(
+            "Run this one-line command in a terminal on the Mac Mini (do not stop PID 2785), then choose an option below:\n\n",
+            "```bash\n",
+            "sudo /opt/homebrew/bin/python3 -c 'import sys; sys.remote_exec(2785, \"/tmp/dump_lifehub.py\")' && curl -s http://127.0.0.1:8787/health\n",
+            "```\n\n",
+            "It triggers Python 3.15's read-only dump inside `PID 2785` (`pread` on FD 7 / inode `271746633` -> `/Users/leon/projects/life-recovery/lifehub.db`, plus in-memory `vapid.json` if loaded) and prints `manifest.json`."
+        ).into();
+        decision.questions.clear();
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1320.0, 900.0);
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.5,
+            None,
+            None,
+            1,
+            &engine,
+        );
+
+        let mut mono_chips = Vec::new();
+        let mut saw_code_block_line = false;
+        for cmd in &frame.paint_list.commands {
+            match cmd {
+                roger_core::PaintCommand::Text { text, .. } => {
+                    assert!(
+                        !text.contains("```") && !text.contains("`pread`"),
+                        "unexpected raw markdown backticks in Text: {text:?}"
+                    );
+                }
+                roger_core::PaintCommand::RichText { text, .. } => {
+                    for span in &text.spans {
+                        assert!(
+                            !span.text.contains("```") && !span.text.contains("`pread`"),
+                            "unexpected raw markdown backticks in RichText span: {:?}",
+                            span.text
+                        );
+                        if span.font == roger_core::FontKind::Mono && span.chip.is_some() {
+                            mono_chips.push(span.text.clone());
+                        }
+                        if span.font == roger_core::FontKind::Mono
+                            && span.chip.is_none()
+                            && span.text.contains("remote_exec")
+                        {
+                            saw_code_block_line = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for expected in [
+            "PID 2785",
+            "pread",
+            "271746633",
+            "/Users/leon/projects/life-recovery/lifehub.db",
+            "vapid.json",
+            "manifest.json",
+        ] {
+            assert!(
+                mono_chips.iter().any(|chip| chip == expected),
+                "expected inline code chip {expected:?}, got {mono_chips:?}"
+            );
+        }
+        assert!(
+            saw_code_block_line,
+            "expected fenced bash code block to render monospace code spans"
+        );
+        assert!(
+            frame
+                .ui_tree
+                .find_by_test_id(&format!("decision-question-{dec_id}/1/view"))
+                .is_some(),
+            "expected fenced code block view in decision question markdown"
+        );
+    }
 }
