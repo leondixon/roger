@@ -24,7 +24,7 @@ pub(crate) fn build_orbit_stage(ctx: &RenderCtx<'_>, plain: bool) -> Vec<Element
         0.0,
         0.0,
         (ctx.viewport.width - 12.0).max(320.0),
-        (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
+        (ctx.viewport.height - 50.0).max(240.0),
     );
     if !plain {
         let orbit_data = scene::build_orbit_scene_data(ctx, false, is_quiet_light);
@@ -77,7 +77,7 @@ pub(crate) fn build_orbit_backdrop(ctx: &RenderCtx<'_>, plain: bool) -> Vec<Elem
         0.0,
         0.0,
         (ctx.viewport.width - 12.0).max(320.0),
-        (ctx.viewport.height - 50.0 - crate::features::shell::banners_height(ctx)).max(240.0),
+        (ctx.viewport.height - 50.0).max(240.0),
     );
     let orbit_data = scene::build_orbit_scene_data(ctx, true, is_quiet_light);
     let mut orbit_canvas = Element::orbit25_with_scene(

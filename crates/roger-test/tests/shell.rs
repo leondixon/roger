@@ -197,6 +197,104 @@ fn toasts_stack_by_kind_pause_under_the_pointer_and_dismiss() {
 }
 
 #[test]
+fn notifications_render_in_top_left_overlay_with_zero_layout_shift() {
+    let mut state = AppState::demo();
+    state.apply_action(UiAction::SetCanvasMode(roger_core::CanvasMode::Cards));
+    let mut harness = harness(state);
+
+    let baseline = harness.render_frame().unwrap();
+    let card_before = baseline
+        .ui_tree
+        .find_by_test_id("active-deck-card")
+        .expect("active-deck-card")
+        .bounds;
+    let header_before = baseline
+        .ui_tree
+        .find_by_test_id("deck-header")
+        .expect("deck-header")
+        .bounds;
+    let launcher_before = baseline
+        .ui_tree
+        .find_by_test_id("launcher")
+        .expect("launcher")
+        .bounds;
+
+    harness.state_mut().set_success_toast("Saved the plan");
+    harness
+        .state_mut()
+        .set_warning_toast("Worker disconnected while syncing");
+    harness.state_mut().set_error_toast_no_autofix(
+        "The merge failed because the branch moved on while Roger was working",
+    );
+    let with_toasts = harness.render_frame().unwrap();
+    let titlebar = with_toasts
+        .ui_tree
+        .find_by_test_id("titlebar")
+        .expect("titlebar")
+        .bounds;
+    let toast_stack = with_toasts
+        .ui_tree
+        .find_by_test_id("toast-stack")
+        .expect("toast-stack")
+        .bounds;
+
+    assert!(toast_stack.x <= 32.0, "expected top-left x, got {}", toast_stack.x);
+    assert!(
+        toast_stack.y >= titlebar.y + titlebar.height,
+        "toast overlaps titlebar: {} < {}",
+        toast_stack.y,
+        titlebar.y + titlebar.height
+    );
+    assert_eq!(
+        with_toasts
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds,
+        card_before
+    );
+    assert_eq!(
+        with_toasts
+            .ui_tree
+            .find_by_test_id("deck-header")
+            .unwrap()
+            .bounds,
+        header_before
+    );
+    assert_eq!(
+        with_toasts
+            .ui_tree
+            .find_by_test_id("launcher")
+            .unwrap()
+            .bounds,
+        launcher_before
+    );
+    shoot(&mut harness, "cards-toasts-overlay");
+
+    harness
+        .state_mut()
+        .apply_action(UiAction::SetCanvasMode(roger_core::CanvasMode::Orbit25));
+    let orbit_frame = harness.render_frame().unwrap();
+    let orbit_toolbar = orbit_frame
+        .ui_tree
+        .find_by_test_id("orbit-toolbar")
+        .expect("orbit-toolbar")
+        .bounds;
+    let orbit_toasts = orbit_frame
+        .ui_tree
+        .find_by_test_id("toast-stack")
+        .expect("toast-stack")
+        .bounds;
+    assert!(orbit_toasts.x <= 32.0);
+    assert!(
+        orbit_toasts.y >= orbit_toolbar.y + orbit_toolbar.height,
+        "toast overlaps orbit toolbar: {} < {}",
+        orbit_toasts.y,
+        orbit_toolbar.y + orbit_toolbar.height
+    );
+}
+
+#[test]
 fn a_backend_that_cannot_be_reached_says_why_and_offers_retry() {
     let mut state = AppState::empty_live("http://127.0.0.1:0", false);
     state.begin_load();

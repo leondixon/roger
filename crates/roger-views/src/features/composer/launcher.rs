@@ -1310,7 +1310,6 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
                 .gap(6.0)
                 .shrink(0.0),
         );
-    stack = stack.children(crate::features::shell::trust_banner(ctx));
     if let Some(echo) = echo(ctx) {
         stack = stack.child(echo);
     }

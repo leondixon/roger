@@ -943,17 +943,44 @@ fn press(app: &mut TestHarness<impl ViewRenderer>, point: Point) {
 #[test]
 fn an_error_toast_does_not_cover_the_cards_buttons() {
     let mut app = harness(two_to_merge());
+    let before = app.render_frame().unwrap();
+    let card_before = before
+        .ui_tree
+        .find_by_test_id("active-deck-card")
+        .expect("no active-deck-card")
+        .bounds;
+    let launcher_before = before
+        .ui_tree
+        .find_by_test_id("launcher")
+        .expect("no launcher")
+        .bounds;
+
     app.state_mut()
         .set_error_toast("Could not merge: the branch is gone. ".repeat(4));
+    app.state_mut().set_info_toast("Synced branch status");
     let frame = app.render_frame().unwrap();
     let bounds = |id: &str| {
         let node = frame.ui_tree.find_by_test_id(id);
         node.unwrap_or_else(|| panic!("no {id}")).bounds
     };
+    let titlebar = bounds("titlebar");
     let toast = bounds("toast-stack");
+    assert!(toast.x <= 32.0, "expected top-left toast, got x={}", toast.x);
+    assert!(
+        toast.y >= titlebar.y + titlebar.height,
+        "toast overlaps titlebar: toast.y={} titlebar_bottom={}",
+        toast.y,
+        titlebar.y + titlebar.height
+    );
+    assert_eq!(bounds("active-deck-card"), card_before);
+    assert_eq!(bounds("launcher"), launcher_before);
     for id in ["task-merge-otask_till", "review-activity"] {
         let button = bounds(id);
-        assert!(button.y + button.height <= toast.y, "{id} is covered");
+        let overlaps = toast.x < button.x + button.width
+            && toast.x + toast.width > button.x
+            && toast.y < button.y + button.height
+            && toast.y + toast.height > button.y;
+        assert!(!overlaps, "{id} is covered by toast");
     }
     assert!(toast.y + toast.height <= bounds("launcher").y);
 }
