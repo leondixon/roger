@@ -22,6 +22,12 @@ pub struct StoredSecretOutcome {
     pub project_id: Option<String>,
 }
 
+pub struct ResolvedSecrets {
+    pub env: BTreeMap<String, String>,
+    pub missing: Vec<String>,
+    pub reason: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct VaultBroker {
     secrets: SecretStore,
@@ -218,7 +224,7 @@ impl VaultBroker {
         &self,
         keys: &[String],
         project_id: Option<&str>,
-    ) -> BTreeMap<String, String> {
+    ) -> ResolvedSecrets {
         let mut requested = Vec::new();
         for raw in keys {
             if let Ok(valid) = validate_vault_key(raw) {
@@ -227,38 +233,54 @@ impl VaultBroker {
                 }
             }
         }
+        let mut env = BTreeMap::new();
+        let mut reason = None;
         if requested.is_empty() {
-            return BTreeMap::new();
+            return ResolvedSecrets {
+                env,
+                missing: requested,
+                reason,
+            };
         }
 
-        let mut resolved = BTreeMap::new();
-        if let Ok(Some(token)) = self.access_token() {
-            let effective_project = self.resolve_project_id(project_id);
-            if let Ok(records) = self
-                .bws
-                .list_secrets(&token, effective_project.as_deref())
-                .await
-            {
+        let listed = match self.access_token() {
+            Ok(Some(token)) => {
+                let effective_project = self.resolve_project_id(project_id);
+                self.bws
+                    .list_secrets(&token, effective_project.as_deref())
+                    .await
+            }
+            Ok(None) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        };
+        match listed {
+            Ok(records) => {
                 for rec in records {
                     if requested.iter().any(|k| k == &rec.key) {
-                        resolved.insert(rec.key, rec.value);
+                        env.insert(rec.key, rec.value);
                     }
                 }
             }
+            Err(err) => reason = Some(err),
         }
 
         for key in &requested {
-            if resolved.contains_key(key) {
+            if env.contains_key(key) {
                 continue;
             }
             if let Ok(Some(val)) = self.secrets.get(&format!("{LOCAL_SECRET_PREFIX}{key}")) {
                 if !val.is_empty() {
-                    resolved.insert(key.clone(), val);
+                    env.insert(key.clone(), val);
                 }
             }
         }
 
-        resolved
+        requested.retain(|key| !env.contains_key(key));
+        ResolvedSecrets {
+            env,
+            missing: requested,
+            reason,
+        }
     }
 
     pub fn default_project_id(&self) -> Option<String> {

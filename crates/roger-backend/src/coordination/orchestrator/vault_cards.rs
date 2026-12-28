@@ -1,12 +1,15 @@
 use crate::app::{AppState, AuthContext};
 use crate::coordination::orchestrator::runner;
 use crate::coordination::orchestrator::store::{self, UpdateOrchTaskParams};
-use crate::coordination::orchestrator::types::{OrchEvent, OrchTask, OrchTaskStatus};
+use crate::coordination::orchestrator::types::{
+    compact_single_line, OrchEvent, OrchTask, OrchTaskStatus,
+};
 use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_bool, arg_required_str, arg_str, ToolOutput};
-use crate::models::UpdateProjectReq;
+use crate::models::{Project, UpdateProjectReq};
 use crate::runtime::acp_manager::is_orchestrator_session;
 use crate::vault::validate_vault_key;
+use crate::worker::protocol::is_encrypted_or_local_worker_url;
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -18,6 +21,7 @@ use roger_protocol::{
     VaultSubmitCardReq,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -61,6 +65,7 @@ impl IntoResponse for VaultCardError {
 pub struct VaultCardStore {
     path: Arc<PathBuf>,
     cards: Arc<Mutex<Vec<VaultCard>>>,
+    resolving: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl VaultCardStore {
@@ -70,6 +75,7 @@ impl VaultCardStore {
         Self {
             path: Arc::new(path),
             cards: Arc::new(Mutex::new(cards)),
+            resolving: Arc::default(),
         }
     }
 
@@ -301,6 +307,7 @@ impl VaultCardStore {
         card_id: &str,
         req: VaultSubmitCardReq,
     ) -> Result<VaultCard, VaultCardError> {
+        let resolving = self.resolving.lock().await;
         let card = {
             let cards = self.lock();
             let card = cards
@@ -364,6 +371,7 @@ impl VaultCardStore {
             self.persist(&cards)?;
             cards[idx].clone()
         };
+        drop(resolving);
 
         Self::publish(state, card_id, None);
         let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
@@ -389,6 +397,8 @@ impl VaultCardStore {
         card_id: &str,
         req: VaultApproveCardReq,
     ) -> Result<VaultCard, VaultCardError> {
+        // why: reading a drop leaves it in place, so a second approve must wait and see Stored.
+        let resolving = self.resolving.lock().await;
         let card = {
             let cards = self.lock();
             let card = cards
@@ -422,24 +432,25 @@ impl VaultCardStore {
             .and_then(|t| non_empty_ref(&t.node_id))
             .map(str::to_string);
 
-        let consumed = match node_id {
-            Some(ref nid) => state
-                .workers
-                .vault_consume_drop(nid, &card.task_id, drop_id, Some(&card.key))
-                .await
-                .map_err(|err| {
-                    self.record_card_error(state, card_id, &err);
-                    VaultCardError::Invalid(err)
-                })?,
+        let read = match node_id.as_deref() {
+            Some(nid) => match require_secret_safe_worker(state, nid) {
+                Ok(()) => {
+                    state
+                        .workers
+                        .vault_read_drop(nid, &card.task_id, drop_id, Some(&card.key))
+                        .await
+                }
+                Err(err) => Err(err),
+            },
             None => state
                 .vault
                 .drops()
-                .consume_drop(&card.task_id, drop_id, Some(&card.key))
-                .map_err(|err| {
-                    self.record_card_error(state, card_id, &err);
-                    VaultCardError::Invalid(err)
-                })?,
+                .read_drop(&card.task_id, drop_id, Some(&card.key)),
         };
+        let contents = read.map_err(|err| {
+            self.record_card_error(state, card_id, &err);
+            VaultCardError::Invalid(err)
+        })?;
 
         let target_project_id = req
             .target_project_id
@@ -453,8 +464,8 @@ impl VaultCardStore {
         let outcome = match state
             .vault
             .store_secret(
-                &consumed.key,
-                &consumed.value,
+                &contents.key,
+                &contents.value,
                 target_project_id.as_deref(),
                 card.note.as_deref(),
             )
@@ -466,6 +477,7 @@ impl VaultCardStore {
                 return Err(VaultCardError::Invalid(err));
             }
         };
+        shred_card_drop(state, &card.task_id, drop_id).await;
 
         grant_key_to_task_and_project(state, &card.task_id, &outcome.key, grant_to_project);
 
@@ -484,6 +496,7 @@ impl VaultCardStore {
             self.persist(&cards)?;
             cards[idx].clone()
         };
+        drop(resolving);
 
         Self::publish(state, card_id, None);
         let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
@@ -508,18 +521,25 @@ impl VaultCardStore {
         state: &AppState,
         card_id: &str,
     ) -> Result<(), VaultCardError> {
+        let resolving = self.resolving.lock().await;
         let card = {
             let mut cards = self.lock();
             let idx = cards
                 .iter()
                 .position(|c| c.id == card_id)
                 .ok_or_else(VaultCardError::gone)?;
+            if cards[idx].status != VaultCardStatus::Pending {
+                return Err(VaultCardError::Conflict(
+                    "This vault card has already been handled.".into(),
+                ));
+            }
             cards[idx].status = VaultCardStatus::Dismissed;
             cards[idx].updated_at = Utc::now().to_rfc3339();
             let snapshot = cards[idx].clone();
             self.persist(&cards)?;
             snapshot
         };
+        drop(resolving);
 
         if card.kind == VaultCardKind::AddToVault {
             if let Some(drop_id) = card.drop_id.as_deref() {
@@ -710,11 +730,58 @@ async fn shred_card_drop(state: &AppState, task_id: &str, drop_id: &str) {
         .ok()
         .flatten()
         .and_then(|t| non_empty_ref(&t.node_id).map(str::to_string));
-    if let Some(nid) = node_id {
-        let _ = state.workers.vault_shred_drop(&nid, task_id, drop_id).await;
-    } else {
-        let _ = state.vault.drops().shred_drop(task_id, drop_id);
+    let shredded = match node_id {
+        Some(nid) => state.workers.vault_shred_drop(&nid, task_id, drop_id).await,
+        None => state.vault.drops().shred_drop(task_id, drop_id),
+    };
+    if let Err(err) = shredded {
+        eprintln!("[vault-cards] could not shred drop-file {drop_id} of task {task_id}: {err}");
     }
+}
+
+pub(crate) async fn resolve_turn_secrets(
+    state: &AppState,
+    task: &OrchTask,
+    project: Option<&Project>,
+) -> (BTreeMap<String, String>, Option<String>) {
+    let keys: Vec<String> = project
+        .into_iter()
+        .flat_map(|p| &p.vault_secret_keys)
+        .chain(&task.vault_secret_keys)
+        .cloned()
+        .collect();
+    let resolved = state
+        .vault
+        .resolve_env_for_keys(&keys, project.and_then(|p| p.vault_project_id.as_deref()))
+        .await;
+    if resolved.missing.is_empty() {
+        return (resolved.env, None);
+    }
+    let mut note = format!(
+        "## Missing vault secrets\nThese environment variables are NOT set for this turn: {}.",
+        resolved.missing.join(", ")
+    );
+    if let Some(reason) = resolved.reason {
+        note.push_str(&format!(
+            "\nBitwarden could not be read: {}",
+            compact_single_line(&reason, 200)
+        ));
+    }
+    (resolved.env, Some(note))
+}
+
+pub(crate) fn require_secret_safe_worker(state: &AppState, node_id: &str) -> Result<(), String> {
+    let node = state
+        .db
+        .get_worker_node(node_id)?
+        .ok_or_else(|| format!("Worker '{node_id}' not found."))?;
+    if is_encrypted_or_local_worker_url(&node.tailscale_url) {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing to move vault secrets to or from worker '{}' over an unencrypted non-local URL. Use https or a Tailscale address.",
+        node.name
+    ))
 }
 
 fn load_cards(path: &Path) -> Vec<VaultCard> {

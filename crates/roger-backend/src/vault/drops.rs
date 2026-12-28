@@ -26,7 +26,7 @@ pub struct InspectedDrop {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct ConsumedDrop {
+pub struct DropContents {
     pub drop_id: String,
     pub key: String,
     pub value: String,
@@ -34,9 +34,9 @@ pub struct ConsumedDrop {
     pub sha256_prefix: String,
 }
 
-impl std::fmt::Debug for ConsumedDrop {
+impl std::fmt::Debug for DropContents {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConsumedDrop")
+        f.debug_struct("DropContents")
             .field("drop_id", &self.drop_id)
             .field("key", &self.key)
             .field("value", &"[REDACTED]")
@@ -111,20 +111,18 @@ impl DropFileStore {
         })
     }
 
-    pub fn consume_drop(
+    pub fn read_drop(
         &self,
         task_id: &str,
         drop_id: &str,
         explicit_key: Option<&str>,
-    ) -> Result<ConsumedDrop, String> {
+    ) -> Result<DropContents, String> {
         let path = self.resolve_existing_drop_path(task_id, drop_id)?;
-        let raw = read_verified_drop_file(&path);
-        let _ = shred_file(&path);
-        let raw = raw?;
+        let raw = read_verified_drop_file(&path)?;
         let (key, value) = parse_drop_payload(&raw, explicit_key)?;
         let byte_len = value.len();
         let sha256_prefix = sha256_hex_prefix(value.as_bytes());
-        Ok(ConsumedDrop {
+        Ok(DropContents {
             drop_id: drop_id.to_string(),
             key,
             value,
