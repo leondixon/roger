@@ -506,7 +506,7 @@ fn bubble(ctx: &RenderCtx<'_>, props: &Transcript<'_>, key: &str, text: &str) ->
     box_style.max_width = Dim::Percent(100.0);
     Element::column(Role::Region)
         .with_style(box_style)
-        .with_background(tokens.bg_composer)
+        .with_background(tokens.bg_surface_active)
         .with_radius(12.0)
         .child(words)
 }
@@ -553,7 +553,7 @@ fn attachments(ctx: &RenderCtx<'_>, all: &[Attachment]) -> Element {
                     .align(Align::Center)
                     .padding(Edges::xy(10.0, 6.0)),
             )
-            .with_background(tokens.bg_surface)
+            .with_background(tokens.bg_surface_active)
             .with_radius(8.0)
             .with_focusable(true)
             .with_action(UiAction::Native(NativeAction::SaveAttachment {

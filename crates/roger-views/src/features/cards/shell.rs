@@ -1,11 +1,14 @@
 use super::head::{head_text_style, measure_head_text, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role,
-    TextAlign, TextStyle, UiAction,
+    Border, Color, CursorKind, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
+    Role, ScrollAxis, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{button_with_kbd, hstack, label, rich::MarkdownView, spacer, ButtonVariant};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{
+    button_with_kbd, hstack, label, rich::MarkdownView, scroll_axis,
+    scroll_into_view, spacer, ButtonVariant,
+};
+use roger_layout::{Align, Dim, Element, LayoutStyle};
 use roger_protocol::{
     CheckoutFailure, CheckoutState, OrchTask, OrchTaskStatus, SettingsCommand, TaskCommand,
 };
@@ -526,4 +529,125 @@ pub(super) fn checkout_progress_section(ctx: &RenderCtx<'_>, task: &OrchTask) ->
     }
 
     Some(section)
+}
+
+pub(crate) struct SideChatTab {
+    pub test_id: String,
+    pub title: String,
+    pub selected: bool,
+    pub hovered: bool,
+    pub leading: Option<Element>,
+    pub tooltip: bool,
+    pub action: UiAction,
+}
+
+pub(crate) fn side_chat_tab_bar(
+    ctx: &RenderCtx<'_>,
+    area: Element,
+    selected_id: String,
+    list_label: &str,
+    tabs: Vec<SideChatTab>,
+    trailing: Vec<Element>,
+    arrow_navigation: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let mut list = scroll_into_view(scroll_axis(area, ScrollAxis::Horizontal), selected_id)
+        .with_role(Role::TabList)
+        .with_label(list_label)
+        .with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(10.0)
+                .align(Align::Stretch)
+                .clip(),
+        )
+        .arrow_navigation(arrow_navigation);
+    if let Some(scroll) = list.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
+    for tab in tabs {
+        let fg = if tab.selected {
+            tokens.text_strong
+        } else if tab.hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        let mut label_row = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .align(Align::Center)
+                .gap(6.0)
+                .min_w(0.0)
+                .shrink(1.0)
+                .clip(),
+        );
+        if let Some(leading) = tab.leading {
+            label_row = label_row.child(leading);
+        }
+        label_row = label_row.child(
+            label(
+                tab.title.clone(),
+                11.0,
+                if tab.selected {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                fg,
+            )
+            .ellipsis(),
+        );
+        let underline = Element::container(Role::Region)
+            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
+            .with_background(if tab.selected {
+                tokens.accent_color
+            } else {
+                Color::TRANSPARENT
+            });
+        let mut tab_el = Element::column(Role::Tab)
+            .with_test_id(&tab.test_id)
+            .with_label(tab.title.clone())
+            .with_selected(tab.selected)
+            .with_action(tab.action)
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::column()
+                    .padding(Edges::new(10.0, 2.0, 0.0, 2.0))
+                    .gap(8.0)
+                    .align(Align::Stretch)
+                    .shrink(0.0)
+                    .clip(),
+            )
+            .child(label_row)
+            .child(underline);
+        if tab.tooltip {
+            tab_el = tab_el.with_tooltip(tab.title);
+        }
+        tab_el.style.max_width = Dim::Px(156.0);
+        list = list.child(tab_el);
+    }
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_h(40.0)
+                .shrink(0.0)
+                .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
+                .gap(10.0)
+                .align(Align::Center),
+        )
+        .child(list)
+        .children(trailing)
+}
+
+pub(crate) fn side_chat_footer_style() -> LayoutStyle {
+    LayoutStyle::row()
+        .w_full()
+        .shrink(0.0)
+        .padding(Edges::xy(18.0, 11.0))
+        .gap(8.0)
+        .align(Align::Center)
 }
