@@ -223,6 +223,8 @@ impl NodeUpdateTracker {
 #[cfg(test)]
 type TestBuildReader = Arc<dyn Fn() -> Result<(Vec<u8>, String), String> + Send + Sync>;
 
+type RecentDispatchesMap = Arc<std::sync::Mutex<HashMap<String, Vec<(Instant, String)>>>>;
+
 pub struct WorkerNodeManager {
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
@@ -236,7 +238,7 @@ pub struct WorkerNodeManager {
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
     origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
-    recent_dispatches: Arc<std::sync::Mutex<HashMap<String, Vec<(Instant, String)>>>>,
+    recent_dispatches: RecentDispatchesMap,
     #[cfg(test)]
     test_build_reader: Arc<std::sync::Mutex<Option<TestBuildReader>>>,
 }
@@ -3665,7 +3667,7 @@ fn legacy_headroom(metrics: NodeMetrics, caps: LoadCaps) -> f32 {
     (1.0 - (0.60 * slot_ratio + 0.40 * resource_pressure)).clamp(0.0, 1.0)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn evaluate_worker_admission(
     node: &WorkerNodeRecord,
     pending_dispatches: usize,
@@ -4056,6 +4058,7 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
         .unwrap_or("auto")
 }
 
+#[cfg(test)]
 pub fn select_node_from_list_with_policy(
     nodes: &[WorkerNodeRecord],
     task: &OrchTask,
@@ -8127,6 +8130,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "test builder helper")]
     fn make_load_node(
         id: &str,
         name: &str,
@@ -8154,7 +8158,7 @@ mod tests {
         node.telemetry.cpu_cores = cpu_cores;
         node.telemetry.ram_total_gb = ram_total_gb;
         node.telemetry.gpu_pct = gpu_pct;
-        node.telemetry.load = Some(crate::worker::protocol::WorkerLoad {
+        node.telemetry.load = Some(roger_protocol::WorkerLoad {
             stage,
             reason: reason.map(str::to_string),
             since: None,
@@ -8231,13 +8235,13 @@ mod tests {
                 assert!(reason.contains("HotBox"), "unexpected reason: {reason}");
                 assert!(reason.contains("CPU"), "unexpected reason: {reason}");
             }
-            other => panic!("expected Hold for CPU cap, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold for CPU cap, got {other:?}"),
         }
         match evaluate_worker_admission(&holding, 0) {
             Admission::Hold { reason } => {
                 assert_eq!(reason, "Waiting for GpuBox: GPU 90% >= 85% cap");
             }
-            other => panic!("expected Hold for Holding stage, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold for Holding stage, got {other:?}"),
         }
 
         let nodes = vec![cpu_full, holding, healthy];
@@ -8294,7 +8298,7 @@ mod tests {
                 assert!(reason.contains("RAM"), "unexpected reason: {reason}");
                 assert!(reason.contains("92%"), "unexpected reason: {reason}");
             }
-            other => panic!("expected Hold at RAM 92% safety cap, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold at RAM 92% safety cap, got {other:?}"),
         }
     }
 
@@ -8310,7 +8314,7 @@ mod tests {
         let hot_gpu = make_load_node("n_gpu", "Gpu", 10, 32.0, 1, 20.0, 20.0, Some(86.0), LoadStage::Open, None);
         match evaluate_worker_admission(&hot_gpu, 0) {
             Admission::Hold { reason } => assert!(reason.contains("GPU"), "unexpected reason: {reason}"),
-            other => panic!("expected Hold for GPU >= cap, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold for GPU >= cap, got {other:?}"),
         }
     }
 
@@ -8334,7 +8338,7 @@ mod tests {
         legacy.telemetry.active_slots = 2;
         match evaluate_worker_admission(&legacy, 0) {
             Admission::Hold { reason } => assert!(reason.contains("2/2 slots"), "unexpected reason: {reason}"),
-            other => panic!("expected Hold at legacy slot cap, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold at legacy slot cap, got {other:?}"),
         }
     }
 
@@ -8347,14 +8351,14 @@ mod tests {
         node.max_slots_override = Some(5);
         match evaluate_worker_admission(&node, 0) {
             Admission::Hold { reason } => assert!(reason.contains("5/5 threads"), "unexpected reason: {reason}"),
-            other => panic!("expected Hold at max_slots_override, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold at max_slots_override, got {other:?}"),
         }
 
         node.max_slots_override = Some(6);
         assert!(matches!(evaluate_worker_admission(&node, 0), Admission::Open { .. }));
         match evaluate_worker_admission(&node, 1) {
             Admission::Hold { reason } => assert!(reason.contains("6/6 threads"), "unexpected reason: {reason}"),
-            other => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
+            other @ Admission::Open { .. } => panic!("expected Hold with pending allowance at max_slots_override, got {other:?}"),
         }
     }
 

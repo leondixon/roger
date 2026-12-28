@@ -775,7 +775,6 @@ fn worker_stage_badge(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
 fn worker_metric_bar(
     ctx: &RenderCtx<'_>,
     worker_id: &str,

@@ -1027,9 +1027,11 @@ shift 3
     fn throttle_lowers_limit_to_one_and_restores_configured_limit() {
         let dir = env::temp_dir().join(format!("roger-slot-throttle-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let mut settings = AppSettings::default();
-        settings.compute_caps_enabled = true;
-        settings.compute_max_heavy_commands = 3;
+        let settings = AppSettings {
+            compute_caps_enabled: true,
+            compute_max_heavy_commands: 3,
+            ..Default::default()
+        };
 
         apply_throttled_limit(&dir, &settings, false);
         assert_eq!(read_current_limit(&dir), Some(3));

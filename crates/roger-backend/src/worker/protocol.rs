@@ -13,8 +13,8 @@ pub const TURN_OUTCOME_PAUSED_FOR_LOAD: &str = "paused_for_load";
 
 pub use roger_backend_models::worker_types::{
     Admission, LoadCaps, LoadStage, PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities,
-    WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus,
-    WorkerTelemetry, WorkerUpdateState, WorkerUpdateStatus,
+    WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry,
+    WorkerUpdateState, WorkerUpdateStatus,
 };
 pub use roger_protocol::OriginSync;
 

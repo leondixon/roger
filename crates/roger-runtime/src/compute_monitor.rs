@@ -1140,13 +1140,14 @@ mod tests {
     use super::*;
 
     fn test_settings() -> AppSettings {
-        let mut s = AppSettings::default();
-        s.compute_caps_enabled = true;
-        s.compute_auto_pause_enabled = true;
-        s.compute_max_cpu_pct = 90;
-        s.compute_max_gpu_pct = 85;
-        s.compute_max_ram_pct = 85;
-        s
+        AppSettings {
+            compute_caps_enabled: true,
+            compute_auto_pause_enabled: true,
+            compute_max_cpu_pct: 90,
+            compute_max_gpu_pct: 85,
+            compute_max_ram_pct: 85,
+            ..Default::default()
+        }
     }
 
     fn raw(cpu: f32, gpu: Option<f32>, ram: f32) -> RawComputeSample {
