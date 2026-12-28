@@ -10,7 +10,7 @@ use crate::features::widgets::{banner, icon_button, small_button, text_line, wra
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, Color, CursorKind, DocumentAction, Edges, FontKind, FontWeight, IconKind,
-    Role, TextAlign, TextStyle, ThemeMode, UiAction, UiCommand,
+    RichText, Role, SpanChip, TextAlign, TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     badge, label, menu, scroll_area, status_dot, stick_to_end, ButtonVariant, MenuItem, Tone,
@@ -29,6 +29,7 @@ use roger_state::logic::plan::artifact_side_chats::{
     active_artifact_edit_count, format_quote_chip_label, group_artifact_edits_by_message,
     has_unapplied_artifact_edits, starter_prompts_for_artifact_kind, QUOTE_CHIP_LABEL_MAX,
 };
+use roger_state::logic::plan::inline_quote::inline_quote_ranges;
 
 const MODEL_MENU: &str = "artifact-chat-model";
 
@@ -662,48 +663,6 @@ fn anchor(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, chat: &OrchArtifactSideC
             ));
         }
     }
-    if let Some(text) = anchor.text.as_deref().filter(|text| !text.is_empty()) {
-        let quote_bg = match tokens.theme {
-            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 61),
-            ThemeMode::Light => Color::from_rgba8(217, 155, 82, 66),
-        };
-        let quote_underline = match tokens.theme {
-            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 199),
-            ThemeMode::Light => Color::from_rgba8(158, 101, 29, 173),
-        };
-        let mark = Element::column(Role::Region)
-            .with_test_id("artifact-chat-quote")
-            .with_tooltip("⌘+Click to jump to section")
-            .on_cmd_click(
-                roger_core::ChatsAction::JumpToQuote {
-                    quote: text.to_string(),
-                    region: None,
-                    decision_id: None,
-                    artifact_id: Some(artifact.id.clone()),
-                    heading: anchor.section_heading.clone(),
-                }
-                .into(),
-            )
-            .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
-            .child(
-                Element::column(Role::Region)
-                    .with_style(LayoutStyle::column().shrink(0.0))
-                    .with_background(quote_bg)
-                    .with_radius(2.0)
-                    .child(roger_kit::paragraph(
-                        format!("“{text}”"),
-                        tokens.size_sm,
-                        tokens.text_primary,
-                        1.5,
-                    ))
-                    .child(
-                        Element::container(Role::Region)
-                            .with_style(LayoutStyle::default().w_full().h(1.5).shrink(0.0))
-                            .with_background(quote_underline),
-                    ),
-            );
-        block = block.child(mark);
-    }
     block
 }
 
@@ -989,17 +948,59 @@ fn said(
             .shrink(0.0)
             .padding(Edges::xy(12.0, 7.0));
         bubble_style.max_width = roger_layout::Dim::Percent(82.0);
+        let style = TextStyle {
+            font: FontKind::Sans,
+            size: tokens.size_ui,
+            weight: FontWeight::Regular,
+            line_height: 1.48,
+            color: tokens.text_primary,
+            align: TextAlign::Left,
+            wrap: true,
+        };
+        let mut spans = Vec::new();
+        let mut at = 0;
+        for range in inline_quote_ranges(content) {
+            if range.start > at {
+                spans.push(TextSpan::new(&content[at..range.start], &style));
+            }
+            let quoted = &content[range.clone()];
+            spans.push(TextSpan {
+                color: tokens.text_secondary,
+                chip: Some(SpanChip {
+                    fill: tokens.bg_surface_hover,
+                    border: None,
+                    radius: 5.0,
+                    pad_x: 4.0,
+                }),
+                cmd_action: Some(
+                    roger_core::ChatsAction::JumpToQuote {
+                        quote: quoted.to_string(),
+                        region: None,
+                        decision_id: None,
+                        artifact_id: Some(artifact_id.to_string()),
+                        heading: None,
+                    }
+                    .into(),
+                ),
+                ..TextSpan::new(quoted, &style)
+            });
+            at = range.end;
+        }
+        if at < content.len() {
+            spans.push(TextSpan::new(&content[at..], &style));
+        }
+        let body = if spans.len() > 1 || spans.iter().any(|s| s.chip.is_some()) {
+            Element::rich_text(RichText::new(&style, spans))
+                .with_style(LayoutStyle::default().min_w(0.0).shrink(1.0))
+        } else {
+            roger_kit::paragraph(content, tokens.size_ui, tokens.text_primary, 1.48)
+        };
         let bubble = Element::column(Role::Region)
             .with_style(bubble_style)
             .with_background(bubble_bg)
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(12.0)
-            .child(roger_kit::paragraph(
-                content,
-                tokens.size_ui,
-                tokens.text_primary,
-                1.48,
-            ));
+            .child(body);
         wrap = wrap.child(bubble);
     }
     wrap

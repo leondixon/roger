@@ -603,16 +603,41 @@ fn text_picked_from_a_chat_opens_a_side_chat_with_the_highlighted_excerpt() {
         harness.state().active_standalone_chat_id.as_deref(),
         Some("side-1")
     );
-    assert!(shown(&mut harness, "standalone-quote-banner"));
-    assert!(shown(&mut harness, "standalone-quote-source"));
+    let side_key = StreamTarget::StandaloneChat {
+        chat_id: "side-1".into(),
+    }
+    .key();
+    let draft = harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&side_key)
+        .cloned()
+        .unwrap_or_default();
+    assert!(draft.starts_with('“') && draft.contains('”'), "got draft: {draft:?}");
+    assert!(!shown(&mut harness, "standalone-quote-banner"));
     shoot(&mut harness, "selection-chat-side-chat");
 
-    click(&mut harness, "standalone-quote-source");
+    let composer_bounds = harness
+        .render_frame()
+        .unwrap()
+        .ui_tree
+        .find_by_test_id(&expected_standalone)
+        .expect("standalone side chat composer")
+        .bounds;
+    harness
+        .cmd_click_point(roger_core::Point::new(
+            composer_bounds.x + 24.0,
+            composer_bounds.y + composer_bounds.height / 2.0,
+        ))
+        .unwrap();
     frame(&mut harness);
     assert_eq!(
         harness.state().active_standalone_chat_id.as_deref(),
         Some("a")
     );
+    assert!(harness.state().features.chats.highlighted_quote.is_some());
 }
 
 const PLAN: &str = "Add a flush before the writer closes the file, then cover it with a test.";
@@ -694,11 +719,24 @@ fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
                 highlight_text: "Add a flush".into(),
                 ..Default::default()
             },
+            artifact: None,
+            decision: None,
         }))),
     );
     let expected_plan = roger_state::fields::chat_field(&StreamTarget::PlanSideChat {
         chat_id: "ps-1".into(),
     });
+    let plan_side_key = StreamTarget::PlanSideChat {
+        chat_id: "ps-1".into(),
+    }
+    .key();
+    assert!(harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&plan_side_key)
+        .is_some_and(|draft| draft.contains("“Add a flush”")));
     let focused_plan = harness.state_mut().take_effects().into_iter().any(|effect| {
         matches!(
             effect,
