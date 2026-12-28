@@ -26,7 +26,7 @@ mod thumbnails;
 mod ticket;
 mod unblocked;
 
-pub(crate) use deck::build_card_deck_stage;
+pub(crate) use deck::{active_card_max_width, build_card_deck_stage};
 pub(crate) use note::{box_composer, note_composer_with_submit};
 pub(crate) use strip::build_card_strip;
 

@@ -37,6 +37,7 @@ fn render_full(
             focused_test_id: None,
             hovered_test_id: None,
             hot_reload_generation: 0,
+            measurer: None,
             precomputed_dock: None,
             cached_deck_cards: std::cell::OnceCell::new(),
         };

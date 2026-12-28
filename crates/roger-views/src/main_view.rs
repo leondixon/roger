@@ -1,7 +1,11 @@
-use roger_core::{CanvasMode, Color, Ease, Edges, IconKind, ResolvedTokens, Role, Size};
+use roger_core::{CanvasMode, Color, Ease, Edges, IconKind, ResolvedTokens, Role, Size, TextMeasurer};
 use roger_kit::{tooltip_layer, Interaction};
 use roger_layout::{AbsoluteInset, Element, LayoutStyle};
 use roger_state::{AppState, DeckCard};
+use roger_text::FontEngine;
+use std::sync::OnceLock;
+
+static FALLBACK_FONTS: OnceLock<FontEngine> = OnceLock::new();
 
 pub struct RenderCtx<'a> {
     pub state: &'a AppState,
@@ -12,11 +16,16 @@ pub struct RenderCtx<'a> {
     pub focused_test_id: Option<&'a str>,
     pub hovered_test_id: Option<&'a str>,
     pub hot_reload_generation: u64,
+    pub(crate) measurer: Option<&'a dyn TextMeasurer>,
     pub(crate) precomputed_dock: Option<&'a roger_state::features::dock::DockThreads<'a>>,
     pub(crate) cached_deck_cards: std::cell::OnceCell<Vec<DeckCard>>,
 }
 
 impl<'a> RenderCtx<'a> {
+    pub(crate) fn measurer(&self) -> &dyn TextMeasurer {
+        self.measurer
+            .unwrap_or_else(|| FALLBACK_FONTS.get_or_init(FontEngine::new))
+    }
     pub fn deck_cards(&self) -> &[DeckCard] {
         if let Some(threads) = self.precomputed_dock {
             return &threads.cards;
@@ -101,6 +110,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
             focused_test_id: ctx.focused_test_id,
             hovered_test_id: ctx.hovered_test_id,
             hot_reload_generation: ctx.hot_reload_generation,
+            measurer: ctx.measurer,
             precomputed_dock: Some(&dock_threads),
             cached_deck_cards: std::cell::OnceCell::new(),
         };
@@ -202,16 +212,9 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
-    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
-    let max_w = if crate::features::orbit::is_quiet_light(ctx) {
-        500.0
-    } else {
-        680.0
-    };
-    let pill_w = (stage_w - 40.0).clamp(320.0, max_w);
-    let pill_left = ((stage_w - pill_w) * 0.5).max(20.0);
-
-    let mut launcher = crate::features::composer::launcher::launcher(ctx, pill_left, pill_w);
+    let layout = crate::features::composer::launcher::launcher_layout(ctx);
+    let mut launcher =
+        crate::features::composer::launcher::launcher(ctx, layout.left, layout.width);
     if ctx.state.canvas_mode == CanvasMode::Cards && ctx.state.first_load().is_none() {
         let top = if crate::features::composer::launcher::has_echo(ctx) {
             4.0
@@ -219,7 +222,7 @@ fn build_launcher_bar(ctx: &RenderCtx<'_>) -> Element {
             28.0
         };
         launcher.style.inset = None;
-        launcher.style.margin = Edges::new(top, 0.0, 10.0, pill_left);
+        launcher.style.margin = Edges::new(top, 0.0, 10.0, layout.left);
     }
     launcher
 }
