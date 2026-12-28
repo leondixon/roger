@@ -388,11 +388,11 @@ impl AgentRegistry {
         if let Some(p) = find_in_path(&cfg.command) {
             return Some(p);
         }
-        // Fallback common macOS paths
-        let mut fallbacks = vec![
-            PathBuf::from("/opt/homebrew/bin").join(&cfg.command),
-            PathBuf::from("/usr/local/bin").join(&cfg.command),
-        ];
+        let mut fallbacks = Vec::new();
+        #[cfg(target_os = "macos")]
+        fallbacks.push(PathBuf::from("/opt/homebrew/bin").join(&cfg.command));
+        fallbacks.push(PathBuf::from("/usr/local/bin").join(&cfg.command));
+        fallbacks.push(PathBuf::from("/usr/bin").join(&cfg.command));
         if let Some(home) = dirs::home_dir() {
             fallbacks.push(home.join(".local/bin").join(&cfg.command));
             fallbacks.push(home.join(".bun/bin").join(&cfg.command));

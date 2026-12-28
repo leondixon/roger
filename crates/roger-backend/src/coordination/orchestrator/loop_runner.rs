@@ -412,6 +412,29 @@ async fn terminate_verify_child(child: &mut tokio::process::Child, task_id: &str
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
 }
 
+fn resolve_login_shell() -> (String, Vec<&'static str>) {
+    let env_shell = std::env::var("SHELL").ok();
+    resolve_login_shell_from(env_shell.as_deref(), |p| p.is_file())
+}
+
+fn resolve_login_shell_from(
+    env_shell: Option<&str>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> (String, Vec<&'static str>) {
+    if let Some(shell) = env_shell.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = std::path::Path::new(shell);
+        if exists(path) {
+            let is_sh = path.file_name().and_then(|n| n.to_str()) == Some("sh");
+            let args = if is_sh { vec!["-c"] } else { vec!["-l", "-c"] };
+            return (shell.to_string(), args);
+        }
+    }
+    if exists(std::path::Path::new("/bin/bash")) {
+        return ("/bin/bash".to_string(), vec!["-l", "-c"]);
+    }
+    ("/bin/sh".to_string(), vec!["-c"])
+}
+
 async fn run_shell_verify(
     state: &AppState,
     task: &OrchTask,
@@ -425,8 +448,10 @@ async fn run_shell_verify(
     let workspace = resolve_task_base_dir(state, task)
         .unwrap_or_else(|| resolve_task_workspace(state, task, &settings));
 
-    let mut cmd = Command::new("zsh");
-    cmd.args(["-l", "-c", command])
+    let (shell, shell_args) = resolve_login_shell();
+    let mut cmd = Command::new(shell);
+    cmd.args(shell_args)
+        .arg(command)
         .current_dir(&workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

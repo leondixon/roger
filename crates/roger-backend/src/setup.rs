@@ -106,10 +106,17 @@ fn set_install_state(id: &str, state: InstallState) {
 }
 
 fn find_brew() -> Option<PathBuf> {
-    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
+    #[cfg(target_os = "macos")]
+    {
+        ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 async fn run_quiet(bin: &Path, args: &[&str]) -> Option<std::process::Output> {
@@ -178,12 +185,17 @@ async fn git_tool() -> SetupTool {
         "Tracks changes and runs isolated worktrees for coding chats.",
         SetupGroup::Required,
     );
-    // /usr/bin/git is a stub on a fresh Mac that only prompts to install the Command Line Tools.
-    let non_stub = find_executable_in_augmented_path("git").filter(|p| p != Path::new("/usr/bin/git"));
-    let clt_installed = run_quiet(Path::new("/usr/bin/xcode-select"), &["-p"])
-        .await
-        .is_some_and(|o| o.status.success());
-    let bin = non_stub.or_else(|| clt_installed.then(|| PathBuf::from("/usr/bin/git")));
+    #[cfg(target_os = "macos")]
+    let bin = {
+        let non_stub =
+            find_executable_in_augmented_path("git").filter(|p| p != Path::new("/usr/bin/git"));
+        let clt_installed = run_quiet(Path::new("/usr/bin/xcode-select"), &["-p"])
+            .await
+            .is_some_and(|o| o.status.success());
+        non_stub.or_else(|| clt_installed.then(|| PathBuf::from("/usr/bin/git")))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let bin = find_executable_in_augmented_path("git");
     match bin {
         Some(bin) => {
             t.installed = true;
@@ -192,10 +204,21 @@ async fn git_tool() -> SetupTool {
             t.detail = format!("Found at {}", bin.display());
         }
         None => {
-            t.detail = "Not installed. Installs with Apple's Command Line Tools.".to_string();
-            t.install = Some(InstallAction::Auto {
-                label: "Install Command Line Tools".to_string(),
-            });
+            #[cfg(target_os = "macos")]
+            {
+                t.detail = "Not installed. Installs with Apple's Command Line Tools.".to_string();
+                t.install = Some(InstallAction::Auto {
+                    label: "Install Command Line Tools".to_string(),
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                t.detail = "Not installed. Install git using your system package manager.".to_string();
+                t.install = Some(InstallAction::Link {
+                    label: "Download".to_string(),
+                    url: "https://git-scm.com/downloads".to_string(),
+                });
+            }
         }
     }
     t
@@ -497,6 +520,7 @@ pub async fn status(settings: &AppSettings, registry: &AgentRegistry, refresh: b
 
 fn install_command(id: &str) -> Result<(PathBuf, Vec<String>), String> {
     match id {
+        #[cfg(target_os = "macos")]
         "git" => Ok((
             PathBuf::from("/usr/bin/xcode-select"),
             vec!["--install".to_string()],
@@ -585,12 +609,12 @@ fn sign_in_command(id: &str, settings: &AppSettings) -> Result<(PathBuf, &'stati
     }
 }
 
+#[cfg(target_os = "macos")]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Sign-in flows are interactive, so they run in Terminal via a `.command` file,
-/// which avoids needing Apple Events permission to script Terminal.
+#[cfg(target_os = "macos")]
 pub async fn open_sign_in(id: &str, settings: &AppSettings, data_dir: &Path) -> Result<(), String> {
     let (bin, args) = sign_in_command(id, settings)?;
     let mut line = shell_quote(&bin.to_string_lossy());
@@ -626,4 +650,25 @@ pub async fn open_sign_in(id: &str, settings: &AppSettings, data_dir: &Path) -> 
         ));
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn open_sign_in(
+    id: &str,
+    settings: &AppSettings,
+    _data_dir: &Path,
+) -> Result<(), String> {
+    let (bin, args) = sign_in_command(id, settings)?;
+    let display_bin = bin
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_else(|| bin.to_str().unwrap_or(""));
+    let cmd = if args.is_empty() {
+        display_bin.to_string()
+    } else {
+        format!("{display_bin} {}", args.join(" "))
+    };
+    Err(format!(
+        "Automatic terminal launch is not supported on this platform. Run `{cmd}` in a terminal on this machine to sign in."
+    ))
 }

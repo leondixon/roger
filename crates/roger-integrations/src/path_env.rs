@@ -19,7 +19,11 @@ fn augmented_path_dirs() -> Vec<PathBuf> {
         }
     }
 
-    for sys_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+    #[cfg(target_os = "macos")]
+    let sys_dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+    #[cfg(not(target_os = "macos"))]
+    let sys_dirs = ["/usr/local/bin", "/usr/bin"];
+    for sys_dir in sys_dirs {
         push_unique(PathBuf::from(sys_dir));
     }
 
