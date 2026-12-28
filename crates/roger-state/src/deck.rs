@@ -9,7 +9,8 @@ use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    McpCardAction, ResultsAction, TerminalCardAction, VaultCardAction, WorkerPairCardAction,
+    McpCardAction, ResultsAction, TerminalCardAction, UiAction, VaultCardAction,
+    WorkerPairCardAction,
 };
 use roger_protocol::{
     DecisionCommand, OrchTask, OrchTaskStatus, TerminalCardOrigin, VaultCardKind, VaultCardStatus,
@@ -65,6 +66,10 @@ impl DeckCardKind {
             Self::Blocked => "Blocked",
             Self::Thread => "Thread",
         }
+    }
+
+    pub fn closable(self) -> bool {
+        !matches!(self, Self::Permission | Self::Approval)
     }
 
     fn sort_rank(self) -> u8 {
@@ -716,7 +721,11 @@ impl AppState {
     }
 
     pub(crate) fn dismiss_deck_card(&mut self, card_id: String) -> Option<BackendEffect> {
-        let card = self.deck_cards().into_iter().find(|c| c.id == card_id)?;
+        self.keep_viewed_card();
+        let cards = self.deck_cards();
+        let index = cards.iter().position(|c| c.id == card_id)?;
+        let viewed = index == self.selected_deck_index.min(cards.len() - 1);
+        let card = cards.into_iter().nth(index)?;
         let waiting = self.decisions.iter().any(|d| {
             d.task_id == card.task_id
                 && d.status == "pending"
@@ -783,14 +792,21 @@ impl AppState {
             }
             (DeckCardKind::Chat, _) => {
                 self.close_chat_card();
+                self.keep_viewed_card();
+                self.sync_task_to_selected_deck();
                 return None;
             }
             (DeckCardKind::Reply, _) => {
                 self.dismiss_reply_card(card.id.strip_prefix("reply:")?);
+                self.keep_viewed_card();
+                self.sync_task_to_selected_deck();
                 return None;
             }
             // why: closing results drops work, so the card asks first.
             (DeckCardKind::Results, Some(decision_id)) => {
+                if !viewed {
+                    self.apply_action_inner(UiAction::SelectDeckIndex(index));
+                }
                 return self.apply_results(ResultsAction::ConfirmClose {
                     decision_id,
                     confirming: true,
@@ -824,8 +840,11 @@ impl AppState {
             }
         }
         self.fold_catch_up(&card.task_id);
-        self.plan_step = 0;
-        self.close_card_menus();
+        if viewed {
+            self.plan_step = 0;
+            self.close_card_menus();
+        }
+        self.keep_viewed_card();
         self.sync_task_to_selected_deck();
         effect
     }

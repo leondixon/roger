@@ -289,16 +289,28 @@ pub(super) fn plan_side_chat<'a>(
 
 fn build_deck_tab_pill(
     ctx: &RenderCtx<'_>,
-    test_id: &str,
-    label_text: impl Into<String>,
-    dot_color: Color,
-    spinning: bool,
+    idx: usize,
+    card: &DeckCard,
     selected: bool,
-    action: UiAction,
 ) -> Element {
+    let test_id = &format!("deck-tab-{idx}");
+    let CardNames {
+        tab: text,
+        name,
+        tooltip,
+        ..
+    } = card_names(ctx.state, card);
+    let spinning = card.kind == DeckCardKind::Chat && ctx.state.has_streaming_standalone_chat();
+    let close = card.kind.closable().then(|| TabClose {
+        test_id: format!("deck-tab-close-{idx}"),
+        label: format!("Close {name}"),
+        action: UiAction::DismissDeckCard(card.id.clone()),
+    });
     let tokens = ctx.tokens;
-    let hovered = ctx.is_hovered(test_id);
-    let text = label_text.into();
+    let close_hovered = close
+        .as_ref()
+        .is_some_and(|close| ctx.is_hovered(&close.test_id));
+    let hovered = close_hovered || ctx.is_hovered(test_id);
     let (bg, border_color, fg) = if selected {
         (tokens.bg_surface, tokens.border_subtle, tokens.text_strong)
     } else if hovered {
@@ -307,6 +319,7 @@ fn build_deck_tab_pill(
         (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_muted)
     };
 
+    let dot_color = card_dot_color(card.kind, tokens);
     let lead = if spinning {
         Element::icon(IconKind::Loader2, dot_color, 9.0)
     } else {
@@ -315,11 +328,12 @@ fn build_deck_tab_pill(
 
     let mut el = Element::row(Role::Tab)
         .with_test_id(test_id)
-        .with_label(text.clone())
+        .with_label(name)
+        .with_tooltip(tooltip)
         .with_style(
             LayoutStyle::row()
                 .h(24.0)
-                .px(8.0)
+                .padding(Edges::new(0.0, if close.is_some() { 3.0 } else { 8.0 }, 0.0, 8.0))
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
@@ -327,15 +341,68 @@ fn build_deck_tab_pill(
         )
         .with_border(Border::new(1.0, border_color))
         .with_radius(6.0)
-        .with_action(action)
+        .with_action(UiAction::SelectDeckIndex(idx))
         .with_focusable(true)
         .with_selected(selected)
         .with_cursor(CursorKind::Pointer)
         .child(lead)
         .child(label(text, 11.0, FontWeight::Medium, fg));
 
+    if let Some(close) = close {
+        el = el.child(deck_tab_close_slot(ctx, close, hovered, selected));
+    }
     if bg.a > 0.0 {
         el = el.with_background(bg);
+    }
+    el
+}
+
+struct TabClose {
+    test_id: String,
+    label: String,
+    action: UiAction,
+}
+
+fn deck_tab_close_slot(
+    ctx: &RenderCtx<'_>,
+    close: TabClose,
+    shown: bool,
+    selected: bool,
+) -> Element {
+    let tokens = ctx.tokens;
+    let slot = LayoutStyle::row()
+        .w(16.0)
+        .h(16.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .shrink(0.0);
+    if !shown {
+        return Element::row(Role::Region).with_style(slot);
+    }
+    let hovered = ctx.is_hovered(&close.test_id);
+    let mut el = Element::row(Role::Button)
+        .with_test_id(&close.test_id)
+        .with_label(close.label)
+        .with_style(slot)
+        .with_radius(4.0)
+        .with_action(close.action)
+        .with_cursor(CursorKind::Pointer)
+        .with_tooltip("Close card")
+        .child(Element::icon(
+            IconKind::X,
+            if hovered {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+            11.0,
+        ));
+    if hovered {
+        el = el.with_background(if selected {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface
+        });
     }
     el
 }
@@ -373,22 +440,7 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
     pills = steady_scrollbar(pills, ctx.ui, tokens);
 
     for (idx, card) in cards.iter().enumerate() {
-        let test_id = format!("deck-tab-{idx}");
-        let CardNames { tab, name, tooltip, .. } = card_names(ctx.state, card);
-        let spinning = card.kind == DeckCardKind::Chat && ctx.state.has_streaming_standalone_chat();
-        pills = pills.child(
-            build_deck_tab_pill(
-                ctx,
-                &test_id,
-                tab,
-                card_dot_color(card.kind, tokens),
-                spinning,
-                idx == active_idx,
-                UiAction::SelectDeckIndex(idx),
-            )
-            .with_label(name)
-            .with_tooltip(tooltip),
-        );
+        pills = pills.child(build_deck_tab_pill(ctx, idx, card, idx == active_idx));
     }
 
     let orbit_backdrop = deck_is_over_orbit(ctx);
