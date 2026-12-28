@@ -738,9 +738,12 @@ impl OrchestratorCoordinator {
         (run_id, cancel_rx)
     }
 
-    pub async fn cancel_plan_reply_turn(&self, reply_id: &str) {
+    pub async fn cancel_plan_reply_turn(&self, reply_id: &str) -> bool {
         if let Some(turn) = self.plan_reply_turns.lock().await.remove(reply_id) {
             let _ = turn.cancel_tx.send(());
+            true
+        } else {
+            false
         }
     }
 

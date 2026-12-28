@@ -265,6 +265,18 @@ pub fn set_plan_side_chat_working(
     get_plan_side_chat(db, id)
 }
 
+pub fn reset_interrupted_plan_side_chats(db: &Database) -> Result<usize, String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats
+             SET working = 0, error = 'Interrupted when Roger restarted. Try again.', updated_at = ?1
+             WHERE working = 1",
+            params![now_rfc3339()],
+        )
+        .map_err(|e| format!("reset interrupted plan side chats: {e}"))
+    })
+}
+
 
 pub fn set_plan_side_chat_settled(
     db: &Database,

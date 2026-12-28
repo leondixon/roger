@@ -448,13 +448,15 @@ impl AppState {
     }
 
     pub(crate) fn stop_stream(&mut self, target: StreamTarget) -> Option<BackendEffect> {
-        if let StreamTarget::Orchestrator { .. } = target {
-            return self.apply_composer(ComposerAction::StopReply);
+        match target {
+            StreamTarget::Orchestrator { .. } => self.apply_composer(ComposerAction::StopReply),
+            StreamTarget::PlanSideChat { chat_id } => self.stop_plan_side_chat(chat_id),
+            _ => self
+                .features
+                .chats
+                .is_local(&target)
+                .then_some(BackendEffect::StopStream(target)),
         }
-        self.features
-            .chats
-            .is_local(&target)
-            .then_some(BackendEffect::StopStream(target))
     }
 
     pub fn apply_stream_event(&mut self, target: &StreamTarget, event: StreamEvent) {

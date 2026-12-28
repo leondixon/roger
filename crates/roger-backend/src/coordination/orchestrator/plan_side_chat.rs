@@ -906,6 +906,14 @@ pub(super) fn list_for_snapshot(db: &Database) -> Vec<OrchPlanSideChat> {
 pub(super) async fn stop_task_side_chats(state: &AppState, task_id: &str) {
     for chat in store::list_task_plan_side_chats(&state.db, task_id).unwrap_or_default() {
         state.orchestrator.cancel_plan_reply_turn(&chat.id).await;
+        if chat.working {
+            let _ = store::set_plan_side_chat_working(&state.db, &chat.id, false, None);
+            if let Ok(updated) = load_side_chat(&state.db, &chat.decision_id, &chat.id) {
+                state
+                    .orchestrator
+                    .publish_event(state, OrchEvent::PlanSideChatUpdated { side_chat: updated });
+            }
+        }
         let session_id = decision_chat_session_id(&chat.decision_id, &chat.id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
     }
@@ -1470,6 +1478,13 @@ async fn stream_detached_side_chat_turn(
         tokio::select! {
             maybe_ev = acp_rx.recv() => {
                 let Some(ev) = maybe_ev else { break; };
+                if !state
+                    .orchestrator
+                    .is_current_plan_reply_turn(&side_chat.id, run_id)
+                    .await
+                {
+                    break;
+                }
                 match ev {
                     AcpStreamEvent::Delta(chunk) => {
                         raw_accumulated.push_str(&chunk);
@@ -1727,6 +1742,33 @@ pub(super) async fn api_send_side_chat_message(
             },
         );
         launch_detached_side_chat_turn(&state, updated.clone()).await;
+        Ok(updated)
+    }
+    .await;
+    respond(result.map(|side_chat| Json(json!({ "side_chat": side_chat }))))
+}
+
+pub(super) async fn api_stop_side_chat(
+    State(state): State<AppState>,
+    Path((decision_id, chat_id)): Path<(String, String)>,
+) -> Response {
+    let lock = state.orchestrator.plan_reply_lock_for(&decision_id).await;
+    let _guard = lock.lock().await;
+    let result = async {
+        load_side_chat(&state.db, &decision_id, &chat_id)?;
+        let had_active_turn = state.orchestrator.cancel_plan_reply_turn(&chat_id).await;
+        if !had_active_turn {
+            let session_id = decision_chat_session_id(&decision_id, &chat_id);
+            let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        }
+        store::set_plan_side_chat_working(&state.db, &chat_id, false, None).map_err(internal)?;
+        let updated = load_side_chat(&state.db, &decision_id, &chat_id)?;
+        state.orchestrator.publish_event(
+            &state,
+            OrchEvent::PlanSideChatUpdated {
+                side_chat: updated.clone(),
+            },
+        );
         Ok(updated)
     }
     .await;
@@ -3693,6 +3735,105 @@ mod tests {
 
         let session_id = decision_chat_session_id(&decision.id, &chat_id);
         let _ = state.acp_manager.evict_chat_sessions(&session_id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn stop_side_chat_cancels_active_turn_clears_stuck_state_and_emits_event() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let (_task, decision, _artifact) =
+            seed_plan(&state, "# Plan\n\n## Sync\nSync via websocket.\n", vec![]);
+
+        let created: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats",
+                decision.id
+            ))
+            .json(&json!({
+                "highlight_text": "Sync via websocket.",
+                "section_heading": "Sync"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chat_id = created["side_chat"]["id"].as_str().unwrap().to_string();
+
+        store::set_plan_side_chat_working(&state.db, &chat_id, true, None).unwrap();
+        let (run_id, mut cancel_rx) = state.orchestrator.register_plan_reply_turn(&chat_id).await;
+        let mut events = state.orchestrator.subscribe();
+
+        let stopped_resp = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stop",
+                decision.id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stopped_resp.status(), reqwest::StatusCode::OK);
+        let stopped: Value = stopped_resp.json().await.unwrap();
+        assert_eq!(stopped["side_chat"]["working"], false);
+        assert!(stopped["side_chat"]["error"].is_null());
+        assert!(cancel_rx.try_recv().is_ok());
+        assert!(!state.orchestrator.finish_plan_reply_turn(&chat_id, &run_id).await);
+
+        let updated = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+        assert!(!updated.working);
+        assert!(updated.error.is_none());
+
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match event {
+            OrchEvent::PlanSideChatUpdated { side_chat } => {
+                assert_eq!(side_chat.id, chat_id);
+                assert!(!side_chat.working);
+            }
+            other => panic!("expected PlanSideChatUpdated, got {other:?}"),
+        }
+
+        store::set_plan_side_chat_working(&state.db, &chat_id, true, Some("stale disconnect"))
+            .unwrap();
+        let unstuck_resp = client
+            .post(format!(
+                "{base}/api/orchestrator/decisions/{}/side-chats/{chat_id}/stop",
+                decision.id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unstuck_resp.status(), reqwest::StatusCode::OK);
+        let unstuck: Value = unstuck_resp.json().await.unwrap();
+        assert_eq!(unstuck["side_chat"]["working"], false);
+        assert!(unstuck["side_chat"]["error"].is_null());
+
+        let stuck_event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match stuck_event {
+            OrchEvent::PlanSideChatUpdated { side_chat } => {
+                assert_eq!(side_chat.id, chat_id);
+                assert!(!side_chat.working);
+                assert!(side_chat.error.is_none());
+            }
+            other => panic!("expected PlanSideChatUpdated, got {other:?}"),
+        }
+
+        store::set_plan_side_chat_working(&state.db, &chat_id, true, None).unwrap();
+        assert_eq!(store::reset_interrupted_plan_side_chats(&state.db).unwrap(), 1);
+        let after_restart = load_side_chat(&state.db, &decision.id, &chat_id).unwrap();
+        assert!(!after_restart.working);
+        assert!(after_restart
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("restarted")));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

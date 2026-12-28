@@ -246,6 +246,9 @@ pub(crate) async fn serve(config: ServeConfig) {
     if let Err(e) = coordination::orchestrator::reset_interrupted_plan_replies(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan replies: {e}");
     }
+    if let Err(e) = coordination::orchestrator::reset_interrupted_plan_side_chats(&state.db) {
+        eprintln!("[orchestrator] failed to reset interrupted plan side chats: {e}");
+    }
     state.workers.spawn_supervisor(state.clone());
     let startup_state = state.clone();
     let shutdown_state = state.clone();
