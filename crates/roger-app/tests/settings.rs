@@ -389,7 +389,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
         json!([
             { "op": "click", "test_id": "shortcut-add" },
             { "op": "assert_focus", "test_id": "shortcut-new-keys" },
-            { "op": "press_key", "key": "cmd+k" }
+            { "op": "press_key", "key": "mod+k" }
         ]),
     );
     assert!(app.state().is_recording_shortcut());
@@ -401,7 +401,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
     run(
         &mut app,
         json!([
-            { "op": "press_key", "key": "cmd+shift+u" },
+            { "op": "press_key", "key": "mod+shift+u" },
             { "op": "click", "test_id": "shortcut-save" },
             { "op": "assert_absent", "test_id": "shortcut-new" }
         ]),

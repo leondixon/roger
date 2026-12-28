@@ -119,11 +119,18 @@ fn hub_cli_init_status_and_install_print_work_end_to_end() {
         .output()
         .unwrap();
     assert_eq!(print_out.status.code(), Some(0));
-    let plist_stdout = String::from_utf8_lossy(&print_out.stdout);
-    assert!(plist_stdout.contains("<string>com.roger.hub</string>"));
-    assert!(plist_stdout.contains("<key>KeepAlive</key>"));
-    assert!(plist_stdout.contains("<key>RunAtLoad</key>"));
-    assert!(!plist_stdout.contains(&token));
+    let service = String::from_utf8_lossy(&print_out.stdout);
+    if cfg!(target_os = "macos") {
+        assert!(service.contains("<string>com.roger.hub</string>"));
+        assert!(service.contains("<key>KeepAlive</key>"));
+        assert!(service.contains("<key>RunAtLoad</key>"));
+    } else {
+        assert!(service.contains("[Service]"));
+        assert!(service.contains("Restart="));
+        assert!(service.contains("WantedBy=default.target"));
+        assert!(service.contains(cfg_path.to_str().unwrap()));
+    }
+    assert!(!service.contains(&token));
 
     let _ = fs::remove_dir_all(&root);
 }

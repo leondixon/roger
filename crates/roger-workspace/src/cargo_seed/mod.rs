@@ -204,6 +204,9 @@ mod imp {
         deadline: Instant,
     ) -> Result<usize, String> {
         let (mut seeded, mut staged_count) = (0, 0usize);
+        let create = |dir: &Path| {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))
+        };
         for unit in units {
             if Instant::now() >= deadline {
                 eprintln!("[cargo_seed] ran out of time, the rest will be compiled");
@@ -215,11 +218,7 @@ mod imp {
                 if target.exists() {
                     continue;
                 }
-                let parent = target.parent().unwrap_or(dest_debug);
-                for dir in [parent, staging] {
-                    std::fs::create_dir_all(dir)
-                        .map_err(|e| format!("create {}: {e}", dir.display()))?;
-                }
+                create(staging)?;
                 staged_count += 1;
                 let staged = staging.join(staged_count.to_string());
                 match clone_tree(&source_debug.join(relative), &staged) {
@@ -230,6 +229,7 @@ mod imp {
                     }
                     Err(CloneError::Failed(e)) => return Err(e),
                 }
+                create(target.parent().unwrap_or(dest_debug))?;
                 std::fs::rename(&staged, &target)
                     .map_err(|e| format!("move into {}: {e}", target.display()))?;
                 placed = true;

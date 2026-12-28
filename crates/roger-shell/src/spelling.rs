@@ -8,6 +8,7 @@ fn ignored_words() -> &'static Mutex<HashSet<String>> {
 }
 
 /// why: AppKit counts in UTF-16 units and the fields count in bytes.
+#[cfg(target_os = "macos")]
 fn byte_range(text: &str, location: usize, length: usize) -> Option<Range<usize>> {
     let mut units = 0;
     let mut start = None;

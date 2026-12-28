@@ -34,6 +34,7 @@ pub enum MenuCommand {
     LearnSpelling,
 }
 
+#[cfg(target_os = "macos")]
 impl MenuCommand {
     fn responder_action(self) -> Option<&'static std::ffi::CStr> {
         match self {
@@ -62,6 +63,7 @@ pub enum SystemItem {
     BringAllToFront,
 }
 
+#[cfg(target_os = "macos")]
 impl SystemItem {
     fn action(self) -> Option<&'static std::ffi::CStr> {
         match self {

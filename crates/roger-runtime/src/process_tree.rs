@@ -342,7 +342,6 @@ impl ProcessSnapshot {
 }
 
 #[cfg(all(test, unix))]
-#[expect(clippy::unwrap_used, reason = "test helpers")]
 mod tests {
     use super::*;
     use std::process::Stdio;

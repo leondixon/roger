@@ -1,5 +1,9 @@
-use crate::{ShellError, WindowConfig, WindowRole};
-use anyhow::{Context, Result};
+#[cfg(target_os = "macos")]
+use crate::WindowRole;
+use crate::{ShellError, WindowConfig};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::Result;
 use roger_core::ShellAction;
 use std::time::Duration;
 

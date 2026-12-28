@@ -115,7 +115,7 @@ pub enum TestStep {
     TypeText {
         text: String,
     },
-    /// why: a chord such as `Enter`, `cmd+a` or `shift+alt+Left`.
+    /// why: a chord such as `Enter`, `cmd+a` or `shift+alt+Left`; `mod` is cmd on macOS and ctrl elsewhere.
     PressKey {
         key: String,
     },
@@ -1031,6 +1031,8 @@ pub fn parse_chord(chord: &str) -> Result<(KeyCode, Modifiers)> {
     for part in parts {
         match part.to_ascii_lowercase().as_str() {
             "cmd" => modifiers.cmd = true,
+            "mod" if cfg!(target_os = "macos") => modifiers.cmd = true,
+            "mod" => modifiers.ctrl = true,
             "ctrl" => modifiers.ctrl = true,
             "alt" => modifiers.alt = true,
             "shift" => modifiers.shift = true,

@@ -296,7 +296,7 @@ fn spawn_pty_process(
             &mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            std::ptr::from_mut(&mut ws),
         )
     };
     if rc != 0 {

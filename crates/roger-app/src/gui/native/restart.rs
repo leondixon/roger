@@ -120,6 +120,7 @@ impl Default for Restart {
 }
 
 impl Restart {
+    #[cfg(target_os = "macos")]
     pub fn should_activate_on_launch(backend: Option<&BackendHandle>) -> bool {
         let Some(json) = backend.and_then(BackendHandle::carried) else {
             return true;
