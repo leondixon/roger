@@ -75,6 +75,7 @@ pub(crate) fn bottom_left_lifted(ctx: &RenderCtx<'_>) -> bool {
     }
     let has_update_pill = ctx.state.app_update_pill().is_some()
         || ctx.state.agent_update_pill().is_some()
+        || ctx.state.behind_origin_pill().is_some()
         || derive_dev_backend_update_display(Some(&ctx.state.dev_backend_status)).is_some();
     stage_w < 1390.0 && has_update_pill
 }

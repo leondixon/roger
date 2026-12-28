@@ -511,7 +511,22 @@ impl AppState {
                     self.set_info_toast(line);
                 }
             }
-            OrchEvent::ProjectOriginStatus { .. } => {}
+            OrchEvent::ProjectOriginStatus {
+                project_id,
+                origin_url,
+                hub,
+                workers,
+            } => {
+                self.project_origin_statuses.insert(
+                    project_id.clone(),
+                    ProjectOriginStatus {
+                        project_id,
+                        origin_url,
+                        hub,
+                        workers,
+                    },
+                );
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

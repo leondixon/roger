@@ -121,12 +121,13 @@ impl Background for ApiCommand {
     /// why: repeated reads keep their error in place rather than raising a notice every time.
     fn is_background(&self) -> bool {
         use roger_protocol::{
-            LinearCommand as L, RunCommand as R, SettingsCommand as S, SlackCommand as K,
-            TaskCommand as T, WorkerCommand as W,
+            LinearCommand as L, ProjectCommand as P, RunCommand as R, SettingsCommand as S,
+            SlackCommand as K, TaskCommand as T, WorkerCommand as W,
         };
         matches!(
             self,
             Self::Task(T::RepoActivity {})
+                | Self::Project(P::OriginStatuses {})
                 | Self::Settings(
                     S::ProviderLimits {}
                         | S::ClaudeUsage { .. }

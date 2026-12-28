@@ -24,8 +24,9 @@ pub use keys::KeyContext;
 pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
-    run_field, ProjectForm, ProjectValues, RunCommandDraft, RunPart, MAX_RUN_COMMANDS,
-    PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
+    run_field, BehindOriginPill, ProjectForm, ProjectValues, RunCommandDraft, RunPart,
+    MAX_RUN_COMMANDS, PROJECT_DESCRIPTION, PROJECT_FIELD, PROJECT_NAME, PROJECT_ORIGIN_URL,
+    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 pub use quick::{QuickEntry, QuickMessage};
 pub use restart::RestartState;

@@ -711,6 +711,7 @@ impl AppState {
             ProjectReply::Delete(_) => {
                 if let ProjectCommand::Delete { project_id } = command {
                     self.projects.retain(|project| project.id != *project_id);
+                    self.project_origin_statuses.remove(project_id);
                     self.repo_indexes
                         .retain(|index| index.project_id != *project_id);
                     if self.selected_project.as_deref() == Some(project_id) {
@@ -726,9 +727,48 @@ impl AppState {
             ProjectReply::RepoIndex(index)
             | ProjectReply::Reindex(index)
             | ProjectReply::Refine(index) => self.receive_repo_index(*index),
-            ProjectReply::OriginStatuses(_)
-            | ProjectReply::SyncOrigin(_)
-            | ProjectReply::SetOrigin(_) => {}
+            ProjectReply::OriginStatuses(statuses) => {
+                self.project_origin_statuses = statuses
+                    .into_iter()
+                    .map(|status| (status.project_id.clone(), status))
+                    .collect();
+            }
+            ProjectReply::SyncOrigin(status) => {
+                let status = *status;
+                match &status.hub {
+                    BaseSyncOutcome::FastForwarded { .. } => {
+                        self.set_success_toast("Synced with origin");
+                    }
+                    BaseSyncOutcome::UpToDate => {
+                        self.set_info_toast("Already up to date with origin");
+                    }
+                    BaseSyncOutcome::SkippedDirty { behind } => {
+                        self.set_info_toast(format!(
+                            "Working tree has uncommitted changes ({behind} behind origin)"
+                        ));
+                    }
+                    BaseSyncOutcome::SkippedDiverged { ahead, behind } => {
+                        self.set_info_toast(format!(
+                            "Branch diverged from origin (+{ahead} / -{behind})"
+                        ));
+                    }
+                    BaseSyncOutcome::NoOrigin => {
+                        self.set_info_toast("No origin remote configured");
+                    }
+                    BaseSyncOutcome::FetchFailed { error } => {
+                        self.set_error_toast_no_autofix(format!("Origin fetch failed: {error}"));
+                    }
+                }
+                self.project_origin_statuses
+                    .insert(status.project_id.clone(), status);
+            }
+            ProjectReply::SetOrigin(status) => {
+                let status = *status;
+                self.project_origin_statuses
+                    .insert(status.project_id.clone(), status);
+                self.clear_project_origin_url();
+                self.set_success_toast("Origin remote configured");
+            }
         }
     }
 

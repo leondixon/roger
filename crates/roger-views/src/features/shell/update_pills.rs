@@ -2,6 +2,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{Border, CursorKind, Ease, FontWeight, IconKind, Role, ShellAction, UiAction};
 use roger_kit::label;
 use roger_layout::{Align, Element, LayoutStyle};
+use roger_protocol::ProjectCommand;
 
 pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
     let app = ctx.state.app_update_pill().map(|update| {
@@ -52,7 +53,33 @@ pub fn update_pills(ctx: &RenderCtx<'_>) -> Vec<Element> {
             },
         )
     });
-    app.into_iter().chain(agents).collect()
+    let behind_origin = ctx.state.behind_origin_pill().map(|behind| {
+        let label_text = format!("Behind origin by {} · Sync", behind.behind);
+        let plural = if behind.behind == 1 { "" } else { "s" };
+        let tooltip = format!(
+            "{} is {} commit{plural} behind origin. Click to sync.",
+            behind.project_name, behind.behind
+        );
+        pill(
+            ctx,
+            Pill {
+                id: "behind-origin-pill",
+                name: format!("{label_text}. {tooltip}"),
+                label: &label_text,
+                tooltip: &tooltip,
+                lead: vec![IconKind::GitBranch],
+                busy: behind.busy,
+                error: false,
+                action: UiAction::run(ProjectCommand::SyncOrigin {
+                    project_id: behind.project_id,
+                }),
+            },
+        )
+    });
+    app.into_iter()
+        .chain(agents)
+        .chain(behind_origin)
+        .collect()
 }
 
 struct Pill<'a> {

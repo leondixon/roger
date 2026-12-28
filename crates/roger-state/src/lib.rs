@@ -58,8 +58,8 @@ use roger_protocol::{
     AgentStatusView, AppSettings, ApprovalRequestRecord, Chat, ComputeSnapshot, GitDiffResponse,
     LinearAssignedIssue, McpServerConfig, OrchArtifact, OrchDecision, OrchDecisionChatMessage,
     OrchStandaloneChat, OrchStandaloneChatStatus, OrchTask, OrchTaskMessage, OrchTaskStatus,
-    OrchestratorSnapshot, PermissionRequestEvent, Project, ProjectRepoIndex, ServerEvent,
-    SlackThread, StateSnapshotBundle, WorkerNodeView, NO_REPO_PROJECT_ID,
+    OrchestratorSnapshot, PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex,
+    ServerEvent, SlackThread, StateSnapshotBundle, WorkerNodeView, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -382,6 +382,8 @@ pub struct AppState {
     #[serde(default)]
     pub projects: Vec<Project>,
     #[serde(default)]
+    pub project_origin_statuses: HashMap<String, ProjectOriginStatus>,
+    #[serde(default)]
     pub repo_indexes: Vec<ProjectRepoIndex>,
     #[serde(default)]
     pub workers: Vec<WorkerNodeView>,
@@ -551,6 +553,7 @@ impl Default for AppState {
             read_only: false,
             state_rev: 1,
             projects: Vec::new(),
+            project_origin_statuses: HashMap::new(),
             repo_indexes: Vec::new(),
             workers: Vec::new(),
             agents: Vec::new(),

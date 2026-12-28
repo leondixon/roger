@@ -6,13 +6,14 @@ use crate::prefs::UiPrefs;
 use crate::{AppState, ConnectionStatus};
 use roger_core::{AccentName, CanvasMode, CanvasStyle, TaskFilter, ThemeMode, ViewMode};
 use roger_protocol::{
-    builtin_preset_binding, AppSettings, AutonomyMode, CatchUpPoint, CatchUpSource, Chat,
-    ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse, LinearAssignedIssue,
-    LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact, OrchDecision,
-    OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage,
-    OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus,
-    OrchThreadProposal, PermissionOption, PermissionRequestEvent, Project, ProjectRepoIndex,
-    RepoDomainNode, RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
+    builtin_preset_binding, AppSettings, AutonomyMode, BaseSyncOutcome, CatchUpPoint,
+    CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
+    LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, OrchArtifact,
+    OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
+    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask,
+    OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, OriginSync, PermissionOption,
+    PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
+    RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
     SlackThreadMessage, ThreadCatchUp, ThreadProposalStatus,
 };
 use serde_json::json;
@@ -837,6 +838,7 @@ pub fn build_demo_state() -> AppState {
         view_mode: ViewMode::Main,
         chat: Some(chat),
         projects: vec![demo_project()],
+        project_origin_statuses: demo_project_origin_statuses(),
         repo_indexes: vec![demo_repo_index()],
         slack_threads: demo_slack_threads(),
         features: demo_features(),
@@ -1004,6 +1006,39 @@ fn demo_project() -> Project {
         color: "#e5484d".to_string(),
         ..Default::default()
     }
+}
+
+fn demo_project_origin_statuses() -> HashMap<String, ProjectOriginStatus> {
+    HashMap::from([
+        (
+            PROJECT_NAME.to_string(),
+            ProjectOriginStatus {
+                project_id: PROJECT_NAME.to_string(),
+                origin_url: Some("git@github.com:acme/pixel-fruit-shop.git".to_string()),
+                hub: BaseSyncOutcome::UpToDate,
+                workers: vec![(
+                    "worker_mac_mini".to_string(),
+                    OriginSync::AuthFailed {
+                        error: "Permission denied (publickey)".to_string(),
+                    },
+                )],
+            },
+        ),
+        (
+            "stock-counter".to_string(),
+            ProjectOriginStatus {
+                project_id: "stock-counter".to_string(),
+                origin_url: Some("git@github.com:acme/stock-counter.git".to_string()),
+                hub: BaseSyncOutcome::SkippedDirty { behind: 2 },
+                workers: vec![(
+                    "worker_mac_mini".to_string(),
+                    OriginSync::UpToDate {
+                        sha: "a1b2c3d".to_string(),
+                    },
+                )],
+            },
+        ),
+    ])
 }
 
 fn demo_repo_index() -> ProjectRepoIndex {

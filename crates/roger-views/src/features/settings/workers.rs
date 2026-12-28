@@ -7,8 +7,8 @@ use roger_core::{
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    NodeRoutingMode, PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus, WorkerNodeView,
-    WorkerPairReq, WorkerTelemetry,
+    NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus,
+    WorkerNodeView, WorkerPairReq, WorkerTelemetry,
 };
 use roger_state::features::settings::{
     effective_worker_max_slots, field, status_label, HubBusy, HubStatus, HubStatusTone,
@@ -453,6 +453,41 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         badges.push(view.status_badge(Tone::Warning, "Older Roger"));
     }
 
+    let origin_syncs: Vec<&OriginSync> = view
+        .state
+        .project_origin_statuses
+        .values()
+        .flat_map(|status| status.workers.iter())
+        .filter_map(|(node_id, sync)| (node_id == &worker.id).then_some(sync))
+        .collect();
+    let origin_auth_failed = origin_syncs
+        .iter()
+        .any(|sync| matches!(sync, OriginSync::AuthFailed { .. }));
+    if origin_auth_failed {
+        badges.push(view.status_badge(Tone::Danger, "Origin auth failed"));
+    } else if let Some(OriginSync::Unreachable { error }) = origin_syncs
+        .iter()
+        .find(|sync| matches!(sync, OriginSync::Unreachable { .. }))
+    {
+        badges.push(
+            view.status_badge(Tone::Warning, "Origin unreachable")
+                .with_tooltip(error.clone()),
+        );
+    } else if let Some(OriginSync::Diverged {
+        local_ahead,
+        remote_ahead,
+    }) = origin_syncs
+        .iter()
+        .find(|sync| matches!(sync, OriginSync::Diverged { .. }))
+    {
+        badges.push(view.status_badge(
+            Tone::Warning,
+            format!("Origin diverged (+{local_ahead} / -{remote_ahead})"),
+        ));
+    } else if !origin_syncs.is_empty() {
+        badges.push(view.status_badge(Tone::Success, "Origin synced"));
+    }
+
     let draining = worker.status == WorkerNodeStatus::Draining || !worker.enabled;
     let toggle = if draining {
         busy_button(
@@ -543,6 +578,9 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             "Remove",
             SettingsAction::DeleteWorker(id.clone()),
         ));
+    }
+    if origin_auth_failed {
+        card = card.child(view.error(&format!("{} can't push to origin", worker.name)));
     }
     if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
         card = card.child(view.error(error));

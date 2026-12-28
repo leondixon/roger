@@ -5,7 +5,10 @@ use crate::logic::threads::ticket_prefix::{
 };
 use crate::{AppState, BackendEffect};
 use roger_core::{NativeAction, ProjectFormAction};
-use roger_protocol::{CreateProjectReq, Project, ProjectCommand, RunCommandSpec, UpdateProjectReq};
+use roger_protocol::{
+    BaseSyncOutcome, CreateProjectReq, Project, ProjectCommand, ProjectOriginStatus,
+    RunCommandSpec, SetProjectOriginReq, UpdateProjectReq,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_RUN_COMMANDS: usize = 8;
@@ -15,8 +18,17 @@ pub const PROJECT_PREFIX: &str = "project:prefix";
 pub const PROJECT_PATH: &str = "project:path";
 pub const PROJECT_DESCRIPTION: &str = "project:description";
 pub const PROJECT_TEAMS: &str = "project:teams";
+pub const PROJECT_ORIGIN_URL: &str = "project:origin-url";
 const RUN: &str = "run:";
 const DEFAULT_COLOR: &str = "#1884fc";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BehindOriginPill {
+    pub project_id: String,
+    pub project_name: String,
+    pub behind: u32,
+    pub busy: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunPart {
@@ -142,6 +154,7 @@ pub struct ProjectForm {
     prefix_touched: bool,
     pub expanded: Vec<u32>,
     pub confirming_remove: bool,
+    pub origin_url: String,
     last_run_key: u32,
 }
 
@@ -211,6 +224,7 @@ impl AppState {
             prefix_touched: is_edit,
             expanded,
             confirming_remove: false,
+            origin_url: String::new(),
         };
         self.features.shell.project_editor = Some(id);
         self.repo_popover_open = false;
@@ -230,6 +244,10 @@ impl AppState {
     }
 
     pub(crate) fn type_in_project_form(&mut self, field: &str, text: String) {
+        if field == "origin-url" {
+            self.features.shell.project_form.origin_url = text;
+            return;
+        }
         if self.features.shell.project_editor.is_none() {
             return;
         }
@@ -484,6 +502,83 @@ impl AppState {
             },
         };
         self.send_project(command)
+    }
+
+    pub fn project_origin_url(&self) -> &str {
+        &self.features.shell.project_form.origin_url
+    }
+
+    pub fn clear_project_origin_url(&mut self) {
+        self.features.shell.project_form.origin_url.clear();
+    }
+
+    pub fn project_origin_status(&self, project_id: &str) -> Option<&ProjectOriginStatus> {
+        self.project_origin_statuses.get(project_id)
+    }
+
+    pub fn is_syncing_project_origin(&self, project_id: &str) -> bool {
+        self.is_loading(ProjectCommand::SyncOrigin {
+            project_id: project_id.to_string(),
+        })
+    }
+
+    pub fn is_setting_project_origin(&self, project_id: &str) -> bool {
+        self.is_loading(ProjectCommand::SetOrigin {
+            project_id: project_id.to_string(),
+            body: SetProjectOriginReq {
+                origin_url: String::new(),
+            },
+        })
+    }
+
+    pub fn sync_project_origin(&mut self, project_id: impl Into<String>) -> Option<BackendEffect> {
+        self.request(ProjectCommand::SyncOrigin {
+            project_id: project_id.into(),
+        })
+    }
+
+    pub fn set_project_origin(&mut self, project_id: impl Into<String>) -> Option<BackendEffect> {
+        let origin_url = self.features.shell.project_form.origin_url.trim().to_string();
+        if origin_url.is_empty() {
+            return None;
+        }
+        self.request(ProjectCommand::SetOrigin {
+            project_id: project_id.into(),
+            body: SetProjectOriginReq { origin_url },
+        })
+    }
+
+    pub fn behind_origin_pill(&self) -> Option<BehindOriginPill> {
+        let build = |status: &ProjectOriginStatus| match status.hub {
+            BaseSyncOutcome::SkippedDirty { behind } if behind > 0 => {
+                let project_name = self
+                    .projects
+                    .iter()
+                    .find(|project| project.id == status.project_id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_else(|| status.project_id.clone());
+                Some(BehindOriginPill {
+                    project_id: status.project_id.clone(),
+                    project_name,
+                    behind,
+                    busy: self.is_syncing_project_origin(&status.project_id),
+                })
+            }
+            _ => None,
+        };
+        if let Some(selected) = self.selected_project.as_deref() {
+            return self.project_origin_statuses.get(selected).and_then(build);
+        }
+        for project in &self.projects {
+            if let Some(pill) = self.project_origin_statuses.get(&project.id).and_then(build) {
+                return Some(pill);
+            }
+        }
+        let mut keys: Vec<&String> = self.project_origin_statuses.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .filter_map(|id| self.project_origin_statuses.get(id))
+            .find_map(build)
     }
 
     fn send_project(&mut self, command: ProjectCommand) -> Option<BackendEffect> {

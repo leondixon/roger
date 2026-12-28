@@ -10,9 +10,10 @@ use roger_kit::{
     ButtonVariant, FieldProps,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
+use roger_protocol::{BaseSyncOutcome, ProjectCommand, SetProjectOriginReq};
 use roger_state::features::shell::{
     run_field, RunCommandDraft, RunPart, MAX_RUN_COMMANDS, PROJECT_DESCRIPTION, PROJECT_NAME,
-    PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
+    PROJECT_ORIGIN_URL, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 use roger_state::logic::integrations::colors::{swatch, BOT_SWATCHES};
 
@@ -298,9 +299,214 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
              origin remote.",
             values.auto_push_on_merge,
             ProjectFormAction::ToggleAutoPush,
-        ));
+        ))
+        .children(origin_sync_section(ctx));
     body = body.child(colours(ctx));
     body
+}
+
+fn origin_sync_section(ctx: &RenderCtx<'_>) -> Vec<Element> {
+    let (state, tokens) = (ctx.state, ctx.tokens);
+    let Some(project) = state.edited_project() else {
+        return Vec::new();
+    };
+    let status = state.project_origin_status(&project.id);
+    let origin_url = status
+        .and_then(|s| s.origin_url.as_deref())
+        .filter(|url| !url.is_empty());
+    let pinned_remote = project
+        .default_node_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty() && id != "local");
+    let needs_origin = matches!(status.map(|s| &s.hub), Some(BaseSyncOutcome::NoOrigin))
+        || (pinned_remote && origin_url.is_none());
+
+    let status_badge = status.map(|s| {
+        let (text, color) = match &s.hub {
+            BaseSyncOutcome::UpToDate => ("Up to date".to_string(), tokens.success),
+            BaseSyncOutcome::FastForwarded { .. } => ("Fast-forwarded".to_string(), tokens.success),
+            BaseSyncOutcome::SkippedDirty { behind } => {
+                (format!("Behind origin by {behind}"), tokens.warning)
+            }
+            BaseSyncOutcome::SkippedDiverged { ahead, behind } => (
+                format!("Diverged (+{ahead} / -{behind})"),
+                tokens.warning,
+            ),
+            BaseSyncOutcome::NoOrigin => ("No origin remote".to_string(), tokens.text_muted),
+            BaseSyncOutcome::FetchFailed { error } => {
+                (format!("Fetch failed: {error}"), tokens.danger)
+            }
+        };
+        label(text, 11.5, FontWeight::Medium, color)
+    });
+
+    let title_row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+        .child(Element::icon(IconKind::GitBranch, tokens.text_primary, 13.0))
+        .child(label(
+            "Origin sync",
+            13.0,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ))
+        .children(status_badge);
+
+    let url_line = match origin_url {
+        Some(url) => Element::text(
+            url,
+            roger_core::TextStyle {
+                font: FontKind::Mono,
+                size: 11.5,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color: tokens.text_secondary,
+                align: roger_core::TextAlign::Left,
+                wrap: true,
+            },
+        ),
+        None => paragraph("No origin remote", 11.5, tokens.text_muted, 1.4),
+    };
+
+    let info = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .gap(3.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0),
+        )
+        .child(title_row)
+        .child(url_line);
+
+    let sync_btn = origin_url.map(|_| {
+        let syncing = state.is_syncing_project_origin(&project.id);
+        let icon = if syncing {
+            IconKind::Loader2
+        } else {
+            IconKind::Refresh
+        };
+        disabled_unless(
+            form_button(
+                ctx,
+                "project-origin-sync-btn",
+                if syncing { "Syncing…" } else { "Sync" },
+                ButtonVariant::Secondary,
+                Some(icon),
+                true,
+                UiAction::run(ProjectCommand::SyncOrigin {
+                    project_id: project.id.clone(),
+                }),
+            ),
+            !syncing,
+        )
+    });
+
+    let status_row = Element::row(Role::Region)
+        .with_test_id("project-origin-sync")
+        .with_label("Origin sync")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(12.0, 10.0))
+                .gap(12.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(info)
+        .children(sync_btn);
+
+    let mut elements = vec![status_row];
+    if needs_origin {
+        let raw_url = state.project_origin_url();
+        let trimmed = raw_url.trim();
+        let setting = state.is_setting_project_origin(&project.id);
+        let can_submit = !trimmed.is_empty() && !setting;
+        let submit_action = UiAction::run(ProjectCommand::SetOrigin {
+            project_id: project.id.clone(),
+            body: SetProjectOriginReq {
+                origin_url: trimmed.to_string(),
+            },
+        });
+        let url_props = FieldProps {
+            value: Some(raw_url),
+            placeholder: "git@github.com:org/repo.git",
+            font: FontKind::Mono,
+            size: 12.0,
+            on_submit: can_submit.then(|| submit_action.clone()),
+            ..FieldProps::default()
+        };
+        let border = if ctx.ui.is_focused(PROJECT_ORIGIN_URL) {
+            tokens.focus_ring
+        } else {
+            tokens.border_subtle
+        };
+        let url_input = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(31.0)
+                    .px(9.0)
+                    .align(Align::Center),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, border))
+            .with_radius(tokens.radius_md)
+            .child(text_field(ctx.ui, PROJECT_ORIGIN_URL, url_props, tokens).with_label("Origin URL"));
+        let note = if pinned_remote {
+            "Remote workers need an origin remote to sync this repository."
+        } else {
+            "Add a git origin remote to sync and push changes across machines."
+        };
+        let add_card = Element::column(Role::Region)
+            .with_test_id("project-add-origin-card")
+            .with_label("Add origin")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::xy(12.0, 10.0))
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(tokens.radius_md)
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+                    .child(Element::icon(IconKind::Link2, tokens.text_primary, 13.0))
+                    .child(label(
+                        "Add origin",
+                        12.5,
+                        FontWeight::Medium,
+                        tokens.text_primary,
+                    )),
+            )
+            .child(paragraph(note, 11.5, tokens.text_muted, 1.4))
+            .child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+                    .child(url_input)
+                    .child(disabled_unless(
+                        form_button(
+                            ctx,
+                            "project-add-origin-submit",
+                            if setting { "Adding…" } else { "Add origin" },
+                            ButtonVariant::Primary,
+                            None,
+                            false,
+                            submit_action,
+                        ),
+                        can_submit,
+                    )),
+            );
+        elements.push(add_card);
+    }
+    elements
 }
 
 fn prefix_note(ctx: &RenderCtx<'_>) -> Option<Element> {
