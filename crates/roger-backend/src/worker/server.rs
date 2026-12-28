@@ -550,51 +550,41 @@ async fn export_bundle_handler(
     };
 
     let known = state.task_worktrees.lock().await.get(&task_id).cloned();
-    let outcome_res = match (req.project_id, req.repo_slug, req.branch, known) {
-        (Some(p), Some(r), Some(b), _) => {
-            git_sync::export_task_bundle(
-                &state.data_dir,
-                &p,
-                &r,
-                &b,
-                req.base_sha.as_deref(),
-                &req.known_shas,
-            )
-            .await
-        }
-        (p, Some(r), b, Some((kp, _, kb, _))) => {
-            let proj = p.unwrap_or(kp);
-            let br = b.unwrap_or(kb);
-            git_sync::export_task_bundle(
-                &state.data_dir,
-                &proj,
-                &r,
-                &br,
-                req.base_sha.as_deref(),
-                &req.known_shas,
-            )
-            .await
-        }
-        (p, None, b, Some((kp, kr, kb, _))) => {
-            let proj = p.unwrap_or(kp);
-            let br = b.unwrap_or(kb);
-            git_sync::export_task_bundle(
-                &state.data_dir,
-                &proj,
-                &kr,
-                &br,
-                req.base_sha.as_deref(),
-                &req.known_shas,
-            )
-            .await
-        }
-        (Some(p), None, Some(b), None) => {
-            match git_sync::find_worktree_for_branch(&state.data_dir, &p, &b).await {
-                Some(wt_path) => {
+    let project_id = req
+        .project_id
+        .or_else(|| known.as_ref().map(|(kp, _, _, _)| kp.clone()));
+    let branch = req
+        .branch
+        .or_else(|| known.as_ref().map(|(_, _, kb, _)| kb.clone()));
+    let repo_slug = req
+        .repo_slug
+        .or_else(|| known.as_ref().map(|(_, kr, _, _)| kr.clone()));
+
+    let outcome_res = match (project_id, branch) {
+        (Some(p), Some(b)) => {
+            let known_path = known
+                .as_ref()
+                .map(|(_, _, _, path)| path)
+                .filter(|path| path.is_dir())
+                .cloned();
+            let wt_path = if let Some(path) = known_path {
+                Some(path)
+            } else if let Some(path) =
+                git_sync::find_worktree_for_branch(&state.data_dir, &p, &b).await
+            {
+                Some(path)
+            } else {
+                repo_slug
+                    .as_deref()
+                    .and_then(|r| git_sync::worktree_path(&state.data_dir, r, &b).ok())
+                    .filter(|path| path.is_dir())
+            };
+            match wt_path {
+                Some(path) => {
                     git_sync::export_task_bundle_at_path(
                         &state.data_dir,
                         &p,
-                        &wt_path,
+                        &path,
                         &b,
                         req.base_sha.as_deref(),
                         &req.known_shas,
@@ -836,38 +826,43 @@ async fn handle_hub_frame(
             project_id,
             branch,
         } => {
-            let res = git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await;
-            if res.is_ok() {
-                let removed_ids: Vec<String> = {
-                    let mut map = state.task_worktrees.lock().await;
-                    let ids: Vec<String> = map
-                        .iter()
-                        .filter(|(_, (p, _, b, _))| p == &project_id && b == &branch)
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for id in &ids {
-                        map.remove(id);
-                    }
-                    ids
+            tokio::spawn(async move {
+                let res = {
+                    let _writing = state.repo_writes.lock().await;
+                    git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await
                 };
-                for id in removed_ids {
-                    state.mcp_proxy.clear_task_token(&id);
-                    state.session_tokens.revoke_for_chat(&id);
+                if res.is_ok() {
+                    let removed_ids: Vec<String> = {
+                        let mut map = state.task_worktrees.lock().await;
+                        let ids: Vec<String> = map
+                            .iter()
+                            .filter(|(_, (p, _, b, _))| p == &project_id && b == &branch)
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        for id in &ids {
+                            map.remove(id);
+                        }
+                        ids
+                    };
+                    for id in removed_ids {
+                        state.mcp_proxy.clear_task_token(&id);
+                        state.session_tokens.revoke_for_chat(&id);
+                    }
                 }
-            }
-            let frame = match res {
-                Ok(()) => WorkerToHubFrame::WorktreeCleanupResponse {
-                    req_id,
-                    ok: true,
-                    error: None,
-                },
-                Err(e) => WorkerToHubFrame::WorktreeCleanupResponse {
-                    req_id,
-                    ok: false,
-                    error: Some(e),
-                },
-            };
-            let _ = tx.send(frame);
+                let frame = match res {
+                    Ok(()) => WorkerToHubFrame::WorktreeCleanupResponse {
+                        req_id,
+                        ok: true,
+                        error: None,
+                    },
+                    Err(e) => WorkerToHubFrame::WorktreeCleanupResponse {
+                        req_id,
+                        ok: false,
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(frame);
+            });
         }
         HubToWorkerFrame::ConfigSync { req_id, bundle } => {
             let frame = match config_sync::apply_config_bundle(

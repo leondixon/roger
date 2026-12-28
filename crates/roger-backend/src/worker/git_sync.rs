@@ -502,32 +502,52 @@ pub async fn apply_bundle(
     let bare = repo_dir(data_dir, &id)?;
     ensure_bare_repo(&bare).await?;
 
-    if !bundle_bytes.is_empty() {
-        let tmp_path = temp_bundle_path(data_dir, "incoming")?;
-        let _guard = TempFileGuard(tmp_path.clone());
-        tokio::fs::write(&tmp_path, bundle_bytes)
+    let mut _guard = None;
+    let tmp_path = if !bundle_bytes.is_empty() {
+        let path = temp_bundle_path(data_dir, "incoming")?;
+        _guard = Some(TempFileGuard(path.clone()));
+        tokio::fs::write(&path, bundle_bytes)
             .await
             .map_err(|e| format!("write bundle: {e}"))?;
-        let tmp_str = tmp_path.to_string_lossy().to_string();
+        let tmp_str = path.to_string_lossy().to_string();
         run_git_cmd(
             Some(&bare),
             &["fetch", "--force", &tmp_str, "+refs/*:refs/*"],
             GIT_TRANSFER_TIMEOUT_SECS,
         )
         .await?;
-    }
+        Some(path)
+    } else {
+        None
+    };
 
-    if let (Some(branch), Some(sha)) = (
-        base_branch.map(str::trim).filter(|s| !s.is_empty()),
-        base_sha.map(str::trim).filter(|s| !s.is_empty()),
-    ) {
-        let valid_branch = validate_branch_name(branch)?;
+    if let Some(sha) = base_sha.map(str::trim).filter(|s| !s.is_empty()) {
         let valid_sha = validate_commit_ish(sha)?;
         let commit_spec = format!("{valid_sha}^{{commit}}");
-        if run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
+        let mut has_commit = run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
             .await
-            .is_ok()
-        {
+            .is_ok();
+        if !has_commit {
+            if let Some(ref path) = tmp_path {
+                let tmp_str = path.to_string_lossy().to_string();
+                let _ = run_git_cmd(
+                    Some(&bare),
+                    &["fetch", "--force", &tmp_str, "HEAD"],
+                    GIT_TRANSFER_TIMEOUT_SECS,
+                )
+                .await;
+                has_commit = run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
+                    .await
+                    .is_ok();
+            }
+        }
+        if !has_commit {
+            return Err(format!(
+                "Base commit '{valid_sha}' not found in bare repo after applying bundle"
+            ));
+        }
+        if let Some(branch) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+            let valid_branch = validate_branch_name(branch)?;
             let target_ref = format!("refs/heads/{valid_branch}");
             run_git_cmd(Some(&bare), &["update-ref", &target_ref, valid_sha], 10).await?;
         }
@@ -605,7 +625,7 @@ pub async fn ensure_task_worktree(
         run_git_cmd(
             Some(&bare),
             &["worktree", "add", "--force", &wt_str, valid_branch],
-            GIT_LOCAL_TIMEOUT_SECS,
+            GIT_TRANSFER_TIMEOUT_SECS,
         )
         .await?;
     } else {
@@ -623,7 +643,7 @@ pub async fn ensure_task_worktree(
                 &wt_str,
                 &start_ref,
             ],
-            GIT_LOCAL_TIMEOUT_SECS,
+            GIT_TRANSFER_TIMEOUT_SECS,
         )
         .await?;
     }
@@ -805,6 +825,7 @@ pub async fn export_task_bundle_at_path(
     })
 }
 
+#[cfg(test)]
 pub async fn export_task_bundle(
     data_dir: &Path,
     project_id: &str,
