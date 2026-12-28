@@ -838,6 +838,9 @@ impl AppState {
             }
             UiAction::CloseOverlay => {
                 if self.close_shell_layer() {
+                } else if self.features.chats.renaming_terminal.is_some() {
+                    self.cancel_terminal_rename();
+                    self.focus_selected_terminal();
                 } else if self.inspector_switcher_open {
                     self.inspector_switcher_open = false;
                 } else if self.settings_open {
@@ -946,7 +949,7 @@ impl AppState {
                 self.active_standalone_chat_id = Some(chat_id);
                 self.archived_chats_popover_open = false;
                 self.close_archived_chats();
-                self.show_chat_card();
+                self.show_chat_conversation();
                 self.request(command)
             }
             UiAction::DiscardStandaloneChat(chat_id) => {

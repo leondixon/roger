@@ -9,7 +9,7 @@ use crate::workspace::terminal::{
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::StatusCode;
 use futures_util::StreamExt;
-use roger_protocol::TerminalEndReason;
+use roger_protocol::{TerminalEndReason, MAX_TERMINALS_PER_MACHINE};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-pub const MAX_WORKER_TERMINALS: usize = 4;
+pub const MAX_WORKER_TERMINALS: usize = MAX_TERMINALS_PER_MACHINE;
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const DEFAULT_DETACHED_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(5);
@@ -90,6 +90,7 @@ struct WorkerTerminalSession {
     scrollback: Vec<u8>,
     write_file: Option<File>,
     last_activity: Instant,
+    idle_timeout: Option<Duration>,
     detached_since: Option<Instant>,
     attachment_gen: u64,
     live_tx: Option<(u64, mpsc::UnboundedSender<TerminalStreamEvent>)>,
@@ -177,6 +178,13 @@ impl WorkerTerminalManager {
         guard.contains_key(id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn idle_timeout_override(&self, id: &str) -> Option<Duration> {
+        let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let session = guard.get(id)?.lock().unwrap_or_else(|e| e.into_inner());
+        session.idle_timeout
+    }
+
     pub async fn create_session(
         &self,
         req: WorkerCreateTerminalReq,
@@ -232,6 +240,7 @@ impl WorkerTerminalManager {
             scrollback: Vec::with_capacity(8192),
             write_file: Some(write_file),
             last_activity: now,
+            idle_timeout: req.idle_timeout_secs.map(Duration::from_secs),
             detached_since: Some(now),
             attachment_gen: 0,
             live_tx: None,
@@ -611,7 +620,8 @@ async fn reaper_loop(sessions: Weak<StdMutex<SessionMap>>, config: WorkerTermina
             for (id, sess) in map.iter() {
                 let guard = sess.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.running {
-                    if now.saturating_duration_since(guard.last_activity) >= config.idle_timeout {
+                    let idle_timeout = guard.idle_timeout.unwrap_or(config.idle_timeout);
+                    if now.saturating_duration_since(guard.last_activity) >= idle_timeout {
                         to_stop.push((sess.clone(), TerminalEndReason::Idle));
                     } else if guard
                         .detached_since
@@ -714,6 +724,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
@@ -860,7 +871,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn worker_terminal_cap_of_four_and_delete_process_tree_cleanup() {
+    async fn worker_terminal_cap_of_eight_and_delete_process_tree_cleanup() {
         let dir = std::env::temp_dir().join(format!("roger-wcap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let token = "rgw_cap_token".to_string();
@@ -879,6 +890,7 @@ mod tests {
                     command: None,
                     cols: 80,
                     rows: 24,
+                    idle_timeout_secs: None,
                 })
                 .send()
                 .await
@@ -887,7 +899,7 @@ mod tests {
         }
         assert_eq!(state.terminals.open_count(), MAX_WORKER_TERMINALS as u32);
 
-        let fifth = client
+        let overflow = client
             .post(format!("http://{addr}/worker/terminals"))
             .bearer_auth(&token)
             .json(&WorkerCreateTerminalReq {
@@ -895,11 +907,12 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
             .unwrap();
-        assert_eq!(fifth.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(overflow.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let pid_file = dir.join("child.pid");
         let cmd = format!("sleep 60 & echo $! > {}\n", pid_file.display());
@@ -965,6 +978,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .await
             .unwrap();
@@ -998,6 +1012,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .await
             .unwrap();
@@ -1022,6 +1037,55 @@ mod tests {
             assert_eq!(sess.end_reason, Some(TerminalEndReason::Idle));
             assert!(sess.scrollback.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn per_session_idle_timeout_overrides_the_worker_default() {
+        let manager = |idle_timeout| {
+            WorkerTerminalManager::with_config(WorkerTerminalConfig {
+                idle_timeout,
+                detached_timeout: Duration::from_secs(60),
+                reap_interval: Duration::from_millis(40),
+                exited_retention: Duration::from_secs(60),
+            })
+        };
+        let request = |id: &str, idle_timeout_secs| WorkerCreateTerminalReq {
+            id: id.to_string(),
+            command: None,
+            cols: 80,
+            rows: 24,
+            idle_timeout_secs,
+        };
+        let long_default = manager(Duration::from_secs(60));
+        long_default
+            .create_session(request("short", Some(1)))
+            .await
+            .unwrap();
+        long_default
+            .create_session(request("default", None))
+            .await
+            .unwrap();
+        let short_default = manager(Duration::from_millis(200));
+        short_default
+            .create_session(request("long", Some(60)))
+            .await
+            .unwrap();
+
+        for _ in 0..100 {
+            if long_default.open_count() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(long_default.open_count(), 1);
+        assert_eq!(short_default.open_count(), 1);
+        {
+            let map = long_default.sessions.lock().unwrap();
+            let short = map.get("short").unwrap().lock().unwrap();
+            assert_eq!(short.end_reason, Some(TerminalEndReason::Idle));
+        }
+        long_default.delete_session("default").await;
+        short_default.delete_session("long").await;
     }
 
     #[tokio::test]
@@ -1118,6 +1182,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
@@ -1187,6 +1252,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await

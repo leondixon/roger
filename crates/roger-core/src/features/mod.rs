@@ -33,7 +33,7 @@ pub use cards::{
     PermissionTier, ResultsAction, SidePlanView, TerminalCardAction, VaultCardAction,
     WorkerPairCardAction,
 };
-pub use chats::{ChatsAction, OutcomeApply};
+pub use chats::{ChatPane, ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
 pub use define::DefineAction;
 pub use diff::DiffAction;

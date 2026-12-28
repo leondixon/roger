@@ -28,6 +28,7 @@ mod tests {
     };
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system fonts")]
     fn loads_system_fonts_and_rasterizes_a() {
         let engine = FontEngine::new();
         assert!(engine.has_sans_font());
@@ -99,6 +100,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system fonts")]
     fn subpixel_rasterization_shifts_centroid_and_preserves_fractional_sizes() {
         let engine = FontEngine::new();
         let centroid_x = |g: &roger_core::RasterizedGlyph| -> f32 {
