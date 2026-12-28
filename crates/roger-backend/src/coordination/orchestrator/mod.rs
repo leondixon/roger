@@ -41,6 +41,8 @@ pub mod stills;
 pub mod store;
 pub mod subthreads;
 pub(crate) mod task_lifecycle;
+pub mod terminal_card;
+pub mod terminal_link;
 pub mod test_runner;
 pub mod thread_catch_up;
 pub mod thread_proposals;
