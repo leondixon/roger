@@ -51,6 +51,7 @@ impl AppState {
                 self.features.documents.copied = Some((document, COPIED_MS));
                 Some(BackendEffect::Native(NativeAction::CopyText(code)))
             }
+            MdEvent::RunCode { .. } => None,
             MdEvent::OpenUrl(url) => Some(BackendEffect::Native(NativeAction::OpenExternal(url))),
             MdEvent::OpenFile {
                 path,

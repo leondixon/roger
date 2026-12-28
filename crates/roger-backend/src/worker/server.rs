@@ -738,6 +738,7 @@ impl WorkerServerState {
             gpu_vram_mb: hw.gpu_vram_mb,
             projects_root: Some(self.projects_root_string()),
             repo_paths: self.list_repo_checkouts(),
+            supports_block_run: self.allow_terminals,
         };
 
         let mut throttled_metrics = Vec::new();

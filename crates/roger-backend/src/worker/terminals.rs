@@ -322,6 +322,7 @@ impl WorkerTerminalManager {
             account: current_account_name(),
             cols,
             rows,
+            folder: None,
         })
     }
 
@@ -714,6 +715,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -879,6 +882,8 @@ mod tests {
                     command: None,
                     cols: 80,
                     rows: 24,
+                    block: None,
+                    folder: None,
                 })
                 .send()
                 .await
@@ -895,6 +900,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -965,6 +972,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .await
             .unwrap();
@@ -998,6 +1007,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .await
             .unwrap();
@@ -1118,6 +1129,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -1185,6 +1198,8 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                block: None,
+                folder: None,
             })
             .send()
             .await

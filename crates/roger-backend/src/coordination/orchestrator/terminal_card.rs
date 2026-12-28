@@ -447,6 +447,8 @@ impl TerminalCards {
             handed_over_keys: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
+            block: None,
+            folder: None,
         };
 
         {
@@ -592,6 +594,8 @@ impl TerminalCards {
                     command,
                     cols,
                     rows,
+                    block: None,
+                    folder: None,
                 };
                 let resp = match self
                     .http
@@ -1203,6 +1207,8 @@ mod tests {
             handed_over_keys: Vec::new(),
             created_at: now.clone(),
             updated_at: now.clone(),
+            block: None,
+            folder: None,
         };
         let persisted = vec![
             mk("c-ready", TerminalCardStatus::Ready),
