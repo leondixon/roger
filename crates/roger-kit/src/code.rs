@@ -262,6 +262,7 @@ pub struct CodeBlock<'a> {
     pub line_height: f32,
     pub on_copy: Option<UiAction>,
     pub on_toggle: Option<UiAction>,
+    pub run: Vec<Element>,
     pub copy_prefix: CopyPrefix,
 }
 
@@ -278,6 +279,7 @@ impl<'a> CodeBlock<'a> {
             line_height: 1.55,
             on_copy: None,
             on_toggle: None,
+            run: Vec::new(),
             copy_prefix: CopyPrefix::default(),
         }
     }
@@ -307,7 +309,8 @@ impl<'a> CodeBlock<'a> {
         });
         let lang = if self.lang.is_empty() { "code" } else { self.lang };
         let body = scroll_x(self.key, self.scroll_x, lines, Edges::xy(12.0, 10.0));
-        let panel = code_panel(lang, copy.into_iter().collect(), body, tokens);
+        let actions = self.run.into_iter().chain(copy).collect();
+        let panel = code_panel(lang, actions, body, tokens);
         match self.on_toggle.filter(|_| collapsible) {
             Some(action) => {
                 let text = if self.expanded {

@@ -237,6 +237,25 @@ pub(super) fn markdown(
     text: &str,
     task_id: Option<&str>,
 ) -> Element {
+    card_markdown(ctx, key, text, task_id, false)
+}
+
+pub(super) fn runnable_markdown(
+    ctx: &RenderCtx<'_>,
+    key: &str,
+    text: &str,
+    task_id: Option<&str>,
+) -> Element {
+    card_markdown(ctx, key, text, task_id, true)
+}
+
+fn card_markdown(
+    ctx: &RenderCtx<'_>,
+    key: &str,
+    text: &str,
+    task_id: Option<&str>,
+    runnable: bool,
+) -> Element {
     let view = ctx.state.features.documents.view(key);
     let events = |event| {
         Some(
@@ -250,7 +269,11 @@ pub(super) fn markdown(
         )
     };
     let marks = crate::features::status_chips::status_marks(ctx);
+    let worker = super::run_block::worker(ctx, task_id);
     let mut markdown = MarkdownView::new(key);
+    if runnable {
+        markdown.run = super::run_block::options(ctx, worker.as_ref());
+    }
     markdown.statuses = Some(&marks);
     markdown.size = 13.0;
     markdown.line_height = 1.5;

@@ -2,16 +2,17 @@ use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
 use crate::features::widgets::{banner, loading};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, Secrecy, TerminalCardAction,
-    TextAlign, TextStyle, UiAction,
+    Border, CardsAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind, MdEvent, Role,
+    Secrecy, TerminalCardAction, TextAlign, TextStyle, UiAction,
 };
+use roger_kit::code::CodeBlock;
 use roger_kit::{
     badge, divider, hstack, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    TerminalCard, TerminalCardOrigin, TerminalCardStatus, TerminalEndReason,
-    USER_TERMINAL_IDLE_SECS,
+    BlockDelivery, BlockRun, TerminalCard, TerminalCardOrigin, TerminalCardStatus,
+    TerminalEndReason, USER_TERMINAL_IDLE_SECS,
 };
 use roger_state::fields::{terminal_env_name_field, terminal_env_value_field};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
@@ -53,6 +54,8 @@ pub(crate) fn session_body(ctx: &RenderCtx<'_>, card: &TerminalCard) -> Element 
     );
     if card.origin == TerminalCardOrigin::Agent {
         content = content.child(view.thread_summary());
+    } else if card.block.is_some() {
+        content = content.children(view.summary_strip());
     }
     content
         .children(view.error_banner())
@@ -274,9 +277,14 @@ impl<'a, 'b> Card<'a, 'b> {
 
     fn asked_for_by(&self) -> Option<Element> {
         let source = self.card.source_title.as_deref()?.trim();
+        let lead = if self.card.block.is_some() {
+            "From"
+        } else {
+            "Asked for by"
+        };
         (!source.is_empty()).then(|| {
             prose(
-                format!("Asked for by: {}", strip_status_refs(source)),
+                format!("{lead}: {}", strip_status_refs(source)),
                 11.5,
                 FontWeight::Regular,
                 self.ctx.tokens.text_muted,
@@ -324,8 +332,28 @@ impl<'a, 'b> Card<'a, 'b> {
         let parts: Vec<Element> = [self.reason(), self.asked_for_by(), self.command_box()]
             .into_iter()
             .flatten()
+            .chain(self.block_parts())
             .collect();
         (!parts.is_empty()).then(|| self.summary_column().children(parts))
+    }
+
+    fn block_parts(&self) -> Vec<Element> {
+        let Some(block) = self.card.block.as_deref() else {
+            return Vec::new();
+        };
+        let mut parts: Vec<Element> = self.folder_line().into_iter().collect();
+        parts.push(self.code_block(block));
+        if block.delivery == BlockDelivery::Paste
+            && matches!(self.card.state, TerminalCardStatus::Live { .. })
+        {
+            parts.push(prose(
+                "Press Enter in the terminal to run it.",
+                12.0,
+                FontWeight::Medium,
+                self.ctx.tokens.text_secondary,
+            ));
+        }
+        parts
     }
 
     fn thread_summary(&self) -> Element {
@@ -343,6 +371,43 @@ impl<'a, 'b> Card<'a, 'b> {
             .child(line)
             .children(self.reason())
             .children(self.command_box())
+    }
+
+    fn folder_line(&self) -> Option<Element> {
+        let folder = self.card.folder.as_deref()?;
+        Some(prose(
+            format!("Folder: {folder}"),
+            11.5,
+            FontWeight::Regular,
+            self.ctx.tokens.text_muted,
+        ))
+    }
+
+    fn code_block(&self, block: &BlockRun) -> Element {
+        let key = format!("terminal-card-block:{}", self.card.id);
+        let view = self.ctx.state.features.documents.view(&key);
+        let event = |event| {
+            UiAction::from(DocumentsAction::Event {
+                document: key.clone(),
+                task_id: self.card.source_task_id.clone(),
+                chat_id: None,
+                event,
+            })
+        };
+        CodeBlock {
+            lang: &block.lang,
+            code: &block.code,
+            expanded: view.expanded.contains(&key),
+            copied: view.copied.as_deref() == Some(key.as_str()),
+            scroll_x: view.scroll.get(&key).copied().unwrap_or(0.0),
+            on_copy: Some(event(MdEvent::CopyCode {
+                block: key.clone(),
+                code: block.code.clone(),
+            })),
+            on_toggle: Some(event(MdEvent::ToggleBlock(key.clone()))),
+            ..CodeBlock::new(&key)
+        }
+        .view(self.ctx.tokens)
     }
 
     fn main_area(&self, machine: &str) -> Element {

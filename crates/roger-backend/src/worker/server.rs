@@ -213,7 +213,7 @@ impl WorkerServerState {
         let state = Self {
             node_id: cfg.node_id,
             worker_token: Arc::new(cfg.token),
-            data_dir: cfg.data_dir,
+            data_dir: cfg.data_dir.clone(),
             db,
             agents,
             mcp,
@@ -224,7 +224,7 @@ impl WorkerServerState {
             mcp_proxy,
             proxy_port,
             allow_terminals: cfg.allow_terminals,
-            terminals: WorkerTerminalManager::new(),
+            terminals: WorkerTerminalManager::new().in_data_dir(cfg.data_dir),
             update_target: cfg.update_target,
             source_dir: cfg.source_dir,
             config_path: cfg.config_path,
@@ -739,6 +739,7 @@ impl WorkerServerState {
             gpu_vram_mb: hw.gpu_vram_mb,
             projects_root: Some(self.projects_root_string()),
             repo_paths: self.list_repo_checkouts(),
+            supports_block_run: self.allow_terminals,
         };
 
         let mut throttled_metrics = Vec::new();

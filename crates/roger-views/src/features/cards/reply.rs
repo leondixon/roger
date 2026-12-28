@@ -1,6 +1,8 @@
 use super::artifacts::artifact_display_icon;
 use super::note::box_composer;
-use super::shell::{body, head_with_controls, markdown, prose, row, CardButton};
+use super::shell::{
+    body, head_with_controls, markdown, prose, row, runnable_markdown, CardButton,
+};
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -58,7 +60,7 @@ fn answered(ctx: &RenderCtx<'_>, turn: &ReplyTurnEntry) -> Element {
     if !turn.prompt_text.trim().is_empty() {
         section = section.child(asked(ctx, &turn.id, &turn.prompt_text));
     }
-    section = section.child(markdown(
+    section = section.child(runnable_markdown(
         ctx,
         &format!("reply-{}", turn.id),
         &turn.reply_content,

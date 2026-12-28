@@ -1036,10 +1036,27 @@ fn default_terminal_rows() -> u16 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerTerminalFolder {
+    pub repo_slug: String,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerTerminalBlock {
+    pub lang: String,
+    pub code: String,
+    pub delivery: roger_protocol::BlockDelivery,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerCreateTerminalReq {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<WorkerTerminalBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<WorkerTerminalFolder>,
     #[serde(default = "default_terminal_cols")]
     pub cols: u16,
     #[serde(default = "default_terminal_rows")]
@@ -1056,6 +1073,8 @@ pub struct WorkerCreateTerminalResp {
     pub account: String,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

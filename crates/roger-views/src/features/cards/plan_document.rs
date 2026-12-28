@@ -1,4 +1,4 @@
-use super::plan_replies::markdown;
+use super::plan_replies::{markdown, runnable_markdown};
 use super::plan_side_chats::settled_edits_pill;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -630,8 +630,10 @@ fn section_text(
     key: String,
     text: Option<&str>,
     empty: String,
+    current: bool,
 ) -> Element {
     match text.filter(|text| !text.trim().is_empty()) {
+        Some(text) if current => runnable_markdown(ctx, key, task_id, text),
         Some(text) => markdown(ctx, key, task_id, text),
         None => paragraph(empty, 12.0, ctx.tokens.text_muted, 1.45),
     }
@@ -698,6 +700,7 @@ fn compared(
                     format!("plan-before:{}:{}", view.artifact_id, section.id),
                     before,
                     format!("Not in v{previous}"),
+                    false,
                 ),
             ))
             .child(cell(
@@ -708,6 +711,7 @@ fn compared(
                     format!("plan-after:{}:{}", view.artifact_id, section.id),
                     after,
                     format!("Removed in v{}", view.version),
+                    true,
                 ),
             )),
     )
@@ -1337,12 +1341,12 @@ pub(super) fn render_inline_diff_blocks(
         let key = format!("{artifact_id}:{section_id}:{block_idx}");
         let el = match block {
             PlanDiffBlock::Unchanged(md) => {
-                markdown(ctx, format!("plan-inline-u:{key}"), task_id, md)
+                runnable_markdown(ctx, format!("plan-inline-u:{key}"), task_id, md)
             }
             PlanDiffBlock::Added(md) => diff_bar_wrap(
                 tokens.success,
                 tokens.success.with_alpha(0.06),
-                markdown(ctx, format!("plan-inline-a:{key}"), task_id, md),
+                runnable_markdown(ctx, format!("plan-inline-a:{key}"), task_id, md),
                 open_chat(),
             ),
             PlanDiffBlock::Removed(md) => {
@@ -1511,7 +1515,7 @@ pub(super) fn render_inline_diff_blocks(
                     let mut inner = Element::column(Role::Region)
                         .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
                         .child(head)
-                        .child(markdown(
+                        .child(runnable_markdown(
                             ctx,
                             format!("plan-inline-rw:{key}"),
                             task_id,
@@ -1656,7 +1660,7 @@ pub(crate) fn plan_sections(
                                 base_body,
                             )
                         }
-                        InlinePlanViewMode::Clean => markdown(
+                        InlinePlanViewMode::Clean => runnable_markdown(
                             ctx,
                             format!("plan-section:{}:{}", view.artifact_id, section.id),
                             task_id,
@@ -1676,7 +1680,7 @@ pub(crate) fn plan_sections(
                                     .first()
                                     .map(String::as_str),
                             ),
-                            None => markdown(
+                            None => runnable_markdown(
                                 ctx,
                                 format!("plan-section:{}:{}", view.artifact_id, section.id),
                                 task_id,
@@ -1685,7 +1689,7 @@ pub(crate) fn plan_sections(
                         },
                     }
                 } else {
-                    markdown(
+                    runnable_markdown(
                         ctx,
                         format!("plan-section:{}:{}", view.artifact_id, section.id),
                         task_id,

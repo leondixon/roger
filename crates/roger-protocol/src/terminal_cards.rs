@@ -1,5 +1,77 @@
 use serde::{Deserialize, Serialize};
 
+pub const MAX_BLOCK_BYTES: usize = 16 * 1024;
+pub const MAX_AUTO_RUN_CHARS: usize = 100;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockDelivery {
+    Run,
+    Paste,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BlockOrigin {
+    pub card_id: String,
+    pub document: String,
+    pub block: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockRun {
+    pub code: String,
+    pub lang: String,
+    pub delivery: BlockDelivery,
+    pub origin: BlockOrigin,
+}
+
+pub fn is_runnable_lang(lang: &str) -> bool {
+    matches!(lang.trim(), "bash" | "sh" | "shell")
+}
+
+pub fn validate_block(lang: &str, code: &str) -> Result<String, String> {
+    if !is_runnable_lang(lang) {
+        return Err("Only bash, sh and shell blocks can be run.".to_string());
+    }
+    let code = code.replace("\r\n", "\n");
+    if code.len() > MAX_BLOCK_BYTES {
+        return Err("This block is too long to run.".to_string());
+    }
+    for ch in code.chars() {
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            return Err("This block contains control characters.".to_string());
+        }
+        if matches!(
+            ch,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        ) {
+            return Err("This block contains text direction override characters.".to_string());
+        }
+    }
+    let first_command = code
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty() && !line.starts_with('#'));
+    match first_command {
+        None => Err("This block has no command to run.".to_string()),
+        Some(line) if line.starts_with("$ ") => {
+            Err("This block is a terminal transcript, not a command.".to_string())
+        }
+        Some(_) => Ok(code.trim_end().to_string()),
+    }
+}
+
+pub fn delivery_for(code: &str) -> BlockDelivery {
+    let code = code.trim_end();
+    if code.contains('\n') || code.chars().count() > MAX_AUTO_RUN_CHARS {
+        BlockDelivery::Paste
+    } else {
+        BlockDelivery::Run
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerminalTarget {
@@ -85,6 +157,10 @@ pub struct TerminalCard {
     pub source_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<Box<BlockRun>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     #[serde(default)]
     pub state: TerminalCardStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +195,8 @@ pub struct CreateTerminalCardReq {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<Box<BlockRun>>,
     #[serde(default)]
     pub start_immediately: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

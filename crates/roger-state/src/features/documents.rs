@@ -3,7 +3,7 @@ use crate::{AppState, BackendEffect};
 use roger_core::{
     DocumentsAction, InspectorAction, MdEvent, MdViewState, NativeAction, ShellAction, UiCommand,
 };
-use roger_protocol::Attachment;
+use roger_protocol::{Attachment, BlockOrigin};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -14,6 +14,8 @@ const COPIED_MS: i64 = 1_600;
 pub struct DocumentsState {
     views: HashMap<String, MdViewState>,
     copied: Option<(String, i64)>,
+    #[serde(skip)]
+    pub(crate) run_refused: bool,
 }
 
 impl DocumentsState {
@@ -24,6 +26,10 @@ impl DocumentsState {
 }
 
 impl AppState {
+    pub fn can_run_blocks(&self) -> bool {
+        !self.features.documents.run_refused
+    }
+
     pub(crate) fn apply_documents(&mut self, action: DocumentsAction) -> Option<BackendEffect> {
         let (document, task_id, chat_id, event) = match action {
             DocumentsAction::Event {
@@ -50,6 +56,20 @@ impl AppState {
                 self.forget_copied();
                 self.features.documents.copied = Some((document, COPIED_MS));
                 Some(BackendEffect::Native(NativeAction::CopyText(code)))
+            }
+            MdEvent::RunCode {
+                block,
+                lang,
+                code,
+                target,
+            } => {
+                let origin = BlockOrigin {
+                    card_id: self.selected_deck_card().map(|card| card.id).unwrap_or_default(),
+                    document,
+                    block,
+                    task_id,
+                };
+                self.run_code_block(origin, lang, code, target)
             }
             MdEvent::OpenUrl(url) => Some(BackendEffect::Native(NativeAction::OpenExternal(url))),
             MdEvent::OpenFile {

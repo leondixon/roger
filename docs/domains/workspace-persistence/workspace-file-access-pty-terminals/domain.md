@@ -22,3 +22,5 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 ## Terminal Sessions
 
 A terminal tab is a Terminal Card record (`<data_dir>/terminal_cards.json`, owned by `coordination/orchestrator/terminal_card.rs`). `origin` is set by the route: `User` for `POST /api/terminal-cards` (shown in the Chat card's Terminal tab, never in the Card Deck), `Agent` for `terminal_open` (deck, plus the tab once started). Each machine runs at most 8; `User` terminals stop after 8 idle hours. After a backend restart, worker terminals reconnect using the saved `terminal_id`; local ones end.
+
+Run on a bash, sh or shell block in a Decision, Plan, Reply or Review Card sends a `block` (not a `command`) on `POST /api/terminal-cards`, so it opens as a `User` terminal in the thread's folder. Only a single line of up to 100 characters runs by itself; longer blocks and restarts are pasted and wait for Enter. Closing one sends the thread nothing, agent tokens cannot create one, and workers need `supports_block_run`.

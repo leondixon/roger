@@ -418,7 +418,9 @@ pub(super) fn build_plan_step_decision(
                             .into(),
                         )
                     };
+                    let worker = super::run_block::worker(ctx, Some(&card.task_id));
                     let md = MarkdownView {
+                        run: super::run_block::options(ctx, worker.as_ref()),
                         options: crate::features::status_chips::md_options(ctx),
                         statuses: Some(&marks),
                         events: Some(&events),

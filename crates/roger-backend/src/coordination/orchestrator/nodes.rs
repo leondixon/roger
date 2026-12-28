@@ -5560,7 +5560,7 @@ fn replace_paths_in_value(value: &mut Value, replacements: &HashMap<String, Stri
     }
 }
 
-fn slugify_branch_hint(raw: &str) -> String {
+pub(crate) fn slugify_branch_hint(raw: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
     for c in raw.chars() {

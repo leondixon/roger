@@ -1,4 +1,8 @@
 use crate::app::{AppState, AuthContext};
+use crate::coordination::orchestrator::checkout_queue::{
+    resolve_task_repo_name, resolve_task_repo_path,
+};
+use crate::coordination::orchestrator::nodes::slugify_branch_hint;
 use crate::coordination::orchestrator::runner::send_or_queue_task_message;
 use crate::coordination::orchestrator::store;
 use crate::coordination::orchestrator::terminal_handover::{
@@ -9,7 +13,9 @@ use crate::coordination::orchestrator::terminal_link::{
 };
 use crate::coordination::orchestrator::turbo;
 use crate::coordination::orchestrator::vault_cards::require_secret_safe_worker;
-use crate::coordination::orchestrator::types::{compact_single_line, AutonomyMode, OrchEvent};
+use crate::coordination::orchestrator::types::{
+    compact_single_line, AutonomyMode, OrchEvent, OrchTask,
+};
 use crate::events::ServerEvent;
 use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
@@ -17,8 +23,10 @@ use crate::vault::drops::DropFileStore;
 use crate::worker::protocol::{
     is_encrypted_or_local_worker_url, validate_runtime_env_name, WorkerCreateTerminalReq,
     WorkerCreateTerminalResp, WorkerNodeStatus, WorkerNodeView, WorkerSetRuntimeEnvReq,
+    WorkerTerminalBlock, WorkerTerminalFolder,
 };
-use crate::workspace::terminal::CreateTerminalReq;
+use crate::models::Project;
+use crate::workspace::terminal::{CreateTerminalReq, PendingBlock};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequestParts, Path as AxumPath, State},
@@ -28,6 +36,7 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use roger_protocol::{delivery_for, validate_block, BlockDelivery, BlockRun};
 use roger_protocol::{
     CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, RenameTerminalCardReq,
     StartTerminalCardReq, TerminalBufferResponse, TerminalCard, TerminalCardCloseOutcome,
@@ -52,6 +61,7 @@ const WORKER_HANDOVER_POLL: Duration = Duration::from_secs(2);
 const LOCAL_IDLE_REAP_INTERVAL: Duration = Duration::from_secs(60);
 const LOCAL_MACHINE_NAME: &str = "This Mac";
 const UPDATE_WORKER_FOR_TERMINAL_ERR: &str = "Update this worker to open a terminal";
+const UPDATE_WORKER_FOR_BLOCK_ERR: &str = "Update this worker to run a block";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalCardError {
@@ -577,13 +587,14 @@ impl TerminalCards {
         state: &AppState,
         new: NewTerminalCard,
     ) -> Result<TerminalCard, TerminalCardError> {
-        self.insert_card(state, new, TerminalCardOrigin::Agent, false)
+        self.insert_card(state, new, None, TerminalCardOrigin::Agent, false)
     }
 
     fn insert_card(
         &self,
         state: &AppState,
         new: NewTerminalCard,
+        block: Option<Box<BlockRun>>,
         origin: TerminalCardOrigin,
         starts_now: bool,
     ) -> Result<TerminalCard, TerminalCardError> {
@@ -598,6 +609,9 @@ impl TerminalCards {
             ),
             TerminalTarget::Worker { node_id } => {
                 let (_, _, view) = self.validate_worker_target(state, &node_id)?;
+                if block.is_some() {
+                    ensure_runs_blocks(&view)?;
+                }
                 (
                     TerminalTarget::Worker { node_id: view.id },
                     view.name,
@@ -637,6 +651,8 @@ impl TerminalCards {
                 updated_at: now,
                 title,
                 origin,
+                block,
+                folder: None,
             };
             cards.push(card.clone());
             self.persist(&cards)?;
@@ -658,16 +674,39 @@ impl TerminalCards {
             .filter(|s| !s.is_empty())
             .unwrap_or("Interactive terminal")
             .to_string();
+        let mut command = req.command;
+        let block = match req.block {
+            Some(block) => {
+                if normalize_optional_command(command.take())
+                    .map_err(TerminalCardError::Invalid)?
+                    .is_some()
+                {
+                    return Err(TerminalCardError::Invalid(
+                        "A terminal card can't have both a command and a block.".into(),
+                    ));
+                }
+                Some(checked_block(block)?)
+            }
+            None => None,
+        };
+        let source = block
+            .as_ref()
+            .and_then(|block| block.origin.task_id.as_deref())
+            .map(|task_id| store::get_task(&state.db, task_id))
+            .transpose()
+            .map_err(TerminalCardError::Failed)?
+            .flatten();
         let card = self.insert_card(
             state,
             NewTerminalCard {
                 target: req.target,
                 reason,
-                command: req.command,
-                source_task_id: None,
-                source_title: None,
+                command,
+                source_task_id: source.as_ref().map(|task| task.id.clone()),
+                source_title: source.map(|task| task.title),
                 expected_keys: Vec::new(),
             },
+            block,
             TerminalCardOrigin::User,
             req.start_immediately,
         )?;
@@ -717,7 +756,7 @@ impl TerminalCards {
     ) -> Result<TerminalCard, TerminalCardError> {
         self.ensure_sandbox_allowed()?;
 
-        let (target, command, source_task_id, expected_keys, origin) = {
+        let (target, command, block, source_task_id, expected_keys, origin) = {
             let mut cards = self.lock();
             let idx = cards
                 .iter()
@@ -742,6 +781,11 @@ impl TerminalCards {
 
             ensure_machine_has_room(&cards, &cards[idx].target, &cards[idx].machine_name)?;
 
+            if matches!(cards[idx].state, TerminalCardStatus::Ended { .. }) {
+                if let Some(block) = cards[idx].block.as_mut() {
+                    block.delivery = BlockDelivery::Paste;
+                }
+            }
             cards[idx].state = TerminalCardStatus::Connecting;
             cards[idx].error = None;
             cards[idx].passed_keys.clear();
@@ -752,6 +796,7 @@ impl TerminalCards {
             (
                 snapshot.target,
                 snapshot.command,
+                snapshot.block,
                 snapshot.source_task_id,
                 snapshot.expected_keys,
                 snapshot.origin,
@@ -787,7 +832,7 @@ impl TerminalCards {
         };
         let key_files = run.as_ref().map(|run| run.env.clone()).unwrap_or_default();
         let started = self
-            .open_session(state, card_id, target.clone(), command, source_task_id, origin, key_files, (cols, rows))
+            .open_session(state, card_id, target.clone(), command, block, source_task_id, origin, key_files, (cols, rows))
             .await;
         if let Some(run) = run {
             if started.is_ok() {
@@ -806,6 +851,7 @@ impl TerminalCards {
         card_id: &str,
         target: TerminalTarget,
         command: Option<String>,
+        block: Option<Box<BlockRun>>,
         source_task_id: Option<String>,
         origin: TerminalCardOrigin,
         key_files: BTreeMap<String, String>,
@@ -814,25 +860,36 @@ impl TerminalCards {
         match target {
             TerminalTarget::Local => {
                 self.ensure_local_exit_watcher(state);
-                let home = dirs::home_dir().map(|p| p.to_string_lossy().to_string());
+                let cwd = match &block {
+                    Some(_) => {
+                        let folder = local_block_folder(state, source_task_id.as_deref());
+                        self.update_card(state, card_id, |card| card.folder = folder.clone());
+                        folder
+                    }
+                    None => dirs::home_dir().map(|p| p.to_string_lossy().to_string()),
+                };
                 let env: Vec<(&str, &str)> = key_files
                     .iter()
                     .map(|(name, path)| (name.as_str(), path.as_str()))
                     .collect();
-                match state
-                    .terminals
-                    .create_session_with_env(
-                        CreateTerminalReq {
-                            chat_id: source_task_id,
-                            cwd: home,
-                            initial_command: command,
-                            cols: Some(cols),
-                            rows: Some(rows),
-                        },
-                        &env,
-                    )
-                    .await
-                {
+                let req = CreateTerminalReq {
+                    chat_id: source_task_id,
+                    cwd,
+                    initial_command: command,
+                    cols: Some(cols),
+                    rows: Some(rows),
+                };
+                let opened = match block {
+                    Some(block) => {
+                        let block = PendingBlock {
+                            code: block.code,
+                            delivery: block.delivery,
+                        };
+                        state.terminals.create_block_session(req, block).await
+                    }
+                    None => state.terminals.create_session_with_env(req, &env).await,
+                };
+                match opened {
                     Ok(info) => {
                         let account = local_account_name();
                         self.mark_live(state, card_id, &TerminalTarget::Local, info.id, account)
@@ -845,8 +902,13 @@ impl TerminalCards {
                 }
             }
             TerminalTarget::Worker { node_id } => {
-                let (worker_url, worker_token, _) = match self.validate_worker_target(state, &node_id)
-                {
+                let checked = self.validate_worker_target(state, &node_id).and_then(|found| {
+                    if block.is_some() {
+                        ensure_runs_blocks(&found.2)?;
+                    }
+                    Ok(found)
+                });
+                let (worker_url, worker_token, _) = match checked {
                     Ok(v) => v,
                     Err(err) => {
                         self.mark_failed(state, card_id, err.message());
@@ -855,6 +917,9 @@ impl TerminalCards {
                 };
                 let terminal_id = format!("term-{}", Uuid::new_v4());
                 let create_url = format!("{}/worker/terminals", worker_url.trim_end_matches('/'));
+                let folder = block
+                    .as_ref()
+                    .and_then(|_| worker_block_folder(state, source_task_id.as_deref()));
                 let payload = WorkerCreateTerminalReq {
                     id: terminal_id.clone(),
                     command,
@@ -863,6 +928,12 @@ impl TerminalCards {
                     key_files,
                     idle_timeout_secs: (origin == TerminalCardOrigin::User)
                         .then_some(USER_TERMINAL_IDLE_SECS),
+                    block: block.map(|block| WorkerTerminalBlock {
+                        lang: block.lang,
+                        code: block.code,
+                        delivery: block.delivery,
+                    }),
+                    folder,
                 };
                 let resp = match self
                     .http
@@ -927,6 +998,9 @@ impl TerminalCards {
                     return Err(TerminalCardError::Failed(err));
                 }
 
+                if let Some(folder) = created.folder {
+                    self.update_card(state, card_id, |card| card.folder = Some(folder));
+                }
                 let account = (!created.account.trim().is_empty()).then_some(created.account);
                 let target = TerminalTarget::Worker { node_id };
                 self.mark_live(state, card_id, &target, created.id, account)
@@ -1160,7 +1234,8 @@ impl TerminalCards {
         Self::publish(state, card_id, None);
 
         let already_told = !removed.passed_keys.is_empty() && removed.handed_over_keys.is_empty();
-        if let Some(task_id) = removed.source_task_id.clone().filter(|_| !already_told) {
+        let notify = !already_told && removed.block.is_none();
+        if let Some(task_id) = removed.source_task_id.clone().filter(|_| notify) {
             let note = format_close_notification(req.outcome, &removed);
             let _ = send_or_queue_task_message(state.clone(), task_id, note, Vec::new()).await;
         }
@@ -1527,6 +1602,71 @@ fn format_close_notification(outcome: TerminalCardCloseOutcome, card: &TerminalC
     note
 }
 
+fn checked_block(mut block: Box<BlockRun>) -> Result<Box<BlockRun>, TerminalCardError> {
+    block.code =
+        validate_block(&block.lang, &block.code).map_err(TerminalCardError::Invalid)?;
+    if block.delivery == BlockDelivery::Run {
+        block.delivery = delivery_for(&block.code);
+    }
+    Ok(block)
+}
+
+fn ensure_runs_blocks(view: &WorkerNodeView) -> Result<(), TerminalCardError> {
+    if !view.capabilities.supports_block_run {
+        return Err(TerminalCardError::Invalid(
+            UPDATE_WORKER_FOR_BLOCK_ERR.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn task_and_project(state: &AppState, task_id: Option<&str>) -> Option<(OrchTask, Option<Project>)> {
+    let task = store::get_task(&state.db, task_id?)
+        .inspect_err(|e| eprintln!("[terminal-card] could not load the thread: {e}"))
+        .ok()??;
+    let project = task.project_id.as_deref().and_then(|id| {
+        state
+            .db
+            .get_project(id)
+            .inspect_err(|e| eprintln!("[terminal-card] could not load the project: {e}"))
+            .ok()?
+    });
+    Some((task, project))
+}
+
+fn local_block_folder(state: &AppState, task_id: Option<&str>) -> Option<String> {
+    let found = task_and_project(state, task_id);
+    let candidates = found.iter().flat_map(|(task, project)| {
+        let repo = project
+            .as_ref()
+            .map(|p| resolve_task_repo_path(p, task.repo_id.as_deref()));
+        let root = project.as_ref().map(|p| p.path.as_str());
+        [task.worktree_path.as_deref(), repo, root]
+    });
+    let folder = candidates
+        .flatten()
+        .map(str::trim)
+        .find(|path| !path.is_empty() && Path::new(path).is_dir())
+        .map(str::to_string);
+    folder
+        .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().to_string()))
+}
+
+fn worker_block_folder(state: &AppState, task_id: Option<&str>) -> Option<WorkerTerminalFolder> {
+    let (task, project) = task_and_project(state, task_id)?;
+    let project = project?;
+    // why: a worker checks a thread out on its base branch when the project doesn't use worktrees.
+    let branch = if project.default_use_worktree {
+        task.branch
+    } else {
+        task.base_branch
+    }?;
+    Some(WorkerTerminalFolder {
+        repo_slug: slugify_branch_hint(resolve_task_repo_name(&project, task.repo_id.as_deref())),
+        branch,
+    })
+}
+
 fn local_machine_name() -> String {
     LOCAL_MACHINE_NAME.to_string()
 }
@@ -1551,6 +1691,8 @@ fn load_cards(path: &Path) -> Vec<TerminalCard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::CreateProjectReq;
+    use roger_protocol::BlockOrigin;
     use crate::coordination::orchestrator::store::CreateOrchTaskParams;
     use crate::db::Database;
     use crate::runtime::acp_manager::SessionTokenInfo;
@@ -1675,6 +1817,7 @@ mod tests {
                 status: WorkerNodeStatus::Online,
                 capabilities: WorkerCapabilities {
                     supports_terminal: true,
+                    supports_block_run: true,
                     ..Default::default()
                 },
                 telemetry: Default::default(),
@@ -1720,6 +1863,7 @@ mod tests {
             target,
             reason: None,
             command: None,
+            block: None,
             start_immediately,
             cols: None,
             rows: None,
@@ -1853,6 +1997,8 @@ mod tests {
             origin: Default::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
+            block: None,
+            folder: None,
         };
         let mk_worker = |id: &str, state: TerminalCardStatus| TerminalCard {
             target: worker_target(),
@@ -2845,5 +2991,376 @@ mod tests {
             assert!(matches!(out, ToolOutput::Error(_)), "{keys} with {command}");
         }
         assert!(fx.state.terminal_cards.list().is_empty());
+    }
+
+    fn block_request(
+        target: TerminalTarget,
+        code: &str,
+        delivery: BlockDelivery,
+        task_id: Option<&str>,
+    ) -> CreateTerminalCardReq {
+        CreateTerminalCardReq {
+            block: Some(Box::new(BlockRun {
+                code: code.into(),
+                lang: "bash".into(),
+                delivery,
+                origin: BlockOrigin {
+                    card_id: "card-1".into(),
+                    document: "reply".into(),
+                    block: "0".into(),
+                    task_id: task_id.map(str::to_string),
+                },
+            })),
+            ..ui_request(target, true)
+        }
+    }
+
+    async fn post_card(fx: &Fixture, req: &CreateTerminalCardReq) -> reqwest::Response {
+        fx.client
+            .post(format!("{}/api/terminal-cards", fx.base))
+            .json(req)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn start_block(fx: &Fixture, req: CreateTerminalCardReq) -> TerminalCard {
+        post_card(fx, &req)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    fn thread_in(fx: &Fixture, project: Option<(&str, bool)>, branch: &str) -> OrchTask {
+        let project_id = project.map(|(name, default_use_worktree)| {
+            let path = fx.tmp.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            fx.state
+                .db
+                .create_project(CreateProjectReq {
+                    name: name.into(),
+                    path: Some(path.to_string_lossy().into_owned()),
+                    default_use_worktree: Some(default_use_worktree),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        });
+        store::create_task(
+            &fx.state.db,
+            CreateOrchTaskParams {
+                title: "Run a block".into(),
+                goal: "Run it".into(),
+                agent_id: "claude".into(),
+                model: "sonnet".into(),
+                project_id,
+                branch: Some(branch.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+
+    async fn wait_for_paste(fx: &Fixture, terminal_id: &str) {
+        wait_for_output(&fx.client, &fx.base, terminal_id, "\x1b[?2004h").await;
+        settle().await;
+    }
+
+    #[tokio::test]
+    async fn a_multi_line_block_waits_for_enter_then_runs_intact() {
+        let fx = setup_fixture().await;
+        let code = "# greet\ncat <<EOF\nheredoc-$((20+3))\nEOF\nread reply\necho \"got-$reply-$((40+2))\"\n";
+        let card = start_block(
+            &fx,
+            block_request(TerminalTarget::Local, code, BlockDelivery::Run, None),
+        )
+        .await;
+        let block = card.block.as_ref().unwrap();
+        assert_eq!(block.delivery, BlockDelivery::Paste);
+        assert_eq!(block.code, code.trim_end());
+        let terminal = live_terminal_id(&card);
+
+        wait_for_paste(&fx, &terminal).await;
+        assert!(!buffer_text(&fx.client, &fx.base, &terminal).await.contains("heredoc-23"));
+
+        send_input(&fx.client, &fx.base, &terminal, "\r").await;
+        wait_for_output(&fx.client, &fx.base, &terminal, "heredoc-23").await;
+        send_input(&fx.client, &fx.base, &terminal, "yes\r").await;
+        let output = wait_for_output(&fx.client, &fx.base, &terminal, "got-yes-42").await;
+        assert!(!output.contains("command not found"), "{output}");
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pasted_block_does_not_run_until_enter() {
+        let fx = setup_fixture().await;
+        let card = start_block(
+            &fx,
+            block_request(
+                TerminalTarget::Local,
+                "echo pasted-$((6*7))",
+                BlockDelivery::Paste,
+                None,
+            ),
+        )
+        .await;
+        let terminal = live_terminal_id(&card);
+
+        wait_for_paste(&fx, &terminal).await;
+        assert!(!buffer_text(&fx.client, &fx.base, &terminal).await.contains("pasted-42"));
+
+        send_input(&fx.client, &fx.base, &terminal, "\r").await;
+        wait_for_output(&fx.client, &fx.base, &terminal, "pasted-42").await;
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_short_block_runs_in_the_thread_folder_and_closing_it_tells_nobody() {
+        let fx = setup_fixture().await;
+        let task = thread_in(&fx, None, "roger/x");
+        let worktree = fx.tmp.join("thread-worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.canonicalize().unwrap().to_string_lossy().into_owned();
+        store::update_task(
+            &fx.state.db,
+            &task.id,
+            store::UpdateOrchTaskParams {
+                worktree_path: Some(Some(worktree.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let card = start_block(
+            &fx,
+            block_request(
+                TerminalTarget::Local,
+                "echo \"ran-$((6*7)) in $(pwd -P)\"",
+                BlockDelivery::Run,
+                Some(&task.id),
+            ),
+        )
+        .await;
+        assert_eq!(card.block.as_ref().unwrap().delivery, BlockDelivery::Run);
+        assert_eq!(card.source_task_id.as_deref(), Some(task.id.as_str()));
+        assert_eq!(card.source_title.as_deref(), Some("Run a block"));
+        assert_eq!(card.folder.as_deref(), Some(worktree.as_str()));
+        let terminal = live_terminal_id(&card);
+        wait_for_output(&fx.client, &fx.base, &terminal, &format!("ran-42 in {worktree}")).await;
+
+        fx.state
+            .terminal_cards
+            .close_card(
+                &fx.state,
+                &card.id,
+                CloseTerminalCardReq {
+                    outcome: TerminalCardCloseOutcome::Done,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(store::list_task_messages(&fx.state.db, &task.id)
+            .unwrap()
+            .iter()
+            .all(|m| !m.content.contains("terminal")));
+    }
+
+    #[tokio::test]
+    async fn a_thread_without_a_worktree_runs_its_block_in_the_project_folder() {
+        let fx = setup_fixture().await;
+        let task = thread_in(&fx, Some(("Flat", false)), "roger/x");
+        let card = start_block(
+            &fx,
+            block_request(TerminalTarget::Local, "true", BlockDelivery::Paste, Some(&task.id)),
+        )
+        .await;
+        assert_eq!(card.folder, Some(fx.tmp.join("Flat").to_string_lossy().into_owned()));
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restarting_a_block_card_never_runs_it() {
+        let fx = setup_fixture().await;
+        let card = start_block(
+            &fx,
+            block_request(
+                TerminalTarget::Local,
+                "echo again-$((6*7))",
+                BlockDelivery::Run,
+                None,
+            ),
+        )
+        .await;
+        wait_for_output(&fx.client, &fx.base, &live_terminal_id(&card), "again-42").await;
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+
+        let restarted = fx
+            .state
+            .terminal_cards
+            .start_card(&fx.state, &card.id, StartTerminalCardReq::default())
+            .await
+            .unwrap();
+        assert_eq!(restarted.block.as_ref().unwrap().delivery, BlockDelivery::Paste);
+        let terminal = live_terminal_id(&restarted);
+        wait_for_paste(&fx, &terminal).await;
+        assert!(!buffer_text(&fx.client, &fx.base, &terminal).await.contains("again-42"));
+        send_input(&fx.client, &fx.base, &terminal, "\r").await;
+        wait_for_output(&fx.client, &fx.base, &terminal, "again-42").await;
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_user_can_set_a_block_and_the_hub_refuses_unsafe_ones() {
+        let fx = setup_fixture().await;
+        let tok = fx
+            .state
+            .session_tokens
+            .mint("otask_agent", "claude", "/tmp")
+            .token;
+        let good = block_request(TerminalTarget::Local, "echo hi", BlockDelivery::Run, None);
+        let denied = fx
+            .client
+            .post(format!("{}/api/terminal-cards", fx.base))
+            .header("Authorization", format!("Bearer {tok}"))
+            .json(&good)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+        for code in [
+            "echo \x1b[201~rm",
+            "echo \u{202e}live",
+            "echo a\recho b",
+            "# only a comment",
+        ] {
+            let req = block_request(TerminalTarget::Local, code, BlockDelivery::Run, None);
+            assert_eq!(post_card(&fx, &req).await.status(), StatusCode::BAD_REQUEST, "{code:?}");
+        }
+        let both = CreateTerminalCardReq {
+            command: Some("ls".into()),
+            ..good
+        };
+        assert_eq!(post_card(&fx, &both).await.status(), StatusCode::BAD_REQUEST);
+        assert!(fx.state.terminal_cards.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_worker_runs_a_block_in_the_thread_folder_and_refuses_unsafe_ones() {
+        let fx = setup_fixture().await;
+        let worker = spawn_test_worker(&fx).await;
+        let task = thread_in(&fx, Some(("TargetRepo", true)), "roger/x");
+        let folder = crate::worker::git_sync::worktree_path(
+            &fx.tmp.join("worker_data"),
+            "targetrepo",
+            "roger/x",
+        )
+        .unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let card = start_block(
+            &fx,
+            block_request(
+                worker_target(),
+                "echo \"far-$((6*7)) in $(pwd -P)\"",
+                BlockDelivery::Run,
+                Some(&task.id),
+            ),
+        )
+        .await;
+        assert_eq!(card.folder.as_deref(), folder.to_str());
+        let terminal = live_terminal_id(&card);
+        let real = folder.canonicalize().unwrap().to_string_lossy().into_owned();
+        wait_for_output(&fx.client, &fx.base, &terminal, &format!("far-42 in {real}")).await;
+        fx.state.terminal_cards.end_card(&fx.state, &card.id).await.unwrap();
+
+        let block = |code: &str| WorkerTerminalBlock {
+            lang: "bash".into(),
+            code: code.into(),
+            delivery: BlockDelivery::Run,
+        };
+        let request = |id: &str| WorkerCreateTerminalReq {
+            id: id.into(),
+            command: None,
+            cols: 80,
+            rows: 24,
+            key_files: Default::default(),
+            idle_timeout_secs: None,
+            block: Some(block("echo hi")),
+            folder: None,
+        };
+        let refused = [
+            WorkerCreateTerminalReq {
+                block: Some(block("echo \u{2066}hi")),
+                ..request("bidi")
+            },
+            WorkerCreateTerminalReq {
+                block: Some(block("echo \x1b[31m")),
+                ..request("escape")
+            },
+            WorkerCreateTerminalReq {
+                command: Some("ls".into()),
+                ..request("both")
+            },
+            WorkerCreateTerminalReq {
+                folder: Some(WorkerTerminalFolder {
+                    repo_slug: "repo".into(),
+                    branch: "../../etc".into(),
+                }),
+                ..request("traversal")
+            },
+        ];
+        for req in refused {
+            assert!(worker.state.terminals.create_session(req).await.is_err());
+        }
+        assert_eq!(worker.state.terminals.open_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_old_worker_is_asked_to_update_before_it_runs_a_block() {
+        let fx = setup_fixture().await;
+        let _worker = spawn_test_worker(&fx).await;
+        let mut node = fx.state.db.get_worker_node(NODE_ID).unwrap().unwrap();
+        node.capabilities.supports_block_run = false;
+        fx.state.db.delete_worker_node(NODE_ID).unwrap();
+        fx.state.db.insert_worker_node(&node).unwrap();
+
+        let req = block_request(worker_target(), "echo hi", BlockDelivery::Run, None);
+        let resp = post_card(&fx, &req).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["error"], UPDATE_WORKER_FOR_BLOCK_ERR);
+        assert!(fx.state.terminal_cards.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shell_without_bracketed_paste_is_never_sent_several_lines() {
+        use crate::workspace::terminal::{block_input, BlockInput};
+        let send = |code: &str, delivery| {
+            let block = PendingBlock {
+                code: code.into(),
+                delivery,
+            };
+            async move { block_input(&block, || Some(false)).await.unwrap() }
+        };
+        assert_eq!(
+            send("ls", BlockDelivery::Run).await,
+            BlockInput::Type(b"ls\n".to_vec())
+        );
+        assert_eq!(
+            send("ls", BlockDelivery::Paste).await,
+            BlockInput::Type(b"ls".to_vec())
+        );
+        assert!(matches!(
+            send("ls\npwd", BlockDelivery::Paste).await,
+            BlockInput::Refuse(notice) if notice.contains("Use Copy instead.")
+        ));
     }
 }

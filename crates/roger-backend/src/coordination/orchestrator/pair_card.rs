@@ -755,6 +755,7 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         gpu_vram_mb: caps.gpu_vram_mb,
         projects_root: caps.projects_root,
         repo_paths: caps.repo_paths,
+        supports_block_run: caps.supports_block_run,
     }
 }
 

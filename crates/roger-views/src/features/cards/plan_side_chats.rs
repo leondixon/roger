@@ -2,7 +2,7 @@ use super::deck::SideChatFit;
 use super::head::measure_head_text;
 use super::note::box_composer;
 use super::shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
-use super::plan_replies::{edit_blocks, markdown};
+use super::plan_replies::{edit_blocks, markdown, runnable_markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
     transcript, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
@@ -1564,7 +1564,7 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
                 .clip(),
         )
         .child(label(note, 11.0, FontWeight::SemiBold, tokens.text_muted))
-        .child(markdown(
+        .child(runnable_markdown(
             ctx,
             format!("plan-side-draft:{}:{}", chat.id, plan.is_branch_preview),
             &chat.task_id,
