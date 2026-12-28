@@ -240,11 +240,11 @@ async fn start_away_send_message_proposal(
         if let Err(e) = store::update_thread_proposal(
             &state.db,
             proposal_id,
-            patch_body.title.as_deref(),
-            patch_body.prompt.as_deref(),
-            None,
-            None,
-            None,
+            store::UpdateThreadProposalParams {
+                title: patch_body.title.as_deref(),
+                prompt: patch_body.prompt.as_deref(),
+                ..Default::default()
+            },
         ) {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
         }

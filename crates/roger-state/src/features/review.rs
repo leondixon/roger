@@ -80,6 +80,7 @@ pub struct ReviewCard {
     pub started: Vec<String>,
     pub start_errors: HashMap<String, String>,
     pub target_project: Option<String>,
+    pub target_node_id: Option<String>,
 }
 
 impl ReviewCard {
@@ -318,6 +319,11 @@ impl AppState {
             };
             only.or_else(|| task.project_id.clone()).unwrap_or_default()
         })
+    }
+
+    pub fn review_target_node(&self, task: &OrchTask) -> Option<&str> {
+        self.review_card(&task.id)
+            .and_then(|c| c.target_node_id.as_deref())
     }
 
     pub fn review_primary_action(&self, task_id: &str) -> Option<UiAction> {
@@ -646,6 +652,19 @@ impl AppState {
                 task_id,
                 project_id,
             } => self.card_mut(&task_id).target_project = Some(project_id),
+            ReviewAction::SetTargetNode { task_id, node_id } => {
+                self.card_mut(&task_id).target_node_id = node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+                    .map(|id| {
+                        if id.eq_ignore_ascii_case("local") {
+                            "local".to_string()
+                        } else {
+                            id.to_string()
+                        }
+                    });
+            }
         }
         None
     }
@@ -789,6 +808,7 @@ impl AppState {
         let findings = (has_findings && task.suggested_actions.is_empty())
             .then_some(task.title.as_str());
         let target = self.review_target_project(task);
+        let target_node = self.review_target_node(task).map(str::to_string);
         let picked = self
             .review_card(task_id)
             .is_some_and(|card| card.target_project.is_some());
@@ -801,6 +821,7 @@ impl AppState {
             findings_title: findings,
             target_project_id: (picked && !self.projects.is_empty())
                 .then_some((!target.is_empty()).then_some(target.as_str())),
+            target_node_id: target_node.as_deref(),
         });
         if bodies.is_empty() {
             let message = if task.suggested_actions.is_empty() {

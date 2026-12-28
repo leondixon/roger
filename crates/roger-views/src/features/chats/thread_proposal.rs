@@ -1,3 +1,4 @@
+use crate::features::cards::head::{node_label, node_menu_items, node_status_color};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
@@ -150,7 +151,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         dismiss_btn = dismiss_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
 
-    let actions = Element::row(Role::Region)
+    let mut actions = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -159,9 +160,66 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(start_btn)
-        .child(edit_btn)
-        .child(dismiss_btn);
+        .child(start_btn);
+
+    if !ctx.state.workers.is_empty() || proposal.requested_node_id.is_some() {
+        let node_btn_id = format!("proposal-node-btn-{}", proposal.id);
+        let node_menu_id = format!("proposal-node-menu-{}", proposal.id);
+        let selected = proposal.requested_node_id.as_deref();
+        let display = node_label(ctx, selected);
+        let open = ctx.ui.popovers.anchor(&node_menu_id).is_some();
+        let hovered = ctx.is_hovered(&node_btn_id);
+        let icon_color = node_status_color(ctx, selected).unwrap_or(tokens.text_muted);
+        let mut node_btn = selector_trigger(
+            ctx,
+            &node_btn_id,
+            &node_menu_id,
+            format!("Execution machine: {display}"),
+            open || hovered,
+        )
+        .child(Element::icon(IconKind::Server, icon_color, 11.0))
+        .child(
+            label(
+                display,
+                11.0,
+                FontWeight::Medium,
+                if open || hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            )
+            .ellipsis(),
+        )
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+        if starting {
+            node_btn = node_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+        }
+        let placement = Placement {
+            side: Side::Bottom,
+            align: Align::Start,
+            offset: 4.0,
+        };
+        let proposal_id = proposal.id.clone();
+        let node_popover = open.then(|| {
+            let items = node_menu_items(
+                ctx,
+                &format!("proposal-node-opt-{}", proposal.id),
+                selected,
+                move |node_id| {
+                    ChatsAction::SetThreadProposalNode {
+                        proposal_id: proposal_id.clone(),
+                        node_id,
+                    }
+                    .into()
+                },
+            );
+            menu(ctx.ui, &node_menu_id, placement, items, tokens)
+        });
+        actions = actions.child(node_btn).children(node_popover.flatten());
+    }
+
+    let actions = actions.child(edit_btn).child(dismiss_btn);
 
     let mut row = Element::column(Role::Region)
         .with_test_id(format!("thread-proposal-{}", proposal.id))
@@ -573,7 +631,7 @@ fn edit_row(
         menu(ctx.ui, &wt_menu_id, placement, items, tokens)
     });
 
-    let selectors = Element::row(Role::Region)
+    let mut selectors = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -586,15 +644,65 @@ fn edit_row(
         .child(repo_btn)
         .children(repo_popover.flatten())
         .child(wt_btn)
-        .children(wt_popover.flatten())
+        .children(wt_popover.flatten());
+
+    if !ctx.state.workers.is_empty() || draft.requested_node_id.is_some() {
+        let node_btn_id = format!("proposal-edit-node-btn-{}", proposal.id);
+        let node_menu_id = format!("proposal-edit-node-menu-{}", proposal.id);
+        let selected = draft.requested_node_id.as_deref();
+        let display = node_label(ctx, selected);
+        let open = ctx.ui.popovers.anchor(&node_menu_id).is_some();
+        let hovered = ctx.is_hovered(&node_btn_id);
+        let icon_color = node_status_color(ctx, selected).unwrap_or(tokens.text_muted);
+        let node_btn = selector_trigger(
+            ctx,
+            &node_btn_id,
+            &node_menu_id,
+            format!("Execution machine: {display}"),
+            open || hovered,
+        )
+        .child(Element::icon(IconKind::Server, icon_color, 11.0))
         .child(
-            mono_line(
-                format!("{} → {}", routing.slot_label, routing.model_label),
-                10.5,
-                tokens.text_muted,
+            label(
+                display,
+                11.0,
+                FontWeight::Medium,
+                if open || hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
             )
             .ellipsis(),
-        );
+        )
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+        let proposal_id = proposal.id.clone();
+        let node_popover = open.then(|| {
+            let items = node_menu_items(
+                ctx,
+                &format!("proposal-edit-node-opt-{}", proposal.id),
+                selected,
+                move |node_id| {
+                    ChatsAction::SetThreadProposalNode {
+                        proposal_id: proposal_id.clone(),
+                        node_id,
+                    }
+                    .into()
+                },
+            );
+            menu(ctx.ui, &node_menu_id, placement, items, tokens)
+        });
+        selectors = selectors.child(node_btn).children(node_popover.flatten());
+    }
+
+    let selectors = selectors.child(
+        mono_line(
+            format!("{} → {}", routing.slot_label, routing.model_label),
+            10.5,
+            tokens.text_muted,
+        )
+        .ellipsis(),
+    );
 
     let prompt_input = Element::column(Role::Region)
         .with_style(

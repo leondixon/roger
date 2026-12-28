@@ -1354,6 +1354,10 @@ pub enum UiAction {
     ToggleGuideUnranked,
     ToggleGuideSkip,
     ToggleCardAutonomy(String),
+    SetTaskNode {
+        task_id: String,
+        node_id: Option<String>,
+    },
     DenyPermission {
         task_id: String,
         decision_id: String,

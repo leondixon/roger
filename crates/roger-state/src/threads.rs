@@ -160,6 +160,47 @@ impl AppState {
         effect
     }
 
+    pub(crate) fn set_task_node(
+        &mut self,
+        task_id: String,
+        node_id: Option<String>,
+    ) -> Option<BackendEffect> {
+        let normalized = node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+            .map(|id| {
+                if id.eq_ignore_ascii_case("local") {
+                    "local".to_string()
+                } else {
+                    id.to_string()
+                }
+            });
+        let command = TaskCommand::SetNode {
+            task_id: task_id.clone(),
+            requested_node_id: normalized.clone(),
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        let effect = self.request(command);
+        if effect.is_some() || self.connection.is_demo() {
+            let worker_name = normalized
+                .as_deref()
+                .filter(|id| *id != "local")
+                .and_then(|id| self.workers.iter().find(|w| w.id == id))
+                .map(|w| w.name.clone());
+            self.edit_task(&task_id, |task| {
+                task.requested_node_id = normalized.clone();
+                if task.status != OrchTaskStatus::Running {
+                    task.node_id = None;
+                    task.node_name = worker_name.clone();
+                }
+            });
+        }
+        effect
+    }
+
     pub(crate) fn stop_thread(&mut self, task_id: String) -> Option<BackendEffect> {
         let command = TaskCommand::Stop {
             task_id: task_id.clone(),

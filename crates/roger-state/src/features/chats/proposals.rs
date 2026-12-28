@@ -15,6 +15,7 @@ pub struct ThreadProposalEditDraft {
     pub proposal_id: String,
     pub project_id: Option<String>,
     pub work_type: String,
+    pub requested_node_id: Option<String>,
 }
 
 fn replace_proposal_by_id(
@@ -151,6 +152,7 @@ impl AppState {
             proposal_id: proposal.id,
             project_id: proposal.project_id,
             work_type: proposal.work_type,
+            requested_node_id: proposal.requested_node_id,
         });
         self.features.chats.proposal_errors.remove(&proposal_id);
         Some(BackendEffect::Ui(UiCommand::Focus { id: focus_id }))
@@ -188,6 +190,49 @@ impl AppState {
         }
     }
 
+    pub(crate) fn set_thread_proposal_node(
+        &mut self,
+        proposal_id: String,
+        node_id: Option<String>,
+    ) -> Option<BackendEffect> {
+        let normalized = node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+            .map(|id| {
+                if id.eq_ignore_ascii_case("local") {
+                    "local".to_string()
+                } else {
+                    id.to_string()
+                }
+            });
+        if let Some(draft) = self
+            .features
+            .chats
+            .editing_proposal
+            .as_mut()
+            .filter(|draft| draft.proposal_id == proposal_id)
+        {
+            draft.requested_node_id = normalized;
+            return None;
+        }
+        if let Some(mut proposal) = self.find_thread_proposal(&proposal_id).cloned() {
+            proposal.requested_node_id = normalized.clone();
+            proposal.updated_at = self.now_iso();
+            self.upsert_thread_proposal(proposal);
+        }
+        if self.connection.is_demo() {
+            return None;
+        }
+        self.request(ChatCommand::PatchThreadProposal {
+            proposal_id,
+            body: PatchThreadProposalBody {
+                requested_node_id: Some(normalized),
+                ..Default::default()
+            },
+        })
+    }
+
     pub(crate) fn save_thread_proposal(
         &mut self,
         proposal_id: String,
@@ -217,6 +262,7 @@ impl AppState {
                 project_id: None,
                 work_type: None,
                 work_key: None,
+                requested_node_id: None,
             }
         } else {
             let project_id = match &draft {
@@ -230,12 +276,17 @@ impl AppState {
                     .map(|p| p.work_type.trim().to_string())
                     .unwrap_or_default(),
             };
+            let requested_node_id = match &draft {
+                Some(draft) => draft.requested_node_id.clone(),
+                None => existing.as_ref().and_then(|p| p.requested_node_id.clone()),
+            };
             PatchThreadProposalBody {
                 title: (!title.is_empty()).then_some(title),
                 prompt: (!prompt.is_empty()).then_some(prompt),
                 project_id: Some(project_id),
                 work_type: (!work_type.is_empty()).then_some(work_type),
                 work_key: None,
+                requested_node_id: Some(requested_node_id),
             }
         };
         self.features.chats.editing_proposal = None;
@@ -254,6 +305,9 @@ impl AppState {
                 }
                 if let Some(next_work_type) = body.work_type {
                     proposal.work_type = next_work_type;
+                }
+                if let Some(next_node_id) = body.requested_node_id {
+                    proposal.requested_node_id = next_node_id;
                 }
                 proposal.updated_at = self.now_iso();
                 self.upsert_thread_proposal(proposal);
@@ -362,6 +416,12 @@ impl AppState {
                     .max()
                     .unwrap_or(0)
                     + 1;
+                let node_name = proposal
+                    .requested_node_id
+                    .as_deref()
+                    .filter(|id| *id != "local")
+                    .and_then(|id| self.workers.iter().find(|w| w.id == id))
+                    .map(|w| w.name.clone());
                 let task = OrchTask {
                     id: task_id.clone(),
                     ticket_number,
@@ -374,6 +434,8 @@ impl AppState {
                     work_type: (!preview.work_type.is_empty()).then_some(preview.work_type),
                     routing_slot: Some(preview.slot),
                     work_key: proposal.work_key.clone(),
+                    requested_node_id: proposal.requested_node_id.clone(),
+                    node_name,
                     latest_summary: "Started from chat proposal.".to_string(),
                     current_activity: Some(format!("Starting · {}", preview.model_label)),
                     work_stage: "implement".to_string(),

@@ -45,6 +45,10 @@ pub enum ReviewAction {
         task_id: String,
         project_id: String,
     },
+    SetTargetNode {
+        task_id: String,
+        node_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
