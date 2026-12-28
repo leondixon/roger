@@ -60,6 +60,7 @@ async fn orchestrator_merge_blocker_recovery_strategies_and_safety_guards() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -405,6 +406,7 @@ async fn queued_auto_merge_for_running_threads_cancel_serialization_and_conflict
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -908,6 +910,7 @@ async fn detached_merge_survives_client_disconnect_and_persists_closure() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1216,6 +1219,7 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(proj1.auto_push_on_merge);
@@ -1284,6 +1288,7 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let t3 = create_completed_wt_task(
@@ -1344,6 +1349,7 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let t4 = create_completed_wt_task(
@@ -1463,6 +1469,7 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let t5 = create_completed_wt_task(
@@ -1501,6 +1508,7 @@ async fn merge_syncs_and_pushes_to_origin_handles_divergence_and_retry() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let t6 = create_completed_wt_task(

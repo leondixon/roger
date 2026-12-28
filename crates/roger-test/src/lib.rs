@@ -845,9 +845,14 @@ impl<R: ViewRenderer> TestHarness<R> {
                         .with_context(|| format!("step {index} (drag '{from}' '{to}') failed"))?;
                 }
                 TestStep::DropFiles { test_id, paths } => {
-                    let point = self
-                        .point_on(test_id)
-                        .with_context(|| format!("step {index} (drop_files '{test_id}') failed"))?;
+                    let frame = self.render_frame()?;
+                    let point = frame
+                        .ui_tree
+                        .find_by_test_id(test_id)
+                        .map(|node| node.bounds.center())
+                        .ok_or_else(|| {
+                            anyhow!("step {index} (drop_files '{test_id}') failed: no node found")
+                        })?;
                     self.send(InputEvent::FilesHover { point })?;
                     self.send(InputEvent::FilesDrop {
                         point,

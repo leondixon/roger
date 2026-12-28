@@ -51,6 +51,7 @@ pub mod ticket_graph;
 pub mod ticket_manager;
 pub mod turbo;
 pub mod types;
+pub mod vault_cards;
 pub mod waits;
 pub mod wakeups;
 pub mod work_types;

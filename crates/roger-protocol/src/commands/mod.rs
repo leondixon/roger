@@ -155,6 +155,7 @@ mod settings;
 mod slack;
 mod streams;
 mod tasks;
+mod vault;
 mod workers;
 
 pub use artifacts::*;
@@ -171,6 +172,7 @@ pub use settings::*;
 pub use slack::*;
 pub use streams::*;
 pub use tasks::*;
+pub use vault::*;
 pub use workers::*;
 
 macro_rules! command_groups {
@@ -229,5 +231,6 @@ command_groups! {
     Linear(LinearCommand, LinearReply),
     Slack(SlackCommand, SlackReply),
     Run(RunCommand, RunReply),
+    Vault(VaultCommand, VaultReply),
     Worker(WorkerCommand, WorkerReply),
 }

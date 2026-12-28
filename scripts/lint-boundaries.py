@@ -30,6 +30,7 @@ ALL_BACKEND_MODULES = frozenset(
         "auth",
         "integrations",
         "mcp",
+        "vault",
         "worker",
         "coordination",
         "http",
@@ -68,6 +69,20 @@ BACKEND_ALLOWED = {
             "integrations",
         }
     ),
+    "vault": frozenset(
+        {
+            "models",
+            "events",
+            "ticket_prefix",
+            "db",
+            "workspace",
+            "llm",
+            "runtime",
+            "auth",
+            "integrations",
+            "mcp",
+        }
+    ),
     "worker": frozenset(
         {
             "models",
@@ -80,6 +95,7 @@ BACKEND_ALLOWED = {
             "auth",
             "integrations",
             "mcp",
+            "vault",
         }
     ),
     "coordination": frozenset(
@@ -94,6 +110,7 @@ BACKEND_ALLOWED = {
             "auth",
             "integrations",
             "mcp",
+            "vault",
             "worker",
             "app",
         }

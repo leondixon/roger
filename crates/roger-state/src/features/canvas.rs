@@ -141,7 +141,8 @@ fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
         | DeckCardKind::Reply
         | DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
-        | DeckCardKind::Terminal => None,
+        | DeckCardKind::Terminal
+        | DeckCardKind::VaultSecret => None,
     }
 }
 

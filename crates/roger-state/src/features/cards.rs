@@ -12,6 +12,7 @@ mod settle;
 mod side_chats;
 pub mod terminal;
 pub mod ticket;
+pub mod vault;
 pub mod worker_pair;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
@@ -103,6 +104,8 @@ pub struct CardsState {
     pub worker_pair: worker_pair::WorkerPairCards,
     #[serde(skip)]
     pub terminal: terminal::TerminalCards,
+    #[serde(skip)]
+    pub vault: vault::VaultCards,
     #[serde(skip)]
     pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
@@ -253,6 +256,9 @@ impl AppState {
             CardsAction::Mcp { setup_id, action } => return self.apply_mcp_card(&setup_id, action),
             CardsAction::WorkerPair { card_id, action } => {
                 return self.apply_worker_pair_card(&card_id, action)
+            }
+            CardsAction::Vault { card_id, action } => {
+                return self.apply_vault_card(&card_id, action)
             }
             CardsAction::UpdatePlan(decision_id) => return self.update_plan(&decision_id),
             CardsAction::SetBuildModel {
@@ -433,6 +439,7 @@ impl AppState {
             | DeckCardKind::McpSetup
             | DeckCardKind::WorkerPair
             | DeckCardKind::Terminal
+            | DeckCardKind::VaultSecret
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }

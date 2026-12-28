@@ -319,6 +319,7 @@ fn create_file_test_task(
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     store::create_task(
@@ -687,6 +688,7 @@ async fn shell_script_artifact_content_and_run_terminal_endpoints() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -993,6 +995,7 @@ async fn unified_artifact_editing_revisions_annotations_and_design_preview_work(
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let task = store::create_task(

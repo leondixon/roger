@@ -138,6 +138,7 @@ async fn resolving_a_decision_with_resume_moves_thread_into_worktree_before_the_
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -457,6 +458,7 @@ fn decision_chat_session_id_and_context_block() {
         requested_node_id: None,
         remote_branch_sha: None,
         node_name: None,
+        vault_secret_keys: Vec::new(),
     };
     let decision = OrchDecision {
         id: "odec_1".into(),

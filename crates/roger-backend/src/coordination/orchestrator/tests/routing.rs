@@ -457,6 +457,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 

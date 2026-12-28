@@ -446,6 +446,8 @@ pub(super) async fn close_task(state: &AppState, task_id: &str) -> Result<(), St
     let leftovers = state.acp_manager.snapshot_chat_processes(task_id).await;
     state.orchestrator.stop_active_task(task_id).await;
     state.orchestrator.clear_queued_merge_state(task_id).await;
+    state.vault.drops().shred_task_drops(task_id);
+    state.vault_cards.dismiss_for_task(state, task_id);
     if let Some(task) = store::update_task(
         &state.db,
         task_id,
