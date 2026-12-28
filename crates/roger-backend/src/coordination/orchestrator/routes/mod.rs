@@ -419,6 +419,10 @@ pub fn orchestrator_router() -> Router<AppState> {
             post(plan_side_chat::api_send_side_chat_message),
         )
         .route(
+            "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/stop",
+            post(plan_side_chat::api_stop_side_chat),
+        )
+        .route(
             "/api/orchestrator/decisions/{id}/side-chats/{chat_id}/retry",
             post(plan_side_chat::api_retry_side_chat),
         )
