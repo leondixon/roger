@@ -2,12 +2,13 @@ use super::shell::{body, footer, head_with_controls, prose, row, CardButton};
 use crate::features::widgets::{banner, loading};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, Secrecy, TerminalCardAction,
-    TextAlign, TextStyle, UiAction,
+    Border, CardsAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind, MdEvent, Role,
+    Secrecy, TerminalCardAction, TextAlign, TextStyle, UiAction,
 };
+use roger_kit::code::CodeBlock;
 use roger_kit::{badge, divider, hstack, label, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
-use roger_protocol::{TerminalCard, TerminalCardStatus, TerminalEndReason};
+use roger_protocol::{BlockDelivery, BlockRun, TerminalCard, TerminalCardStatus, TerminalEndReason};
 use roger_state::fields::{terminal_env_name_field, terminal_env_value_field};
 use roger_state::DeckCard;
 
@@ -178,7 +179,9 @@ impl Card<'_, '_> {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        if reason.is_empty() && source.is_none() && command.is_none() {
+        let block = self.card.block.as_deref();
+
+        if reason.is_empty() && source.is_none() && command.is_none() && block.is_none() {
             return None;
         }
 
@@ -196,8 +199,13 @@ impl Card<'_, '_> {
         }
 
         if let Some(source_title) = source {
+            let lead = if block.is_some() {
+                "From"
+            } else {
+                "Asked for by"
+            };
             col = col.child(prose(
-                format!("Asked for by: {source_title}"),
+                format!("{lead}: {source_title}"),
                 11.5,
                 FontWeight::Regular,
                 tokens.text_muted,
@@ -231,7 +239,58 @@ impl Card<'_, '_> {
             col = col.child(cmd_box);
         }
 
+        if let Some(block) = block {
+            col = col.children(self.folder_line()).child(self.code_block(block));
+            if block.delivery == BlockDelivery::Paste
+                && matches!(self.card.state, TerminalCardStatus::Live { .. })
+            {
+                col = col.child(prose(
+                    "Press Enter in the terminal to run it.",
+                    12.0,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                ));
+            }
+        }
+
         Some(col)
+    }
+
+    fn folder_line(&self) -> Option<Element> {
+        let folder = self.card.folder.as_deref()?;
+        Some(prose(
+            format!("Folder: {folder}"),
+            11.5,
+            FontWeight::Regular,
+            self.ctx.tokens.text_muted,
+        ))
+    }
+
+    fn code_block(&self, block: &BlockRun) -> Element {
+        let key = format!("terminal-card-block:{}", self.card.id);
+        let view = self.ctx.state.features.documents.view(&key);
+        let event = |event| {
+            UiAction::from(DocumentsAction::Event {
+                document: key.clone(),
+                task_id: self.card.source_task_id.clone(),
+                chat_id: None,
+                event,
+            })
+        };
+        CodeBlock {
+            lang: &block.lang,
+            code: &block.code,
+            expanded: view.expanded.contains(&key),
+            copied: view.copied.as_deref() == Some(key.as_str()),
+            scroll_x: view.scroll.get(&key).copied().unwrap_or(0.0),
+            on_copy: Some(event(MdEvent::CopyCode {
+                block: key.clone(),
+                code: block.code.clone(),
+            })),
+            on_toggle: Some(event(MdEvent::ToggleBlock(key.clone()))),
+            ..CodeBlock::new(&key)
+        }
+        .view(self.ctx.tokens)
     }
 
     fn main_area(&self, machine: &str) -> Element {

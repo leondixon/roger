@@ -884,7 +884,9 @@ impl<'a, 'c> Card<'a, 'c> {
             )
         };
         let marks = status_marks(ctx);
+        let worker = super::run_block::worker(ctx, Some(&self.task.id));
         let mut markdown = MarkdownView::new(&key);
+        markdown.run = super::run_block::options(ctx, worker.as_ref());
         markdown.statuses = Some(&marks);
         markdown.events = Some(&events);
         markdown.state = Some(&view);

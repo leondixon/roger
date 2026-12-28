@@ -2,7 +2,7 @@ use crate::fields::{terminal_env_name_field, terminal_env_value_field};
 use crate::{AppState, BackendEffect};
 use roger_core::{CanvasMode, TerminalCardAction};
 use roger_protocol::{
-    CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, RunCommand,
+    delivery_for, BlockOrigin, BlockRun, CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, RunCommand,
     StartTerminalCardReq, TerminalCard, TerminalCardCloseOutcome, TerminalCardStatus,
     TerminalTarget,
 };
@@ -244,6 +244,35 @@ impl AppState {
                 rows: Some(24),
             },
         })
+    }
+
+    pub(crate) fn run_code_block(
+        &mut self,
+        origin: BlockOrigin,
+        lang: String,
+        code: String,
+        target: TerminalTarget,
+    ) -> Option<BackendEffect> {
+        let command = RunCommand::CreateTerminalCard {
+            body: CreateTerminalCardReq {
+                target,
+                reason: Some("Run a code block".to_string()),
+                command: None,
+                block: Some(Box::new(BlockRun {
+                    delivery: delivery_for(&code),
+                    code,
+                    lang,
+                    origin,
+                })),
+                start_immediately: true,
+                cols: Some(80),
+                rows: Some(24),
+            },
+        };
+        if self.is_loading(command.clone()) {
+            return None;
+        }
+        self.request(command)
     }
 
     pub(crate) fn select_terminal_card(&mut self, card_id: &str) {

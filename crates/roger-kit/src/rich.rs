@@ -4,12 +4,14 @@ use std::ops::Range;
 use crate::code::{code_lines, code_panel, scroll_x, text_button, CodeBlock, CopyPrefix};
 use crate::primitives::{hstack, label, spacer};
 use crate::table::table;
+use crate::{menu, Interaction, MenuItem};
+use roger_protocol::{delivery_for, validate_block, BlockDelivery, TerminalTarget};
 use roger_core::{
-    BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ObjectFit,
+    AnchorTo, BlockBreak, Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, ObjectFit,
     PillLead, ResolvedTokens, RichText, Role, Selectable, Size, SpanChip, SpanPill, TextAlign,
-    TextSpan, TextStyle, ThemeMode, UiAction,
+    TextSpan, TextStyle, ThemeMode, UiAction, UiCommand,
 };
-use roger_layout::{ElementKind, Align, Element, Justify, LayoutStyle};
+use roger_layout::{ElementKind, Align, Element, Justify, LayoutStyle, Placement};
 use roger_text::highlight::Language;
 use roger_text::md::{self, is_tight, Block, CellAlign, Inline, IssueLinks, LinkTarget, ListItem, MdOptions, Slide};
 use roger_text::AlertKind;
@@ -292,6 +294,20 @@ pub struct MarkdownView<'a> {
     pub mermaid: Option<DiagramHost<'a>>,
     pub state: Option<&'a MdViewState>,
     pub statuses: Option<StatusMarks<'a>>,
+    pub run: Option<RunOptions<'a>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunWorker {
+    pub node_id: String,
+    pub name: String,
+    pub supported: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct RunOptions<'a> {
+    pub ui: &'a Interaction,
+    pub worker: Option<&'a RunWorker>,
 }
 
 impl<'a> MarkdownView<'a> {
@@ -307,6 +323,7 @@ impl<'a> MarkdownView<'a> {
             mermaid: None,
             state: None,
             statuses: None,
+            run: None,
         }
     }
 
@@ -977,6 +994,71 @@ impl Builder<'_, '_> {
         })
     }
 
+    fn run_controls(&self, lang: &str, code: &str, key: &str) -> Vec<Element> {
+        let Some(run) = self.view.run else {
+            return Vec::new();
+        };
+        if validate_block(lang, code).is_err() {
+            return Vec::new();
+        }
+        let action = |target| {
+            self.action(MdEvent::RunCode {
+                block: key.to_string(),
+                lang: lang.to_string(),
+                code: code.to_string(),
+                target,
+            })
+        };
+        let Some(local) = action(TerminalTarget::Local) else {
+            return Vec::new();
+        };
+        let mut button = text_button("Run", local.clone(), self.tokens)
+            .with_test_id(format!("run:{key}"))
+            .with_focusable(true);
+        if delivery_for(code) == BlockDelivery::Paste {
+            button = button.with_tooltip("Opens a terminal and waits for Enter before running");
+        }
+        let mut controls = vec![button];
+        let Some(worker) = run.worker else {
+            return controls;
+        };
+        let Some(remote) = action(TerminalTarget::Worker {
+            node_id: worker.node_id.clone(),
+        }) else {
+            return controls;
+        };
+        let menu_id = format!("run-menu:{key}");
+        let toggle_id = format!("run-machine:{key}");
+        let toggle = UiAction::Ui(UiCommand::TogglePopover {
+            id: menu_id.clone(),
+            anchor: AnchorTo::Node(toggle_id.clone()),
+        });
+        controls.push(
+            text_button("▾", toggle, self.tokens)
+                .with_test_id(toggle_id)
+                .with_label("Choose where to run")
+                .with_focusable(true),
+        );
+        let mut item = MenuItem::new(format!("run-worker:{key}"), worker.name.clone(), remote)
+            .icon(IconKind::Server)
+            .disabled(!worker.supported);
+        if !worker.supported {
+            item = item.hint("Update this worker");
+        }
+        let items = vec![
+            MenuItem::new(format!("run-local:{key}"), "This Mac", local),
+            item,
+        ];
+        controls.extend(menu(
+            run.ui,
+            &menu_id,
+            Placement::default(),
+            items,
+            self.tokens,
+        ));
+        controls
+    }
+
     fn code(&self, lang: &str, code: &str, key: &str, base: &TextStyle) -> Element {
         let state = self.state();
         let font_size = if base.size <= 12.0 { 11.0 } else { 12.5 };
@@ -992,6 +1074,7 @@ impl Builder<'_, '_> {
             line_height,
             on_copy: self.copy_action(key, code),
             on_toggle: self.action(MdEvent::ToggleBlock(key.to_string())),
+            run: self.run_controls(lang, code, key),
             copy_prefix: self.take_copy().prefix,
             ..CodeBlock::new(key)
         }

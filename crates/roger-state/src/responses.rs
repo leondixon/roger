@@ -4,6 +4,8 @@ use crate::events::upsert_by_id;
 use crate::{AppState, BackendEffect};
 use roger_protocol::*;
 
+const NESTED_SANDBOX_REASON: &str = "A sandbox cannot start another sandbox.";
+
 fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -808,6 +810,8 @@ impl AppState {
                 }
             }
             RunReply::ListSandboxes(list) => {
+                self.features.documents.run_refused =
+                    list.unsupported_reason.as_deref() == Some(NESTED_SANDBOX_REASON);
                 self.sandbox_answered(command, SandboxAnswer::List(*list));
             }
             RunReply::CreateSandbox(sandbox)

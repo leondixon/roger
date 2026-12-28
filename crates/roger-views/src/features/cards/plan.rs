@@ -688,7 +688,9 @@ fn build_plan_step_doc(
             )
         };
         let marks = crate::features::status_chips::status_marks(ctx);
+        let worker = super::run_block::worker(ctx, Some(&card.task_id));
         let markdown = MarkdownView {
+            run: super::run_block::options(ctx, worker.as_ref()),
             options: crate::features::status_chips::md_options(ctx),
             statuses: Some(&marks),
             events: Some(&events),
@@ -874,7 +876,9 @@ fn build_plan_step_doc(
                 .into(),
             )
         };
+        let worker = super::run_block::worker(ctx, Some(&card.task_id));
         let markdown = MarkdownView {
+            run: super::run_block::options(ctx, worker.as_ref()),
             events: Some(&events),
             state: Some(&view),
             ..MarkdownView::new(&key)
@@ -914,7 +918,9 @@ fn build_plan_step_doc(
             )
         };
         let marks = crate::features::status_chips::status_marks(ctx);
+        let worker = super::run_block::worker(ctx, Some(&card.task_id));
         let markdown = MarkdownView {
+            run: super::run_block::options(ctx, worker.as_ref()),
             options: crate::features::status_chips::md_options(ctx),
             statuses: Some(&marks),
             events: Some(&events),

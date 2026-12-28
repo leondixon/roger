@@ -20,6 +20,7 @@ mod plan_steps;
 mod reply;
 mod results;
 mod review;
+mod run_block;
 mod shell;
 mod strip;
 mod terminal;

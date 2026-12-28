@@ -3507,6 +3507,7 @@ dependencies = [
  "alacritty_terminal",
  "roger-core",
  "roger-layout",
+ "roger-protocol",
  "roger-text",
  "serde",
  "unicode-segmentation",
