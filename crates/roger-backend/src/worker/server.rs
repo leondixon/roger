@@ -1413,14 +1413,19 @@ async fn push_branch_handler(
     };
     let lock = state.repo_write_lock(&lock_key).await;
     let _writing = lock.lock().await;
-    if let Some((kp, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
-        if !kp.is_empty() {
-            if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
-                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
-            }
+    let wt_path = state
+        .task_worktrees
+        .lock()
+        .await
+        .get(&task_id)
+        .filter(|(project_id, _, _, path)| !project_id.is_empty() && path.is_dir())
+        .map(|(_, _, _, path)| path.clone());
+    let push_res = if let Some(wt_path) = wt_path {
+        if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
         }
-    }
-    let push_res = if let Some(checkout_path) = checkout_path {
+        git_sync::push_branch_to_origin_in_repo(&wt_path, &req.branch).await
+    } else if let Some(checkout_path) = checkout_path {
         git_sync::push_branch_to_origin_in_repo(&checkout_path, &req.branch).await
     } else {
         git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await
@@ -1531,8 +1536,6 @@ async fn export_bundle_handler(
             match wt_path {
                 Some(path) => {
                     git_sync::export_task_bundle_at_path(
-                        &state.data_dir,
-                        &p,
                         &path,
                         &b,
                         req.base_sha.as_deref(),

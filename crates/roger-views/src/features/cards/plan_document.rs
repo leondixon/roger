@@ -388,6 +388,7 @@ fn pager(
     decision_id: &str,
     sections: &[&PlanDisplaySection],
     at: usize,
+    older: Option<Element>,
 ) -> Element {
     let step = |test_id: &str,
                 fallback: &str,
@@ -464,6 +465,7 @@ fn pager(
     let before = at.checked_sub(1).and_then(|at| sections.get(at));
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
+        .with_background(ctx.tokens.bg_surface)
         .child(divider(ctx.tokens))
         .child(
             Element::row(Role::Region)
@@ -471,7 +473,7 @@ fn pager(
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
-                        .padding(Edges::new(12.0, 0.0, 4.0, 0.0))
+                        .padding(Edges::xy(6.0, 4.0))
                         .gap(12.0)
                         .align(Align::Center)
                         .shrink(0.0),
@@ -497,6 +499,7 @@ fn pager(
                         wrap: false,
                     },
                 ))
+                .children(older)
                 .child(spacer())
                 .child(step(
                     "plan-section-next",
@@ -1560,7 +1563,8 @@ pub(crate) fn plan_sections(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
     task_id: &str,
-) -> Option<Element> {
+    older: Option<Element>,
+) -> Option<(Element, Option<Element>)> {
     let view = ctx.state.features.cards.plan_view.as_ref()?;
     let reading = ctx.state.plan_reading(decision_id);
     let sections = ctx.state.plan_visible_sections(decision_id, view);
@@ -1600,15 +1604,16 @@ pub(crate) fn plan_sections(
     if let Some(previous) = previous {
         body = body.child(revision_bar(ctx, decision_id, view, previous));
         if reading.summary_open && view.changed() > 0 {
-            return Some(body.child(summary(ctx, view, previous)));
+            return Some((body.child(summary(ctx, view, previous)), None));
         }
         if sections.is_empty() {
-            return Some(body.child(paragraph(
+            let unchanged = paragraph(
                 format!("No changes since v{previous}."),
                 12.5,
                 ctx.tokens.text_muted,
                 1.45,
-            )));
+            );
+            return Some((body.child(unchanged), None));
         }
     }
     if sections.len() > 1 {
@@ -1737,10 +1742,10 @@ pub(crate) fn plan_sections(
         };
         body = body.child(content);
     }
-    if let Some(at) = position.filter(|_| sections.len() > 1 && !reading.all_sections) {
-        body = body.child(pager(ctx, decision_id, &sections, at));
-    }
+    let pager = position
+        .filter(|_| sections.len() > 1 && !reading.all_sections)
+        .map(|at| pager(ctx, decision_id, &sections, at, older));
     let quotes = ctx.state.plan_highlight_quotes(decision_id);
     highlight_text(&mut body, &quotes, ctx.tokens.warning.with_alpha(0.24));
-    Some(body)
+    Some((body, pager))
 }

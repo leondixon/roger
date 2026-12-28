@@ -7147,6 +7147,197 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn linked_checkout_branch_is_pushed_and_exported_to_hub() {
+        let base = std::env::temp_dir().join(format!("roger-linked-co-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        let origin_dir = base.join("origin.git");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&origin_dir).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_git(&origin_dir, &["init", "--bare", "-b", "main"]);
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.email", "test@roger.local"]);
+        run_git(&repo_dir, &["config", "user.name", "Test User"]);
+        std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        let origin_str = origin_dir.to_string_lossy().to_string();
+        run_git(&repo_dir, &["remote", "add", "origin", &origin_str]);
+        run_git(&repo_dir, &["push", "-u", "origin", "main"]);
+        let checkout_dir = base.join("checkout");
+        let checkout_str = checkout_dir.to_string_lossy().to_string();
+        run_git(&base, &["clone", &origin_str, &checkout_str]);
+
+        let token = "rgw_test_linked_co_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), true)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Linked Checkout".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token.clone(),
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                    projects_root: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut connected = false;
+        for _ in 0..50 {
+            if state
+                .workers
+                .send_frame(
+                    &paired.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "worker WS session did not connect");
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Demo".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("DEM".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let repo_id = project.main_repo().unwrap().repo_id.clone();
+        assert_ne!(repo_id, project.id);
+        let linked = state
+            .workers
+            .http
+            .put(format!("http://{worker_addr}/worker/repos/{repo_id}/path"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "path": checkout_str }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), reqwest::StatusCode::OK);
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Linked checkout".to_string(),
+                goal: "Bring back a branch made in a linked checkout".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: None,
+                base_branch: Some("main".to_string()),
+                worktree_path: None,
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (acp_tx, _acp_rx) = mpsc::channel(16);
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        state
+            .workers
+            .execute_remote_turn(
+                state.clone(),
+                task.clone(),
+                "run_linked_1".to_string(),
+                paired.id.clone(),
+                "do something".to_string(),
+                String::new(),
+                acp_tx,
+                cancel_rx,
+            )
+            .await
+            .unwrap();
+
+        let task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+        let branch = task.branch.clone().unwrap();
+        let branch_ref = format!("refs/heads/{branch}");
+        let wt_path =
+            crate::worker::git_sync::worktree_path(&worker_dir, "demo", &branch).unwrap();
+        run_git(&checkout_dir, &["rev-parse", "--verify", &branch_ref]);
+
+        std::fs::write(wt_path.join("pushed.txt"), "pushed\n").unwrap();
+        let pushed_sha = state
+            .workers
+            .push_remote_branch(&state, &paired.id, &task.id, &project.id, &branch)
+            .await
+            .unwrap();
+        assert_eq!(run_git(&origin_dir, &["rev-parse", &branch_ref]), pushed_sha);
+
+        run_git(&origin_dir, &["update-ref", "-d", &branch_ref]);
+        std::fs::write(wt_path.join("exported.txt"), "exported\n").unwrap();
+        let exported = state
+            .workers
+            .export_remote_branch_to_hub(&state, &task, &project)
+            .await
+            .unwrap();
+        assert!(exported);
+        assert_eq!(
+            run_git(&repo_dir, &["show", &format!("{branch}:exported.txt")]),
+            "exported"
+        );
+
+        state.workers.disconnect_node(&paired.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
     async fn remote_sync_detached_head_and_export_detached_worktree() {
         let base = std::env::temp_dir().join(format!("roger-detached-sync-{}", Uuid::new_v4()));
         let hub_dir = base.join("hub");

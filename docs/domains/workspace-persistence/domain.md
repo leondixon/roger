@@ -6,7 +6,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Owning Crates & Paths
 
-- `crates/roger-workspace/src/` — `lib.rs`, `git_diff.rs`, `cargo_seed.rs`, `run_targets.rs`, `attachments.rs`, `file_range.rs`, `skills.rs`, `change_guide.rs`, `review_hunks.rs`, `repo_index.rs`
+- `crates/roger-workspace/src/` — `lib.rs`, `git_diff.rs`, `cargo_seed/`, `run_targets.rs`, `attachments.rs`, `file_range.rs`, `skills.rs`, `change_guide.rs`, `review_hunks.rs`, `repo_index.rs`
 - `crates/roger-backend/src/workspace/` — `mod.rs`, `locate.rs`, `markdown_files.rs`, `review_ranking.rs`, `terminal.rs`
 - `crates/roger-db/src/` — `lib.rs`, `migrations.rs`, `orchestrator_schema.rs`, `settings.rs`, `projects.rs`, `chats.rs`, `acp_sessions.rs`, `approvals.rs`, `screenshots.rs`, `repo_indexes.rs`, `review_rankings.rs`, `work_tables.rs`, `worker_nodes.rs`
 - `crates/roger-backend/src/http/` — `mod.rs`, `ws.rs`, `chats.rs`, `projects.rs`, `settings.rs`, `system.rs`, `workers.rs`, `workspace.rs`, `integrations.rs`
@@ -17,7 +17,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 | Sub-Domain | Responsibility |
 |---|---|
-| [**Git Worktrees, Merge & Diffs**](git-worktrees-merge-diffs/domain.md) | Worktree create/attach/remove (`worktrees_dir`), APFS clonefile Cargo target seeding on macOS (`cargo_seed`, 10s budget), origin base sync/push, squash/merge + conflict/zombie detection, scoped/branch/worktree diffs, manifest run-target detection, attachment sanitization (`attachments_dir`), HTTP `Range` streaming (`file_range`), ACP slash-command parsing (`skills`) |
+| [**Git Worktrees, Merge & Diffs**](git-worktrees-merge-diffs/domain.md) | Worktree create/attach/remove (`worktrees_dir`), copy-on-write Cargo target seeding from the warmest sibling worktree (`cargo_seed`: clonefile on macOS, btrfs/XFS reflinks on Linux, both cargo target layouts, 10s budget, no copy fallback), origin base sync/push, squash/merge + conflict/zombie detection, scoped/branch/worktree diffs, manifest run-target detection, attachment sanitization (`attachments_dir`), HTTP `Range` streaming (`file_range`), ACP slash-command parsing (`skills`) |
 | [**Review Guide & Hunk Ranking**](review-guide-hunk-ranking/domain.md) | Deterministic diff hunk parsing and risk classification (security/secrets, schema DDL, removed guards, lockfiles/generated), repo review-guide glob matching (`RepoGuide`), AI-assisted story/hunk ranking via prompt builder + parser, SQLite caching in `review_rankings` keyed by `(subject, fingerprint)` |
 | [**Repo Domain Indexer**](repo-domain-indexer/domain.md) | Deterministic repository scan building domain boundaries, ownership cadence, and architecture summaries; path-to-domain matching; LLM refinement prompt/parser; worktree change listing |
 | [**Workspace File Access & PTY Terminals**](workspace-file-access-pty-terminals/domain.md) | Workspace root resolution (`locate`), safe chat/worktree file reads & raw media serving (blocks sensitive paths; caps: 2 MB read, 512 KB preview, 512 MB raw), interactive login-shell and script PTY sessions (`openpty`, 256 KB scrollback, canonical-mode prompt readiness, `0o700` temp scripts, cached login `PATH`) |

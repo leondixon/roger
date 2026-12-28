@@ -4,7 +4,7 @@ Part of [Workspace & Persistence](../domain.md). Global maps: [domain.md](../../
 
 ## Owning Paths
 
-`crates/roger-workspace/src/{git_diff,cargo_seed,run_targets,attachments,file_range,skills}.rs`
+`crates/roger-workspace/src/{git_diff,run_targets,attachments,file_range,skills}.rs`, `crates/roger-workspace/src/cargo_seed/`
 
 ## Core Types
 

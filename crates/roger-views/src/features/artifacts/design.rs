@@ -123,10 +123,7 @@ fn seg_choice(
     let hovered = ctx.is_hovered(id);
     let focused = ctx.is_focused(id);
     let selected = tone != SegTone::Inactive;
-    let amber_col = match tokens.theme {
-        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
-        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
-    };
+    let amber_col = tokens.spark;
     let (bg, fg) = match tone {
         SegTone::Amber => (amber_col.with_alpha(0.18), amber_col),
         SegTone::Active => (tokens.bg_surface_active, tokens.text_strong),

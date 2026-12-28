@@ -73,12 +73,18 @@ pub fn build_plan_artifact_stage_content(
     decision: &OrchDecision,
     task_id: &str,
     on_document_step: bool,
+    older_pinned: bool,
 ) -> Option<Element> {
     let spec = ctx.state.plan_artifact(&decision.id, task_id);
     let document = spec.filter(|spec| ctx.state.artifact_text(&spec.id).is_some());
     match document {
         Some(_) if !on_document_step => None,
-        _ => pills_of_decision_stage(ctx, decision, document.map(|spec| spec.id.as_str())),
+        _ => pills_of_decision_stage(
+            ctx,
+            decision,
+            document.map(|spec| spec.id.as_str()),
+            older_pinned,
+        ),
     }
 }
 
@@ -88,20 +94,37 @@ pub fn build_plan_artifact_stage(
     task_id: &str,
     on_document_step: bool,
 ) -> Option<Element> {
-    build_plan_artifact_stage_content(ctx, decision, task_id, on_document_step).map(padded)
+    build_plan_artifact_stage_content(ctx, decision, task_id, on_document_step, false).map(padded)
 }
 
 pub fn build_decision_artifact_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
 ) -> Option<Element> {
-    pills_of_decision_stage(ctx, decision, None).map(padded)
+    pills_of_decision_stage(ctx, decision, None, false).map(padded)
+}
+
+pub(super) fn plan_older_button(ctx: &RenderCtx<'_>, decision: &OrchDecision) -> Option<Element> {
+    let shown = ctx
+        .state
+        .card_artifacts(&decision.task_id, Some(&decision.id))?;
+    let latest = shown.latest.clone().filter(|_| shown.hidden > 0)?;
+    let open_all = InspectorAction::OpenAllArtifacts(latest).into();
+    Some(older_button(ctx, shown.hidden, open_all).0)
+}
+
+fn older_button(ctx: &RenderCtx<'_>, hidden: usize, open_all: UiAction) -> (Element, f32) {
+    let noun = if hidden == 1 { "artifact" } else { "artifacts" };
+    let more = more_button(ctx, "stage-more", &format!("+{hidden} older"), open_all);
+    let title = format!("Show {hidden} older {noun} in full-screen viewer");
+    (more.0.with_tooltip(title), more.1)
 }
 
 fn pills_of_decision_stage(
     ctx: &RenderCtx<'_>,
     decision: &OrchDecision,
     excluded: Option<&str>,
+    older_pinned: bool,
 ) -> Option<Element> {
     let state = ctx.state;
     let shown = state.card_artifacts(&decision.task_id, Some(&decision.id))?;
@@ -118,7 +141,7 @@ fn pills_of_decision_stage(
             artifacts,
             explainer: explainers.get(&decision.id),
             explain: Some(ArtifactStageAction::RetryPlanExplainer(decision.id.clone()).into()),
-            hidden: shown.hidden,
+            hidden: if older_pinned { 0 } else { shown.hidden },
             open_all: shown
                 .latest
                 .clone()
@@ -155,11 +178,7 @@ pub fn build_artifact_stage(ctx: &RenderCtx<'_>, stage: ArtifactStage<'_>) -> Op
         pills.extend(diff_pills(ctx, &diff));
     }
     if let Some(open_all) = stage.open_all.filter(|_| stage.hidden > 0) {
-        let hidden = stage.hidden;
-        let noun = if hidden == 1 { "artifact" } else { "artifacts" };
-        let more = more_button(ctx, "stage-more", &format!("+{hidden} older"), open_all);
-        let title = format!("Show {hidden} older {noun} in full-screen viewer");
-        pills.push((more.0.with_tooltip(title), more.1));
+        pills.push(older_button(ctx, stage.hidden, open_all));
     }
     let thumbs = super::review_thumbnail_strip(ctx, &stage.artifacts);
     let mut failure_blocks: Vec<Element> = Vec::new();
