@@ -368,6 +368,9 @@ impl Interaction {
                 next = Some(next.map_or(at, |cur| cur.min(at)));
             }
         };
+        for wait in self.scroll.0.values().filter_map(|s| s.fade_starts_in()) {
+            consider(self.now + f64::from(wait));
+        }
         if self.focus.hovered_test_id.is_some() {
             consider(self.hovered_at + PREVIEW_DELAY);
         }
