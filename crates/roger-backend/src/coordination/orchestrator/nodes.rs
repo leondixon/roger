@@ -58,6 +58,11 @@ const UPDATE_RESTART_CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
 const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const WORKER_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WORKER_HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const WORKER_HTTP_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const WORKER_GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(300);
+const WORKER_HTTP_RETRY_DELAY: Duration = Duration::from_millis(250);
 const WORKER_OFFLINE_ERR_PREFIX: &str = "WORKER_OFFLINE:";
 const WORKER_PAUSED_FOR_LOAD_ERR_PREFIX: &str = "WORKER_PAUSED_FOR_LOAD:";
 const WORKER_AUTO_SAFETY_CAP: usize = 32;
@@ -70,6 +75,29 @@ const B64_STANDARD: base64::engine::GeneralPurpose = base64::engine::general_pur
 
 pub fn is_worker_offline_error(err: &str) -> bool {
     err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
+}
+
+fn is_sync_transport_error(err: &str) -> bool {
+    err.starts_with("Failed to reach worker ")
+        || err.starts_with("Failed to fetch worker repo refs:")
+        || err.starts_with("Failed to upload git bundle to worker:")
+}
+
+pub(super) fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut cause = None;
+    let mut src = err.source();
+    while let Some(next) = src {
+        cause = Some(next.to_string());
+        src = next.source();
+    }
+    match cause {
+        Some(detail) if !detail.is_empty() && !err.to_string().contains(&detail) => {
+            format!("{err}: {detail}")
+        }
+        _ if err.is_timeout() => format!("{err}: request timed out"),
+        _ => err.to_string(),
+    }
 }
 
 pub fn parse_worker_paused_for_load_error(err: &str) -> Option<&str> {
@@ -277,6 +305,8 @@ pub struct WorkerNodeManager {
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
     ws_connect_timeout: Duration,
+    git_sync_timeout_ms: std::sync::atomic::AtomicU64,
+    http_retry_delay_ms: std::sync::atomic::AtomicU64,
     origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
     recent_dispatches: RecentDispatchesMap,
     #[cfg(test)]
@@ -292,6 +322,9 @@ impl Default for WorkerNodeManager {
 impl WorkerNodeManager {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
+            .connect_timeout(WORKER_HTTP_CONNECT_TIMEOUT)
+            .pool_idle_timeout(WORKER_HTTP_POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(WORKER_HTTP_TCP_KEEPALIVE)
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
@@ -312,6 +345,12 @@ impl WorkerNodeManager {
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
             restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
             ws_connect_timeout: WS_CONNECT_TIMEOUT,
+            git_sync_timeout_ms: std::sync::atomic::AtomicU64::new(
+                WORKER_GIT_SYNC_TIMEOUT.as_millis() as u64,
+            ),
+            http_retry_delay_ms: std::sync::atomic::AtomicU64::new(
+                WORKER_HTTP_RETRY_DELAY.as_millis() as u64,
+            ),
             origin_statuses: Arc::new(RwLock::new(HashMap::new())),
             recent_dispatches: Arc::new(std::sync::Mutex::new(HashMap::new())),
             #[cfg(test)]
@@ -410,6 +449,22 @@ impl WorkerNodeManager {
 
     pub(super) fn http_client(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    pub(super) fn git_sync_timeout(&self) -> Duration {
+        Duration::from_millis(self.git_sync_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    fn http_retry_delay(&self) -> Duration {
+        Duration::from_millis(self.http_retry_delay_ms.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_git_sync_timings_for_test(&self, timeout: Duration, retry_delay: Duration) {
+        self.git_sync_timeout_ms
+            .store(timeout.as_millis() as u64, Ordering::Relaxed);
+        self.http_retry_delay_ms
+            .store(retry_delay.as_millis() as u64, Ordering::Relaxed);
     }
 
     pub async fn notify_workers_repo_sync(
@@ -3281,7 +3336,9 @@ impl WorkerNodeManager {
         let base_sha = resolve_local_base_sha(repo_dir, base_branch).await?;
         let origin_url = git_diff::get_origin_url(repo_dir).await;
 
+        let git_timeout = self.git_sync_timeout();
         let mut refs_opt: Option<WorkerRefsResponse> = None;
+        let mut skip_seed_origin = false;
         if let Some(ref url) = origin_url {
             let sync_url = format!(
                 "{}/worker/repos/{}/sync-origin",
@@ -3292,14 +3349,22 @@ impl WorkerNodeManager {
                 origin_url: url.clone(),
                 base_branch: base_branch.to_string(),
             };
-            match self
-                .http
-                .post(&sync_url)
-                .bearer_auth(&token)
-                .json(&sync_req)
-                .send()
-                .await
-            {
+            let send_sync_origin = || {
+                self.http
+                    .post(&sync_url)
+                    .bearer_auth(&token)
+                    .timeout(git_timeout)
+                    .json(&sync_req)
+                    .send()
+            };
+            let resp_res = match send_sync_origin().await {
+                Err(e) if !e.is_timeout() => {
+                    tokio::time::sleep(self.http_retry_delay()).await;
+                    send_sync_origin().await
+                }
+                other => other,
+            };
+            match resp_res {
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {}
                 Ok(resp) if resp.status().is_success() => {
                     let parsed: WorkerRepoSyncResp = resp
@@ -3338,7 +3403,8 @@ impl WorkerNodeManager {
                     return Err(err);
                 }
                 Err(e) => {
-                    let err = format!("Failed to reach worker sync-origin endpoint: {e}");
+                    let detail = format_reqwest_error(&e);
+                    let err = format!("Failed to reach worker sync-origin endpoint: {detail}");
                     super::origin_sync::record_and_emit_status(
                         state,
                         ProjectOriginStatus {
@@ -3352,7 +3418,11 @@ impl WorkerNodeManager {
                         },
                     )
                     .await;
-                    return Err(err);
+                    if e.is_connect() {
+                        return Err(err);
+                    }
+                    // why: origin sync is an optimization; fall back to hub bundle upload if the worker stays reachable.
+                    skip_seed_origin = true;
                 }
             }
         }
@@ -3371,14 +3441,19 @@ impl WorkerNodeManager {
                     .bearer_auth(&token)
                     .send()
                     .await
-                    .map_err(|e| format!("Failed to fetch worker repo refs: {e}"))?
+                    .map_err(|e| {
+                        format!(
+                            "Failed to fetch worker repo refs: {}",
+                            format_reqwest_error(&e)
+                        )
+                    })?
                     .error_for_status()
                     .map_err(|e| format!("Worker repo refs returned error: {e}"))?
                     .json()
                     .await
                     .map_err(|e| format!("Invalid worker repo refs JSON: {e}"))?;
 
-                if !refs.has_repo {
+                if !refs.has_repo && !skip_seed_origin {
                     if let Some(ref url) = origin_url {
                         let seed_url = format!(
                             "{}/worker/repos/{}/seed-origin",
@@ -3393,6 +3468,7 @@ impl WorkerNodeManager {
                             .http
                             .post(&seed_url)
                             .bearer_auth(&token)
+                            .timeout(git_timeout)
                             .json(&seed_req)
                             .send()
                             .await
@@ -3428,12 +3504,18 @@ impl WorkerNodeManager {
                 .http
                 .post(&bundle_url)
                 .bearer_auth(&token)
+                .timeout(git_timeout)
                 .query(&[("base_branch", base_branch), ("base_sha", base_sha.as_str())])
                 .header("content-type", "application/octet-stream")
                 .body(bytes.clone())
                 .send()
                 .await
-                .map_err(|e| format!("Failed to upload git bundle to worker: {e}"))?;
+                .map_err(|e| {
+                    format!(
+                        "Failed to upload git bundle to worker: {}",
+                        format_reqwest_error(&e)
+                    )
+                })?;
             if !resp.status().is_success() {
                 let mut status = resp.status();
                 let mut body = resp.text().await.unwrap_or_default();
@@ -3445,12 +3527,18 @@ impl WorkerNodeManager {
                         .http
                         .post(&bundle_url)
                         .bearer_auth(&token)
+                        .timeout(git_timeout)
                         .query(&[("base_branch", base_branch), ("base_sha", base_sha.as_str())])
                         .header("content-type", "application/octet-stream")
                         .body(full_bytes)
                         .send()
                         .await
-                        .map_err(|e| format!("Failed to upload git bundle to worker: {e}"))?;
+                        .map_err(|e| {
+                            format!(
+                                "Failed to upload git bundle to worker: {}",
+                                format_reqwest_error(&e)
+                            )
+                        })?;
                     if resp.status().is_success() {
                         return Ok(base_sha);
                     }
@@ -3499,10 +3587,16 @@ impl WorkerNodeManager {
             .http
             .post(&url)
             .bearer_auth(&token)
+            .timeout(self.git_sync_timeout())
             .json(&req)
             .send()
             .await
-            .map_err(|e| format!("Failed to reach worker push-branch endpoint: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "Failed to reach worker push-branch endpoint: {}",
+                    format_reqwest_error(&e)
+                )
+            })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -3620,10 +3714,11 @@ impl WorkerNodeManager {
             .http
             .post(&url)
             .bearer_auth(&token)
+            .timeout(self.git_sync_timeout())
             .json(&payload)
             .send()
             .await
-            .map_err(|e| format!("{EXPORT_UNREACHABLE}: {e}"))?;
+            .map_err(|e| format!("{EXPORT_UNREACHABLE}: {}", format_reqwest_error(&e)))?;
         if resp.status() == reqwest::StatusCode::NO_CONTENT {
             return Ok(false);
         }
@@ -4000,7 +4095,30 @@ impl WorkerNodeManager {
                 .await
             {
                 Ok(sha) => sha,
-                Err(e) => return Err(self.offline_if_unreachable(&state, &node_id, e).await),
+                Err(e) => {
+                    let checked = self.offline_if_unreachable(&state, &node_id, e).await;
+                    if is_worker_offline_error(&checked) || !is_sync_transport_error(&checked) {
+                        return Err(checked);
+                    }
+                    // why: a worker that restarted mid-sync can pass probe right after, so retry once before failing.
+                    match self
+                        .sync_repo_to_worker(
+                            &state,
+                            &node_id,
+                            project,
+                            task.repo_id.as_deref(),
+                            &base_branch,
+                        )
+                        .await
+                    {
+                        Ok(sha) => sha,
+                        Err(retry_err) => {
+                            return Err(self
+                                .offline_if_unreachable(&state, &node_id, retry_err)
+                                .await);
+                        }
+                    }
+                }
             };
 
             let _ = store::update_task(

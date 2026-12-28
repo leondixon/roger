@@ -1658,3 +1658,225 @@ async fn bring_home_recovers_from_locked_rebasing_and_bisecting_remote_merge_wor
     worker_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn sync_project_to_worker_recovers_from_sync_origin_timeout_and_transient_drop() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    state.workers.set_git_sync_timings_for_test(
+        std::time::Duration::from_millis(120),
+        std::time::Duration::from_millis(10),
+    );
+
+    let bare_dir = tmp.join("origin-timeout.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let repo_dir = tmp.join("hub-repo-timeout");
+    init_temp_git_repo(&repo_dir);
+    let origin_url = bare_dir.to_string_lossy().to_string();
+    git_sync(&repo_dir, &["remote", "add", "origin", &origin_url]);
+    git_sync(&repo_dir, &["push", "-u", "origin", "main"]);
+    let base_sha = git_stdout(&repo_dir, &["rev-parse", "refs/heads/main"]);
+
+    let timeout_hits = Arc::new(AtomicUsize::new(0));
+    let timeout_state = MockWorkerState {
+        sync_origin_hits: timeout_hits.clone(),
+        seed_origin_hits: Arc::new(AtomicUsize::new(0)),
+        bundle_hits: Arc::new(AtomicUsize::new(0)),
+        last_sync_req: Arc::new(Mutex::new(None)),
+        sync_origin_mode: Arc::new(Mutex::new(MockSyncMode::NotFound)),
+    };
+
+    let slow_sync_origin = {
+        let hits = timeout_hits.clone();
+        move |AxumPath(_id): AxumPath<String>, Json(_req): Json<WorkerRepoSyncReq>| {
+            let hits = hits.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                StatusCode::OK
+            }
+        }
+    };
+
+    let worker_app = Router::new()
+        .route("/worker/repos/{id}/sync-origin", post(slow_sync_origin))
+        .route("/worker/repos/{id}/refs", get(mock_get_refs))
+        .route("/worker/repos/{id}/seed-origin", post(mock_seed_origin))
+        .route("/worker/repos/{id}/bundle", post(mock_upload_bundle))
+        .with_state(timeout_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        axum::serve(listener, worker_app).await.unwrap();
+    });
+
+    insert_online_worker(&state, "node_timeout", &format!("http://{worker_addr}"));
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "TimeoutRecover".to_string(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_timeout".to_string()),
+        })
+        .unwrap();
+
+    let returned_sha = state
+        .workers
+        .sync_project_to_worker(&state, "node_timeout", &project, "main")
+        .await
+        .unwrap();
+    assert_eq!(returned_sha, base_sha);
+    assert_eq!(timeout_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(timeout_state.seed_origin_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(timeout_state.bundle_hits.load(Ordering::SeqCst), 1);
+
+    let statuses = crate::coordination::orchestrator::origin_sync::list_origin_statuses(&state).await;
+    let entry = statuses.iter().find(|s| s.project_id == project.id).unwrap();
+    assert!(matches!(
+        entry.workers.as_slice(),
+        [(id, OriginSync::Unreachable { error })]
+            if id == "node_timeout" && error.to_ascii_lowercase().contains("timed out")
+    ));
+    worker_handle.abort();
+
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    let drop_attempts = Arc::new(AtomicUsize::new(0));
+    let drop_attempts_srv = drop_attempts.clone();
+    let drop_project_id = project.id.clone();
+    let drop_base_sha = base_sha.clone();
+    let drop_handle = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        loop {
+            let Ok((mut sock, _)) = drop_listener.accept().await else {
+                break;
+            };
+            let attempt = drop_attempts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            if attempt == 0 {
+                drop(sock);
+                continue;
+            }
+            let body = serde_json::to_string(&WorkerRepoSyncResp {
+                refs: WorkerRefsResponse {
+                    project_id: drop_project_id.clone(),
+                    has_repo: true,
+                    refs: BTreeMap::from([("refs/heads/main".to_string(), drop_base_sha.clone())]),
+                },
+                origin: OriginSync::UpToDate {
+                    sha: drop_base_sha.clone(),
+                },
+            })
+            .unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    insert_online_worker(&state, "node_drop", &format!("http://{drop_addr}"));
+    let retried_sha = state
+        .workers
+        .sync_project_to_worker(&state, "node_drop", &project, "main")
+        .await
+        .unwrap();
+    assert_eq!(retried_sha, base_sha);
+    assert_eq!(drop_attempts.load(Ordering::SeqCst), 2);
+
+    drop_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn execute_remote_turn_marks_worker_offline_when_sync_origin_unreachable() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    state.workers.set_git_sync_timings_for_test(
+        std::time::Duration::from_millis(150),
+        std::time::Duration::from_millis(10),
+    );
+
+    let bare_dir = tmp.join("origin-offline.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let repo_dir = tmp.join("hub-repo-offline");
+    init_temp_git_repo(&repo_dir);
+    let origin_url = bare_dir.to_string_lossy().to_string();
+    git_sync(&repo_dir, &["remote", "add", "origin", &origin_url]);
+    git_sync(&repo_dir, &["push", "-u", "origin", "main"]);
+
+    let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = unused.local_addr().unwrap();
+    drop(unused);
+
+    insert_online_worker(&state, "node_down", &format!("http://{closed_addr}"));
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "OfflineCheck".to_string(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_down".to_string()),
+        })
+        .unwrap();
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Offline worker dispatch".to_string(),
+            goal: "Queue instead of failing when worker drops".to_string(),
+            project_id: Some(project.id.clone()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let (acp_tx, _acp_rx) = mpsc::channel(8);
+    let (_cancel_tx, cancel_rx) = oneshot::channel();
+    let err = state
+        .workers
+        .execute_remote_turn(
+            state.clone(),
+            task,
+            "run_offline".to_string(),
+            "node_down".to_string(),
+            "do work".to_string(),
+            String::new(),
+            acp_tx,
+            cancel_rx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        crate::coordination::orchestrator::nodes::is_worker_offline_error(&err),
+        "expected WORKER_OFFLINE error, got: {err}"
+    );
+    let node = state.db.get_worker_node("node_down").unwrap().unwrap();
+    assert_eq!(node.status, WorkerNodeStatus::Offline);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

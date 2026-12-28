@@ -65,6 +65,7 @@ async fn sync_single_worker_origin(
         .http_client()
         .post(&sync_url)
         .bearer_auth(&token)
+        .timeout(state.workers.git_sync_timeout())
         .json(&req)
         .send()
         .await
@@ -83,7 +84,10 @@ async fn sync_single_worker_origin(
             }
         }
         Err(e) => OriginSync::Unreachable {
-            error: format!("Failed to reach worker sync-origin endpoint: {e}"),
+            error: format!(
+                "Failed to reach worker sync-origin endpoint: {}",
+                super::nodes::format_reqwest_error(&e)
+            ),
         },
     }
 }
