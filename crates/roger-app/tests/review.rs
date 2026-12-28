@@ -1638,6 +1638,84 @@ fn markdown_callouts_in_a_review_summary_are_regions_not_error_alerts() {
 }
 
 #[test]
+fn a_finished_or_failed_result_card_renders_its_markdown() {
+    let summary = "\
+### Capabilities Added
+- **Bold** outcome with `inline code`
+
+**Shared renderer:** one view for both cards.
+
+```ts
+const total: number = 1;
+```
+
+> [!TIP]
+> **Why / Mental model:** one renderer.
+
+> [!NOTE]
+> Context note.";
+    for status in [OrchTaskStatus::Completed, OrchTaskStatus::Failed] {
+        let mut finished = task();
+        finished.status = status;
+        finished.latest_summary = summary.into();
+        if status == OrchTaskStatus::Failed {
+            finished.error = Some(
+                "The worker's branch could not be brought back: Worker export-bundle failed".into(),
+            );
+        }
+        let mut app = harness(showing(finished, changes()));
+        let tree = app.render_frame().unwrap().ui_tree;
+
+        let labels: Vec<&str> = tree.nodes.iter().map(|node| node.label.as_str()).collect();
+        for marker in ["###", "**", "`", "[!TIP]", "[!NOTE]"] {
+            assert!(
+                !labels.iter().any(|label| label.contains(marker)),
+                "{marker} is shown literally in {labels:?}"
+            );
+        }
+        for shown in ["Capabilities Added", "Bold", "const total"] {
+            assert!(
+                labels.iter().any(|label| label.contains(shown)),
+                "{shown} is missing from {labels:?}"
+            );
+        }
+        for prefix in ["Tip: ", "Note: "] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|node| node.role == Role::Region && node.label.starts_with(prefix)),
+                "expected a {prefix:?} callout in {labels:?}"
+            );
+        }
+        if status == OrchTaskStatus::Failed {
+            for test_id in ["failed-retry", "failed-dismiss", "failed-open-activity"] {
+                assert!(tree.find_by_test_id(test_id).is_some(), "{test_id}");
+            }
+        }
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|node| node.role == Role::Button && node.label.starts_with("Copy"))
+            .unwrap_or_else(|| panic!("no Copy button in {labels:?}"))
+            .bounds;
+        app.take_effects();
+        run(
+            &mut app,
+            json!([{ "op": "click_point", "x": bounds.x + bounds.width / 2.0, "y": bounds.y + bounds.height / 2.0 }]),
+        );
+        let effects = app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                BackendEffect::Native(NativeAction::CopyText(code)) if code.contains("const total")
+            )),
+            "Copy did not copy the block: {effects:?}"
+        );
+        shots(&mut app, &format!("result-markdown-{status:?}"));
+    }
+}
+
+#[test]
 fn a_thread_with_unmerged_branch_and_no_worktree_path_shows_merge_to_main() {
     let mut branch_only = task();
     branch_only.title = "Plan: MCP harness for aoe Studio".into();
