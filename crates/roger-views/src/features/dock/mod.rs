@@ -8,8 +8,8 @@ pub use status::readout;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
-    PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode, ThreadsDockView, UiAction,
-    VectorPath, Wave,
+    PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode, ThreadsDockView,
+    UiAction, VectorPath, Wave,
 };
 use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -26,6 +26,7 @@ use roger_state::logic::threads::threads_hud::{
 const TITLEBAR: f32 = 44.0;
 const EDGE: f32 = 16.0;
 const ABOVE_LAUNCHER: f32 = 88.0;
+const COMPACT_BOTTOM: f32 = 104.0;
 
 pub(crate) fn is_expanded(ctx: &RenderCtx<'_>) -> bool {
     let has_recent = match ctx.precomputed_dock {
@@ -76,7 +77,12 @@ pub(crate) fn diagonal_hatch(width: f32, height: f32, color: Color) -> Element {
     Element::container(Role::Region)
         .with_style(
             LayoutStyle::default()
-                .pos_absolute(AbsoluteInset::new(Some(1.0), Some(1.0), Some(1.0), Some(1.0)))
+                .pos_absolute(AbsoluteInset::new(
+                    Some(1.0),
+                    Some(1.0),
+                    Some(1.0),
+                    Some(1.0),
+                ))
                 .clip(),
         )
         .with_radius(5.0)
@@ -308,7 +314,9 @@ fn header(dock: &Dock<'_, '_>) -> Element {
             None,
             dock.active,
         ),
-        ThreadsDockView::Recent => heading(ctx, "Threads", selection.visible_count, None, dock.active),
+        ThreadsDockView::Recent => {
+            heading(ctx, "Threads", selection.visible_count, None, dock.active)
+        }
     };
     let pad = if dock.elevated {
         Edges::new(8.0, 8.0, 6.0, 11.0)
@@ -334,7 +342,13 @@ fn header(dock: &Dock<'_, '_>) -> Element {
     let actions_opacity = ctx.ui.motion.value("dock:head-actions", target_opacity);
     let actions = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
-        .with_motion("dock:head-actions", target_opacity, target_opacity, 100, Ease::Out)
+        .with_motion(
+            "dock:head-actions",
+            target_opacity,
+            target_opacity,
+            100,
+            Ease::Out,
+        )
         .with_effects(actions_opacity, 0.0, 0.0)
         .child(
             small_button(
@@ -492,8 +506,13 @@ fn body(dock: &Dock<'_, '_>) -> Element {
         }
     }
 
-    let mut vlist = quiet_virtual_list(ctx.ui, "threads-list", items.len(), 38.0, ctx.tokens, |i| {
-        match items[i] {
+    let mut vlist = quiet_virtual_list(
+        ctx.ui,
+        "threads-list",
+        items.len(),
+        38.0,
+        ctx.tokens,
+        |i| match items[i] {
             DockItem::Header {
                 section,
                 count,
@@ -525,8 +544,8 @@ fn body(dock: &Dock<'_, '_>) -> Element {
                         .shrink(0.0),
                 )
                 .child(rows::task_row(dock, section, task)),
-        }
-    });
+        },
+    );
     vlist.style = LayoutStyle::column()
         .w_full()
         .padding(pad)
@@ -660,7 +679,10 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     let canvas_width = (ctx.viewport.width - 12.0).max(0.0);
     let layout = compute_threads_dock_layout(canvas_width);
     let elevated = ctx.state.threads_dock_view != ThreadsDockView::Recent;
-    let (target_width, lifted) = if elevated {
+    let compact = ctx.is_compact();
+    let (target_width, lifted) = if compact {
+        (ctx.viewport.width - 24.0, false)
+    } else if elevated {
         (
             layout.expanded_dock_width,
             layout.lift_expanded_dock_above_launcher,
@@ -700,7 +722,11 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         (false, false) => SlackDockState::None,
     };
     let canvas_height = (ctx.viewport.height - TITLEBAR - 6.0).max(0.0);
-    let height = compute_threads_dock_max_height(canvas_height, lifted, slack_state);
+    let height = if compact {
+        (ctx.viewport.height - 44.0 - 56.0 - COMPACT_BOTTOM - 8.0).max(200.0)
+    } else {
+        compute_threads_dock_max_height(canvas_height, lifted, slack_state)
+    };
     let mut card = Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -748,13 +774,19 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
     let sidebar = Element::column(Role::Region)
         .with_test_id("threads-sidebar")
         .with_label("Background threads");
-    let inset = AbsoluteInset::new(
-        slack_open.then_some(SLACK_PANEL_TOP),
-        Some(EDGE),
-        Some(bottom),
-        None,
-    );
-    let outer = if slack_open {
+    let inset = if compact {
+        AbsoluteInset::new(Some(0.0), Some(12.0), Some(COMPACT_BOTTOM), Some(12.0))
+    } else {
+        AbsoluteInset::new(
+            slack_open.then_some(SLACK_PANEL_TOP),
+            Some(EDGE),
+            Some(bottom),
+            None,
+        )
+    };
+    let outer = if compact {
+        width
+    } else if slack_open {
         width.max(SLACK_PANEL_WIDTH)
     } else {
         width
@@ -765,8 +797,12 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
                 .pos_absolute(inset)
                 .w(outer)
                 .gap(if slack_open { SLACK_PANEL_GAP } else { 6.0 })
-                .align(Align::End)
-                .justify(Justify::End),
+                .align(if compact { Align::Center } else { Align::End })
+                .justify(if compact {
+                    Justify::Start
+                } else {
+                    Justify::End
+                }),
         )
         .with_motion("dock:bottom", target_bottom, target_bottom, 180, Ease::Out)
         .children(crate::features::slack::section(ctx))
@@ -867,8 +903,8 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
     .map(|(mark, _, text)| (mark, text))
     .collect();
     if segments.is_empty() {
-        let done = threads.selection.visible.completed.len()
-            + threads.selection.visible.ended.len();
+        let done =
+            threads.selection.visible.completed.len() + threads.selection.visible.ended.len();
         let hidden = threads.selection.hidden_history.len();
         segments.push(if done > 0 {
             (PillMark::Dot(tokens.success, false), format!("{done} done"))
@@ -878,7 +914,10 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 format!("History ({hidden})"),
             )
         } else {
-            (PillMark::Dot(tokens.text_muted, false), "Threads".to_string())
+            (
+                PillMark::Dot(tokens.text_muted, false),
+                "Threads".to_string(),
+            )
         });
     }
     let summary = segments
@@ -943,9 +982,7 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
             );
         }
         let icon_el = match mark {
-            PillMark::Dot(color, true) => {
-                ctx.pulsing(dot(color), Wave::breathing(1.8))
-            }
+            PillMark::Dot(color, true) => ctx.pulsing(dot(color), Wave::breathing(1.8)),
             PillMark::Dot(color, false) => dot(color),
             PillMark::Icon(icon, color) => Element::icon(icon, color, 11.0),
         };
@@ -982,7 +1019,13 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
                 .align(Align::End)
                 .gap(8.0),
         )
-        .with_motion("dock-pill:bottom", target_bottom, target_bottom, 180, Ease::Out)
+        .with_motion(
+            "dock-pill:bottom",
+            target_bottom,
+            target_bottom,
+            180,
+            Ease::Out,
+        )
         .children(crate::features::slack::section(ctx))
         .children(slack_open.then(|| launcher_clearance(ctx, bottom)))
         .child(pill)

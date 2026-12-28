@@ -33,11 +33,11 @@ use roger_kit::{
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchPlanSideChat, OrchTask};
-use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, is_auto_fix_task, thread_ticket_id,
 };
+use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
 use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
 
@@ -70,7 +70,13 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
 
     let mut deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
-        .with_motion("deck-shell-width", target_width, target_width, 180, Ease::Out);
+        .with_motion(
+            "deck-shell-width",
+            target_width,
+            target_width,
+            180,
+            Ease::Out,
+        );
     if let Some(card) = active_card {
         let mut built = build_deck_card(ctx, card, active_idx, cards.len());
         crate::features::status_chips::chip_references(ctx, &card.task_id, &mut built, false);
@@ -82,7 +88,9 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
 
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);
-    let padding = if deck_is_over_orbit(ctx) {
+    let padding = if ctx.is_compact() {
+        Edges::new(6.0, anim_right, COMPACT_LAUNCHER_CLEARANCE, anim_left)
+    } else if deck_is_over_orbit(ctx) {
         let lift = if compute_threads_dock_layout(canvas_w).lift_pill_above_launcher {
             40.0
         } else {
@@ -93,7 +101,11 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         // why: the original pads the bottom by the left inset here, which sets the card's height.
         Edges::new(18.0, anim_right, anim_left, anim_right)
     };
-    let launcher_extra_h = crate::features::composer::launcher::launcher_layout(ctx).extra_height;
+    let launcher_extra_h = if ctx.is_compact() {
+        0.0
+    } else {
+        crate::features::composer::launcher::launcher_layout(ctx).extra_height
+    };
     let top_spacer = Element::container(Role::Region).with_style(
         LayoutStyle::default()
             .h(launcher_extra_h)
@@ -119,8 +131,20 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
                 .justify(Justify::Start)
                 .clip(),
         )
-        .with_motion("deck-stage-pad-left", left_inset, left_inset, 180, Ease::Out)
-        .with_motion("deck-stage-pad-right", right_inset, right_inset, 180, Ease::Out)
+        .with_motion(
+            "deck-stage-pad-left",
+            left_inset,
+            left_inset,
+            180,
+            Ease::Out,
+        )
+        .with_motion(
+            "deck-stage-pad-right",
+            right_inset,
+            right_inset,
+            180,
+            Ease::Out,
+        )
         .child(top_spacer)
         .child(deck_shell)
         .child(bottom_spacer)
@@ -133,9 +157,7 @@ pub(crate) fn active_card_max_width(ctx: &RenderCtx<'_>) -> f32 {
     let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
     let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let max_w = deck_max_width(ctx, wide, compare_wide);
-    (canvas_w - left_inset - right_inset)
-        .max(280.0)
-        .min(max_w)
+    (canvas_w - left_inset - right_inset).max(280.0).min(max_w)
 }
 
 const SIDE_PLAN_MIN: f32 = 480.0;
@@ -188,6 +210,9 @@ pub(super) fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32,
 }
 
 fn insets_around(ctx: &RenderCtx<'_>, card_max_w: f32) -> (f32, f32, f32) {
+    if ctx.is_compact() {
+        return (COMPACT_SIDE, COMPACT_SIDE, ctx.viewport.width);
+    }
     let canvas_w = (ctx.viewport.width - 12.0).max(320.0);
     let dock_open = crate::features::dock::is_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
@@ -228,11 +253,7 @@ fn insets_around(ctx: &RenderCtx<'_>, card_max_w: f32) -> (f32, f32, f32) {
     (left_inset, right_inset, canvas_w)
 }
 
-pub(super) fn deck_card_inner_width(
-    ctx: &RenderCtx<'_>,
-    wide: bool,
-    compare_wide: bool,
-) -> f32 {
+pub(super) fn deck_card_inner_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
     let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
     let max_w = deck_max_width(ctx, wide, compare_wide);
     let card_w = (canvas_w - left_inset - right_inset).max(280.0).min(max_w);
@@ -241,7 +262,10 @@ pub(super) fn deck_card_inner_width(
 
 fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
     if card.kind == DeckCardKind::Chat {
-        return (ctx.state.features.chats.chat_pane == ChatPane::Terminal, false);
+        return (
+            ctx.state.features.chats.chat_pane == ChatPane::Terminal,
+            false,
+        );
     }
     let Some(decision_id) = card.decision_id.as_deref() else {
         return (false, false);
@@ -256,8 +280,7 @@ fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
             let artifact = ctx.state.plan_artifact(decision_id, &card.task_id);
             let content = artifact.and_then(|artifact| artifact.content.as_deref());
             let documented = content.is_some_and(|content| !content.trim().is_empty());
-            let reading = ctx.state.plan_step == 0
-                && ctx.state.plan_reading(decision_id).comparing;
+            let reading = ctx.state.plan_step == 0 && ctx.state.plan_reading(decision_id).comparing;
             (
                 documented,
                 plan_side_chat(ctx, card).is_some() || (documented && reading),
@@ -268,6 +291,9 @@ fn card_widths(ctx: &RenderCtx<'_>, card: &DeckCard) -> (bool, bool) {
 }
 
 pub(super) fn deck_max_width(ctx: &RenderCtx<'_>, wide: bool, compare_wide: bool) -> f32 {
+    if ctx.is_compact() {
+        return ctx.viewport.width - 2.0 * COMPACT_SIDE;
+    }
     if compare_wide {
         (ctx.viewport.width * 0.95).min(1240.0)
     } else if wide {
@@ -314,7 +340,11 @@ fn build_deck_tab_pill(
     let (bg, border_color, fg) = if selected {
         (tokens.bg_surface, tokens.border_subtle, tokens.text_strong)
     } else if hovered {
-        (tokens.bg_surface_hover, Color::TRANSPARENT, tokens.text_primary)
+        (
+            tokens.bg_surface_hover,
+            Color::TRANSPARENT,
+            tokens.text_primary,
+        )
     } else {
         (Color::TRANSPARENT, Color::TRANSPARENT, tokens.text_muted)
     };
@@ -333,7 +363,12 @@ fn build_deck_tab_pill(
         .with_style(
             LayoutStyle::row()
                 .h(24.0)
-                .padding(Edges::new(0.0, if close.is_some() { 3.0 } else { 8.0 }, 0.0, 8.0))
+                .padding(Edges::new(
+                    0.0,
+                    if close.is_some() { 3.0 } else { 8.0 },
+                    0.0,
+                    8.0,
+                ))
                 .gap(6.0)
                 .align(Align::Center)
                 .justify(Justify::Center)
@@ -415,8 +450,62 @@ fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
 }
 
 const SCROLLBAR_LANE: f32 = 8.0;
+const COMPACT_SIDE: f32 = 6.0;
+const COMPACT_LAUNCHER_CLEARANCE: f32 = 104.0;
+
+fn compact_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
+    let tokens = ctx.tokens;
+    let mut header = Element::row(Role::Region)
+        .with_test_id("deck-header")
+        .with_label("Deck header")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(44.0)
+                .align(Align::Center)
+                .gap(2.0)
+                .shrink(0.0),
+        )
+        .child(deck_arrow_button(
+            "deck-prev",
+            "Previous card",
+            IconKind::ChevronLeft,
+            UiAction::PrevDeckCard,
+            active_idx == 0,
+            ctx,
+        ))
+        .child(label(
+            format!("{} of {}", active_idx + 1, cards.len()),
+            12.0,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ))
+        .child(deck_arrow_button(
+            "deck-next",
+            "Next card",
+            IconKind::ChevronRight,
+            UiAction::NextDeckCard,
+            active_idx + 1 >= cards.len(),
+            ctx,
+        ))
+        .child(roger_kit::spacer());
+    if let Some(card) = cards.get(active_idx).filter(|card| card.kind.closable()) {
+        header = header.child(deck_arrow_button(
+            &format!("deck-tab-close-{active_idx}"),
+            "Close card",
+            IconKind::X,
+            UiAction::DismissDeckCard(card.id.clone()),
+            false,
+            ctx,
+        ));
+    }
+    header
+}
 
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
+    if ctx.is_compact() {
+        return compact_deck_nav(ctx, cards, active_idx);
+    }
     let tokens = ctx.tokens;
     let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
     let mut pills = scroll_axis(pills_scroll, ScrollAxis::Horizontal);
@@ -485,7 +574,11 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 wrap: false,
             },
         )
-        .with_style(LayoutStyle::default().margin(Edges::new(0.0, 4.0, 0.0, 0.0)).shrink(0.0));
+        .with_style(
+            LayoutStyle::default()
+                .margin(Edges::new(0.0, 4.0, 0.0, 0.0))
+                .shrink(0.0),
+        );
 
         let mut arrows = Element::row(Role::Region)
             .with_style(LayoutStyle::row().align(Align::Center).gap(4.0).shrink(0.0))
@@ -541,13 +634,14 @@ fn deck_arrow_button(
 ) -> Element {
     let tokens = ctx.tokens;
     let hovered = !disabled && ctx.is_hovered(test_id);
+    let button_size = if ctx.is_compact() { 44.0 } else { 24.0 };
     let mut el = Element::row(Role::Button)
         .with_test_id(test_id)
         .with_label(accessible_label)
         .with_style(
             LayoutStyle::row()
-                .w(24.0)
-                .h(24.0)
+                .w(button_size)
+                .h(button_size)
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .shrink(0.0),
@@ -632,7 +726,9 @@ fn build_deck_card(
         shown.children.insert(1, strip);
     }
     if let Some(bar) = hold_bar(ctx, card) {
-        shown.children.insert(shown.children.len().saturating_sub(1), bar);
+        shown
+            .children
+            .insert(shown.children.len().saturating_sub(1), bar);
     }
     under_parent(ctx, card, shown)
 }
@@ -653,23 +749,24 @@ fn source_thread_chips(
             let source_ref = ctx.state.format_source_thread_ref(source_id);
             if auto_fix {
                 let chip_data = ctx.state.reference_chip(source_id, &source_ref);
-                let width = measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
-                    + 5.0
-                    + measure_head_text(
-                        &chip_data.name,
-                        FontKind::Sans.normal(),
-                        12.5,
-                        FontWeight::Medium,
-                    )
-                    + chip_data.status.as_deref().map_or(0.0, |status| {
-                        5.0 + measure_head_text(
-                            status,
+                let width =
+                    measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                        + 5.0
+                        + measure_head_text(
+                            &chip_data.name,
                             FontKind::Sans.normal(),
-                            11.5,
-                            FontWeight::Regular,
+                            12.5,
+                            FontWeight::Medium,
                         )
-                    })
-                    + 26.0;
+                        + chip_data.status.as_deref().map_or(0.0, |status| {
+                            5.0 + measure_head_text(
+                                status,
+                                FontKind::Sans.normal(),
+                                11.5,
+                                FontWeight::Regular,
+                            )
+                        })
+                        + 26.0;
                 let row = hstack(5.0)
                     .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
                     .child(
@@ -823,10 +920,7 @@ pub(super) fn build_card_head(
             let width =
                 measure_head_text(&t.title, FontKind::Sans.normal(), 11.0, FontWeight::Medium)
                     .min(260.0);
-            items.push(HeadItem::new(
-                title_el.with_tooltip(t.title.clone()),
-                width,
-            ));
+            items.push(HeadItem::new(title_el.with_tooltip(t.title.clone()), width));
         }
     }
 
@@ -871,7 +965,8 @@ pub(super) fn build_card_head(
             let models = ctx.state.features.settings.models.as_ref();
             let shown = format_task_routing_badge(t, models);
             let width =
-                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
+                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                    + 14.0;
             items.push(HeadItem::new(flag, width));
         }
     }
@@ -883,7 +978,11 @@ pub(super) fn build_card_head(
         .and_then(|decision_id| ctx.state.plan_artifact(decision_id, &card.task_id))
         .filter(|artifact| artifact.version >= 2)
     {
-        let suffix = if artifact.edited_by_user { " · You" } else { "" };
+        let suffix = if artifact.edited_by_user {
+            " · You"
+        } else {
+            ""
+        };
         let text = format!("v{}{suffix}", artifact.version);
         let width = measure_head_text(&text, FontKind::Mono.normal(), 11.0, FontWeight::SemiBold);
         items.push(HeadItem::new(
@@ -936,8 +1035,12 @@ pub(super) fn build_card_head(
         ))
         .child(pos_el);
 
-    let right_w = measure_head_text(&pos_text, FontKind::Mono.normal(), 11.0, FontWeight::Regular)
-        + 134.0
+    let right_w = measure_head_text(
+        &pos_text,
+        FontKind::Mono.normal(),
+        11.0,
+        FontWeight::Regular,
+    ) + 134.0
         + catch_up_w;
     let (wide, compare_wide) = card_widths(ctx, card);
     let left = wrap_head_items(
