@@ -744,16 +744,43 @@ pub fn flat_radio_option(
         FontWeight::Medium
     };
 
-    let mut top = hstack(8.0).child(label(label_text, 13.0, label_weight, tokens.text_strong));
+    let title = Element::text(
+        label_text,
+        TextStyle {
+            font: FontKind::Sans,
+            size: 13.0,
+            weight: label_weight,
+            line_height: 1.35,
+            color: tokens.text_strong,
+            align: TextAlign::Left,
+            wrap: true,
+        },
+    );
+    let mut top = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .align(Align::Center),
+        )
+        .child(title);
     if recommended {
         top = top.child(
             label("Recommended", 10.0, FontWeight::SemiBold, tokens.accent_text)
-                .with_letter_spacing_em(0.02),
+                .with_letter_spacing_em(0.02)
+                .with_style(LayoutStyle::default().shrink(0.0)),
         );
     }
 
     let mut body = Element::column(Role::Region)
-        .with_style(LayoutStyle::column().grow(1.0).gap(2.0))
+        .with_style(
+            LayoutStyle::column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(2.0),
+        )
         .child(top);
 
     if let Some(desc) = description {

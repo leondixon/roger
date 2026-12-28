@@ -8,8 +8,8 @@ use super::note::{
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
-    ResolvedTokens, Role, TextAlign, TextInputTarget, TextStyle, UiAction,
+    CardsAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role, TextAlign, TextStyle,
+    UiAction,
 };
 use roger_kit::{
     button_with_kbd, divider, flat_radio_option, label, rich::MarkdownView, scroll_area,
@@ -17,7 +17,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::OrchDecision;
-use roger_state::logic::plan::plan_card::{plan_questions, PLAN_OTHER_OPTION_ID};
+use roger_state::logic::plan::plan_card::PLAN_OTHER_OPTION_ID;
 use roger_state::DeckCard;
 
 pub(super) fn build_decision_card(
@@ -182,6 +182,15 @@ pub(super) fn build_decision_card(
         decision.is_some_and(|d| ctx.state.plan_step + 1 < d.questions.len());
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
     let draft = roger_state::features::cards::decision_draft_key(note_id);
+    let is_other = decision.is_some_and(|d| {
+        let qid = ctx.state.current_question_id(d);
+        ctx.state.is_option_selected(&d.id, qid, PLAN_OTHER_OPTION_ID)
+    });
+    let note_placeholder = if is_other {
+        "Write your custom answer for this decision…"
+    } else {
+        "Add a note or nuance for this decision… (optional)"
+    };
     let dec_body = scroll_scope(
         scroll_area(ctx.ui, "decision-card-body", tokens),
         ctx.ui,
@@ -212,12 +221,7 @@ pub(super) fn build_decision_card(
     let dec_stage = if picks_version {
         dec_body
     } else {
-        let dec_note = floating_note_dock(
-            ctx,
-            note_id,
-            "Add a note or nuance for this decision… (optional)",
-            "Send decision",
-        );
+        let dec_note = floating_note_dock(ctx, note_id, note_placeholder, "Send decision");
         floating_note_layer("decision-note-dock", dec_body, dec_note)
     };
 
@@ -271,11 +275,10 @@ pub(super) fn build_decision_card(
     };
     let has_selection = decision.is_some_and(|dec| {
         let answers = ctx.state.answers(&dec.id);
-        let qid = plan_questions(dec)
-            .get(ctx.state.plan_step)
-            .map(|q| q.id.as_str())
-            .unwrap_or(&dec.id);
-        answers.get(qid).is_some_and(|a| !a.option_id.is_empty())
+        let qid = ctx.state.current_question_id(dec);
+        answers
+            .get(qid)
+            .is_some_and(|a| !a.option_id.is_empty() && !a.is_custom())
     });
     let has_note = !ctx.state.decision_note(note_id).trim().is_empty()
         || ctx
@@ -323,7 +326,7 @@ pub(super) fn build_decision_card(
 }
 
 fn decision_option_list(ctx: &RenderCtx<'_>, dec: &OrchDecision, name: &str) -> Element {
-    decision_option_list_with(ctx, dec, name, true, true)
+    decision_option_list_with(ctx, dec, name, true)
 }
 
 pub(super) fn decision_option_list_with(
@@ -331,7 +334,6 @@ pub(super) fn decision_option_list_with(
     dec: &OrchDecision,
     name: &str,
     allow_custom_opt: bool,
-    show_inline_custom: bool,
 ) -> Element {
     let tokens = ctx.tokens;
     let question_id = ctx.state.current_question_id(dec);
@@ -372,15 +374,10 @@ pub(super) fn decision_option_list_with(
     }
     let other_id = format!("option-{}-other", dec.id);
     let writing = selected(PLAN_OTHER_OPTION_ID);
-    let other_desc = if show_inline_custom {
-        "Write your own answer."
-    } else {
-        "Write custom direction for this decision below."
-    };
-    list = list.child(flat_radio_option(
+    list.child(flat_radio_option(
         &other_id,
         "Something else",
-        Some(other_desc),
+        Some("Write custom direction for this decision below."),
         false,
         writing,
         UiAction::from(CardsAction::PickOption {
@@ -390,103 +387,5 @@ pub(super) fn decision_option_list_with(
         }),
         ctx.is_hovered(&other_id),
         tokens,
-    ));
-    if writing && show_inline_custom {
-        let custom_focused = ctx.state.active_input == TextInputTarget::CustomDecision
-            || ctx.is_focused("decision-custom-input");
-        let custom_box = build_inline_textbox(
-            "decision-custom-input",
-            &ctx.state.custom_decision_text,
-            "Type your custom instructions...",
-            custom_focused,
-            12.5,
-            UiAction::FocusInput(TextInputTarget::CustomDecision),
-            tokens,
-        )
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_h(32.0)
-                .padding(Edges::xy(10.0, 6.0))
-                .gap(2.0)
-                .align(Align::Center),
-        )
-        .with_background(tokens.bg_composer)
-        .with_border(Border::new(
-            1.0,
-            if custom_focused {
-                tokens.accent_border
-            } else {
-                tokens.border_medium
-            },
-        ))
-        .with_radius(7.0);
-        let custom_wrap = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::new(0.0, 22.0, 12.0, 48.0))
-                    .shrink(0.0),
-            )
-            .child(custom_box);
-        list = list.child(custom_wrap);
-    }
-    list
-}
-
-fn build_inline_textbox(
-    test_id: &str,
-    value: &str,
-    placeholder: &str,
-    focused: bool,
-    font_size: f32,
-    action: UiAction,
-    tokens: &ResolvedTokens,
-) -> Element {
-    let caret = Element::container(Role::Region)
-        .with_style(LayoutStyle::default().w(1.5).h(font_size + 3.0).shrink(0.0))
-        .with_background(tokens.accent_color)
-        .with_radius(1.0);
-
-    let mut el = Element::row(Role::TextBox)
-        .with_test_id(test_id)
-        .with_label(placeholder)
-        .with_value(value.to_string())
-        .with_action(action)
-        .with_focusable(true)
-        .with_focused(focused)
-        .with_cursor(CursorKind::Text)
-        .with_style(
-            LayoutStyle::row()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(24.0)
-                .gap(2.0)
-                .align(Align::Center)
-                .clip(),
-        );
-
-    if value.is_empty() {
-        if focused {
-            el = el.child(caret);
-        }
-        el = el.child(label(
-            placeholder,
-            font_size,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
-    } else {
-        el = el.child(label(
-            value,
-            font_size,
-            FontWeight::Regular,
-            tokens.text_primary,
-        ));
-        if focused {
-            el = el.child(caret);
-        }
-    }
-
-    el
+    ))
 }

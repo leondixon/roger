@@ -2029,3 +2029,106 @@ Every workspace can join a 7-day opt-in preview.";
     );
     assert_eq!(app.state().plan_step, 0);
 }
+
+#[test]
+fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_else() {
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-dec-ui".into(),
+        title: "Container width".into(),
+        status: OrchTaskStatus::NeedsDecision,
+        ..Default::default()
+    }];
+    let long_desc = "Keep the current 1680px centered container and ambient Orbit starfield/glow across all views without shifting any existing breakpoints or collapsing the inspector panel.";
+    state.decisions = vec![OrchDecision {
+        id: "dec-ui-1".into(),
+        task_id: "task-dec-ui".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Layout container width".into(),
+        question: "How should wide screens frame the workspace?".into(),
+        options: vec![
+            OrchDecisionOption {
+                id: "opt_a".into(),
+                label: "Keep 1680px container".into(),
+                description: Some(long_desc.into()),
+                recommended: true,
+            },
+            OrchDecisionOption {
+                id: "opt_b".into(),
+                label: "Full bleed".into(),
+                description: Some(
+                    "Keep the ambient Orbit starfield/glow subtle while letting content fill the entire viewport width on ultrawide monitors."
+                        .into(),
+                ),
+                recommended: false,
+            },
+        ],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1100.0, 820.0));
+    let frame = app.render_frame().unwrap();
+    let option = frame
+        .ui_tree
+        .find_by_test_id("option-dec-ui-1-opt_a")
+        .expect("option row");
+    let option_right = option.bounds.x + option.bounds.width;
+    let mut saw_desc = false;
+    let mut stack = vec![option];
+    while let Some(node) = stack.pop() {
+        let node_right = node.bounds.x + node.bounds.width;
+        assert!(
+            node_right <= option_right + 0.5,
+            "child {:?} ({:?}) overflowed option right edge: {} > {}",
+            node.role,
+            node.label,
+            node_right,
+            option_right
+        );
+        if node.label.contains("Keep the current 1680px") {
+            saw_desc = true;
+            assert!(
+                node.bounds.height > 24.0,
+                "expected long option description to wrap onto multiple lines, got height {}",
+                node.bounds.height
+            );
+        }
+        stack.extend(
+            node.children
+                .iter()
+                .filter_map(|&id| frame.ui_tree.get(id)),
+        );
+    }
+    assert!(saw_desc, "long description node should be present in option row");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "option-dec-ui-1-other" },
+            { "op": "assert_absent", "test_id": "decision-custom-input" },
+            { "op": "assert_focus", "test_id": "note:dec-ui-1" }
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert!(
+        tree.contains("Write your custom answer for this decision…"),
+        "expected bottom note placeholder to update for Something else:\n{tree}"
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "type_text", "text": "Use 1440px max-width with subtle glow" },
+            { "op": "click", "test_id": "decision-approve" }
+        ]),
+    );
+    let decision = &app.state().decisions[0];
+    assert_eq!(decision.outcome.as_deref(), Some("approved"));
+    assert_eq!(
+        decision.answer.as_deref(),
+        Some("Use 1440px max-width with subtle glow")
+    );
+}
