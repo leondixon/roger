@@ -615,7 +615,6 @@ fn resting_pill(
     let busy = ctx.state.is_thread_busy(&task.id);
     let has_card = dock.threads.card_index(&task.id).is_some();
     let blocked = section == ThreadDockSection::Blocked;
-    let queued = section == ThreadDockSection::Queued;
     let resumable = can_resume(task, has_card);
     if blocked {
         let id = &task.id;
@@ -633,9 +632,6 @@ fn resting_pill(
             },
             false,
         ));
-    }
-    if queued {
-        return Some(start_now(ctx, task, busy, 4.0));
     }
     if let Some(merge) = merge_pill(ctx, task) {
         return Some(merge);
@@ -1222,21 +1218,22 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             } else {
                 blend(base_bg, tokens.text_primary, 0.045)
             };
+            let inset_v = if crew_highlight.is_some() { 1.0 } else { 0.0 };
             let fade_strip = |alpha: f32, w: f32| {
                 Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
+                    .with_style(LayoutStyle::default().w(w).h_full().shrink(0.0))
                     .with_background(fade_bg.with_alpha(alpha))
             };
             let mut overlay = Element::row(Role::Region)
                 .with_style(
                     LayoutStyle::row()
                         .pos_absolute(AbsoluteInset::new(
-                            Some(0.0),
-                            Some(3.0),
-                            Some(0.0),
+                            Some(inset_v),
+                            Some(inset_v),
+                            Some(inset_v),
                             None,
                         ))
-                        .align(Align::Center),
+                        .align(Align::Stretch),
                 )
                 .child(fade_strip(0.08, 2.0))
                 .child(fade_strip(0.23, 2.0))
@@ -1249,8 +1246,8 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
                     Element::row(Role::Region)
                         .with_style(
                             LayoutStyle::row()
-                                .h(22.0)
-                                .padding(Edges::new(0.0, 0.0, 0.0, 3.0))
+                                .h_full()
+                                .padding(Edges::new(0.0, 3.0, 0.0, 3.0))
                                 .gap(1.0)
                                 .align(Align::Center),
                         )
