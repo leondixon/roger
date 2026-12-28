@@ -121,6 +121,7 @@ impl AppState {
         self.enqueue(ChatCommand::Approvals {});
         self.enqueue(McpCommand::ListSetups {});
         self.enqueue(WorkerCommand::ListPairCards {});
+        self.enqueue(RunCommand::ListTerminalCards {});
         self.enqueue(McpCommand::SignIns {});
         self.enqueue(ProjectCommand::OriginStatuses {});
         if self.features.settings.models.is_some() {
