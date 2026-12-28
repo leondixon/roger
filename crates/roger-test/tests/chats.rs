@@ -962,7 +962,8 @@ fn a_passage_of_an_artifact_can_also_be_quoted_to_the_thread() {
     frame(&mut harness);
     pick_words(&mut harness, "Add a flush");
     shoot(&mut harness, "selection-artifact");
-    assert!(shown(&mut harness, "artifact-quote"));
+    assert!(shown(&mut harness, "artifact-annotate"));
+    assert!(shown(&mut harness, "selection-quote"));
     click(&mut harness, "selection-quote");
     frame(&mut harness);
     assert!(harness.state().inspector_input_text.contains('“'));
@@ -1017,7 +1018,7 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
             "- Stopped GitHub-style markdown callouts (`[!TIP]`) from triggering false errors.",
             "- Preserved accessible callout labels while keeping real error banners reported.",
             "",
-            "### Domains & Subdomains",
+            "### Data Contracts",
             "- **Shared Packages / Roger Kit** — Callout blocks now use `Role::Region`.",
             "",
             "> [!TIP]",

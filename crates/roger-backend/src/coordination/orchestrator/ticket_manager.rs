@@ -1622,10 +1622,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        let blocker = f.thread();
+        let local_thread = || {
+            store::create_task(
+                &f.state.db,
+                CreateOrchTaskParams {
+                    title: "Local thread".into(),
+                    goal: "Work".into(),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    requested_node_id: Some("local".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+
+        let blocker = local_thread();
         assert_eq!(f.start(&blocker, Vec::new()).await.status, OrchTaskStatus::Running);
 
-        let local_only_cap = f.thread();
+        let local_only_cap = local_thread();
         assert_eq!(f.start(&local_only_cap, Vec::new()).await.status, OrchTaskStatus::Queued);
 
         let auto_cap = store::create_task(
@@ -1681,7 +1697,7 @@ mod tests {
             .ingest_sample(99.0, None, None, 20.0, 6.4, 32.0, &settings, 1, 2);
         assert!(f.state.compute.is_metric_throttled(&settings));
 
-        let local_only_compute = f.thread();
+        let local_only_compute = local_thread();
         assert!(admit_or_queue_task(&f.state, &local_only_compute, "local".into(), false)
             .await
             .unwrap());
