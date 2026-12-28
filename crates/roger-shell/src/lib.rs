@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, unused_imports, reason = "only the macOS build uses these")
+)]
+
 pub mod a11y;
 pub mod clipboard;
 pub mod dialogs;
