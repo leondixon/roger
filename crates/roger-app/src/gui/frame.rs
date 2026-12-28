@@ -522,6 +522,9 @@ fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
     let id = node.test_id.as_deref().unwrap_or_default();
     if id.starts_with("toast")
         || id.starts_with("worker-update-error-")
+        || id.starts_with("worker-last-error-")
+        || id.starts_with("worker-origin-error-")
+        || id.starts_with("worker-load-reason-")
         || id.ends_with(":discard")
         || id.contains("-confirm-")
         || matches!(
@@ -1301,6 +1304,8 @@ mod tests {
             roger_protocol::WorkerNodeView {
                 id: "mini".into(),
                 name: "Mac Mini".into(),
+                status: roger_protocol::WorkerNodeStatus::Offline,
+                last_error: Some("Worker unreachable (connection timed out)".into()),
                 mismatch: Some(roger_protocol::WorkerMismatchKind::BuildMismatch),
                 update_available: true,
                 update_status: roger_protocol::WorkerUpdateStatus {
@@ -1316,9 +1321,32 @@ mod tests {
                 name: "omarchy".into(),
                 mismatch: Some(roger_protocol::WorkerMismatchKind::PlatformMismatch),
                 update_available: true,
+                telemetry: roger_protocol::WorkerTelemetry {
+                    load: Some(roger_protocol::WorkerLoad {
+                        stage: roger_protocol::LoadStage::Pausing,
+                        reason: Some("RAM above 90% cap".into()),
+                        since: None,
+                        caps: roger_protocol::LoadCaps::default(),
+                    }),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         ];
+        state.project_origin_statuses.insert(
+            "proj_1".into(),
+            roger_protocol::ProjectOriginStatus {
+                project_id: "proj_1".into(),
+                origin_url: None,
+                hub: roger_protocol::BaseSyncOutcome::UpToDate,
+                workers: vec![(
+                    "mini".into(),
+                    roger_protocol::OriginSync::AuthFailed {
+                        error: "Permission denied (publickey)".into(),
+                    },
+                )],
+            },
+        );
 
         let main_frame = render(&state);
         let main_banner = main_frame
@@ -1347,10 +1375,25 @@ mod tests {
             .find_by_test_id("worker-update-error-mini")
             .expect("worker update error banner");
         assert_eq!(worker_err.role, Role::Alert);
+        let last_err = workers_frame
+            .ui_tree
+            .find_by_test_id("worker-last-error-mini")
+            .expect("worker last error banner");
+        assert_eq!(last_err.role, Role::Alert);
+        let origin_err = workers_frame
+            .ui_tree
+            .find_by_test_id("worker-origin-error-mini")
+            .expect("worker origin error banner");
+        assert_eq!(origin_err.role, Role::Alert);
+        let load_err = workers_frame
+            .ui_tree
+            .find_by_test_id("worker-load-reason-omarchy")
+            .expect("worker load pausing banner");
+        assert_eq!(load_err.role, Role::Alert);
         let settings_alerts = inline_errors(&workers_frame.ui_tree, None);
         assert!(
             settings_alerts.is_empty(),
-            "expected worker update error banner not to be reported, got {settings_alerts:?}"
+            "expected worker status error banners not to be reported, got {settings_alerts:?}"
         );
         state.report_alerts(settings_alerts);
         assert!(drain_reports(&mut state).is_empty());
