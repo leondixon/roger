@@ -3,6 +3,7 @@ use super::locate::augmented_path_os;
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
+use roger_protocol::BlockDelivery;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -29,6 +30,11 @@ const SCRIPT_PATH_MARKER: &str = "__ROGER_SCRIPT_PATH__";
 const SCRIPT_PATH_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const PROMPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
+const BRACKETED_PASTE_WAIT_LIMIT: Duration = Duration::from_secs(3);
+const BRACKETED_PASTE_ON: &[u8] = b"\x1b[?2004h";
+const BRACKETED_PASTE_OFF: &[u8] = b"\x1b[?2004l";
+const UNPASTEABLE_BLOCK_NOTICE: &str = "\r\nRoger didn't send this block: this shell can't receive a multi-line paste. Use Copy instead.\r\n";
+
 static SCRIPT_SEARCH_PATH: OnceCell<OsString> = OnceCell::const_new();
 
 pub use roger_protocol::{TerminalBufferResponse, TerminalSessionInfo};
@@ -40,6 +46,45 @@ pub struct CreateTerminalReq {
     pub initial_command: Option<String>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingBlock {
+    pub code: String,
+    pub delivery: BlockDelivery,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BlockInput {
+    Type(Vec<u8>),
+    Refuse(&'static str),
+}
+
+pub(crate) fn bracketed_paste_enabled(output: &[u8]) -> bool {
+    let last = |needle: &[u8]| output.windows(needle.len()).rposition(|w| w == needle);
+    last(BRACKETED_PASTE_ON) > last(BRACKETED_PASTE_OFF)
+}
+
+pub(crate) async fn block_input(
+    block: &PendingBlock,
+    mut paste_enabled: impl FnMut() -> Option<bool> + Send,
+) -> Option<BlockInput> {
+    let started = tokio::time::Instant::now();
+    let mut bracketed = paste_enabled()?;
+    while !bracketed && started.elapsed() < BRACKETED_PASTE_WAIT_LIMIT {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        bracketed = paste_enabled()?;
+    }
+    let run = block.delivery == BlockDelivery::Run;
+    let (input, enter) = if bracketed {
+        (format!("\x1b[200~{}\x1b[201~", block.code), "\r")
+    } else if block.code.contains('\n') {
+        return Some(BlockInput::Refuse(UNPASTEABLE_BLOCK_NOTICE));
+    } else {
+        (block.code.clone(), "\n")
+    };
+    let enter = if run { enter } else { "" };
+    Some(BlockInput::Type(format!("{input}{enter}").into_bytes()))
 }
 
 pub type TerminalOutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
@@ -379,16 +424,20 @@ fn spawn_pty_process(
     Ok((master_fd, read_fd, child))
 }
 
-pub(crate) fn spawn_pty_shell_with_env(
+pub(crate) fn spawn_login_shell(
     cwd: &str,
     cols: u16,
     rows: u16,
     extra_env: &[(&str, &str)],
+    for_block: bool,
 ) -> Result<(RawFd, RawFd, Child), String> {
     let shell = default_shell();
     let mut cmd = Command::new(&shell);
     if shell.ends_with("zsh") || shell.ends_with("bash") {
         cmd.arg("-l");
+    }
+    if for_block && shell.ends_with("zsh") {
+        cmd.args(["-o", "interactivecomments"]);
     }
     cmd.current_dir(cwd)
         .env_remove(BACKEND_AUTH_TOKEN_ENV)
@@ -624,6 +673,21 @@ pub async fn script_search_path() -> &'static OsString {
         .await
 }
 
+fn record_output(session: &StdMutex<SessionInner>, events: &EventHub, id: &str, chunk: &[u8]) {
+    if let Ok(mut guard) = session.lock() {
+        guard.last_activity = Instant::now();
+        guard.scrollback.extend_from_slice(chunk);
+        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+            guard.scrollback.drain(0..excess);
+        }
+    }
+    events.publish(ServerEvent::TerminalOutput {
+        id: id.to_string(),
+        data_b64: STANDARD.encode(chunk),
+    });
+}
+
 fn script_command(
     cwd: &str,
     script_path: &Path,
@@ -687,6 +751,23 @@ impl TerminalManager {
         req: CreateTerminalReq,
         extra_env: &[(&str, &str)],
     ) -> Result<TerminalSessionInfo, String> {
+        self.open_shell_session(req, extra_env, None).await
+    }
+
+    pub async fn create_block_session(
+        &self,
+        req: CreateTerminalReq,
+        block: PendingBlock,
+    ) -> Result<TerminalSessionInfo, String> {
+        self.open_shell_session(req, &[], Some(block)).await
+    }
+
+    async fn open_shell_session(
+        &self,
+        req: CreateTerminalReq,
+        extra_env: &[(&str, &str)],
+        block: Option<PendingBlock>,
+    ) -> Result<TerminalSessionInfo, String> {
         let cwd = resolve_cwd(req.cwd.as_deref());
         let cols = req.cols.unwrap_or(DEFAULT_COLS).clamp(10, 500);
         let rows = req.rows.unwrap_or(DEFAULT_ROWS).clamp(2, 200);
@@ -695,11 +776,12 @@ impl TerminalManager {
             .as_deref()
             .and_then(extract_runnable_command);
 
-        let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, extra_env)?;
+        let (master_fd, read_fd, mut child) =
+            spawn_login_shell(&cwd, cols, rows, extra_env, block.is_some())?;
         let child_pid = child.id();
-        // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell_with_env`.
+        // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_login_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
-        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell_with_env`.
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_login_shell`.
         let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
@@ -741,19 +823,7 @@ impl TerminalManager {
             .name(format!("pty-read-{}", &reader_id[..8]))
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
-                    if let Ok(mut guard) = reader_inner.lock() {
-                        guard.last_activity = Instant::now();
-                        guard.scrollback.extend_from_slice(chunk);
-                        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                            guard.scrollback.drain(0..excess);
-                        }
-                    }
-                    let data_b64 = STANDARD.encode(chunk);
-                    reader_events.publish(ServerEvent::TerminalOutput {
-                        id: reader_id.clone(),
-                        data_b64,
-                    });
+                    record_output(&reader_inner, &reader_events, &reader_id, chunk);
                 });
 
                 let exit_code = child.wait().ok().map(|s| {
@@ -789,7 +859,38 @@ impl TerminalManager {
             });
         }
 
+        if let Some(block) = block {
+            let mgr = self.clone();
+            let sid = id.clone();
+            tokio::spawn(async move { mgr.deliver_block(&sid, block).await });
+        }
+
         Ok(info)
+    }
+
+    async fn deliver_block(&self, id: &str, block: PendingBlock) {
+        if !self.wait_for_prompt(id).await {
+            return;
+        }
+        let Some(session) = self.sessions.lock().await.get(id).cloned() else {
+            return;
+        };
+        let paste_enabled = || {
+            let guard = session.lock().ok()?;
+            guard.write_file.as_ref()?;
+            Some(bracketed_paste_enabled(&guard.scrollback))
+        };
+        match block_input(&block, paste_enabled).await {
+            Some(BlockInput::Type(bytes)) => {
+                if let Err(err) = self.write_input(id, &bytes).await {
+                    eprintln!("[terminal] could not send a block to {id}: {err}");
+                }
+            }
+            Some(BlockInput::Refuse(notice)) => {
+                record_output(&session, &self.events, id, notice.as_bytes());
+            }
+            None => {}
+        }
     }
 
     /// Returns false if the session ended first, so there is nothing left to type into.
@@ -900,19 +1001,7 @@ impl TerminalManager {
             .name(format!("pty-script-{}", &reader_id[..8]))
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
-                    if let Ok(mut guard) = reader_inner.lock() {
-                        guard.last_activity = Instant::now();
-                        guard.scrollback.extend_from_slice(chunk);
-                        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                            guard.scrollback.drain(0..excess);
-                        }
-                    }
-                    let data_b64 = STANDARD.encode(chunk);
-                    reader_events.publish(ServerEvent::TerminalOutput {
-                        id: reader_id.clone(),
-                        data_b64,
-                    });
+                    record_output(&reader_inner, &reader_events, &reader_id, chunk);
                 });
 
                 let exit_code = child.wait().ok().map(|s| {

@@ -1,3 +1,4 @@
+use crate::worker::git_sync;
 use crate::worker::protocol::{
     WorkerCreateTerminalReq, WorkerCreateTerminalResp, WorkerTerminalHubMsg,
     WorkerTerminalWorkerMsg,
@@ -5,17 +6,21 @@ use crate::worker::protocol::{
 use crate::vault::drops::{KEYS_DONE_ENV, KEY_FILE_ENV_PREFIX};
 use crate::workspace::terminal::{
     default_shell, pty_left_canonical_mode, resolve_cwd, run_pty_batch_reader, set_pty_size,
-    spawn_pty_shell_with_env, terminate_pid_tree, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
+    spawn_login_shell, terminate_pid_tree, block_input, bracketed_paste_enabled, BlockInput,
+    PendingBlock, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
 };
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::StatusCode;
 use futures_util::StreamExt;
-use roger_protocol::{TerminalEndReason, MAX_TERMINALS_PER_MACHINE};
+use roger_protocol::{
+    delivery_for, validate_block, BlockDelivery, TerminalEndReason, MAX_TERMINALS_PER_MACHINE,
+};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -110,6 +115,23 @@ type SessionMap = HashMap<String, Arc<StdMutex<WorkerTerminalSession>>>;
 #[derive(Clone)]
 pub struct WorkerTerminalManager {
     sessions: Arc<StdMutex<SessionMap>>,
+    data_dir: Option<PathBuf>,
+}
+
+fn record_output(session: &StdMutex<WorkerTerminalSession>, chunk: &[u8]) {
+    let mut guard = session.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.running {
+        return;
+    }
+    guard.last_activity = Instant::now();
+    guard.scrollback.extend_from_slice(chunk);
+    if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+        let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+        guard.scrollback.drain(0..excess);
+    }
+    if let Some((_, ref tx)) = guard.live_tx {
+        let _ = tx.send(TerminalStreamEvent::Output(chunk.to_vec()));
+    }
 }
 
 fn is_bidi_override(c: char) -> bool {
@@ -159,7 +181,15 @@ impl WorkerTerminalManager {
             let weak = Arc::downgrade(&sessions);
             handle.spawn(reaper_loop(weak, config));
         }
-        Self { sessions }
+        Self {
+            sessions,
+            data_dir: None,
+        }
+    }
+
+    pub fn in_data_dir(mut self, data_dir: PathBuf) -> Self {
+        self.data_dir = Some(data_dir);
+        self
     }
 
     pub fn open_count(&self) -> u32 {
@@ -200,6 +230,30 @@ impl WorkerTerminalManager {
             Some(raw) => validate_terminal_command(raw).map_err(WorkerTerminalError::BadRequest)?,
             None => None,
         };
+        if req.block.is_some() && runnable_cmd.is_some() {
+            return Err(WorkerTerminalError::BadRequest(
+                "A terminal can't have both a command and a block".to_string(),
+            ));
+        }
+        let block = match req.block.as_ref() {
+            Some(block) => {
+                let code = validate_block(&block.lang, &block.code)
+                    .map_err(WorkerTerminalError::BadRequest)?;
+                let delivery = match block.delivery {
+                    BlockDelivery::Run => delivery_for(&code),
+                    BlockDelivery::Paste => BlockDelivery::Paste,
+                };
+                Some(PendingBlock { code, delivery })
+            }
+            None => None,
+        };
+        let worktree = match (&block, &req.folder, &self.data_dir) {
+            (Some(_), Some(folder), Some(data_dir)) => Some(
+                git_sync::worktree_path(data_dir, &folder.repo_slug, &folder.branch)
+                    .map_err(WorkerTerminalError::BadRequest)?,
+            ),
+            _ => None,
+        };
         let key_files: Vec<(&str, &str)> = req
             .key_files
             .iter()
@@ -234,14 +288,15 @@ impl WorkerTerminalManager {
 
         let cols = req.cols.clamp(10, 500);
         let rows = req.rows.clamp(2, 200);
-        let cwd = resolve_cwd(None);
+        let cwd = resolve_cwd(worktree.as_deref().and_then(|path| path.to_str()));
 
-        let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, &key_files)
-            .map_err(WorkerTerminalError::Internal)?;
+        let (master_fd, read_fd, mut child) =
+            spawn_login_shell(&cwd, cols, rows, &key_files, block.is_some())
+                .map_err(WorkerTerminalError::Internal)?;
         let child_pid = child.id();
-        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_shell_with_env`.
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_login_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
-        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell_with_env`.
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_login_shell`.
         let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let now = Instant::now();
@@ -287,21 +342,7 @@ impl WorkerTerminalManager {
         if let Err(e) = std::thread::Builder::new()
             .name(format!("wpty-{thread_label}"))
             .spawn(move || {
-                run_pty_batch_reader(read_file, |chunk| {
-                    let mut guard = reader_inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if !guard.running {
-                        return;
-                    }
-                    guard.last_activity = Instant::now();
-                    guard.scrollback.extend_from_slice(chunk);
-                    if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                        let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                        guard.scrollback.drain(0..excess);
-                    }
-                    if let Some((_, ref tx)) = guard.live_tx {
-                        let _ = tx.send(TerminalStreamEvent::Output(chunk.to_vec()));
-                    }
-                });
+                run_pty_batch_reader(read_file, |chunk| record_output(&reader_inner, chunk));
 
                 let exit_code = child.wait().ok().map(|s| {
                     s.code()
@@ -340,13 +381,51 @@ impl WorkerTerminalManager {
             });
         }
 
+        let folder = block.is_some().then(|| cwd.clone());
+        if let Some(block) = block {
+            let mgr = self.clone();
+            let sid = id.clone();
+            tokio::spawn(async move { mgr.deliver_block(&sid, block).await });
+        }
+
         Ok(WorkerCreateTerminalResp {
             id,
             account: current_account_name(),
             cols,
             rows,
-            folder: None,
+            folder,
         })
+    }
+
+    async fn deliver_block(&self, id: &str, block: PendingBlock) {
+        if !self.wait_for_prompt(id).await {
+            return;
+        }
+        let session = {
+            let guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(id).cloned()
+        };
+        let Some(session) = session else {
+            return;
+        };
+        let paste_enabled = || {
+            let guard = session.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .running
+                .then(|| bracketed_paste_enabled(&guard.scrollback))
+        };
+        match block_input(&block, paste_enabled).await {
+            Some(BlockInput::Type(bytes)) => {
+                if let Err(err) = self.write_input(id, &bytes).await {
+                    eprintln!(
+                        "[worker-terminal] could not send a block to {id}: {}",
+                        err.message()
+                    );
+                }
+            }
+            Some(BlockInput::Refuse(notice)) => record_output(&session, notice.as_bytes()),
+            None => {}
+        }
     }
 
     async fn wait_for_prompt(&self, id: &str) -> bool {
@@ -1080,6 +1159,8 @@ mod tests {
             })
         };
         let request = |id: &str, idle_timeout_secs| WorkerCreateTerminalReq {
+            block: None,
+            folder: None,
             id: id.to_string(),
             command: None,
             cols: 80,
@@ -1338,6 +1419,8 @@ mod tests {
         let file = dir.join("key");
         let mgr = WorkerTerminalManager::with_config(WorkerTerminalConfig::default());
         let open = |id: &str, name: &str| WorkerCreateTerminalReq {
+            block: None,
+            folder: None,
             id: id.to_string(),
             command: Some("echo fake-worker-value > \"$ROGER_KEY_FILE_DEMO_SESSION\"".to_string()),
             cols: 80,
