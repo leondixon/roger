@@ -6,7 +6,7 @@ mod catch_up;
 mod decision;
 mod deck;
 mod failed;
-mod head;
+pub(crate) mod head;
 mod hold;
 mod mcp;
 mod note;

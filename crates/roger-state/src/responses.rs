@@ -143,7 +143,9 @@ impl AppState {
                     self.set_success_toast("Autonomous mode enabled — auto-resolved pending card");
                 }
             }
-            TaskReply::SetLoop(reply) | TaskReply::StopLoop(reply) => {
+            TaskReply::SetNode(reply)
+            | TaskReply::SetLoop(reply)
+            | TaskReply::StopLoop(reply) => {
                 self.receive_task(reply.task);
             }
             TaskReply::CheckMerge(reply) => {

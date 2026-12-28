@@ -1,12 +1,14 @@
 use super::deck::deck_card_inner_width;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab,
-    ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
+    AnchorTo, Border, Color, CursorKind, DockAction, Edges, FontKind, FontWeight, IconKind,
+    InspectorTab, ResolvedTokens, Role, TextAlign, TextMeasurer, TextStyle, ThemeMode, UiAction,
+    UiCommand,
 };
-use roger_kit::{button, hstack, status_dot, ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::OrchTask;
+use roger_kit::{button, hstack, menu, status_dot, ButtonVariant, MenuItem, Tone};
+use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
+use roger_protocol::{NodeRoutingMode, OrchTask, WorkerNodeStatus};
+use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
 use roger_state::logic::threads::routing_feedback::{
     format_task_routing_badge, task_routing_escalation_note,
@@ -255,6 +257,190 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             ))
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
+}
+
+const LOCAL_NODE: &str = "local";
+const CARD_NODE_CHIP: &str = "card-node-chip";
+const CARD_NODE_MENU: &str = "card-node-menu";
+
+fn worker_status_color(status: WorkerNodeStatus, tokens: &ResolvedTokens) -> Color {
+    match status {
+        WorkerNodeStatus::Online => tokens.success,
+        WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => tokens.text_muted,
+    }
+}
+
+pub(crate) fn node_label(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> String {
+    match node_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+    {
+        None => "Auto".to_string(),
+        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => "This Mac".to_string(),
+        Some(id) => ctx
+            .state
+            .workers
+            .iter()
+            .find(|w| w.id == id)
+            .map_or_else(|| id.to_string(), |w| w.name.clone()),
+    }
+}
+
+pub(crate) fn node_status_color(ctx: &RenderCtx<'_>, node_id: Option<&str>) -> Option<Color> {
+    let id = node_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto") && !id.eq_ignore_ascii_case(LOCAL_NODE))?;
+    let worker = ctx.state.workers.iter().find(|w| w.id == id)?;
+    Some(worker_status_color(worker.status, ctx.tokens))
+}
+
+pub(crate) fn node_menu_items(
+    ctx: &RenderCtx<'_>,
+    id_prefix: &str,
+    selected: Option<&str>,
+    make_action: impl Fn(Option<String>) -> UiAction,
+) -> Vec<MenuItem> {
+    let chosen = selected
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"));
+    let auto_mode = ctx
+        .state
+        .settings
+        .as_ref()
+        .map(|s| s.node_routing_mode)
+        .unwrap_or_default();
+    let auto_label = match auto_mode {
+        NodeRoutingMode::Balanced => "Auto (balanced)",
+        NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
+        NodeRoutingMode::LocalFirst => "Auto (overflow)",
+    };
+    let mut items = vec![
+        MenuItem::new(
+            format!("{id_prefix}-auto"),
+            auto_label,
+            make_action(None),
+        )
+        .checked(chosen.is_none()),
+        MenuItem::new(
+            format!("{id_prefix}-local"),
+            "This Mac",
+            make_action(Some(LOCAL_NODE.to_string())),
+        )
+        .checked(chosen.is_some_and(|id| id.eq_ignore_ascii_case(LOCAL_NODE))),
+    ];
+    items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
+        let slots = format!(
+            "{}/{}",
+            worker.telemetry.active_slots,
+            effective_worker_max_slots(worker)
+        );
+        let mut entry = MenuItem::new(
+            format!("{id_prefix}-{}", worker.id),
+            worker.name.clone(),
+            make_action(Some(worker.id.clone())),
+        )
+        .checked(chosen == Some(worker.id.as_str()))
+        .hint(slots);
+        entry.icon = Some(IconKind::Server);
+        entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
+        entry.separator_before = index == 0;
+        entry
+    }));
+    items
+}
+
+pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element, f32)> {
+    let explicit_req = task
+        .requested_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+    let current_name = task.node_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if explicit_req.is_none() && current_name.is_none() && ctx.state.workers.is_empty() {
+        return None;
+    }
+    let display = match explicit_req {
+        Some(id) if id.eq_ignore_ascii_case(LOCAL_NODE) => "This Mac".to_string(),
+        Some(id) => ctx
+            .state
+            .workers
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.name.clone())
+            .or_else(|| current_name.map(str::to_string))
+            .unwrap_or_else(|| id.to_string()),
+        None => current_name.unwrap_or("Auto").to_string(),
+    };
+    let tokens = ctx.tokens;
+    let open = ctx.ui.popovers.is_open(CARD_NODE_MENU);
+    let focused = ctx.is_focused(CARD_NODE_CHIP);
+    let lit = open || ctx.is_hovered(CARD_NODE_CHIP) || focused;
+    let fg = if lit {
+        tokens.text_primary
+    } else {
+        tokens.text_muted
+    };
+    let icon_color = node_status_color(
+        ctx,
+        explicit_req.or(task.node_id.as_deref()),
+    )
+    .unwrap_or(fg);
+    let border = if focused {
+        tokens.focus_ring
+    } else if lit {
+        tokens.border_subtle
+    } else {
+        Color::TRANSPARENT
+    };
+    let width =
+        15.0 + measure_head_text(&display, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
+    let chip = Element::row(Role::Button)
+        .with_test_id(CARD_NODE_CHIP)
+        .with_label(format!("Execution machine: {display}"))
+        .with_tooltip(format!("Runs on {display} — Click to change execution machine"))
+        .with_action(UiAction::Ui(UiCommand::TogglePopover {
+            id: CARD_NODE_MENU.to_string(),
+            anchor: AnchorTo::Node(CARD_NODE_CHIP.to_string()),
+        }))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(5.0, 1.0))
+                .margin(Edges::xy(-6.0, -1.0))
+                .gap(4.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if lit {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(5.0)
+        .child(Element::icon(IconKind::Server, icon_color, 11.0))
+        .child(Element::text(
+            display,
+            head_text_style(FontKind::Sans, FontWeight::Regular, fg),
+        ));
+    Some((chip, width))
+}
+
+pub(crate) fn node_menu(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    let task_id = task.id.clone();
+    let items = node_menu_items(
+        ctx,
+        "card-node-opt",
+        task.requested_node_id.as_deref(),
+        move |node_id| UiAction::SetTaskNode {
+            task_id: task_id.clone(),
+            node_id,
+        },
+    );
+    menu(ctx.ui, CARD_NODE_MENU, Placement::default(), items, ctx.tokens)
 }
 
 pub(super) fn request_head(
@@ -709,5 +895,200 @@ mod tests {
         assert_eq!(wide.style.direction, roger_layout::Direction::Row);
         let narrow = wrap_head_items(make(), 520.0 - pos, &tokens);
         assert_eq!(narrow.style.direction, roger_layout::Direction::Column);
+    }
+
+    fn demo_worker() -> roger_protocol::WorkerNodeView {
+        roger_protocol::WorkerNodeView {
+            id: "worker_omarchy".to_string(),
+            name: "omarchy".to_string(),
+            status: WorkerNodeStatus::Online,
+            max_slots_override: Some(4),
+            ..Default::default()
+        }
+    }
+
+    fn click_action(frame: &roger_core::FrameOutput, test_id: &str) -> UiAction {
+        let node = frame
+            .ui_tree
+            .find_by_test_id(test_id)
+            .unwrap_or_else(|| panic!("missing test_id {test_id}"));
+        let center = roger_core::Point::new(
+            node.bounds.x + node.bounds.width * 0.5,
+            node.bounds.y + node.bounds.height * 0.5,
+        );
+        frame
+            .hit_test(center)
+            .and_then(|hit| hit.action.clone())
+            .unwrap_or_else(|| panic!("missing hit_test action for {test_id}"))
+    }
+
+    #[test]
+    fn card_header_machine_label_opens_picker_and_updates_task_node() {
+        use crate::{render_view_with, ViewMode};
+        use roger_core::{AccentName, CanvasMode, Size};
+        use roger_kit::Interaction;
+        use roger_state::AppState;
+        use roger_tokens::TokenBundle;
+
+        let mut state = AppState::demo();
+        state.workers.push(demo_worker());
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(0));
+        let active_task_id = state.deck_cards()[0].task_id.clone();
+        if let Some(task) = state.tasks.iter_mut().find(|t| t.id == active_task_id) {
+            task.node_id = Some("worker_omarchy".to_string());
+            task.node_name = Some("omarchy".to_string());
+        }
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let mut ui = Interaction::default();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let frame = render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let chip = frame
+            .ui_tree
+            .find_by_test_id(CARD_NODE_CHIP)
+            .expect("card header should render clickable machine chip");
+        assert_eq!(chip.role, Role::Button);
+        assert_eq!(chip.label, "Execution machine: omarchy");
+
+        match click_action(&frame, CARD_NODE_CHIP) {
+            UiAction::Ui(cmd) => ui.command(cmd, &frame),
+            other => panic!("expected TogglePopover, got {other:?}"),
+        }
+
+        let open_frame =
+            render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        assert!(open_frame.ui_tree.find_by_test_id("card-node-opt-auto").is_some());
+        assert!(open_frame.ui_tree.find_by_test_id("card-node-opt-local").is_some());
+        assert!(open_frame
+            .ui_tree
+            .find_by_test_id("card-node-opt-worker_omarchy")
+            .is_some());
+
+        let action = click_action(&open_frame, "card-node-opt-local");
+        state.apply_action(action);
+        ui.command(
+            UiCommand::ClosePopover {
+                id: CARD_NODE_MENU.to_string(),
+            },
+            &open_frame,
+        );
+
+        let updated = state.task_by_id(&active_task_id).unwrap();
+        assert_eq!(updated.requested_node_id.as_deref(), Some("local"));
+
+        let after_frame =
+            render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let after_chip = after_frame.ui_tree.find_by_test_id(CARD_NODE_CHIP).unwrap();
+        assert_eq!(after_chip.label, "Execution machine: This Mac");
+    }
+
+    #[test]
+    fn suggestion_and_thread_proposal_cards_configure_target_machine() {
+        use crate::{render_view_with, ViewMode};
+        use roger_core::{AccentName, CanvasMode, ChatsAction, Size};
+        use roger_kit::Interaction;
+        use roger_state::logic::review::followup::{build_followup_requests, FollowupDraft};
+        use roger_state::AppState;
+        use roger_tokens::TokenBundle;
+
+        let mut state = AppState::demo();
+        state.workers.push(demo_worker());
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+        let audit_idx = state
+            .deck_cards()
+            .iter()
+            .position(|c| {
+                state
+                    .task_by_id(&c.task_id)
+                    .is_some_and(|t| !t.suggested_actions.is_empty())
+            })
+            .expect("demo should have a review card with suggested_actions");
+        state.apply_action(UiAction::SelectDeckIndex(audit_idx));
+        let audit_task_id = state.deck_cards()[audit_idx].task_id.clone();
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let mut ui = Interaction::default();
+        let viewport = Size::new(1440.0, 900.0);
+
+        let frame = render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        match click_action(&frame, "audit-target-node-chip") {
+            UiAction::Ui(cmd) => ui.command(cmd, &frame),
+            other => panic!("expected TogglePopover, got {other:?}"),
+        }
+        let open_frame =
+            render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let pick_worker = click_action(&open_frame, "audit-target-node-opt-worker_omarchy");
+        state.apply_action(pick_worker);
+        ui.command(
+            UiCommand::ClosePopover {
+                id: "review-node-menu".to_string(),
+            },
+            &open_frame,
+        );
+
+        let audit_task = state.task_by_id(&audit_task_id).unwrap();
+        assert_eq!(state.review_target_node(audit_task), Some("worker_omarchy"));
+        let selected: Vec<_> = audit_task.suggested_actions.iter().take(1).collect();
+        let reqs = build_followup_requests(FollowupDraft {
+            selected_actions: &selected,
+            target_node_id: state.review_target_node(audit_task),
+            ..Default::default()
+        });
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(
+            reqs[0].requested_node_id.as_deref(),
+            Some("worker_omarchy")
+        );
+
+        state.apply_action(ChatsAction::SetStandaloneOpen(true).into());
+        let chat_frame =
+            render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        match click_action(&chat_frame, "proposal-node-btn-tprop_demo_1") {
+            UiAction::Ui(cmd) => ui.command(cmd, &chat_frame),
+            other => panic!("expected TogglePopover, got {other:?}"),
+        }
+        let open_prop_frame =
+            render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let prop_worker_action =
+            click_action(&open_prop_frame, "proposal-node-opt-tprop_demo_1-worker_omarchy");
+        state.apply_action(prop_worker_action);
+        ui.command(
+            UiCommand::ClosePopover {
+                id: "proposal-node-menu-tprop_demo_1".to_string(),
+            },
+            &open_prop_frame,
+        );
+
+        assert_eq!(
+            state
+                .find_thread_proposal("tprop_demo_1")
+                .unwrap()
+                .requested_node_id
+                .as_deref(),
+            Some("worker_omarchy")
+        );
+
+        state.apply_action(
+            ChatsAction::StartThreadProposal {
+                proposal_id: "tprop_demo_1".to_string(),
+            }
+            .into(),
+        );
+        let spawned_id = state
+            .find_thread_proposal("tprop_demo_1")
+            .unwrap()
+            .spawned_task_id
+            .clone()
+            .unwrap();
+        let spawned = state.task_by_id(&spawned_id).unwrap();
+        assert_eq!(
+            spawned.requested_node_id.as_deref(),
+            Some("worker_omarchy")
+        );
     }
 }

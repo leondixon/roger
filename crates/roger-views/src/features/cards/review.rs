@@ -469,17 +469,8 @@ impl<'a, 'c> Card<'a, 'c> {
                 }
             }
         }
-        if let Some(node) = task.node_name.as_deref().filter(|node| !node.is_empty()) {
-            let width =
-                15.0 + measure_head_text(node, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-            items.push(HeadItem::new(
-                hstack(4.0)
-                    .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
-                    .with_tooltip(format!("Runs on {node}"))
-                    .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
-                    .child(meta(node.to_string())),
-                width,
-            ));
+        if let Some((chip, width)) = super::head::node_chip(ctx, task) {
+            items.push(HeadItem::new(chip, width));
         }
         if let Some(model) = model_flag(ctx, task) {
             let models = ctx.state.features.settings.models.as_ref();
@@ -546,6 +537,7 @@ impl<'a, 'c> Card<'a, 'c> {
             )
             .child(left)
             .child(right)
+            .children(super::head::node_menu(ctx, task))
     }
 
     fn copy(&self, strip_verification: bool) -> Element {
@@ -1245,53 +1237,12 @@ impl<'a, 'c> Card<'a, 'c> {
     fn target_repo(&self) -> Option<Element> {
         let ctx = self.ctx;
         let tokens = ctx.tokens;
-        if !self.facts.read_only || ctx.state.projects.is_empty() {
+        let show_repo = !ctx.state.projects.is_empty();
+        let show_node =
+            !ctx.state.workers.is_empty() || ctx.state.review_target_node(self.task).is_some();
+        if !self.facts.read_only || (!show_repo && !show_node) {
             return None;
         }
-        let chosen = ctx.state.review_target_project(self.task);
-        let name = ctx
-            .state
-            .projects
-            .iter()
-            .find(|p| p.id == chosen)
-            .map_or("No repo (Research)", |p| p.name.as_str());
-        let chip = "audit-target-repo-chip";
-        let menu_id = "review-repo-menu";
-        let toggle = UiAction::Ui(UiCommand::TogglePopover {
-            id: menu_id.to_string(),
-            anchor: AnchorTo::Node(chip.to_string()),
-        });
-        let trigger = button_with_kbd(
-            chip,
-            name,
-            ButtonVariant::Secondary,
-            None,
-            Some(IconKind::ChevronDown),
-            None,
-            toggle,
-            ctx.is_hovered(chip),
-            ctx.is_focused(chip),
-            tokens,
-        )
-        .with_label(format!("Target repository: {name}"));
-        let item = |id: String, name: &str, project: &str| {
-            let pick = ReviewAction::SetTargetProject {
-                task_id: self.id(),
-                project_id: project.to_string(),
-            };
-            MenuItem::new(id, name, pick.into()).checked(chosen == project)
-        };
-        let none = item(
-            "audit-target-repo-opt-none".to_string(),
-            "No repo (Research)",
-            "",
-        );
-        let repos = ctx.state.projects.iter().map(|project| {
-            let id = format!("audit-target-repo-opt-{}", project.id);
-            item(id, &project.name, &project.id)
-        });
-        let items = std::iter::once(none).chain(repos).collect();
-
         let mut row = line()
             .with_test_id("audit-target-repo-row")
             .with_style(
@@ -1301,24 +1252,123 @@ impl<'a, 'c> Card<'a, 'c> {
                     .gap(8.0)
                     .align(Align::Center)
                     .shrink(0.0),
+            );
+        let mut popovers: Vec<Element> = Vec::new();
+
+        if show_repo {
+            let chosen = ctx.state.review_target_project(self.task);
+            let name = ctx
+                .state
+                .projects
+                .iter()
+                .find(|p| p.id == chosen)
+                .map_or("No repo (Research)", |p| p.name.as_str());
+            let chip = "audit-target-repo-chip";
+            let menu_id = "review-repo-menu";
+            let toggle = UiAction::Ui(UiCommand::TogglePopover {
+                id: menu_id.to_string(),
+                anchor: AnchorTo::Node(chip.to_string()),
+            });
+            let trigger = button_with_kbd(
+                chip,
+                name,
+                ButtonVariant::Secondary,
+                None,
+                Some(IconKind::ChevronDown),
+                None,
+                toggle,
+                ctx.is_hovered(chip),
+                ctx.is_focused(chip),
+                tokens,
             )
-            .child(label(
-                "Target repo",
-                11.0,
-                FontWeight::Medium,
-                tokens.text_muted,
-            ))
-            .child(disabled(trigger, self.busy));
-        if self.task.project_id.is_none() && chosen.is_empty() {
-            row = row.child(label(
-                "Pick a repo to land code, or stay repo-less",
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            .with_label(format!("Target repository: {name}"));
+            let item = |id: String, name: &str, project: &str| {
+                let pick = ReviewAction::SetTargetProject {
+                    task_id: self.id(),
+                    project_id: project.to_string(),
+                };
+                MenuItem::new(id, name, pick.into()).checked(chosen == project)
+            };
+            let none = item(
+                "audit-target-repo-opt-none".to_string(),
+                "No repo (Research)",
+                "",
+            );
+            let repos = ctx.state.projects.iter().map(|project| {
+                let id = format!("audit-target-repo-opt-{}", project.id);
+                item(id, &project.name, &project.id)
+            });
+            let items = std::iter::once(none).chain(repos).collect();
+            row = row
+                .child(label(
+                    "Target repo",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                ))
+                .child(disabled(trigger, self.busy));
+            if let Some(list) = menu(ctx.ui, menu_id, Placement::default(), items, tokens) {
+                popovers.push(list);
+            }
+            if self.task.project_id.is_none() && chosen.is_empty() && !show_node {
+                row = row.child(label(
+                    "Pick a repo to land code, or stay repo-less",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            }
         }
-        let list = menu(ctx.ui, menu_id, Placement::default(), items, tokens);
-        Some(section().child(divider(tokens)).child(row).children(list))
+
+        if show_node {
+            let selected_node = ctx.state.review_target_node(self.task);
+            let node_name = super::head::node_label(ctx, selected_node);
+            let chip = "audit-target-node-chip";
+            let menu_id = "review-node-menu";
+            let toggle = UiAction::Ui(UiCommand::TogglePopover {
+                id: menu_id.to_string(),
+                anchor: AnchorTo::Node(chip.to_string()),
+            });
+            let trigger = button_with_kbd(
+                chip,
+                &node_name,
+                ButtonVariant::Secondary,
+                Some(IconKind::Server),
+                Some(IconKind::ChevronDown),
+                None,
+                toggle,
+                ctx.is_hovered(chip),
+                ctx.is_focused(chip),
+                tokens,
+            )
+            .with_label(format!("Target machine: {node_name}"));
+            let task_id = self.id();
+            let items = super::head::node_menu_items(
+                ctx,
+                "audit-target-node-opt",
+                selected_node,
+                move |node_id| {
+                    ReviewAction::SetTargetNode {
+                        task_id: task_id.clone(),
+                        node_id,
+                    }
+                    .into()
+                },
+            );
+            row = row
+                .child(label(
+                    "Machine",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_muted,
+                ))
+                .child(disabled(trigger, self.busy));
+            if let Some(list) = menu(ctx.ui, menu_id, Placement::default(), items, tokens) {
+                popovers.push(list);
+            }
+        }
+
+        Some(section().child(divider(tokens)).child(row).children(popovers))
     }
 
     fn composer(&self) -> Element {

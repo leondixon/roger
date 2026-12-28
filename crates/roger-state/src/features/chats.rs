@@ -278,6 +278,10 @@ impl AppState {
                 proposal_id,
                 work_type,
             } => self.set_thread_proposal_work_type(proposal_id, work_type),
+            ChatsAction::SetThreadProposalNode {
+                proposal_id,
+                node_id,
+            } => return self.set_thread_proposal_node(proposal_id, node_id),
             ChatsAction::SaveThreadProposal { proposal_id, start } => {
                 return self.save_thread_proposal(proposal_id, start);
             }

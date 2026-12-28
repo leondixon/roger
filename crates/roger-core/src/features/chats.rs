@@ -99,6 +99,10 @@ pub enum ChatsAction {
         proposal_id: String,
         work_type: String,
     },
+    SetThreadProposalNode {
+        proposal_id: String,
+        node_id: Option<String>,
+    },
     SaveThreadProposal {
         proposal_id: String,
         start: bool,

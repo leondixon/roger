@@ -743,23 +743,10 @@ pub(super) fn build_card_head(
         ));
     }
 
-    if let Some(node) = task
-        .and_then(|t| t.node_name.as_deref())
-        .filter(|s| !s.is_empty())
-    {
-        let width =
-            15.0 + measure_head_text(node, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-        items.push(HeadItem::new(
-            hstack(4.0)
-                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
-                .with_tooltip(format!("Runs on {node}"))
-                .child(Element::icon(IconKind::Server, tokens.text_muted, 11.0))
-                .child(Element::text(
-                    node,
-                    head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
-                )),
-            width,
-        ));
+    if let Some(t) = task {
+        if let Some((chip, width)) = super::head::node_chip(ctx, t) {
+            items.push(HeadItem::new(chip, width));
+        }
     }
 
     if let Some(t) = task {
@@ -856,6 +843,7 @@ pub(super) fn build_card_head(
         )
         .child(left)
         .child(right)
+        .children(task.and_then(|t| super::head::node_menu(ctx, t)))
 }
 
 pub(super) fn card_relations(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {

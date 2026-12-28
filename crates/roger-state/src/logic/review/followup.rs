@@ -202,6 +202,7 @@ pub struct FollowupDraft<'a> {
     pub attachments: &'a [Attachment],
     pub findings_title: Option<&'a str>,
     pub target_project_id: Option<Option<&'a str>>,
+    pub target_node_id: Option<&'a str>,
 }
 
 fn strip_kind_prefix(title: &str) -> &str {
@@ -221,6 +222,7 @@ pub fn build_followup_requests(draft: FollowupDraft) -> Vec<SpawnFollowupTaskBod
         .map(|project| project.map(str::to_string));
     let base = SpawnFollowupTaskBody {
         project_id: target.clone(),
+        requested_node_id: draft.target_node_id.map(str::to_string),
         attachments: draft.attachments.to_vec(),
         ..SpawnFollowupTaskBody::default()
     };
