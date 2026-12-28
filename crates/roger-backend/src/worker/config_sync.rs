@@ -137,4 +137,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn empty_incoming_cli_paths_preserve_worker_local_paths() {
+        let dir = std::env::temp_dir().join(format!("roger-cfg-xplat-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let mcp = McpRegistry::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+
+        let mut local_settings = db.get_settings().unwrap();
+        local_settings.claude_cli_path = "/usr/local/bin/claude".to_string();
+        local_settings.antigravity_cli_path = "/home/worker/.local/bin/agy".to_string();
+        db.save_settings(&local_settings).unwrap();
+
+        let mut incoming = WorkerSyncedSettings::from_app_settings(&AppSettings::default());
+        incoming.claude_cli_path = String::new();
+        incoming.antigravity_cli_path = "   ".to_string();
+        incoming.claude_model = "sonnet".to_string();
+
+        let bundle = WorkerConfigSyncBundle {
+            config_hash: "cross-os-hash".to_string(),
+            synced_at: "2026-12-28T00:00:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets: BTreeMap::new(),
+            agents: vec![],
+            settings: incoming,
+        };
+
+        apply_config_bundle(&db, &mcp, &agents, &dir, &bundle).unwrap();
+        let saved = db.get_settings().unwrap();
+        assert_eq!(saved.claude_cli_path, "/usr/local/bin/claude");
+        assert_eq!(saved.antigravity_cli_path, "/home/worker/.local/bin/agy");
+        assert_eq!(saved.claude_model, "sonnet");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

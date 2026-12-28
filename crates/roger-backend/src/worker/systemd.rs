@@ -245,7 +245,6 @@ pub fn uninstall_hub_service() -> Result<bool, String> {
     uninstall_systemd_unit(SYSTEMD_HUB_UNIT)
 }
 
-#[expect(dead_code, reason = "consumed by Slice 5 worker::self_update")]
 pub fn is_running_under_systemd() -> bool {
     std::env::var_os("INVOCATION_ID").is_some()
 }

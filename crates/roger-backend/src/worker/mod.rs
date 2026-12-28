@@ -1,3 +1,4 @@
+pub mod builds;
 pub mod cli;
 pub mod config_sync;
 pub mod git_sync;

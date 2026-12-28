@@ -26,6 +26,8 @@ pub struct WorkerHeartbeat {
     pub os: String,
     pub arch: String,
     #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
     pub build_id: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
@@ -50,6 +52,7 @@ impl WorkerHeartbeat {
             &self.hostname,
             &self.os,
             &self.arch,
+            self.target.as_deref(),
             self.build_id.as_deref(),
             self.commit.as_deref(),
             self.can_self_update,
@@ -65,6 +68,7 @@ fn merge_worker_identity(
     hostname: &str,
     os: &str,
     arch: &str,
+    target: Option<&str>,
     build_id: Option<&str>,
     commit: Option<&str>,
     can_self_update: Option<bool>,
@@ -84,6 +88,9 @@ fn merge_worker_identity(
     }
     if caps.arch.as_deref().map(str::trim).is_none_or(str::is_empty) {
         caps.arch = non_empty(arch);
+    }
+    if caps.target.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.target = target.and_then(non_empty);
     }
     caps.protocol_version = Some(protocol_version);
     if caps.build_id.as_deref().map(str::trim).is_none_or(str::is_empty) {
@@ -152,6 +159,10 @@ impl WorkerNodeView {
             && !super::self_update::can_push_binary(&rec.capabilities, &hub_build)
         {
             update_status.state = WorkerUpdateState::Unsupported;
+            if update_status.error.is_none() {
+                update_status.error =
+                    super::self_update::missing_build_message(&rec.capabilities, &hub_build);
+            }
         }
         Self {
             id: rec.id,
@@ -228,12 +239,16 @@ impl WorkerSyncedSettings {
 
     pub fn apply_to_app_settings(&self, target: &mut AppSettings) {
         target.execution_mode = self.execution_mode.clone();
-        target.antigravity_cli_path = self.antigravity_cli_path.clone();
+        if !self.antigravity_cli_path.trim().is_empty() {
+            target.antigravity_cli_path = self.antigravity_cli_path.clone();
+        }
         target.antigravity_model = self.antigravity_model.clone();
         target.antigravity_agent = self.antigravity_agent.clone();
         target.antigravity_minimal_customizations = self.antigravity_minimal_customizations;
         target.antigravity_permission_mode = self.antigravity_permission_mode.clone();
-        target.claude_cli_path = self.claude_cli_path.clone();
+        if !self.claude_cli_path.trim().is_empty() {
+            target.claude_cli_path = self.claude_cli_path.clone();
+        }
         target.claude_model = self.claude_model.clone();
         target.claude_permission_mode = self.claude_permission_mode.clone();
         target.acp_permission_mode = self.acp_permission_mode.clone();
@@ -488,6 +503,8 @@ pub struct WorkerProbeResponse {
     pub os: String,
     pub arch: String,
     #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
     pub build_id: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
@@ -510,6 +527,7 @@ impl WorkerProbeResponse {
             &self.hostname,
             &self.os,
             &self.arch,
+            self.target.as_deref(),
             self.build_id.as_deref(),
             self.commit.as_deref(),
             self.can_self_update,

@@ -102,6 +102,8 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub arch: Option<String>,
     #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
     pub build_id: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
