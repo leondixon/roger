@@ -1790,6 +1790,17 @@ impl WorkerNodeManager {
         task: &OrchTask,
         project: &Project,
     ) -> Result<bool, String> {
+        self.export_remote_branch_to_hub_with_base(state, task, project, None)
+            .await
+    }
+
+    async fn export_remote_branch_to_hub_with_base(
+        &self,
+        state: &AppState,
+        task: &OrchTask,
+        project: &Project,
+        synced_base_sha: Option<&str>,
+    ) -> Result<bool, String> {
         let node_id = task
             .node_id
             .as_deref()
@@ -1848,6 +1859,12 @@ impl WorkerNodeManager {
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         let token = self.load_node_token(state, &node)?;
+
+        // why: a fresh remote thread has no local branch ref yet, so fall back to commits this Mac
+        // already holds on the base branch instead of packing the entire repository history.
+        let known_shas =
+            collect_hub_known_shas(repo_dir, task, project, branch, synced_base_sha).await;
+        let held = known_shas.first().cloned();
         let url = format!(
             "{}/worker/tasks/{}/export-bundle",
             node.tailscale_url.trim_end_matches('/'),
@@ -1857,6 +1874,7 @@ impl WorkerNodeManager {
             "project_id": project.id,
             "branch": branch,
             "base_sha": held,
+            "known_shas": known_shas,
         });
         let resp = self
             .http
@@ -2312,7 +2330,10 @@ impl WorkerNodeManager {
                     );
                 }
             }
-            if let Err(e) = self.bring_branch_home(&state, &task.id, &project).await {
+            if let Err(e) = self
+                .bring_branch_home(&state, &task.id, &project, Some(&base_sha))
+                .await
+            {
                 outcome_res = Err(e);
             }
         }
@@ -2325,10 +2346,14 @@ impl WorkerNodeManager {
         state: &AppState,
         task_id: &str,
         project: &Project,
+        synced_base_sha: Option<&str>,
     ) -> Result<(), String> {
         let task = store::get_task(&state.db, task_id)?
             .ok_or_else(|| format!("Task '{task_id}' not found"))?;
-        match self.export_remote_branch_to_hub(state, &task, project).await {
+        match self
+            .export_remote_branch_to_hub_with_base(state, &task, project, synced_base_sha)
+            .await
+        {
             Ok(changed) => {
                 if changed && store::mark_files_changed(&state.db, task_id)? {
                     if let Some(task) = store::get_task(&state.db, task_id)? {
@@ -2943,6 +2968,72 @@ async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, Strin
         return Err(format!("git {:?} failed: {stderr}", args));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+async fn collect_hub_known_shas(
+    repo_dir: &Path,
+    task: &OrchTask,
+    project: &Project,
+    branch: &str,
+    synced_base_sha: Option<&str>,
+) -> Vec<String> {
+    let mut shas = Vec::new();
+    let mut push_unique = |sha: &str| {
+        let trimmed = sha.trim();
+        if !trimmed.is_empty() && !shas.iter().any(|existing| existing == trimmed) {
+            shas.push(trimmed.to_string());
+        }
+    };
+
+    if let Ok(sha) = run_git_capture(
+        repo_dir,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")],
+    )
+    .await
+    {
+        push_unique(&sha);
+    }
+
+    if let Some(synced) = synced_base_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        if run_git_capture(repo_dir, &["cat-file", "-e", &format!("{synced}^{{commit}}")])
+            .await
+            .is_ok()
+        {
+            push_unique(synced);
+        }
+    }
+
+    let base_candidates = [
+        task.base_branch.as_deref(),
+        project.default_branch.as_deref(),
+        Some("HEAD"),
+    ];
+    for candidate in base_candidates
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let rev = if candidate == "HEAD" || candidate.starts_with("refs/") {
+            candidate.to_string()
+        } else {
+            format!("refs/heads/{candidate}")
+        };
+        if let Ok(list) =
+            run_git_capture(repo_dir, &["rev-list", "--first-parent", "-n", "64", &rev]).await
+        {
+            for line in list.lines() {
+                push_unique(line);
+            }
+            break;
+        }
+    }
+
+    if let Ok(head) = run_git_capture(repo_dir, &["rev-parse", "--verify", "HEAD^{commit}"]).await {
+        push_unique(&head);
+    }
+
+    shas
 }
 
 async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<String, String> {
@@ -3900,6 +3991,189 @@ mod tests {
         assert!(exported);
         let hub_branch_file = run_git(&repo_dir, &["show", "roger/remote-feature:remote.txt"]);
         assert_eq!(hub_branch_file, "built on mac mini");
+
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn export_remote_branch_stays_incremental_when_hub_lacks_branch_and_main_advances() {
+        let base = std::env::temp_dir().join(format!("roger-node-inc-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.name", "Hub"]);
+        run_git(&repo_dir, &["config", "user.email", "hub@example.com"]);
+        let mut blob = vec![0u8; 512 * 1024];
+        let mut x: u64 = 0x517c_c1b7_2722_0a95;
+        for b in &mut blob {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x & 0xff) as u8;
+        }
+        std::fs::write(repo_dir.join("assets.bin"), &blob).unwrap();
+        run_git(&repo_dir, &["add", "-A"]);
+        run_git(&repo_dir, &["commit", "-m", "initial asset"]);
+
+        let token = "rgw_inc_test_token_0123456789".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mac Mini Inc".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token.clone(),
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(4),
+                },
+            )
+            .await
+            .unwrap();
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Assets".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("AST".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let base_sha = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+
+        let wt_path = crate::worker::git_sync::ensure_task_worktree(
+            &worker_dir,
+            &project.id,
+            "assets",
+            "roger/remote-delta",
+            &base_sha,
+        )
+        .await
+        .unwrap();
+        std::fs::write(wt_path.join("delta.txt"), "small delta\n").unwrap();
+
+        std::fs::write(repo_dir.join("main-1.txt"), "advance 1\n").unwrap();
+        run_git(&repo_dir, &["add", "-A"]);
+        run_git(&repo_dir, &["commit", "-m", "main advance 1"]);
+        std::fs::write(repo_dir.join("main-2.txt"), "advance 2\n").unwrap();
+        run_git(&repo_dir, &["add", "-A"]);
+        run_git(&repo_dir, &["commit", "-m", "main advance 2"]);
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Remote delta".to_string(),
+                goal: "Test incremental export".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: Some("roger/remote-delta".to_string()),
+                base_branch: Some("main".to_string()),
+                worktree_path: None,
+                agent_id: "claude".to_string(),
+                model: "sonnet-high".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(paired.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let known_shas =
+            collect_hub_known_shas(&repo_dir, &task, &project, "roger/remote-delta", None).await;
+        assert!(known_shas.contains(&base_sha));
+
+        let resp = state
+            .workers
+            .http
+            .post(format!(
+                "http://{worker_addr}/worker/tasks/{}/export-bundle",
+                task.id
+            ))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "project_id": project.id,
+                "branch": "roger/remote-delta",
+                "base_sha": known_shas.first(),
+                "known_shas": known_shas,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let raw_bundle = resp.bytes().await.unwrap();
+        assert!(
+            raw_bundle.len() < 32 * 1024,
+            "expected incremental HTTP bundle, got {} bytes",
+            raw_bundle.len()
+        );
+
+        let _ = std::fs::remove_dir_all(worker_dir.join("tmp"));
+        let exported = state
+            .workers
+            .export_remote_branch_to_hub(&state, &task, &project)
+            .await
+            .unwrap();
+        assert!(exported);
+        assert!(!worker_dir.join("tmp").exists());
+        let hub_branch_file = run_git(&repo_dir, &["show", "roger/remote-delta:delta.txt"]);
+        assert_eq!(hub_branch_file, "small delta");
 
         worker_handle.abort();
         let _ = std::fs::remove_dir_all(&base);

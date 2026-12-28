@@ -92,6 +92,7 @@ pub struct WorkerServerState {
 
 impl WorkerServerState {
     pub async fn new(cfg: WorkerServerConfig) -> Result<(Self, tokio::task::JoinHandle<()>), String> {
+        git_sync::cleanup_stale_temp_bundles(&cfg.data_dir);
         let db = Database::open(&cfg.data_dir)?;
         let agents = AgentRegistry::open(&cfg.data_dir)?;
         if cfg.register_mock_agent {
@@ -524,6 +525,8 @@ struct ExportBundleReq {
     repo_slug: Option<String>,
     branch: Option<String>,
     base_sha: Option<String>,
+    #[serde(default)]
+    known_shas: Vec<String>,
 }
 
 async fn export_bundle_handler(
@@ -549,20 +552,41 @@ async fn export_bundle_handler(
     let known = state.task_worktrees.lock().await.get(&task_id).cloned();
     let outcome_res = match (req.project_id, req.repo_slug, req.branch, known) {
         (Some(p), Some(r), Some(b), _) => {
-            git_sync::export_task_bundle(&state.data_dir, &p, &r, &b, req.base_sha.as_deref())
-                .await
+            git_sync::export_task_bundle(
+                &state.data_dir,
+                &p,
+                &r,
+                &b,
+                req.base_sha.as_deref(),
+                &req.known_shas,
+            )
+            .await
         }
         (p, Some(r), b, Some((kp, _, kb, _))) => {
             let proj = p.unwrap_or(kp);
             let br = b.unwrap_or(kb);
-            git_sync::export_task_bundle(&state.data_dir, &proj, &r, &br, req.base_sha.as_deref())
-                .await
+            git_sync::export_task_bundle(
+                &state.data_dir,
+                &proj,
+                &r,
+                &br,
+                req.base_sha.as_deref(),
+                &req.known_shas,
+            )
+            .await
         }
         (p, None, b, Some((kp, kr, kb, _))) => {
             let proj = p.unwrap_or(kp);
             let br = b.unwrap_or(kb);
-            git_sync::export_task_bundle(&state.data_dir, &proj, &kr, &br, req.base_sha.as_deref())
-                .await
+            git_sync::export_task_bundle(
+                &state.data_dir,
+                &proj,
+                &kr,
+                &br,
+                req.base_sha.as_deref(),
+                &req.known_shas,
+            )
+            .await
         }
         (Some(p), None, Some(b), None) => {
             match git_sync::find_worktree_for_branch(&state.data_dir, &p, &b).await {
@@ -573,6 +597,7 @@ async fn export_bundle_handler(
                         &wt_path,
                         &b,
                         req.base_sha.as_deref(),
+                        &req.known_shas,
                     )
                     .await
                 }

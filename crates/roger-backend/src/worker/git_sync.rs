@@ -4,11 +4,12 @@ use crate::worker::protocol::{
 };
 use crate::workspace::git_diff::{is_thread_branch, slugify_worktree_segment, validate_branch_name};
 use ring::digest::{digest, SHA256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -62,7 +63,11 @@ pub fn worktree_path(data_dir: &Path, repo_slug: &str, branch: &str) -> Result<P
     Ok(data_dir.join("worktrees").join(safe_repo).join(safe_branch))
 }
 
-async fn run_git_cmd(dir: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+async fn run_git_bytes(
+    dir: Option<&Path>,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -79,7 +84,7 @@ async fn run_git_cmd(dir: Option<&Path>, args: &[&str], timeout_secs: u64) -> Re
         .map_err(|_| "git command timed out".to_string())?
         .map_err(|e| format!("failed to run git: {e}"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+        Ok(out.stdout)
     } else {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if stderr.is_empty() {
@@ -87,6 +92,78 @@ async fn run_git_cmd(dir: Option<&Path>, args: &[&str], timeout_secs: u64) -> Re
         } else {
             stderr
         })
+    }
+}
+
+async fn run_git_cmd(dir: Option<&Path>, args: &[&str], timeout_secs: u64) -> Result<String, String> {
+    let bytes = run_git_bytes(dir, args, timeout_secs).await?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+async fn existing_commits(bare: &Path, candidates: &[String]) -> Vec<String> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(["cat-file", "--batch-check=%(objecttype)"])
+        .current_dir(bare)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+    let mut input = String::new();
+    for sha in candidates {
+        input.push_str(sha);
+        input.push('\n');
+    }
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(input.as_bytes()).await.is_err() {
+            return Vec::new();
+        }
+    }
+    let Ok(Ok(out)) = tokio::time::timeout(
+        Duration::from_secs(GIT_LOCAL_TIMEOUT_SECS),
+        child.wait_with_output(),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    candidates
+        .iter()
+        .zip(stdout.lines())
+        .filter(|(_, kind)| kind.trim() == "commit")
+        .map(|(sha, _)| sha.clone())
+        .collect()
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn cleanup_stale_temp_bundles(data_dir: &Path) {
+    let tmp_dir = data_dir.join("tmp");
+    let Ok(entries) = fs::read_dir(tmp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("bundle") && path.is_file() {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -427,18 +504,17 @@ pub async fn apply_bundle(
 
     if !bundle_bytes.is_empty() {
         let tmp_path = temp_bundle_path(data_dir, "incoming")?;
+        let _guard = TempFileGuard(tmp_path.clone());
         tokio::fs::write(&tmp_path, bundle_bytes)
             .await
             .map_err(|e| format!("write bundle: {e}"))?;
         let tmp_str = tmp_path.to_string_lossy().to_string();
-        let fetch_res = run_git_cmd(
+        run_git_cmd(
             Some(&bare),
             &["fetch", "--force", &tmp_str, "+refs/*:refs/*"],
             GIT_TRANSFER_TIMEOUT_SECS,
         )
-        .await;
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        fetch_res?;
+        .await?;
     }
 
     if let (Some(branch), Some(sha)) = (
@@ -644,6 +720,7 @@ pub async fn export_task_bundle_at_path(
     wt_path: &Path,
     branch: &str,
     base_sha: Option<&str>,
+    known_shas: &[String],
 ) -> Result<ExportBundleOutcome, String> {
     let id = validate_project_id(project_id)?;
     let valid_branch = validate_branch_name(branch)?;
@@ -660,60 +737,66 @@ pub async fn export_task_bundle_at_path(
         .to_string();
 
     let branch_ref = format!("refs/heads/{valid_branch}");
-    let mut rev_range = branch_ref.clone();
-    if let Some(base) = base_sha.map(str::trim).filter(|s| !s.is_empty()) {
-        let valid_base = validate_commit_ish(base)?;
-        if valid_base == head_sha {
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for raw in base_sha
+        .into_iter()
+        .chain(known_shas.iter().map(String::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let valid = validate_commit_ish(raw)?;
+        if seen.insert(valid.to_string()) {
+            candidates.push(valid.to_string());
+        }
+    }
+
+    if candidates.iter().any(|sha| sha == &head_sha) {
+        return Ok(ExportBundleOutcome {
+            head_sha,
+            has_changes: false,
+            bundle_bytes: Vec::new(),
+        });
+    }
+
+    let present_bases = existing_commits(&bare, &candidates).await;
+    if !present_bases.is_empty() {
+        let mut count_args: Vec<&str> = Vec::with_capacity(present_bases.len() + 4);
+        count_args.extend(["rev-list", "--count", &branch_ref, "--not"]);
+        count_args.extend(present_bases.iter().map(String::as_str));
+        let ahead = run_git_cmd(Some(&bare), &count_args, 10)
+            .await
+            .unwrap_or_default();
+        if ahead.trim() == "0" {
             return Ok(ExportBundleOutcome {
                 head_sha,
                 has_changes: false,
                 bundle_bytes: Vec::new(),
             });
         }
-        let base_spec = format!("{valid_base}^{{commit}}");
-        if run_git_cmd(Some(&bare), &["cat-file", "-e", &base_spec], 10)
-            .await
-            .is_ok()
-        {
-            let range = format!("{valid_base}..{branch_ref}");
-            let ahead = run_git_cmd(Some(&bare), &["rev-list", "--count", &range], 10)
-                .await
-                .unwrap_or_default();
-            if ahead.trim() == "0" {
+    }
+
+    // why: streaming to stdout avoids writing large temp bundles on a tight worker disk.
+    let mut bundle_args: Vec<&str> = Vec::with_capacity(present_bases.len() + 6);
+    bundle_args.extend(["bundle", "create", "--quiet", "-", &branch_ref]);
+    if !present_bases.is_empty() {
+        bundle_args.push("--not");
+        bundle_args.extend(present_bases.iter().map(String::as_str));
+    }
+    let bundle_bytes = match run_git_bytes(Some(&bare), &bundle_args, GIT_TRANSFER_TIMEOUT_SECS).await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if err.to_ascii_lowercase().contains("empty bundle") {
                 return Ok(ExportBundleOutcome {
                     head_sha,
                     has_changes: false,
                     bundle_bytes: Vec::new(),
                 });
             }
-            rev_range = range;
+            return Err(err);
         }
-    }
-
-    let tmp_path = temp_bundle_path(data_dir, "export")?;
-    let tmp_str = tmp_path.to_string_lossy().to_string();
-    let create_res = run_git_cmd(
-        Some(&bare),
-        &["bundle", "create", &tmp_str, &rev_range],
-        GIT_TRANSFER_TIMEOUT_SECS,
-    )
-    .await;
-    if let Err(err) = create_res {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        if err.to_ascii_lowercase().contains("empty bundle") {
-            return Ok(ExportBundleOutcome {
-                head_sha,
-                has_changes: false,
-                bundle_bytes: Vec::new(),
-            });
-        }
-        return Err(err);
-    }
-
-    let bundle_bytes = tokio::fs::read(&tmp_path)
-        .await
-        .map_err(|e| format!("read exported bundle: {e}"))?;
-    let _ = tokio::fs::remove_file(&tmp_path).await;
+    };
 
     Ok(ExportBundleOutcome {
         head_sha,
@@ -728,10 +811,19 @@ pub async fn export_task_bundle(
     repo_slug: &str,
     branch: &str,
     base_sha: Option<&str>,
+    known_shas: &[String],
 ) -> Result<ExportBundleOutcome, String> {
     let valid_branch = validate_branch_name(branch)?;
     let wt_path = worktree_path(data_dir, repo_slug, valid_branch)?;
-    export_task_bundle_at_path(data_dir, project_id, &wt_path, valid_branch, base_sha).await
+    export_task_bundle_at_path(
+        data_dir,
+        project_id,
+        &wt_path,
+        valid_branch,
+        base_sha,
+        known_shas,
+    )
+    .await
 }
 
 pub async fn cleanup_worktree(
@@ -897,16 +989,30 @@ mod tests {
             .unwrap();
         assert!(wt.join("README.md").is_file());
 
-        let unchanged = export_task_bundle(&worker_data, "proj1", "hub", "roger/task-1", Some(&base_sha))
-            .await
-            .unwrap();
+        let unchanged = export_task_bundle(
+            &worker_data,
+            "proj1",
+            "hub",
+            "roger/task-1",
+            Some(&base_sha),
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(!unchanged.has_changes);
         assert!(unchanged.bundle_bytes.is_empty());
 
         fs::write(wt.join("worker.txt"), "from worker\n").unwrap();
-        let exported = export_task_bundle(&worker_data, "proj1", "hub", "roger/task-1", Some(&base_sha))
-            .await
-            .unwrap();
+        let exported = export_task_bundle(
+            &worker_data,
+            "proj1",
+            "hub",
+            "roger/task-1",
+            Some(&base_sha),
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(exported.has_changes);
         assert!(!exported.bundle_bytes.is_empty());
         assert_ne!(exported.head_sha, base_sha);
@@ -1324,6 +1430,91 @@ mod tests {
             seed_resp.refs.get("refs/heads/roger/live-thread").map(String::as_str),
             Some(thread_sha.as_str())
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn export_bundle_uses_known_shas_and_writes_no_temp_bundle() {
+        let root = std::env::temp_dir().join(format!("roger-gs-inc-{}", Uuid::new_v4()));
+        let hub_repo = root.join("hub");
+        let worker_data = root.join("worker");
+        let _ = init_sample_repo(&hub_repo).await;
+
+        let mut blob = vec![0u8; 512 * 1024];
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for b in &mut blob {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x & 0xff) as u8;
+        }
+        fs::write(hub_repo.join("history.bin"), &blob).unwrap();
+        run_git_cmd(Some(&hub_repo), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(Some(&hub_repo), &["commit", "-m", "large history"], 10)
+            .await
+            .unwrap();
+        let base_sha = run_git_cmd(Some(&hub_repo), &["rev-parse", "HEAD"], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string();
+
+        let init_bundle_path = root.join("init.bundle");
+        let init_bundle_str = init_bundle_path.to_string_lossy().to_string();
+        run_git_cmd(Some(&hub_repo), &["bundle", "create", &init_bundle_str, "--all"], 20)
+            .await
+            .unwrap();
+        let init_bytes = fs::read(&init_bundle_path).unwrap();
+
+        apply_bundle(&worker_data, "proj1", &init_bytes, Some("main"), Some(&base_sha))
+            .await
+            .unwrap();
+        let _ = fs::remove_dir_all(worker_data.join("tmp"));
+
+        let wt = ensure_task_worktree(&worker_data, "proj1", "hub", "roger/task-inc", &base_sha)
+            .await
+            .unwrap();
+        fs::write(wt.join("small.txt"), "tiny change\n").unwrap();
+
+        let missing_sha = "1111111111111111111111111111111111111111".to_string();
+        let exported = export_task_bundle(
+            &worker_data,
+            "proj1",
+            "hub",
+            "roger/task-inc",
+            Some(&missing_sha),
+            &[missing_sha.clone(), base_sha.clone()],
+        )
+        .await
+        .unwrap();
+        assert!(exported.has_changes);
+        assert!(
+            exported.bundle_bytes.len() < 32 * 1024,
+            "expected incremental bundle, got {} bytes",
+            exported.bundle_bytes.len()
+        );
+        assert!(!worker_data.join("tmp").exists());
+
+        let back_bundle = root.join("back.bundle");
+        fs::write(&back_bundle, &exported.bundle_bytes).unwrap();
+        let back_str = back_bundle.to_string_lossy().to_string();
+        run_git_cmd(
+            Some(&hub_repo),
+            &["fetch", &back_str, "refs/heads/roger/task-inc:refs/heads/roger/task-inc"],
+            20,
+        )
+        .await
+        .unwrap();
+        let content = run_git_cmd(Some(&hub_repo), &["show", "roger/task-inc:small.txt"], 10)
+            .await
+            .unwrap();
+        assert_eq!(content.trim(), "tiny change");
+
+        let stale = temp_bundle_path(&worker_data, "export").unwrap();
+        fs::write(&stale, b"stale").unwrap();
+        cleanup_stale_temp_bundles(&worker_data);
+        assert!(!stale.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
