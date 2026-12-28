@@ -500,6 +500,7 @@ pub(super) async fn finalize_merged_task(
                             .notify_workers_repo_sync(&st, &pid, &origin_url, &base_branch)
                             .await;
                     }
+                    st.sync.notify_repo_updated(&st, &pid, &base_branch).await;
                 }
                 if let Some(branch) = source_branch.filter(|b| git_diff::is_thread_branch(b)) {
                     if let Err(err) =

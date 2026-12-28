@@ -91,6 +91,7 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
         since,
         marks: marks.clone(),
         asks_seen: hold(&state.sync.asks).mark(),
+        repo_updates_since: state.sync.repo_updates_seen(),
         wait,
     };
     let reply = link.pull(&ask).await?;
@@ -164,6 +165,39 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
         })
         .map_err(internal)?;
     take_asks(state, reply.asks);
+    state.sync.set_repo_updates_seen(reply.repo_updates_seq);
+    if !reply.repo_updates.is_empty() {
+        for signal in reply.repo_updates {
+            let st = state.clone();
+            tokio::spawn(async move {
+                let has_local_dir = st
+                    .db
+                    .get_project(&signal.project_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|p| {
+                        let path = p.path.trim();
+                        !path.is_empty() && std::path::Path::new(path).is_dir()
+                    });
+                if !has_local_dir {
+                    return;
+                }
+                if let Err(err) =
+                    crate::coordination::orchestrator::origin_sync::sync_project_origin_for_branch(
+                        &st,
+                        &signal.project_id,
+                        Some(&signal.base_branch),
+                    )
+                    .await
+                {
+                    eprintln!(
+                        "[sync] member origin sync for {} failed: {err}",
+                        signal.project_id
+                    );
+                }
+            });
+        }
+    }
     if !applied.changes.is_empty() || !applied.kept.is_empty() {
         arrived(state, &applied).await.map_err(internal)?;
     }

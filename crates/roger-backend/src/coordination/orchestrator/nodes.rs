@@ -224,6 +224,7 @@ pub struct WorkerNodeManager {
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
+    origin_sync_poller_started: Arc<AtomicBool>,
     update_trackers: Arc<std::sync::Mutex<HashMap<String, NodeUpdateTracker>>>,
     retry_base_backoff: Duration,
     restart_confirm_timeout: Duration,
@@ -252,6 +253,7 @@ impl WorkerNodeManager {
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
+            origin_sync_poller_started: Arc::new(AtomicBool::new(false)),
             update_trackers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
             restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
@@ -278,6 +280,12 @@ impl WorkerNodeManager {
             .test_build_reader
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = reader;
+    }
+
+    pub(super) fn claim_origin_sync_poller(&self) -> bool {
+        self.origin_sync_poller_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
     }
 
     pub async fn record_origin_status(&self, status: ProjectOriginStatus) {
@@ -624,6 +632,14 @@ impl WorkerNodeManager {
                         let _ = mgr.sync_config_to_node(&st, &nid, true).await;
                     });
                 }
+            }
+
+            {
+                let st = state.clone();
+                let nid = node_id.clone();
+                tokio::spawn(async move {
+                    super::origin_sync::sync_worker_projects_origin(&st, &nid).await;
+                });
             }
 
             let disconnect_reason = loop {

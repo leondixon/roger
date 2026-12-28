@@ -29,11 +29,17 @@ use roger_sync::{Applied, Journal};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use wire::{Asks, Caller, MachineSeen, SyncState, SyncStatus};
+use wire::{Asks, Caller, MachineSeen, RepoUpdatedSignal, SyncState, SyncStatus};
+
+#[derive(Default)]
+struct RepoUpdateLog {
+    seq: u64,
+    latest: BTreeMap<(String, String), RepoUpdatedSignal>,
+}
 
 pub struct SyncService {
     machine: String,
@@ -46,6 +52,9 @@ pub struct SyncService {
     asks: Mutex<Asks>,
     seen: Mutex<BTreeMap<String, MachineSeen>>,
     shared_files: Mutex<HashSet<String>>,
+    repo_updates: Mutex<RepoUpdateLog>,
+    repo_updates_seen: AtomicU64,
+    repo_update_notify: Notify,
     routes: OnceLock<Router>,
     nudged: Notify,
     closing: AtomicBool,
@@ -79,6 +88,9 @@ impl SyncService {
             asks: Mutex::default(),
             seen: Mutex::default(),
             shared_files: Mutex::default(),
+            repo_updates: Mutex::default(),
+            repo_updates_seen: AtomicU64::new(0),
+            repo_update_notify: Notify::new(),
             routes: OnceLock::new(),
             nudged: Notify::new(),
             closing: AtomicBool::new(false),
@@ -119,6 +131,89 @@ impl SyncService {
 
     pub fn nudge(&self) {
         self.nudged.notify_waiters();
+    }
+
+    pub fn has_active_peers(&self, is_hub: bool) -> bool {
+        if is_hub {
+            !hold(&self.seen).is_empty()
+        } else {
+            self.link().is_some()
+        }
+    }
+
+    pub(crate) fn record_repo_updated(
+        &self,
+        project_id: &str,
+        base_branch: &str,
+        from_machine: &str,
+    ) -> u64 {
+        let seq = {
+            let mut log = hold(&self.repo_updates);
+            log.seq += 1;
+            let seq = log.seq;
+            log.latest.insert(
+                (project_id.to_string(), base_branch.to_string()),
+                RepoUpdatedSignal {
+                    seq,
+                    project_id: project_id.to_string(),
+                    base_branch: base_branch.to_string(),
+                    from_machine: from_machine.to_string(),
+                },
+            );
+            seq
+        };
+        self.repo_update_notify.notify_waiters();
+        seq
+    }
+
+    pub(super) fn repo_updates_since(
+        &self,
+        since: u64,
+        for_machine: &str,
+    ) -> (u64, Vec<RepoUpdatedSignal>) {
+        let log = hold(&self.repo_updates);
+        let effective_since = if since > log.seq { 0 } else { since };
+        let mut updates: Vec<RepoUpdatedSignal> = log
+            .latest
+            .values()
+            .filter(|s| s.seq > effective_since && s.from_machine != for_machine)
+            .cloned()
+            .collect();
+        updates.sort_by_key(|s| s.seq);
+        (log.seq, updates)
+    }
+
+    pub(super) fn repo_updates_seen(&self) -> u64 {
+        self.repo_updates_seen.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn set_repo_updates_seen(&self, seq: u64) {
+        self.repo_updates_seen.store(seq, Ordering::SeqCst);
+    }
+
+    pub async fn notify_repo_updated(&self, state: &AppState, project_id: &str, base_branch: &str) {
+        if state.hub_identity.hub {
+            self.record_repo_updated(project_id, base_branch, self.machine());
+            return;
+        }
+        let Some(link) = self.link() else {
+            return;
+        };
+        let Ok(journal) = self.journal() else {
+            return;
+        };
+        let Ok(caller) = caller(state, &journal) else {
+            return;
+        };
+        if let Err(err) = link
+            .notify_repo_updated(caller, project_id.to_string(), base_branch.to_string())
+            .await
+        {
+            eprintln!(
+                "[sync] could not notify hub of repo update for {project_id}: {}",
+                err.text()
+            );
+        }
     }
 
     fn file_is_shared(&self, name: &str) -> bool {
@@ -388,6 +483,7 @@ async fn connect(
         state.sync.forget_shared_files();
         *hold(&state.sync.link) = Some(link.clone());
         *hold(&state.sync.hub_id) = None;
+        state.sync.set_repo_updates_seen(0);
         hold(&state.sync.seen).clear();
         take_asks(&state, Asks::default());
         *hold(&state.sync.status) = SyncStatus {
@@ -421,6 +517,7 @@ async fn disconnect(
         stop_loops(&state.sync).await;
         *hold(&state.sync.link) = None;
         *hold(&state.sync.hub_id) = None;
+        state.sync.set_repo_updates_seen(0);
         hold(&state.sync.seen).clear();
         *hold(&state.sync.status) = SyncStatus::default();
         take_asks(&state, Asks::default());

@@ -914,3 +914,200 @@ async fn disconnect_and_hub_switch_clear_previous_hub_state() {
         .await;
     assert_eq!(diff_code, 409);
 }
+
+fn run_git_sync(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
+    let hub = Mac::start("hub", true).await;
+    let mac_a = Mac::start("mac-a", false).await;
+    let mac_b = Mac::start("mac-b", false).await;
+
+    let tmp = std::env::temp_dir().join(format!("roger-sync-repo-upd-{}", Uuid::new_v4()));
+    let bare = tmp.join("origin.git");
+    let hub_repo = tmp.join("hub-repo");
+    let a_repo = tmp.join("a-repo");
+    let b_repo = tmp.join("b-repo");
+    std::fs::create_dir_all(&bare).unwrap();
+    run_git_sync(&bare, &["init", "--bare", "-b", "main"]);
+
+    std::fs::create_dir_all(&hub_repo).unwrap();
+    run_git_sync(&hub_repo, &["init", "-b", "main"]);
+    run_git_sync(&hub_repo, &["config", "user.name", "Hub"]);
+    run_git_sync(&hub_repo, &["config", "user.email", "hub@example.com"]);
+    std::fs::write(hub_repo.join("README.md"), "v1\n").unwrap();
+    run_git_sync(&hub_repo, &["add", "-A"]);
+    run_git_sync(&hub_repo, &["commit", "-m", "initial"]);
+    run_git_sync(&hub_repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    run_git_sync(&hub_repo, &["push", "-u", "origin", "main"]);
+
+    for (clone_dir, name) in [(&a_repo, "MacA"), (&b_repo, "MacB")] {
+        run_git_sync(
+            &tmp,
+            &["clone", bare.to_str().unwrap(), clone_dir.to_str().unwrap()],
+        );
+        run_git_sync(clone_dir, &["config", "user.name", name]);
+        run_git_sync(
+            clone_dir,
+            &["config", "user.email", &format!("{name}@example.com")],
+        );
+    }
+
+    let project = hub
+        .state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "TwoWayRepo".to_string(),
+            description: String::new(),
+            path: Some(hub_repo.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(true),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+
+    mac_a.connect(&hub).await;
+    mac_b.connect(&hub).await;
+    until("project synced to both members", || async {
+        mac_a.state.db.get_project(&project.id).unwrap().is_some()
+            && mac_b.state.db.get_project(&project.id).unwrap().is_some()
+    })
+    .await;
+    mac_a.in_step().await;
+    mac_b.in_step().await;
+
+    assert!(hub.state.sync.has_active_peers(true));
+    assert!(mac_a.state.sync.has_active_peers(false));
+    assert!(crate::coordination::orchestrator::origin_sync::should_poll_origin(&hub.state));
+    assert!(crate::coordination::orchestrator::origin_sync::should_poll_origin(&mac_a.state));
+
+    mac_a
+        .state
+        .db
+        .update_project(
+            &project.id,
+            crate::models::UpdateProjectReq {
+                path: Some(a_repo.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    mac_b
+        .state
+        .db
+        .update_project(
+            &project.id,
+            crate::models::UpdateProjectReq {
+                path: Some(b_repo.to_string_lossy().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    std::fs::write(hub_repo.join("from_hub.txt"), "hub push\n").unwrap();
+    run_git_sync(&hub_repo, &["add", "-A"]);
+    run_git_sync(&hub_repo, &["commit", "-m", "hub commit"]);
+    run_git_sync(&hub_repo, &["push", "origin", "main"]);
+    let hub_sha = run_git_sync(&hub_repo, &["rev-parse", "HEAD"]);
+
+    hub.state
+        .sync
+        .notify_repo_updated(&hub.state, &project.id, "main")
+        .await;
+
+    until("both members fast-forward to hub commit", || async {
+        run_git_sync(&a_repo, &["rev-parse", "HEAD"]) == hub_sha
+            && run_git_sync(&b_repo, &["rev-parse", "HEAD"]) == hub_sha
+    })
+    .await;
+
+    std::fs::write(a_repo.join("from_a.txt"), "mac a push\n").unwrap();
+    run_git_sync(&a_repo, &["add", "-A"]);
+    run_git_sync(&a_repo, &["commit", "-m", "mac a commit"]);
+    run_git_sync(&a_repo, &["push", "origin", "main"]);
+    let a_sha = run_git_sync(&a_repo, &["rev-parse", "HEAD"]);
+
+    mac_a
+        .state
+        .sync
+        .notify_repo_updated(&mac_a.state, &project.id, "main")
+        .await;
+
+    until("hub and mac_b fast-forward to mac_a commit", || async {
+        run_git_sync(&hub_repo, &["rev-parse", "HEAD"]) == a_sha
+            && run_git_sync(&b_repo, &["rev-parse", "HEAD"]) == a_sha
+    })
+    .await;
+
+    std::fs::write(b_repo.join("README.md"), "dirty edit on mac b\n").unwrap();
+
+    std::fs::write(a_repo.join("diverged_a.txt"), "unpushed local commit\n").unwrap();
+    run_git_sync(&a_repo, &["add", "-A"]);
+    run_git_sync(&a_repo, &["commit", "-m", "local unpushed"]);
+    let a_local_sha = run_git_sync(&a_repo, &["rev-parse", "HEAD"]);
+
+    std::fs::write(hub_repo.join("hub_next.txt"), "another hub push\n").unwrap();
+    run_git_sync(&hub_repo, &["add", "-A"]);
+    run_git_sync(&hub_repo, &["commit", "-m", "hub next commit"]);
+    run_git_sync(&hub_repo, &["push", "origin", "main"]);
+
+    hub.state
+        .sync
+        .notify_repo_updated(&hub.state, &project.id, "main")
+        .await;
+
+    until("mac_b surfaces SkippedDirty and mac_a surfaces SkippedDiverged", || async {
+        let a_status = mac_a
+            .state
+            .workers
+            .list_cached_origin_statuses()
+            .await
+            .get(&project.id)
+            .cloned();
+        let b_status = mac_b
+            .state
+            .workers
+            .list_cached_origin_statuses()
+            .await
+            .get(&project.id)
+            .cloned();
+        matches!(
+            a_status.map(|s| s.hub),
+            Some(roger_protocol::BaseSyncOutcome::SkippedDiverged {
+                ahead: 1,
+                behind: 1
+            })
+        ) && matches!(
+            b_status.map(|s| s.hub),
+            Some(roger_protocol::BaseSyncOutcome::SkippedDirty { behind: 1 })
+        )
+    })
+    .await;
+
+    assert_eq!(run_git_sync(&a_repo, &["rev-parse", "HEAD"]), a_local_sha);
+    assert_eq!(run_git_sync(&b_repo, &["rev-parse", "HEAD"]), a_sha);
+    assert_eq!(
+        std::fs::read_to_string(b_repo.join("README.md")).unwrap(),
+        "dirty edit on mac b\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

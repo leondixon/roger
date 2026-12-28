@@ -2,8 +2,8 @@ use super::arrivals::{finish_joining, Arrivals};
 use super::catalog::CATALOG;
 use super::member::{PAGE_BYTES, PAGE_ROWS};
 use super::wire::{
-    Asks, Caller, MachineSeen, Marks, OutcomeState, PullAsk, PullReply, PushAsk, PushReply, RunAsk,
-    FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
+    Asks, Caller, MachineSeen, Marks, OutcomeState, PullAsk, PullReply, PushAsk, PushReply,
+    RepoUpdatedAsk, RunAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
 };
 use super::{arrived, files, hold, link::LONG_POLL, only_the_window, refuse, requests};
 use crate::app::{AppState, AuthContext};
@@ -27,6 +27,7 @@ pub fn router() -> Router<AppState> {
         .route(PULL_ROUTE, post(pull))
         .route(PUSH_ROUTE, post(push))
         .route(RUN_ROUTE, post(run))
+        .route(REPO_UPDATED_ROUTE, post(repo_updated))
         .route(
             &format!("{FILES_ROUTE}/{{name}}"),
             get(send_file).put(take_file),
@@ -127,13 +128,16 @@ async fn pull(
                 asks: Asks::default(),
                 asks_mark: String::new(),
                 machines: Vec::new(),
+                repo_updates_seq: 0,
+                repo_updates: Vec::new(),
             })
             .into_response()
         }
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
     let until = Instant::now() + LONG_POLL;
-    let (page, asks) = loop {
+    let (page, asks, repo_updates_seq, repo_updates) = loop {
+        let notified = state.sync.repo_update_notify.notified();
         let page = state.db.with_conn(|conn| {
             journal
                 .changes_since(
@@ -150,12 +154,21 @@ async fn pull(
             Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
         let asks = asks_here(&state).await;
-        let news =
-            !page.changes.is_empty() || page.more || page.restart || asks.mark() != ask.asks_seen;
+        let (repo_updates_seq, repo_updates) = state
+            .sync
+            .repo_updates_since(ask.repo_updates_since, &ask.caller.machine);
+        let news = !page.changes.is_empty()
+            || page.more
+            || page.restart
+            || asks.mark() != ask.asks_seen
+            || !repo_updates.is_empty();
         if news || !ask.wait || state.sync.is_closing() || Instant::now() >= until {
-            break (page, asks);
+            break (page, asks, repo_updates_seq, repo_updates);
         }
-        tokio::time::sleep(LOOK_EVERY).await;
+        tokio::select! {
+            () = tokio::time::sleep(LOOK_EVERY) => {}
+            () = notified => {}
+        }
     };
     let mark = match state.db.with_conn(|conn| {
         journal
@@ -181,6 +194,8 @@ async fn pull(
         asks_mark: asks.mark(),
         asks,
         machines,
+        repo_updates_seq,
+        repo_updates,
     })
     .into_response()
 }
@@ -288,6 +303,49 @@ async fn run(
             format!("it stopped: {e}"),
         ),
     }
+}
+
+async fn repo_updated(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Json(ask): Json<RepoUpdatedAsk>,
+) -> Response {
+    if let Err(refused) = welcome(&state, &auth, &ask.caller) {
+        return refused;
+    }
+    let project_id = ask.project_id.trim().to_string();
+    let base_branch = ask.base_branch.trim().to_string();
+    if project_id.is_empty() || base_branch.is_empty() {
+        return refuse(StatusCode::BAD_REQUEST, "Missing project or branch.");
+    }
+    let seq = state
+        .sync
+        .record_repo_updated(&project_id, &base_branch, &ask.caller.machine);
+    let hub_state = state.clone();
+    tokio::spawn(async move {
+        let has_local_dir = hub_state
+            .db
+            .get_project(&project_id)
+            .ok()
+            .flatten()
+            .is_some_and(|p| {
+                let path = p.path.trim();
+                !path.is_empty() && std::path::Path::new(path).is_dir()
+            });
+        if !has_local_dir {
+            return;
+        }
+        if let Err(err) = crate::coordination::orchestrator::origin_sync::sync_project_origin_for_branch(
+            &hub_state,
+            &project_id,
+            Some(&base_branch),
+        )
+        .await
+        {
+            eprintln!("[sync] hub origin sync for {project_id} failed: {err}");
+        }
+    });
+    Json(serde_json::json!({ "ok": true, "seq": seq })).into_response()
 }
 
 async fn send_file(

@@ -1,6 +1,6 @@
 use super::wire::{
-    Caller, Marks, Outcome, PullAsk, PullReply, PushAsk, PushReply, Request, RunAsk, FILES_ROUTE,
-    PULL_ROUTE, PUSH_ROUTE, RUN_ROUTE,
+    Caller, Marks, Outcome, PullAsk, PullReply, PushAsk, PushReply, RepoUpdatedAsk, Request,
+    RunAsk, FILES_ROUTE, PULL_ROUTE, PUSH_ROUTE, REPO_UPDATED_ROUTE, RUN_ROUTE,
 };
 use roger_sync::Change;
 use serde::de::DeserializeOwned;
@@ -122,6 +122,25 @@ impl Link {
     pub async fn run(&self, caller: Caller, request: Request) -> Result<Outcome, LinkError> {
         self.post(RUN_ROUTE, &RunAsk { caller, request }, ANSWER)
             .await
+    }
+
+    pub async fn notify_repo_updated(
+        &self,
+        caller: Caller,
+        project_id: String,
+        base_branch: String,
+    ) -> Result<(), LinkError> {
+        self.post::<Value>(
+            REPO_UPDATED_ROUTE,
+            &RepoUpdatedAsk {
+                caller,
+                project_id,
+                base_branch,
+            },
+            ANSWER,
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn has_file(&self, name: &str) -> Result<bool, LinkError> {
