@@ -1,5 +1,6 @@
 pub use roger_protocol::{
-    WorkerHubBuildInfo, WorkerMismatchKind, WorkerUpdateState, WorkerUpdateStatus,
+    Admission, LoadCaps, LoadStage, WorkerHubBuildInfo, WorkerLoad, WorkerMismatchKind,
+    WorkerUpdateState, WorkerUpdateStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +96,13 @@ pub struct WorkerTelemetry {
     #[serde(default)]
     pub ram_pct: f32,
     #[serde(default)]
+    pub ram_used_gb: f32,
+    #[serde(default)]
     pub ram_total_gb: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_used_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_total_mb: Option<u64>,
     #[serde(default)]
     pub cpu_cores: usize,
     #[serde(default)]
@@ -106,6 +113,8 @@ pub struct WorkerTelemetry {
     pub max_slots: u32,
     #[serde(default)]
     pub active_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<WorkerLoad>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

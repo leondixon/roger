@@ -86,6 +86,7 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
             active_slots: 0,
             max_slots: 4,
             active_task_ids: Vec::new(),
+            ..Default::default()
         },
         synced_config_hash: None,
         synced_config_at: None,

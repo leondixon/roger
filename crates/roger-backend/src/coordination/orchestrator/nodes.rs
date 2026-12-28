@@ -3249,6 +3249,8 @@ impl WorkerNodeManager {
             acp_session_id,
             env_overrides: HashMap::new(),
             skip_permission_prompts: super::turbo::is_unattended(&state.db, &task),
+            may_pause: false,
+            recap: None,
         };
 
         let start_req_id = Uuid::new_v4().to_string();
@@ -4680,6 +4682,7 @@ mod tests {
                 active_slots,
                 max_slots,
                 active_task_ids: Vec::new(),
+                ..Default::default()
             },
             synced_config_hash: None,
             synced_config_at: None,

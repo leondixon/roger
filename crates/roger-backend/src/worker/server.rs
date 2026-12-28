@@ -270,12 +270,16 @@ impl WorkerServerState {
             cpu_pct: snap.cpu_pct,
             gpu_pct: snap.gpu_pct,
             ram_pct: snap.ram_pct,
+            ram_used_gb: snap.ram_used_gb,
             ram_total_gb: snap.ram_total_gb,
+            gpu_mem_used_mb: snap.gpu_memory_used_mb,
+            gpu_mem_total_mb: None,
             cpu_cores,
             throttled_metrics,
             active_slots,
             max_slots: self.max_concurrent_tasks,
             active_task_ids,
+            load: None,
         };
 
         let marker = config_sync::load_synced_marker(&self.data_dir);
