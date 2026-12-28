@@ -149,6 +149,12 @@ fn a_thread_named_in_a_result_reads_as_the_same_chip_on_the_review_card() {
     state.decisions = Vec::new();
     state.tasks[0].status = OrchTaskStatus::Completed;
     state.tasks[0].latest_summary = "Follows [the basket work](status:otask_2).".into();
+    state.artifacts.push(OrchArtifact {
+        id: "tests".into(),
+        task_id: state.tasks[0].id.clone(),
+        kind: "test_results".into(),
+        ..Default::default()
+    });
     let mut app = harness(state);
     let tree = app
         .run_script_json(r#"[{ "op": "dump_tree" }]"#)

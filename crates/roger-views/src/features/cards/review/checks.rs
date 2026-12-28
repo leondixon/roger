@@ -20,6 +20,7 @@ pub(super) fn checks_strip(
     ctx: &RenderCtx<'_>,
     task: &OrchTask,
     test_artifacts: &[&OrchArtifact],
+    outcome_pending: bool,
 ) -> Option<Element> {
     let run = ctx.state.card_run(&task.id);
     let parsed_entries: Vec<(&OrchArtifact, Option<Cow<'_, ParsedTestResults>>)> = test_artifacts
@@ -30,12 +31,15 @@ pub(super) fn checks_strip(
         .iter()
         .filter_map(|(_, parsed)| parsed.as_deref())
         .collect();
-    let items = dedup_checks_against_test_results(
+    let mut items = dedup_checks_against_test_results(
         review_checks(task, run.as_deref()),
         task,
         run.as_deref(),
         &parsed_refs,
     );
+    if outcome_pending {
+        items.retain(|item| item.id != "loop-check" || item.tone == ReviewCheckTone::Accent);
+    }
     if items.is_empty() && parsed_entries.is_empty() {
         return None;
     }
