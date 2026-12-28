@@ -1167,9 +1167,11 @@ mod tests {
         let token = "rgw_upd_token".to_string();
         let fake_exe = dir.join("roger-backend");
         std::fs::write(&fake_exe, b"old-bin").unwrap();
+        let restarted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = restarted.clone();
         let target = crate::worker::self_update::UpdateTarget {
             exe: fake_exe,
-            restart: Arc::new(|| {}),
+            restart: Arc::new(move || flag.store(true, std::sync::atomic::Ordering::SeqCst)),
         };
         let cfg = WorkerServerConfig {
             node_id: "wkr_upd".to_string(),
@@ -1220,6 +1222,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(upd.status(), StatusCode::CONFLICT);
+
+        let new_build = b"#!/bin/sh\nexit 0\n".to_vec();
+        let forced = client
+            .post(format!("http://{addr}/worker/update?force=true"))
+            .bearer_auth(&token)
+            .header(
+                crate::worker::self_update::BUILD_HEADER,
+                crate::worker::self_update::fingerprint(&new_build),
+            )
+            .body(new_build)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forced.status(), StatusCode::OK);
+        for _ in 0..100 {
+            if restarted.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(restarted.load(std::sync::atomic::Ordering::SeqCst));
 
         let _ = state.terminals.delete_session("hold-upd").await;
         handle.abort();

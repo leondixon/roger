@@ -46,6 +46,22 @@ impl Hasher for FxHasher {
 
 pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
+const SANS_CANDIDATES: &[&str] = &[
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+];
+
+const MONO_CANDIDATES: &[&str] = &[
+    "/System/Library/Fonts/SFNSMono.ttf",
+    "/System/Library/Fonts/Supplemental/Courier New.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+    "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+];
+
 pub(crate) const MAX_TEXT_CACHE_ENTRIES: usize = 2048;
 
 type GlyphCacheKey = (char, FontKind, FontWeight, u16, u8);
@@ -128,8 +144,8 @@ impl Default for FontEngine {
 
 impl FontEngine {
     pub fn new() -> Self {
-        let sans = load_first_font(faces::FACE_PATHS[usize::from(faces::primary(FontKind::Sans, false))]);
-        let mono = load_first_font(faces::FACE_PATHS[usize::from(faces::primary(FontKind::Mono, false))]);
+        let sans = load_first_font(SANS_CANDIDATES);
+        let mono = load_first_font(MONO_CANDIDATES);
         Self {
             sans,
             mono,

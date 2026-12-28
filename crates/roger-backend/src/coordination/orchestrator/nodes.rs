@@ -239,6 +239,7 @@ struct RemotePermissionEntry {
 
 #[derive(Debug, Clone)]
 struct NodeUpdateTracker {
+    queued_by_user: bool,
     state: WorkerUpdateState,
     target_build_id: Option<String>,
     error: Option<String>,
@@ -254,6 +255,7 @@ struct NodeUpdateTracker {
 impl NodeUpdateTracker {
     fn new(target_build_id: Option<String>) -> Self {
         Self {
+            queued_by_user: false,
             state: WorkerUpdateState::Idle,
             target_build_id,
             error: None,
@@ -2597,7 +2599,7 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
-            } else if !rec.auto_sync_configs {
+            } else if !rec.auto_sync_configs && !tracker.queued_by_user {
                 if tracker.state == WorkerUpdateState::WaitingForIdle {
                     tracker.state = WorkerUpdateState::Idle;
                     tracker.error = None;
@@ -2654,7 +2656,7 @@ impl WorkerNodeManager {
                 let st = state.clone();
                 let nid = rec.id.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = manager.perform_update(&st, &nid, false).await {
+                    if let Err(e) = manager.perform_update(&st, &nid, false, false).await {
                         eprintln!("[worker] could not update {nid}: {e}");
                     }
                 });
@@ -2700,7 +2702,42 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
     ) -> Result<WorkerNodeView, String> {
-        self.perform_update(state, node_id, true).await
+        self.perform_update(state, node_id, true, false).await
+    }
+
+    pub async fn force_update_node(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<WorkerNodeView, String> {
+        self.perform_update(state, node_id, true, true).await
+    }
+
+    pub async fn update_node_when_idle(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        if !self.is_busy(&node).await {
+            return self.update_node(state, node_id).await;
+        }
+        let hub_build = self_update::hub_build_info();
+        let plan = self_update::plan_worker_update(&node.capabilities, &hub_build);
+        let target_build = plan.as_ref().map(self_update::WorkerUpdatePlan::target_id);
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            tracker.queued_by_user = true;
+        }
+        self.record_waiting_for_idle(state, node_id, target_build, true);
+        Ok(self.view_for_record(state, node))
     }
 
     async fn perform_update(
@@ -2708,6 +2745,7 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
         manual: bool,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
@@ -2757,7 +2795,7 @@ impl WorkerNodeManager {
                 return Err(reason);
             }
 
-            if self.is_busy(&node).await {
+            if !force && self.is_busy(&node).await {
                 self.record_waiting_for_idle(state, node_id, target_build, node.auto_sync_configs);
                 return Err(format!(
                     "A thread is running on {}. Update it when the thread stops.",
@@ -2810,13 +2848,13 @@ impl WorkerNodeManager {
                         return Err(err);
                     }
                 };
-                self.send_build(state, node_id, bytes, &build).await
+                self.send_build(state, node_id, bytes, &build, force).await
             }
             Some(self_update::WorkerUpdatePlan::RebuildFromGit {
                 target_commit,
                 target_key,
             }) => {
-                self.send_git_update(state, node_id, target_commit, &target_key)
+                self.send_git_update(state, node_id, target_commit, &target_key, force)
                     .await
             }
             None => {
@@ -2833,12 +2871,13 @@ impl WorkerNodeManager {
         node_id: &str,
         target_commit: Option<String>,
         target_key: &str,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        if self.is_busy(&node).await {
+        if !force && self.is_busy(&node).await {
             self.record_waiting_for_idle(state, node_id, Some(target_key), node.auto_sync_configs);
             return Err(format!(
                 "A thread is running on {}. Update it when the thread stops.",
@@ -2853,7 +2892,7 @@ impl WorkerNodeManager {
             }
         };
         let url = format!(
-            "{}/worker/update/from-git",
+            "{}/worker/update/from-git?force={force}",
             node.tailscale_url.trim_end_matches('/')
         );
         let payload = WorkerUpdateFromGitReq {
@@ -2956,6 +2995,7 @@ impl WorkerNodeManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(target_key));
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(target_key.to_string());
             tracker.error = None;
@@ -2975,12 +3015,13 @@ impl WorkerNodeManager {
         node_id: &str,
         bytes: Vec<u8>,
         build: &str,
+        force: bool,
     ) -> Result<WorkerNodeView, String> {
         let node = state
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        if self.is_busy(&node).await {
+        if !force && self.is_busy(&node).await {
             self.record_waiting_for_idle(state, node_id, Some(build), node.auto_sync_configs);
             return Err(format!(
                 "A thread is running on {}. Update it when the thread stops.",
@@ -2994,7 +3035,10 @@ impl WorkerNodeManager {
                 return Err(err);
             }
         };
-        let url = format!("{}/worker/update", node.tailscale_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/worker/update?force={force}",
+            node.tailscale_url.trim_end_matches('/')
+        );
         let resp = match self
             .http
             .post(&url)
@@ -3077,6 +3121,7 @@ impl WorkerNodeManager {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(build));
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.target_build_id = Some(build.to_string());
             tracker.error = None;
@@ -6882,7 +6927,7 @@ mod tests {
         );
         let busy = state
             .workers
-            .send_build(&state, &node.id, build.clone(), &id)
+            .send_build(&state, &node.id, build.clone(), &id, false)
             .await;
         assert!(busy.unwrap_err().contains("A thread is running on Mini"));
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
@@ -6890,7 +6935,7 @@ mod tests {
         state.workers.active_runs.lock().await.clear();
         state
             .workers
-            .send_build(&state, &node.id, build.clone(), &id)
+            .send_build(&state, &node.id, build.clone(), &id, false)
             .await
             .unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), build);
@@ -8682,6 +8727,7 @@ mod tests {
         {
             let mut guard = state.workers.update_trackers.lock().unwrap();
             let tracker = guard.get_mut("node_life").unwrap();
+            tracker.queued_by_user = false;
             tracker.state = WorkerUpdateState::Restarting;
             tracker.restarting_since = Some(Instant::now() - Duration::from_millis(200));
             tracker.saw_disconnect_while_restarting = false;

@@ -13,135 +13,50 @@ use swash::{CacheKey, FontRef, NormalizedCoord};
 
 pub(crate) const EMOJI: u16 = 4;
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) const FACE_PATHS: &[&[&str]] = &[
-    &[
-        "/System/Library/Fonts/SFNS.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-    ],
-    &[
-        "/System/Library/Fonts/SFNSMono.ttf",
-        "/System/Library/Fonts/Supplemental/Courier New.ttf",
-    ],
-    &["/System/Library/Fonts/SFNSItalic.ttf"],
-    &["/System/Library/Fonts/SFNSMonoItalic.ttf"],
-    &["/System/Library/Fonts/Apple Color Emoji.ttc"],
-    &["/System/Library/Fonts/Hiragino Sans GB.ttc"],
-    &["/System/Library/Fonts/AppleSDGothicNeo.ttc"],
-    &["/System/Library/Fonts/SFArabic.ttf"],
-    &["/System/Library/Fonts/SFHebrew.ttf"],
-    &["/System/Library/Fonts/ThonburiUI.ttc"],
-    &["/System/Library/Fonts/Kohinoor.ttc"],
-    &["/System/Library/Fonts/KohinoorBangla.ttc"],
-    &["/System/Library/Fonts/KohinoorGujarati.ttc"],
-    &["/System/Library/Fonts/KohinoorTelugu.ttc"],
-    &["/System/Library/Fonts/MuktaMahee.ttc"],
-    &["/System/Library/Fonts/NotoSansKannada.ttc"],
-    &["/System/Library/Fonts/NotoSansOriya.ttc"],
-    &["/System/Library/Fonts/NotoSansMyanmar.ttc"],
-    &["/System/Library/Fonts/SFArmenian.ttf"],
-    &["/System/Library/Fonts/SFGeorgian.ttf"],
-    &["/System/Library/Fonts/Apple Symbols.ttf"],
-    &["/System/Library/Fonts/Menlo.ttc"],
-    &["/System/Library/Fonts/Supplemental/Arial Unicode.ttf"],
+#[cfg(target_os = "linux")]
+const FACE_PATHS: &[&str] = &[
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaMono-Italic.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansArmenian-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansGeorgian-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
 ];
 
-#[cfg(target_os = "linux")]
-pub(crate) const FACE_PATHS: &[&[&str]] = &[
-    &[
-        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ],
-    &[
-        "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
-        "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ],
-    &[
-        "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
-        "/usr/share/fonts/liberation/LiberationSans-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
-    ],
-    &[
-        "/usr/share/fonts/Adwaita/AdwaitaMono-Italic.ttf",
-        "/usr/share/fonts/liberation/LiberationMono-Italic.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationMono-Italic.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
-        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansGujarati-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansGujarati-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansTelugu-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansGurmukhi-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansGurmukhi-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansKannada-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansKannada-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansOriya-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansOriya-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansMyanmar-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansMyanmar-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansArmenian-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArmenian-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansGeorgian-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansGeorgian-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
-    ],
-    &[
-        "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf",
-    ],
+#[cfg(not(target_os = "linux"))]
+const FACE_PATHS: &[&str] = &[
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/SFNSMono.ttf",
+    "/System/Library/Fonts/SFNSItalic.ttf",
+    "/System/Library/Fonts/SFNSMonoItalic.ttf",
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    "/System/Library/Fonts/SFArabic.ttf",
+    "/System/Library/Fonts/SFHebrew.ttf",
+    "/System/Library/Fonts/ThonburiUI.ttc",
+    "/System/Library/Fonts/Kohinoor.ttc",
+    "/System/Library/Fonts/KohinoorBangla.ttc",
+    "/System/Library/Fonts/KohinoorGujarati.ttc",
+    "/System/Library/Fonts/KohinoorTelugu.ttc",
+    "/System/Library/Fonts/MuktaMahee.ttc",
+    "/System/Library/Fonts/NotoSansKannada.ttc",
+    "/System/Library/Fonts/NotoSansOriya.ttc",
+    "/System/Library/Fonts/NotoSansMyanmar.ttc",
+    "/System/Library/Fonts/SFArmenian.ttf",
+    "/System/Library/Fonts/SFGeorgian.ttf",
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
 ];
 
 const FACE_COUNT: usize = FACE_PATHS.len();
@@ -190,8 +105,8 @@ pub(crate) struct ShapedGlyph {
 impl Face {
     fn load(path: &str) -> Option<Self> {
         let file = File::open(path).ok()?;
-        // SAFETY: these are system fonts only an administrator can write. macOS seals its volume,
-        // and Linux package managers replace a font by renaming, which leaves the mapped file intact.
+        // SAFETY: these are system fonts, sealed on macOS and replaced by rename on Linux, so the
+        // mapping is never truncated or changed while it is alive.
         let map = unsafe { Mmap::map(&file) }.ok()?;
         let data: &'static [u8] = Box::leak(Box::new(map));
         let font = FontRef::from_index(data, 0)?;
@@ -506,7 +421,7 @@ impl Face {
 
 pub(crate) fn face(id: u16) -> Option<&'static Face> {
     let slot = FACES.get(usize::from(id))?;
-    slot.get_or_init(|| FACE_PATHS[usize::from(id)].iter().find_map(|path| Face::load(path)))
+    slot.get_or_init(|| Face::load(FACE_PATHS[usize::from(id)]))
         .as_ref()
 }
 
