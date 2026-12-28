@@ -1,0 +1,9 @@
+{
+  "name": "roger-web-e2e",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.42.1",
+    "pngjs": "7.0.0"
+  }
+}

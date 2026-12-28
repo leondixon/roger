@@ -3694,7 +3694,13 @@ name = "roger-web"
 version = "0.1.0-alpha.1"
 dependencies = [
  "console_error_panic_hook",
+ "js-sys",
+ "roger-core",
+ "roger-gpu",
+ "roger-text",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

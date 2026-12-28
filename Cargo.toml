@@ -175,3 +175,10 @@ opt-level = 0
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = "debuginfo"
