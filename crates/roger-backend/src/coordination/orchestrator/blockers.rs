@@ -13,7 +13,7 @@ use super::ticket_manager::start_held_or_wait;
 use super::types::{
     compact_single_line, AfterResolve, OrchEvent, OrchTask, OrchTaskBlocker, OrchTaskStatus,
 };
-use super::waits::{self, WaitRule::Settled};
+use super::waits::{self, WaitRule, WaitRule::Settled};
 use crate::app::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
@@ -319,6 +319,15 @@ fn try_settle(state: &AppState, task_id: &str) -> Result<(), String> {
     } else {
         None
     };
+    if settled_outcome != Some("merged") {
+        let autofix_waiting = waits::waits_on(&state.db, task_id, WaitRule::AutofixMerged)?;
+        if !autofix_waiting.is_empty() {
+            waits::mark_done(&state.db, task_id, WaitRule::AutofixMerged)?;
+            for wait in &autofix_waiting {
+                publish_current(state, &wait.task_id);
+            }
+        }
+    }
     let linear_key = task
         .as_ref()
         .and_then(|t| super::linear_blockers::linear_work_key(t.work_key.as_deref()));
@@ -401,6 +410,15 @@ pub async fn sweep(state: &AppState, after_restart: bool) {
             }
         }
         Err(e) => eprintln!("[orchestrator] cannot look for blocked threads: {e}"),
+    }
+    match waits::open_waits(&state.db, WaitRule::AutofixMerged) {
+        Ok(open) => {
+            let targets: HashSet<String> = open.into_iter().map(|w| w.waits_for_id).collect();
+            for id in targets {
+                settle(state, &id);
+            }
+        }
+        Err(e) => eprintln!("[orchestrator] cannot look for autofix waits: {e}"),
     }
     for id in unstarted {
         release(state, &id);

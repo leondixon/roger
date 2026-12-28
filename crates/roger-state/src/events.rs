@@ -156,6 +156,12 @@ impl AppState {
                         || prev.latest_summary != task.latest_summary
                         || (!task.updated_at.is_empty() && prev.updated_at != task.updated_at)
                 });
+                let revived_after_autofix = self.task_by_id(&task.id).is_some_and(|prev| {
+                    prev.status == OrchTaskStatus::Failed
+                        && prev.autofix_link.is_some()
+                        && task.status == OrchTaskStatus::Running
+                        && task.autofix_link.is_none()
+                });
                 let task_id = task.id.clone();
                 self.show_activity_of(&task);
                 if is_task_closed_or_merging(&task) {
@@ -171,6 +177,23 @@ impl AppState {
                     self.forget_live_turn(&task.id);
                 }
                 self.receive_task(task);
+                if revived_after_autofix {
+                    self.push_toast(
+                        format!(
+                            "Resumed {} after auto-fix merged",
+                            self.format_source_thread_ref(&task_id)
+                        ),
+                        ToastVariant::Info,
+                        false,
+                        Some(crate::features::shell::ToastAction {
+                            label: "Open".to_string(),
+                            action: Box::new(UiAction::OpenInspector {
+                                task_id: task_id.clone(),
+                                tab: InspectorTab::Activity,
+                            }),
+                        }),
+                    );
+                }
                 if changed_content {
                     self.mark_catch_up_updated(&task_id);
                 }

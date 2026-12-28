@@ -442,6 +442,7 @@ fn decision_chat_session_id_and_context_block() {
         work_stage: "building".into(),
         parent_task_id: None,
         source_task_ids: vec![],
+        autofix_link: None,
         unfinished_subthreads: 0,
         waits_held: false,
         queued_messages: vec![],

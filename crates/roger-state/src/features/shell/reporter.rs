@@ -9,6 +9,12 @@ use roger_protocol::{ApiCommand, ErrorReport, ErrorReportResponse, SettingsComma
 
 use super::ToastAction;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InlineAlert {
+    pub message: String,
+    pub task_id: Option<String>,
+}
+
 impl AppState {
     fn error_scene(&self) -> ErrorScene {
         let on_standalone = self.chat_card_shown();
@@ -129,18 +135,22 @@ impl AppState {
         });
     }
 
-    pub fn report_alerts(&mut self, showing: Vec<String>) {
+    pub fn report_alerts(&mut self, showing: Vec<InlineAlert>) {
         let seen = &mut self.features.shell.seen_alerts;
-        let new: Vec<String> = showing
+        let new: Vec<InlineAlert> = showing
             .iter()
-            .filter(|message| !seen.contains(*message))
+            .filter(|alert| !seen.contains(*alert))
             .cloned()
             .collect();
         *seen = showing.into_iter().collect();
-        for message in new {
+        for alert in new {
             self.report_problem(ErrorSignal {
                 source: DevErrorSource::Alert,
-                message,
+                message: alert.message,
+                context: ErrorContext {
+                    task_id: alert.task_id,
+                    ..ErrorContext::default()
+                },
                 ..ErrorSignal::default()
             });
         }

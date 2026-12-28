@@ -1,3 +1,4 @@
+use crate::features::status_chips::status_chip;
 use crate::features::widgets::{banner, loading, small_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -8,8 +9,8 @@ use roger_core::{
 use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    LoopMode, LoopPhase, LoopStopReason, OrchActivityStep, OrchActivitySummary, OrchTask,
-    OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
+    AutofixLinkState, LoopMode, LoopPhase, LoopStopReason, OrchActivityStep, OrchActivitySummary,
+    OrchAutofixLink, OrchTask, OrchTaskMessage, OrchTaskStatus, TaskCommand, ToolCallRecord,
 };
 use roger_state::logic::integrations::engine_setup::needs_setup;
 use roger_state::logic::threads::activity::{
@@ -46,6 +47,7 @@ pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 LayoutStyle::column()
                     .w_full()
                     .shrink(0.0)
+                    .gap(8.0)
                     .padding(Edges::new(10.0, 20.0, 0.0, 20.0)),
             )
             .with_background(ctx.tokens.bg_chat)
@@ -56,8 +58,52 @@ pub fn failure_banner(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
                 "Thread failed",
                 &strip_status_refs(error),
                 actions,
-            )),
+            ))
+            .children(
+                task.autofix_link
+                    .as_ref()
+                    .map(|link| autofix_link_row(ctx, "inspector-autofix-link", "inspector-autofix-chip", link)),
+            ),
     )
+}
+
+fn autofix_link_row(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    chip_prefix: &str,
+    link: &OrchAutofixLink,
+) -> Element {
+    let tokens = ctx.tokens;
+    let (status_text, status_color, hint_text) = match link.state {
+        AutofixLinkState::Active => (
+            "Auto-fix running",
+            tokens.accent_text,
+            "Resumes when merged",
+        ),
+        AutofixLinkState::PendingReload => (
+            "Fix merged",
+            tokens.success,
+            "Resumes after backend reload",
+        ),
+    };
+    let written = ctx.state.format_source_thread_ref(&link.task_id);
+    Element::row(Role::Region)
+        .with_test_id(test_id)
+        .with_label(format!("{status_text} · {hint_text}"))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(12.0, 8.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color))
+        .child(status_chip(ctx, chip_prefix, &link.task_id, &written))
+        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted))
 }
 
 enum Row<'a> {

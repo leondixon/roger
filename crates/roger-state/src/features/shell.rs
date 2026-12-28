@@ -29,6 +29,7 @@ pub use project_form::{
     PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 pub use quick::{QuickEntry, QuickMessage};
+pub use reporter::InlineAlert;
 pub use restart::RestartState;
 pub use trust::TrustPrompt;
 pub use updates::{AppUpdatePill, WorkerAlertSeverity, WorkerMismatchAlert};
@@ -79,7 +80,8 @@ pub struct ShellState {
     nav_dedup: NavDedup,
     #[serde(skip)]
     reporter: ErrorReporter,
-    seen_alerts: BTreeSet<String>,
+    #[serde(skip)]
+    seen_alerts: BTreeSet<InlineAlert>,
     #[serde(skip)]
     load: connection::Load,
     /// why: waits until every resumed thread has had time to report.

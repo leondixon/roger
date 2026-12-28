@@ -345,6 +345,8 @@ pub struct OrchTask {
     pub parent_task_id: Option<String>,
     #[serde(default)]
     pub source_task_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofix_link: Option<OrchAutofixLink>,
     #[serde(default)]
     pub unfinished_subthreads: i64,
     #[serde(default)]
@@ -382,6 +384,19 @@ pub struct OrchQueuedMessage {
 
 fn default_blocker_kind() -> String {
     "thread".to_string()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutofixLinkState {
+    Active,
+    PendingReload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrchAutofixLink {
+    pub task_id: String,
+    pub state: AutofixLinkState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

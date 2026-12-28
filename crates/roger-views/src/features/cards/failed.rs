@@ -1,17 +1,19 @@
 use super::model_flag;
 use super::shell::{body, footer, head, heading, prose, CardButton};
-use crate::features::status_chips::relations_strip;
+use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
     Selectable, SetupStep, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, hstack, label, mono_line, ButtonVariant, Tone};
+use roger_kit::{badge, divider, hstack, label, mono_line, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
-use roger_protocol::TaskCommand;
+use roger_protocol::{AutofixLinkState, OrchAutofixLink, TaskCommand};
 use roger_state::logic::integrations::engine_setup::needs_setup;
-use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
+use roger_state::logic::threads::assignments::{
+    assigned_issue_key, internal_ticket_id, is_auto_fix_task,
+};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::DeckCard;
 
@@ -31,6 +33,9 @@ pub fn build_failed_card(
     let id = task.id.as_str();
 
     let mut details: Vec<Element> = Vec::new();
+    if is_auto_fix_task(task) {
+        details.push(badge("Auto-fix", Tone::Accent, tokens));
+    }
     if let Some(key) = assigned_issue_key(task) {
         details.push(
             crate::features::status_chips::issue_linked_text(
@@ -124,7 +129,12 @@ pub fn build_failed_card(
             "Thread failed",
             &error_text,
             banner_actions,
-        ));
+        ))
+        .children(
+            task.autofix_link
+                .as_ref()
+                .map(|link| autofix_link_row(ctx, "failed-card-autofix-link", "failed-autofix-chip", link)),
+        );
 
     let failed_tail = task
         .loop_state
@@ -235,4 +245,43 @@ pub fn build_failed_card(
         .child(content)
         .child(divider(tokens))
         .child(actions)
+}
+
+fn autofix_link_row(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    chip_prefix: &str,
+    link: &OrchAutofixLink,
+) -> Element {
+    let tokens = ctx.tokens;
+    let (status_text, status_color, hint_text) = match link.state {
+        AutofixLinkState::Active => (
+            "Auto-fix running",
+            tokens.accent_text,
+            "Resumes when merged",
+        ),
+        AutofixLinkState::PendingReload => (
+            "Fix merged",
+            tokens.success,
+            "Resumes after backend reload",
+        ),
+    };
+    let written = ctx.state.format_source_thread_ref(&link.task_id);
+    Element::row(Role::Region)
+        .with_test_id(test_id)
+        .with_label(format!("{status_text} · {hint_text}"))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(12.0, 8.0))
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_md)
+        .child(label(status_text, 12.0, FontWeight::SemiBold, status_color))
+        .child(status_chip(ctx, chip_prefix, &link.task_id, &written))
+        .child(label(hint_text, 11.5, FontWeight::Regular, tokens.text_muted))
 }

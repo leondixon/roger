@@ -14,6 +14,14 @@ pub enum WaitRule {
     LinearSettled,
     /// The other thread's agent is no longer working, whatever the outcome.
     Finished,
+    AutofixMerged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutofixClaim {
+    Claimed,
+    OverCap,
+    AlreadyHandled,
 }
 
 /// why: A macro so that queries over tasks can stay constants.
@@ -34,6 +42,7 @@ impl WaitRule {
             Self::Settled => "settled",
             Self::LinearSettled => "linear_settled",
             Self::Finished => "finished",
+            Self::AutofixMerged => "autofix_merged",
         }
     }
 
@@ -42,6 +51,7 @@ impl WaitRule {
             "settled" => Ok(Self::Settled),
             "linear_settled" => Ok(Self::LinearSettled),
             "finished" => Ok(Self::Finished),
+            "autofix_merged" => Ok(Self::AutofixMerged),
             other => Err(format!("Unknown wait rule '{other}'")),
         }
     }
@@ -50,7 +60,7 @@ impl WaitRule {
     /// while it still has to be waited for.
     pub fn outcome_sql(self) -> &'static str {
         match self {
-            Self::Settled => {
+            Self::Settled | Self::AutofixMerged => {
                 "CASE WHEN t.id IS NULL THEN 'discarded'
                       WHEN t.status = 'cancelled' THEN 'cancelled'
                       WHEN t.status = 'completed' AND t.merged_at IS NOT NULL THEN 'merged'
@@ -411,6 +421,99 @@ pub fn mark_done(db: &Database, waits_for_id: &str, rule: WaitRule) -> Result<Ve
             }
         }
         Ok(free)
+    })
+}
+
+pub fn mark_autofix_pending_reload(db: &Database, waits_for_id: &str) -> Result<Vec<String>, String> {
+    db.with_conn(|conn| {
+        let waiting = query(
+            conn,
+            "waits_for_id = ?1 AND rule = 'autofix_merged' AND released_at IS NULL",
+            &[waits_for_id],
+        )?;
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        conn.execute(
+            "UPDATE orch_task_waits SET released_at = ?2, outcome = 'merged_pending_reload', held = 0
+             WHERE waits_for_id = ?1 AND rule = 'autofix_merged' AND released_at IS NULL",
+            params![waits_for_id, now_rfc3339()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(waiting.into_iter().map(|w| w.task_id).collect())
+    })
+}
+
+pub fn pending_reload_autofix_waits(db: &Database) -> Result<Vec<Wait>, String> {
+    let here = "rule = 'autofix_merged' AND outcome = 'merged_pending_reload'
+        AND NOT EXISTS (SELECT 1 FROM orch_tasks t
+                        WHERE t.id = orch_task_waits.task_id AND t.home_machine_id IS NOT NULL)";
+    db.with_conn(|conn| query(conn, here, &[]))
+}
+
+pub fn set_autofix_outcome(
+    db: &Database,
+    task_id: &str,
+    waits_for_id: &str,
+    outcome: &str,
+) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let updated = conn
+            .execute(
+                "UPDATE orch_task_waits
+                 SET released_at = COALESCE(released_at, ?3), outcome = ?4, held = 0
+                 WHERE task_id = ?1 AND waits_for_id = ?2 AND rule = 'autofix_merged'",
+                params![task_id, waits_for_id, now_rfc3339(), outcome],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(updated > 0)
+    })
+}
+
+pub fn claim_autofix_revival(
+    db: &Database,
+    task_id: &str,
+    waits_for_id: &str,
+    max_revives: i64,
+) -> Result<AutofixClaim, String> {
+    db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let prior: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM orch_task_waits
+                 WHERE task_id = ?1 AND rule = 'autofix_merged' AND outcome = 'revived'",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let now = now_rfc3339();
+        if prior >= max_revives {
+            tx.execute(
+                "UPDATE orch_task_waits
+                 SET released_at = COALESCE(released_at, ?3), outcome = 'skipped', held = 0
+                 WHERE task_id = ?1 AND waits_for_id = ?2 AND rule = 'autofix_merged'
+                   AND (released_at IS NULL OR outcome IN ('merged', 'merged_pending_reload'))",
+                params![task_id, waits_for_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(AutofixClaim::OverCap);
+        }
+        let updated = tx
+            .execute(
+                "UPDATE orch_task_waits
+                 SET released_at = COALESCE(released_at, ?3), outcome = 'revived', held = 0
+                 WHERE task_id = ?1 AND waits_for_id = ?2 AND rule = 'autofix_merged'
+                   AND (released_at IS NULL OR outcome IN ('merged', 'merged_pending_reload'))",
+                params![task_id, waits_for_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(if updated > 0 {
+            AutofixClaim::Claimed
+        } else {
+            AutofixClaim::AlreadyHandled
+        })
     })
 }
 

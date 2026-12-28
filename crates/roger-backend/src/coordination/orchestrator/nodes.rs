@@ -4545,6 +4545,7 @@ mod tests {
             auto_resume_count: 0,
             merge_blocker: None,
             conflict_resolution: None,
+            autofix_link: None,
             queue_reason: None,
             compute_paused_at: None,
             parent_task_id: None,

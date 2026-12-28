@@ -1,3 +1,4 @@
+use crate::features::status_chips::status_chip;
 use crate::features::widgets::small_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -5,7 +6,7 @@ use roger_core::{
     IconKind, InspectorAction, InspectorTab, ResolvedTokens, Role, ScrollAxis, TextAlign,
     TextStyle, UiAction, UiCommand,
 };
-use roger_kit::{label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
+use roger_kit::{hstack, label, menu, scroll_area, scroll_axis, ButtonVariant, MenuItem, Tone};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{
     OrchArtifact, OrchTask, OrchTaskStatus, ReviewCommand, StatusRefTone, TaskCommand,
@@ -457,23 +458,33 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     } else if let Some(key) = internal_ticket_id(task, &prefixes) {
         row = row.child(ticket_chip(ctx, key, false));
     }
+    let auto_fix = is_auto_fix_task(task);
     for source in &task.source_task_ids {
-        let id = format!("inspector-source-chip-{source}");
         let source_ref = state.format_source_thread_ref(source);
-        row = row.child(
-            small_button(
-                ctx,
-                &id,
-                format!("From {source_ref}"),
-                ButtonVariant::Secondary,
-                None,
-                UiAction::OpenInspector {
-                    task_id: source.clone(),
-                    tab: InspectorTab::Activity,
-                },
-            )
-            .with_tooltip(format!("Open source thread {source_ref}")),
-        );
+        if auto_fix {
+            row = row.child(
+                hstack(5.0)
+                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                    .child(label("Fixes", tokens.size_xs, FontWeight::Regular, tokens.text_muted))
+                    .child(status_chip(ctx, "inspector-source-chip", source, &source_ref)),
+            );
+        } else {
+            let id = format!("inspector-source-chip-{source}");
+            row = row.child(
+                small_button(
+                    ctx,
+                    &id,
+                    format!("From {source_ref}"),
+                    ButtonVariant::Secondary,
+                    None,
+                    UiAction::OpenInspector {
+                        task_id: source.clone(),
+                        tab: InspectorTab::Activity,
+                    },
+                )
+                .with_tooltip(format!("Open source thread {source_ref}")),
+            );
+        }
     }
     row
 }
