@@ -1450,6 +1450,18 @@ mod tests {
         std::fs::write(repo.join("README.md"), "hi\n").unwrap();
         run_git(&["add", "."]);
         run_git(&["commit", "-m", "init"]);
+        let origin = f.dir.join("origin.git");
+        let origin_out = std::process::Command::new("git")
+            .args(["init", "--bare", &origin.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(
+            origin_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&origin_out.stderr)
+        );
+        run_git(&["remote", "add", "origin", &origin.to_string_lossy()]);
+        run_git(&["push", "-u", "origin", "main"]);
 
         let project = f
             .state

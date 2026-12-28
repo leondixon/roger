@@ -10,10 +10,12 @@ use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, RemoteTurnDispatch,
     StagedMediaFile, WorkerConfigSyncBundle, WorkerConfigSyncResult, WorkerHeartbeat,
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
-    WorkerRefsResponse, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
+    WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
+    WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
+use roger_protocol::{BaseSyncOutcome, OriginSync, ProjectOriginStatus};
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
@@ -27,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -133,6 +135,7 @@ pub struct WorkerNodeManager {
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
     offered_builds: Arc<Mutex<HashMap<String, String>>>,
+    origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
 }
 
 impl Default for WorkerNodeManager {
@@ -156,6 +159,55 @@ impl WorkerNodeManager {
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
             offered_builds: Arc::new(Mutex::new(HashMap::new())),
+            origin_statuses: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub async fn record_origin_status(&self, status: ProjectOriginStatus) {
+        self.origin_statuses
+            .write()
+            .await
+            .insert(status.project_id.clone(), status);
+    }
+
+    pub async fn list_cached_origin_statuses(&self) -> HashMap<String, ProjectOriginStatus> {
+        self.origin_statuses.read().await.clone()
+    }
+
+    pub(super) fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub async fn notify_workers_repo_sync(
+        &self,
+        state: &AppState,
+        project_id: &str,
+        origin_url: &str,
+        base_branch: &str,
+    ) {
+        let enabled_ids: std::collections::HashSet<String> = state
+            .db
+            .list_worker_nodes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| n.enabled)
+            .map(|n| n.id)
+            .collect();
+        let senders: Vec<mpsc::UnboundedSender<HubToWorkerFrame>> = {
+            let guard = self.connections.lock().await;
+            guard
+                .iter()
+                .filter(|(id, _)| enabled_ids.contains(*id))
+                .map(|(_, conn)| conn.tx.clone())
+                .collect()
+        };
+        let frame = HubToWorkerFrame::RepoSync {
+            project_id: project_id.to_string(),
+            origin_url: origin_url.to_string(),
+            base_branch: base_branch.to_string(),
+        };
+        for tx in senders {
+            let _ = tx.send(frame.clone());
         }
     }
 
@@ -178,6 +230,7 @@ impl WorkerNodeManager {
 
     pub fn on_hub_config_changed(self: &Arc<Self>, state: AppState) {
         self.publish_views(&state);
+        super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
         tokio::spawn(async move {
             let nodes = state.db.list_worker_nodes().unwrap_or_default();
@@ -200,6 +253,7 @@ impl WorkerNodeManager {
         {
             return;
         }
+        super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SUPERVISOR_INTERVAL);
@@ -267,6 +321,7 @@ impl WorkerNodeManager {
             );
         }
 
+        super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
         tokio::spawn(async move {
             manager.connection_loop(state, node_id, stop_rx).await;
@@ -1452,7 +1507,10 @@ impl WorkerNodeManager {
         }
         let target = placement_target(task, project);
         if target.eq_ignore_ascii_case("auto")
-            && project.is_some_and(|p| !Path::new(p.path.trim()).is_dir())
+            && project.is_some_and(|p| {
+                let path = Path::new(p.path.trim());
+                !path.is_dir() || !has_origin_remote_sync(path)
+            })
         {
             return NodePlacement::Local;
         }
@@ -1499,55 +1557,143 @@ impl WorkerNodeManager {
             return Err(format!("Project folder not found: {}", repo_dir.display()));
         }
 
+        let hub_outcome = git_diff::sync_primary_base_with_origin(repo_dir, base_branch).await;
         let base_sha = resolve_local_base_sha(repo_dir, base_branch).await?;
-        let refs_url = format!(
-            "{}/worker/repos/{}/refs",
-            node.tailscale_url.trim_end_matches('/'),
-            project.id
-        );
-        let mut refs: WorkerRefsResponse = self
-            .http
-            .get(&refs_url)
-            .bearer_auth(&token)
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch worker repo refs: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("Worker repo refs returned error: {e}"))?
-            .json()
-            .await
-            .map_err(|e| format!("Invalid worker repo refs JSON: {e}"))?;
+        let origin_url = git_diff::get_origin_url(repo_dir).await;
 
-        if !refs.has_repo {
-            if let Ok(origin_url) = run_git_capture(repo_dir, &["remote", "get-url", "origin"]).await
+        let mut refs_opt: Option<WorkerRefsResponse> = None;
+        if let Some(ref url) = origin_url {
+            let sync_url = format!(
+                "{}/worker/repos/{}/sync-origin",
+                node.tailscale_url.trim_end_matches('/'),
+                project.id
+            );
+            let sync_req = WorkerRepoSyncReq {
+                origin_url: url.clone(),
+                base_branch: base_branch.to_string(),
+            };
+            match self
+                .http
+                .post(&sync_url)
+                .bearer_auth(&token)
+                .json(&sync_req)
+                .send()
+                .await
             {
-                let seed_url = format!(
-                    "{}/worker/repos/{}/seed-origin",
-                    node.tailscale_url.trim_end_matches('/'),
-                    project.id
-                );
-                let seed_req = WorkerSeedOriginReq {
-                    origin_url: origin_url.trim().to_string(),
-                    branch: Some(base_branch.to_string()),
-                };
-                if let Ok(resp) = self
-                    .http
-                    .post(&seed_url)
-                    .bearer_auth(&token)
-                    .json(&seed_req)
-                    .send()
-                    .await
-                {
-                    if resp.status().is_success() {
-                        if let Ok(seeded) = resp.json::<WorkerRefsResponse>().await {
-                            refs = seeded;
-                        }
-                    }
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {}
+                Ok(resp) if resp.status().is_success() => {
+                    let parsed: WorkerRepoSyncResp = resp
+                        .json()
+                        .await
+                        .map_err(|e| format!("Invalid worker sync-origin response: {e}"))?;
+                    super::origin_sync::record_and_emit_status(
+                        state,
+                        ProjectOriginStatus {
+                            project_id: project.id.clone(),
+                            origin_url: Some(url.clone()),
+                            hub: hub_outcome.clone(),
+                            workers: vec![(node_id.to_string(), parsed.origin)],
+                        },
+                    )
+                    .await;
+                    refs_opt = Some(parsed.refs);
+                }
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    let err = format!("Worker sync-origin failed ({status}): {body}");
+                    super::origin_sync::record_and_emit_status(
+                        state,
+                        ProjectOriginStatus {
+                            project_id: project.id.clone(),
+                            origin_url: Some(url.clone()),
+                            hub: hub_outcome.clone(),
+                            workers: vec![(
+                                node_id.to_string(),
+                                OriginSync::Unreachable { error: err.clone() },
+                            )],
+                        },
+                    )
+                    .await;
+                    return Err(err);
+                }
+                Err(e) => {
+                    let err = format!("Failed to reach worker sync-origin endpoint: {e}");
+                    super::origin_sync::record_and_emit_status(
+                        state,
+                        ProjectOriginStatus {
+                            project_id: project.id.clone(),
+                            origin_url: Some(url.clone()),
+                            hub: hub_outcome.clone(),
+                            workers: vec![(
+                                node_id.to_string(),
+                                OriginSync::Unreachable { error: err.clone() },
+                            )],
+                        },
+                    )
+                    .await;
+                    return Err(err);
                 }
             }
         }
 
-        let already_has_sha = refs.refs.values().any(|s| s == &base_sha);
+        let refs = match refs_opt {
+            Some(r) => r,
+            None => {
+                let refs_url = format!(
+                    "{}/worker/repos/{}/refs",
+                    node.tailscale_url.trim_end_matches('/'),
+                    project.id
+                );
+                let mut refs: WorkerRefsResponse = self
+                    .http
+                    .get(&refs_url)
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Failed to fetch worker repo refs: {e}"))?
+                    .error_for_status()
+                    .map_err(|e| format!("Worker repo refs returned error: {e}"))?
+                    .json()
+                    .await
+                    .map_err(|e| format!("Invalid worker repo refs JSON: {e}"))?;
+
+                if !refs.has_repo {
+                    if let Some(ref url) = origin_url {
+                        let seed_url = format!(
+                            "{}/worker/repos/{}/seed-origin",
+                            node.tailscale_url.trim_end_matches('/'),
+                            project.id
+                        );
+                        let seed_req = WorkerSeedOriginReq {
+                            origin_url: url.clone(),
+                            branch: Some(base_branch.to_string()),
+                        };
+                        if let Ok(resp) = self
+                            .http
+                            .post(&seed_url)
+                            .bearer_auth(&token)
+                            .json(&seed_req)
+                            .send()
+                            .await
+                        {
+                            if resp.status().is_success() {
+                                if let Ok(seeded) = resp.json::<WorkerRefsResponse>().await {
+                                    refs = seeded;
+                                }
+                            }
+                        }
+                    }
+                }
+                refs
+            }
+        };
+
+        let base_ref_key = format!("refs/heads/{base_branch}");
+        let already_has_sha = refs
+            .refs
+            .get(&base_ref_key)
+            .is_some_and(|s| s == &base_sha);
         if !already_has_sha {
             let bundle_path = std::env::temp_dir().join(format!(
                 "roger-sync-{}-{}.bundle",
@@ -1597,6 +1743,47 @@ impl WorkerNodeManager {
         Ok(base_sha)
     }
 
+    pub async fn push_remote_branch(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+        project_id: &str,
+        branch: &str,
+    ) -> Result<String, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let token = self.load_node_token(state, &node)?;
+        let url = format!(
+            "{}/worker/tasks/{task_id}/push-branch",
+            node.tailscale_url.trim_end_matches('/')
+        );
+        let req = WorkerPushBranchReq {
+            project_id: project_id.to_string(),
+            branch: branch.to_string(),
+        };
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&req)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach worker push-branch endpoint: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("Worker push-branch failed ({status}): {text}"));
+        }
+        let parsed: WorkerPushBranchResp = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid worker push-branch response: {e}"))?;
+        Ok(parsed.pushed_sha)
+    }
+
     pub async fn export_remote_branch_to_hub(
         &self,
         state: &AppState,
@@ -1613,11 +1800,6 @@ impl WorkerNodeManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Remote task has no branch name".to_string())?;
-        let node = state
-            .db
-            .get_worker_node(node_id)?
-            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        let token = self.load_node_token(state, &node)?;
         let repo_dir = Path::new(project.path.trim());
         if !repo_dir.is_dir() {
             return Err(format!("Project folder not found: {}", repo_dir.display()));
@@ -1630,6 +1812,42 @@ impl WorkerNodeManager {
             Ok(sha) => Some(sha.trim().to_string()),
             Err(_) => None,
         };
+
+        if git_diff::get_origin_url(repo_dir).await.is_some() {
+            match fetch_branch_from_source(repo_dir, task, branch, "origin").await {
+                Ok(()) => {
+                    let new_sha =
+                        run_git_capture(repo_dir, &["rev-parse", &format!("refs/heads/{branch}")])
+                            .await
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                    if let Some(ref sha) = new_sha {
+                        let _ = store::update_task(
+                            &state.db,
+                            &task.id,
+                            UpdateOrchTaskParams {
+                                remote_branch_sha: Some(Some(sha.clone())),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    return Ok(held.as_deref() != new_sha.as_deref());
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[orchestrator] git fetch origin failed for branch {branch} on task {}: {err}; falling back to export-bundle",
+                        task.id
+                    );
+                }
+            }
+        }
+
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let token = self.load_node_token(state, &node)?;
         let url = format!(
             "{}/worker/tasks/{}/export-bundle",
             node.tailscale_url.trim_end_matches('/'),
@@ -1874,6 +2092,22 @@ impl WorkerNodeManager {
             .get_project(pid)?
             .ok_or_else(|| format!("Project '{pid}' not found"))?;
         let repo_dir = PathBuf::from(project.path.trim());
+        if git_diff::get_origin_url(&repo_dir).await.is_none() {
+            super::origin_sync::record_and_emit_status(
+                &state,
+                ProjectOriginStatus {
+                    project_id: project.id.clone(),
+                    origin_url: None,
+                    hub: BaseSyncOutcome::NoOrigin,
+                    workers: Vec::new(),
+                },
+            )
+            .await;
+            return Err(
+                "Project has no origin remote configured; add an origin remote to run on a paired machine."
+                    .to_string(),
+            );
+        }
         let base_branch = task
             .base_branch
             .as_deref()
@@ -1949,7 +2183,7 @@ impl WorkerNodeManager {
             run_id: run_id.clone(),
             project_id: project.id.clone(),
             repo_slug: slugify_branch_hint(&project.name),
-            branch,
+            branch: branch.clone(),
             base_branch,
             base_sha: base_sha.clone(),
             use_worktree: project.default_use_worktree,
@@ -2067,6 +2301,17 @@ impl WorkerNodeManager {
         self.active_runs.lock().await.remove(&task.id);
         state.session_tokens.revoke_for_chat(&task.id);
         if worker_finished && project.default_use_worktree {
+            if git_diff::get_origin_url(&repo_dir).await.is_some() {
+                if let Err(err) = self
+                    .push_remote_branch(&state, &node_id, &task.id, &project.id, &branch)
+                    .await
+                {
+                    eprintln!(
+                        "[orchestrator] remote branch push to origin failed for task {}: {err}",
+                        task.id
+                    );
+                }
+            }
             if let Err(e) = self.bring_branch_home(&state, &task.id, &project).await {
                 outcome_res = Err(e);
             }
@@ -2101,7 +2346,7 @@ impl WorkerNodeManager {
         }
     }
 
-    fn load_node_token(&self, state: &AppState, node: &WorkerNodeRecord) -> Result<String, String> {
+    pub(super) fn load_node_token(&self, state: &AppState, node: &WorkerNodeRecord) -> Result<String, String> {
         state
             .mcp
             .secrets()
@@ -2640,13 +2885,33 @@ fn slugify_branch_hint(raw: &str) -> String {
     }
 }
 
+fn has_origin_remote_sync(repo_dir: &Path) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        })
+}
+
 async fn fetch_branch(
     repo_dir: &Path,
     task: &OrchTask,
     branch: &str,
     bundle: &Path,
 ) -> Result<(), String> {
-    let bundle = bundle.to_str().unwrap_or("");
+    let source = bundle.to_str().unwrap_or("");
+    fetch_branch_from_source(repo_dir, task, branch, source).await
+}
+
+async fn fetch_branch_from_source(
+    repo_dir: &Path,
+    task: &OrchTask,
+    branch: &str,
+    source: &str,
+) -> Result<(), String> {
     let head = format!("refs/heads/{branch}");
     let checked_out = match task.worktree_path.as_deref().map(Path::new) {
         Some(dir) if dir.is_dir() => run_git_capture(dir, &["symbolic-ref", "HEAD"])
@@ -2657,10 +2922,10 @@ async fn fetch_branch(
     };
     // why: git refuses to fetch into a checked out branch, and only a fast forward is safe there.
     let Some(worktree) = checked_out else {
-        run_git_capture(repo_dir, &["fetch", "--force", bundle, &format!("{head}:{head}")]).await?;
+        run_git_capture(repo_dir, &["fetch", "--force", source, &format!("{head}:{head}")]).await?;
         return Ok(());
     };
-    run_git_capture(worktree, &["fetch", bundle, &head]).await?;
+    run_git_capture(worktree, &["fetch", source, &head]).await?;
     run_git_capture(worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
     Ok(())
 }

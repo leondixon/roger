@@ -154,6 +154,16 @@ fn in_lead_branch(f: &Fixture, lead: &OrchTask, file: &str) -> bool {
 }
 
 pub(super) async fn pair_worker(f: &Fixture, name: &str, slots: u32, url: Option<String>) -> String {
+    let origin = f.tmp.join("origin.git");
+    if !origin.exists() {
+        let out = std::process::Command::new("git")
+            .args(["init", "--bare", &origin.to_string_lossy()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        git(&f.repo, &["remote", "add", "origin", &origin.to_string_lossy()]);
+        git(&f.repo, &["push", "-u", "origin", "main"]);
+    }
     let token = format!("rgw_{name}_test_token_0123456789");
     let url = match url {
         Some(url) => url,

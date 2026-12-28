@@ -1,11 +1,13 @@
 use crate::app::AppState;
 use super::err_resp;
+use crate::coordination::orchestrator::origin_sync;
 use crate::db::ProjectWriteError;
 use crate::events::ServerEvent;
 use crate::models::{
     CreateProjectReq, Project, UpdateProjectReq,
 };
 use crate::workspace::repo_index;
+use roger_protocol::SetProjectOriginReq;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -19,6 +21,7 @@ use std::path::PathBuf;
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/origin-status", get(list_project_origin_statuses))
         .route("/api/projects/repo-indexes", get(list_project_repo_indexes))
         .route(
             "/api/projects/repo-indexes/reindex",
@@ -30,6 +33,8 @@ pub(super) fn router() -> Router<AppState> {
                 .patch(update_project)
                 .delete(delete_project),
         )
+        .route("/api/projects/{id}/sync-origin", post(sync_project_origin))
+        .route("/api/projects/{id}/origin", post(set_project_origin))
         .route(
             "/api/projects/{id}/repo-index",
             get(get_project_repo_index).post(reindex_project),
@@ -330,6 +335,29 @@ async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -
         Ok(true) => Json(json!({ "deleted": true })).into_response(),
         Ok(false) => err_resp(StatusCode::NOT_FOUND, "Project not found".into()),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn list_project_origin_statuses(State(state): State<AppState>) -> Response {
+    Json(origin_sync::list_origin_statuses(&state).await).into_response()
+}
+
+async fn sync_project_origin(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match origin_sync::sync_project_origin_now(&state, &id).await {
+        Ok(status) => Json(status).into_response(),
+        Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn set_project_origin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<SetProjectOriginReq>,
+) -> Response {
+    match origin_sync::set_project_origin(&state, &id, &req.origin_url).await {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }
 }
 

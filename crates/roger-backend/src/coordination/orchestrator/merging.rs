@@ -444,6 +444,13 @@ pub(super) async fn finalize_merged_task(
     state
         .orchestrator
         .publish_event(state, OrchEvent::TaskUpdated { task: updated.clone() });
+    let pushed_to_origin = merge_res.pushed_to_origin;
+    let merged_base_branch = merge_res.base_branch.clone();
+    let merged_source_branch = if !merge_res.source_branch.trim().is_empty() {
+        Some(merge_res.source_branch.clone())
+    } else {
+        task.branch.clone()
+    };
     if emit_merge_completed {
         state.orchestrator.publish_event(
             state,
@@ -455,6 +462,32 @@ pub(super) async fn finalize_merged_task(
         );
     }
     spawn_background_repo_reindex(state, updated.project_id.as_deref());
+    if pushed_to_origin {
+        if let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) {
+            let st = state.clone();
+            let project_id = task.project_id.clone();
+            let base_branch = merged_base_branch;
+            let source_branch = merged_source_branch;
+            tokio::spawn(async move {
+                if let Some(pid) = project_id {
+                    if let Some(origin_url) = git_diff::get_origin_url(&repo_dir).await {
+                        st.workers
+                            .notify_workers_repo_sync(&st, &pid, &origin_url, &base_branch)
+                            .await;
+                    }
+                }
+                if let Some(branch) = source_branch.filter(|b| git_diff::is_thread_branch(b)) {
+                    if let Err(err) =
+                        git_diff::delete_remote_branch(&repo_dir, "origin", &branch).await
+                    {
+                        eprintln!(
+                            "[orchestrator] failed to delete remote thread branch {branch} on origin: {err}"
+                        );
+                    }
+                }
+            });
+        }
+    }
     if let (Some(node_id), Some(project_id), Some(branch)) = (
         task.node_id.clone(),
         task.project_id.clone(),
