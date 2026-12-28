@@ -313,6 +313,14 @@ pub async fn list_project_refs(
             refs: BTreeMap::new(),
         });
     }
+    // why: with no refs to build on, the hub sends a full bundle, which can restore these objects.
+    if !empty_loose_objects(&bare)?.is_empty() {
+        return Ok(WorkerRefsResponse {
+            project_id: id,
+            has_repo: true,
+            refs: BTreeMap::new(),
+        });
+    }
     let out = match run_git_cmd(Some(&bare), &["show-ref"], GIT_LOCAL_TIMEOUT_SECS).await {
         Ok(s) => s,
         Err(e) => {
@@ -407,6 +415,178 @@ fn remove_unreadable_origin_refs(bare: &Path) -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+fn empty_loose_objects(bare: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    let objects_dir = bare.join("objects");
+    let mut empty = BTreeMap::new();
+    for prefix in 0..=u8::MAX {
+        let prefix = format!("{prefix:02x}");
+        let dir = objects_dir.join(&prefix);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("read {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !matches!(name.len(), 38 | 62) || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("inspect {}: {e}", entry.path().display())),
+            };
+            if meta.is_file() && meta.len() == 0 {
+                empty.insert(format!("{prefix}{name}"), entry.path());
+            }
+        }
+    }
+    Ok(empty)
+}
+
+enum ObjectSource<'a> {
+    Origin(&'a str),
+    Bundle(&'a [u8]),
+}
+
+// why: a crash can leave loose objects as empty files, and git refuses to import any pack holding
+// an object it already has as an empty file. The replacements are downloaded beside the mirror and
+// each empty file is deleted only once its replacement is in place, so an interrupted repair is
+// still detected and retried. Objects that exist nowhere else keep their empty file.
+async fn restore_empty_objects(bare: &Path, source: ObjectSource<'_>) -> Result<(), String> {
+    let empty = empty_loose_objects(bare)?;
+    if empty.is_empty() {
+        return Ok(());
+    }
+    let scratch = bare.join("roger-restore.git");
+    remove_dir_if_exists(&scratch)?;
+    let scratch_str = scratch.to_string_lossy().to_string();
+    run_git_cmd(None, &["init", "--bare", &scratch_str], GIT_LOCAL_TIMEOUT_SECS).await?;
+    match source {
+        ObjectSource::Origin(url) => {
+            run_git_cmd(
+                Some(&scratch),
+                &["-c", "fetch.unpackLimit=1", "fetch", "--", url, "+refs/heads/*:refs/heads/*"],
+                GIT_TRANSFER_TIMEOUT_SECS,
+            )
+            .await?;
+        }
+        ObjectSource::Bundle(bytes) => {
+            run_git_with_stdin(
+                Some(&scratch),
+                &["bundle", "unbundle", "--no-progress", "-"],
+                bytes,
+                GIT_TRANSFER_TIMEOUT_SECS,
+            )
+            .await
+            .map_err(|e| format!("unbundle: {e}"))?;
+        }
+    }
+
+    let mut wanted = String::new();
+    for sha in empty.keys() {
+        wanted.push_str(sha);
+        wanted.push('\n');
+    }
+    let found = run_git_with_stdin(
+        Some(&scratch),
+        &["cat-file", "--batch-check=%(objecttype)"],
+        wanted.as_bytes(),
+        GIT_LOCAL_TIMEOUT_SECS,
+    )
+    .await?;
+    import_packs(&scratch, bare)?;
+    remove_dir_if_exists(&scratch)?;
+
+    let mut lost = BTreeMap::new();
+    for ((sha, path), kind) in empty.iter().zip(found.lines()) {
+        if kind.ends_with(" missing") {
+            lost.insert(sha.as_str(), path);
+        } else {
+            remove_empty_object(path)?;
+        }
+    }
+    eprintln!(
+        "[worker] restored {} empty git objects in {}, {} not found",
+        empty.len() - lost.len(),
+        bare.display(),
+        lost.len()
+    );
+    if lost.is_empty() {
+        return Ok(());
+    }
+
+    if matches!(source, ObjectSource::Origin(_)) {
+        let tracking = run_git_cmd(
+            Some(bare),
+            &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin"],
+            GIT_LOCAL_TIMEOUT_SECS,
+        )
+        .await?;
+        for (sha, name) in tracking.lines().filter_map(|line| line.split_once(' ')) {
+            if lost.contains_key(sha) {
+                run_git_cmd(Some(bare), &["update-ref", "--no-deref", "-d", name], 10).await?;
+            }
+        }
+    }
+    // why: rev-list fails when a commit or tree still in use is empty; those files must stay.
+    if let Ok(reachable) = run_git_cmd(
+        Some(bare),
+        &["rev-list", "--objects", "--no-object-names", "--all"],
+        GIT_LOCAL_TIMEOUT_SECS,
+    )
+    .await
+    {
+        let reachable: HashSet<&str> = reachable.lines().collect();
+        for (sha, path) in lost {
+            if !reachable.contains(sha) {
+                remove_empty_object(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_dir_if_exists(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("remove {}: {e}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn remove_empty_object(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|e| format!("remove empty object {}: {e}", path.display()))
+}
+
+fn import_packs(from: &Path, to: &Path) -> Result<(), String> {
+    let from_dir = from.join("objects/pack");
+    let to_dir = to.join("objects/pack");
+    fs::create_dir_all(&to_dir).map_err(|e| format!("create {}: {e}", to_dir.display()))?;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&from_dir).map_err(|e| format!("read {}: {e}", from_dir.display()))? {
+        files.push(entry.map_err(|e| format!("read {}: {e}", from_dir.display()))?.path());
+    }
+    // why: git treats a pack as present once its .idx appears, so the .idx must arrive last.
+    files.sort_by_key(|path| path.extension().is_some_and(|ext| ext == "idx"));
+    for path in files {
+        if let Some(name) = path.file_name() {
+            fs::rename(&path, to_dir.join(name))
+                .map_err(|e| format!("move {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+// why: git does not fsync loose objects by default, so a crash soon after a small fetch or a
+// commit leaves them as empty files.
+async fn sync_loose_objects_to_disk(bare: &Path) -> Result<(), String> {
+    run_git_cmd(Some(bare), &["config", "core.fsync", "loose-object"], 10).await?;
     Ok(())
 }
 
@@ -529,9 +709,12 @@ pub async fn seed_from_origin(
             10,
         )
         .await?;
+        sync_loose_objects_to_disk(&bare).await?;
     } else {
         remove_unreadable_origin_refs(&bare)?;
+        sync_loose_objects_to_disk(&bare).await?;
         configure_origin_remote(&bare, origin).await?;
+        restore_empty_objects(&bare, ObjectSource::Origin(origin)).await?;
         run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await?;
         if let Some(branch) = req.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let valid = validate_branch_name(branch)?;
@@ -569,9 +752,14 @@ pub async fn sync_origin(
     }
 
     ensure_bare_repo(&bare).await?;
+    sync_loose_objects_to_disk(&bare).await?;
     configure_origin_remote(&bare, origin_url).await?;
 
-    if let Err(err) = run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await {
+    let fetched = match restore_empty_objects(&bare, ObjectSource::Origin(origin_url)).await {
+        Ok(()) => run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = fetched {
         let origin = classify_origin_error(err);
         let refs = list_project_refs(data_dir, &id).await?;
         return Ok(WorkerRepoSyncResp { refs, origin });
@@ -651,8 +839,10 @@ pub async fn apply_bundle(
     let id = validate_project_id(project_id)?;
     let bare = repo_dir(data_dir, &id)?;
     ensure_bare_repo(&bare).await?;
+    sync_loose_objects_to_disk(&bare).await?;
 
     if !bundle_bytes.is_empty() {
+        restore_empty_objects(&bare, ObjectSource::Bundle(bundle_bytes)).await?;
         // why: streaming via stdin avoids writing large temp bundles on a tight worker disk.
         let unbundled = run_git_with_stdin(
             Some(&bare),
@@ -1574,6 +1764,127 @@ mod tests {
         fs::write(bare.join("refs/heads/roger-local"), "").unwrap();
         assert!(sync_origin(&worker_data, "proj1", sync_req()).await.is_err());
         assert!(bare.join("refs/heads/roger-local").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn empty_object(bare: &Path, sha: &str) {
+        let path = bare.join("objects").join(&sha[..2]).join(&sha[2..]);
+        assert!(path.is_file(), "expected {sha} to be a loose object");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "").unwrap();
+    }
+
+    async fn rev_parse(dir: &Path, spec: &str) -> String {
+        run_git_cmd(Some(dir), &["rev-parse", "--verify", spec], 10)
+            .await
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    async fn assert_history_is_complete(bare: &Path, sha: &str) {
+        assert!(empty_loose_objects(bare).unwrap().is_empty());
+        run_git_cmd(Some(bare), &["rev-list", "--objects", "--quiet", sha], 10)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sync_and_bundle_recover_from_empty_loose_objects() {
+        let root = std::env::temp_dir().join(format!("roger-gs-empty-obj-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, _) = setup_fake_origin(&root).await;
+        let base_sha = commit_and_push(&work, "second.txt", "v2\n", "second").await;
+        let origin_url = origin_bare.to_string_lossy().to_string();
+        let sync_req = || WorkerRepoSyncReq {
+            origin_url: origin_url.clone(),
+            base_branch: "main".to_string(),
+        };
+        let full_bundle = run_git_bytes(Some(&work), &["bundle", "create", "-", "main"], 20)
+            .await
+            .unwrap();
+
+        for (idx, spec) in ["main", "main^{tree}", "main:second.txt", "main~1"]
+            .into_iter()
+            .enumerate()
+        {
+            let broken = rev_parse(&work, spec).await;
+            for via_origin in [true, false] {
+                let worker_data = root.join(format!("worker-{idx}-{via_origin}"));
+                sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+                let bare = repo_dir(&worker_data, "proj1").unwrap();
+                empty_object(&bare, &broken);
+                let advertised = list_project_refs(&worker_data, "proj1").await.unwrap();
+                assert!(advertised.has_repo && advertised.refs.is_empty());
+
+                let refs = if via_origin {
+                    let synced = sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+                    assert_eq!(synced.origin, OriginSync::UpToDate { sha: base_sha.clone() });
+                    synced.refs
+                } else {
+                    apply_bundle(&worker_data, "proj1", &full_bundle, Some("main"), Some(&base_sha))
+                        .await
+                        .unwrap()
+                };
+                assert_eq!(refs.refs.get("refs/heads/main"), Some(&base_sha));
+                assert_history_is_complete(&bare, &base_sha).await;
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn lost_thread_commit_does_not_block_other_threads() {
+        let root = std::env::temp_dir().join(format!("roger-gs-lost-obj-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, base_sha) = setup_fake_origin(&root).await;
+        run_git_cmd(Some(&work), &["checkout", "-b", "roger/lost"], 10).await.unwrap();
+        fs::write(work.join("lost.txt"), "lost\n").unwrap();
+        run_git_cmd(Some(&work), &["add", "-A"], 10).await.unwrap();
+        run_git_cmd(Some(&work), &["commit", "-m", "lost"], 10).await.unwrap();
+        let lost_sha = rev_parse(&work, "HEAD").await;
+        run_git_cmd(Some(&work), &["push", "origin", "roger/lost"], 10).await.unwrap();
+        let origin_url = origin_bare.to_string_lossy().to_string();
+        let sync_req = || WorkerRepoSyncReq {
+            origin_url: origin_url.clone(),
+            base_branch: "main".to_string(),
+        };
+        let worker_data = root.join("worker");
+        sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+        run_git_cmd(Some(&work), &["push", "origin", ":refs/heads/roger/lost"], 10)
+            .await
+            .unwrap();
+        run_git_cmd(Some(&origin_bare), &["gc", "--prune=now"], 20).await.unwrap();
+
+        let bare = repo_dir(&worker_data, "proj1").unwrap();
+        empty_object(&bare, &lost_sha);
+        let synced = sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+        assert_eq!(synced.origin, OriginSync::UpToDate { sha: base_sha.clone() });
+        assert!(!synced.refs.refs.contains_key("refs/remotes/origin/roger/lost"));
+        assert_history_is_complete(&bare, &base_sha).await;
+
+        run_git_cmd(Some(&bare), &["fetch", &work.to_string_lossy(), "roger/lost:roger/lost"], 20)
+            .await
+            .unwrap();
+        empty_object(&bare, &lost_sha);
+        let synced = sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+        assert!(synced.refs.refs.is_empty());
+        let full_bundle = run_git_bytes(Some(&work), &["bundle", "create", "-", "main"], 20)
+            .await
+            .unwrap();
+        apply_bundle(&worker_data, "proj1", &full_bundle, Some("main"), Some(&base_sha))
+            .await
+            .unwrap();
+        ensure_task_worktree(&worker_data, "proj1", "repo", "roger/other", &base_sha)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(bare.join("refs/heads/roger/lost")).unwrap().trim(),
+            lost_sha
+        );
+        assert_eq!(empty_loose_objects(&bare).unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&root);
     }
