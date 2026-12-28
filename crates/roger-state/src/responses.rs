@@ -789,6 +789,7 @@ impl AppState {
                 self.receive_terminal_card(*card);
                 self.select_terminal_card(&card_id);
             }
+            RunReply::RenameTerminalCard(card) => self.receive_terminal_card(*card),
             RunReply::StartTerminalCard(card) | RunReply::EndTerminalCard(card) => {
                 self.terminal_card_replied(*card);
             }

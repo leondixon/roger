@@ -714,6 +714,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
@@ -879,6 +880,7 @@ mod tests {
                     command: None,
                     cols: 80,
                     rows: 24,
+                    idle_timeout_secs: None,
                 })
                 .send()
                 .await
@@ -895,6 +897,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
@@ -965,6 +968,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .await
             .unwrap();
@@ -998,6 +1002,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .await
             .unwrap();
@@ -1118,6 +1123,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await
@@ -1187,6 +1193,7 @@ mod tests {
                 command: None,
                 cols: 80,
                 rows: 24,
+                idle_timeout_secs: None,
             })
             .send()
             .await

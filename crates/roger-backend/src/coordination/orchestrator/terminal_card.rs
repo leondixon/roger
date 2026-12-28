@@ -447,6 +447,8 @@ impl TerminalCards {
             handed_over_keys: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
+            title: None,
+            origin: Default::default(),
         };
 
         {
@@ -592,6 +594,7 @@ impl TerminalCards {
                     command,
                     cols,
                     rows,
+                    idle_timeout_secs: None,
                 };
                 let resp = match self
                     .http
@@ -1201,6 +1204,8 @@ mod tests {
             state,
             error: None,
             handed_over_keys: Vec::new(),
+            title: None,
+            origin: Default::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
         };
