@@ -12,7 +12,7 @@ use crate::coordination::orchestrator::routes::{
     resolve_decision_with_attachments, SafeFileError,
 };
 use crate::coordination::orchestrator::runner::{
-    ensure_task_worktree, promote_task_worktree, resolve_task_workspace,
+    ensure_task_worktree, promote_task_worktree, refuse_if_excluded, resolve_task_workspace,
     send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
@@ -1401,6 +1401,9 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
     };
+    if requested_node_id.is_some() {
+        refuse_if_excluded(state, requested_node_id.as_deref())?;
+    }
     let parent = store::create_task(
         &state.db,
         CreateOrchTaskParams {

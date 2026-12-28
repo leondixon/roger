@@ -1397,7 +1397,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
             .iter()
             .any(|id| id.trim().eq_ignore_ascii_case("local"))
         {
-            local_specs.push("excluded from auto".to_string());
+            local_specs.push("excluded (no new threads)".to_string());
         }
 
         lines.push(String::new());
@@ -1487,7 +1487,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
                 .iter()
                 .any(|id| id.trim().eq_ignore_ascii_case(&w.id))
             {
-                parts.push("excluded from auto".to_string());
+                parts.push("excluded (no new threads)".to_string());
             }
             lines.push(format!(
                 "  - `{}` — {} ({})",

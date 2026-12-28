@@ -7,7 +7,7 @@ use super::types::{
 use crate::app::AppState;
 use crate::db::Database;
 use crate::events::ServerEvent;
-use crate::models::{NodeRoutingMode, PatchSettingsReq};
+use crate::models::{is_node_excluded, NodeRoutingMode, PatchSettingsReq};
 use crate::runtime::compute_monitor::{format_vram_mb, local_hardware_profile, LocalHardwareProfile};
 use crate::runtime::oneshot::run_fast_summarizer;
 use crate::worker::protocol::{WorkerNodeRecord, WorkerNodeStatus};
@@ -623,6 +623,7 @@ fn collect_online_candidates(
         .into_iter()
         .filter_map(|n| {
             if n.id == offline_node_id
+                || is_node_excluded(&settings.node_routing_excluded_nodes, &n.id)
                 || !n.enabled
                 || !matches!(n.status, WorkerNodeStatus::Online | WorkerNodeStatus::Degraded)
                 || protocol_mismatch_version(&n).is_some()
@@ -673,7 +674,9 @@ fn collect_online_candidates(
     };
 
     let mut candidates = online_workers;
-    candidates.push(local_candidate);
+    if !is_node_excluded(&settings.node_routing_excluded_nodes, "local") {
+        candidates.push(local_candidate);
+    }
     candidates
 }
 

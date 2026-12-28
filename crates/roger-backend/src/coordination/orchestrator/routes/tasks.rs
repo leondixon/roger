@@ -4,8 +4,8 @@ use super::super::blockers;
 use super::super::bus::has_remaining_pending_gates;
 use super::super::decisions::auto_resolve_pending_decisions_for_task;
 use super::super::runner::{
-    continue_task_turn, drain_queued_messages, send_or_queue_task_message,
-    OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
+    continue_task_turn, drain_queued_messages, refuse_if_excluded, send_or_queue_task_message,
+    EXCLUDED_NODE_MARKER, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING,
 };
 use super::super::store::{self, UpdateOrchTaskParams};
 use super::super::subthreads;
@@ -118,6 +118,7 @@ fn turn_start_error_status(error: &str) -> StatusCode {
     if error.contains("already running")
         || error.starts_with(PROJECT_FOLDER_MISSING)
         || error.starts_with(OUTSIDE_WORKTREE_REFUSAL)
+        || error.contains(EXCLUDED_NODE_MARKER)
     {
         StatusCode::CONFLICT
     } else {
@@ -359,6 +360,9 @@ pub(super) async fn api_send_task_message(
         return err_resp(StatusCode::CONFLICT, refusal.clone());
     }
     if let Some(ref req_node) = body.requested_node_id {
+        if let Err(refusal) = refuse_if_excluded(&state, Some(req_node)) {
+            return err_resp(StatusCode::CONFLICT, refusal);
+        }
         let _ = store::update_task(
             &state.db,
             &id,
@@ -496,6 +500,11 @@ pub(super) async fn api_spawn_followup_task(
     Path(id): Path<String>,
     Json(body): Json<SpawnFollowupTaskBody>,
 ) -> Response {
+    if body.requested_node_id.is_some() {
+        if let Err(refusal) = refuse_if_excluded(&state, body.requested_node_id.as_deref()) {
+            return err_resp(StatusCode::CONFLICT, refusal);
+        }
+    }
     match spawn_followup_task(&state, &id, body).await {
         Ok(task) => Json(task).into_response(),
         Err((status, msg)) => err_resp(status, msg),
@@ -694,6 +703,10 @@ pub(super) async fn api_set_task_node(
         ));
     }
     let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
+    if normalized.is_some() {
+        refuse_if_excluded(&state, normalized.as_deref())
+            .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;
+    }
     let clear_assigned_node = if task.status == OrchTaskStatus::Running {
         None
     } else {

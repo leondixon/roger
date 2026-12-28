@@ -1289,3 +1289,157 @@ async fn continue_results_with_plan_mode_supports_picked_and_empty_picks_and_rej
     })
     .await;
 }
+
+mod excluded_machine {
+    use super::*;
+    use crate::models::excluded_node_refusal;
+    use crate::worker::protocol::{
+        WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry,
+    };
+
+    const WORKER_ID: &str = "node_studio";
+    const WORKER_NAME: &str = "Studio";
+
+    fn add_worker(f: &Fixture) {
+        f.state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: WORKER_ID.into(),
+                name: WORKER_NAME.into(),
+                tailscale_url: "http://100.64.0.10:47822".into(),
+                token_secret_key: format!("worker_token_{WORKER_ID}"),
+                enabled: true,
+                auto_sync_configs: false,
+                routing_priority: 100,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: WorkerCapabilities::default(),
+                telemetry: WorkerTelemetry::default(),
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: None,
+                last_error: None,
+                created_at: "2026-01-01T00:00:00Z".into(),
+                updated_at: "2026-01-01T00:00:00Z".into(),
+            })
+            .unwrap();
+    }
+
+    async fn post(f: &Fixture, path: &str, body: Value) -> (u16, String) {
+        let resp = f
+            .client
+            .post(format!("{}{path}", f.base))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (resp.status().as_u16(), resp.text().await.unwrap())
+    }
+
+    fn exclude(f: &Fixture, nodes: &[&str]) {
+        let mut settings = f.state.db.get_settings().unwrap();
+        settings.node_routing_excluded_nodes = nodes.iter().map(|n| n.to_string()).collect();
+        f.state.db.save_settings(&settings).unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_picks_of_an_excluded_machine_are_refused_and_auto_stays_allowed() {
+        within_deadline(async {
+            let f = fixture().await;
+            add_worker(&f);
+            exclude(&f, &[WORKER_ID, "local"]);
+            let (task, _) = f.thread("Pick a machine", None).await;
+
+            let (status, body) = post(&f, &format!("/api/orchestrator/tasks/{}/node", task.id), json!({ "requested_node_id": WORKER_ID })).await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains(&excluded_node_refusal(WORKER_NAME)), "{body}");
+
+            let (status, body) = post(&f, &format!("/api/orchestrator/tasks/{}/node", task.id), json!({ "requested_node_id": "local" })).await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains(&excluded_node_refusal("This Mac")), "{body}");
+            assert_eq!(f.get(&task.id).requested_node_id, None);
+
+            let (status, _) = post(&f, &format!("/api/orchestrator/tasks/{}/node", task.id), json!({ "requested_node_id": "auto" })).await;
+            assert_eq!(status, 200);
+
+            let (status, _) = post(&f, &format!("/api/orchestrator/tasks/{}/send", task.id), json!({ "content": "hello", "requested_node_id": WORKER_ID })).await;
+            assert_eq!(status, 409);
+            assert_eq!(f.get(&task.id).requested_node_id, None);
+
+            let err = f
+                .tool(
+                    "orchestrator",
+                    "task_spawn",
+                    json!({
+                        "title": "Run on the excluded machine",
+                        "prompt": "hi",
+                        "requested_node_id": WORKER_ID,
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains(&excluded_node_refusal(WORKER_NAME)), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn follow_up_on_a_thread_saved_to_an_excluded_machine_is_refused_until_it_moves() {
+        within_deadline(async {
+            let f = fixture().await;
+            add_worker(&f);
+            let (task, _) = f.thread("Saved to Studio", None).await;
+            f.patch(
+                &task.id,
+                UpdateOrchTaskParams {
+                    node_id: Some(Some(WORKER_ID.into())),
+                    requested_node_id: Some(Some(WORKER_ID.into())),
+                    ..Default::default()
+                },
+            );
+            exclude(&f, &[WORKER_ID]);
+
+            let (status, body) = post(&f, &format!("/api/orchestrator/tasks/{}/send", task.id), json!({ "content": "keep going" })).await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains(&excluded_node_refusal(WORKER_NAME)), "{body}");
+            assert!(f.get(&task.id).queued_messages.is_empty());
+
+            let (status, body) = post(&f, &format!("/api/orchestrator/tasks/{}/node", task.id), json!({ "requested_node_id": "auto" })).await;
+            assert_eq!(status, 200, "{body}");
+            let (status, body) = post(&f, &format!("/api/orchestrator/tasks/{}/send", task.id), json!({ "content": "keep going" })).await;
+            assert_eq!(status, 200, "{body}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sub_threads_fall_back_to_auto_when_the_parent_machine_is_excluded() {
+        within_deadline(async {
+            let f = fixture().await;
+            add_worker(&f);
+            let (parent, _) = f.thread("Lead on Studio", None).await;
+            f.patch(
+                &parent.id,
+                UpdateOrchTaskParams {
+                    node_id: Some(Some(WORKER_ID.into())),
+                    requested_node_id: Some(Some(WORKER_ID.into())),
+                    ..Default::default()
+                },
+            );
+            exclude(&f, &[WORKER_ID]);
+            f.release("inherit");
+
+            let out = f
+                .tool(
+                    "orchestrator",
+                    "task_spawn_subthreads",
+                    json!({ "parent_task_id": parent.id, "items": f.items(&["inherit"]) }),
+                )
+                .await
+                .unwrap();
+            let child = f.get(out["subthreads"][0]["id"].as_str().unwrap());
+            assert_eq!(child.requested_node_id, None);
+        })
+        .await;
+    }
+}
