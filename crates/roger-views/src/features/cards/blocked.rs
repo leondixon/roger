@@ -147,7 +147,17 @@ pub fn build_blocked_card(
         body: UnblockTaskBody::default(),
     });
     let actions = footer(
-        Vec::new(),
+        vec![CardButton::new(
+            "blocked-open-activity",
+            "Open activity",
+            UiAction::OpenInspector {
+                task_id: id.to_string(),
+                tab: InspectorTab::Activity,
+            },
+        )
+        .variant(ButtonVariant::Ghost)
+        .icon(IconKind::Activity)
+        .build(ctx)],
         vec![
             CardButton::new(
                 "blocked-start-anyway",
@@ -236,10 +246,7 @@ fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     } else if let Some(task) = thread {
         let status = describe_thread_status(task);
         let ink = tone_ink(ctx, status.tone);
-        let open = UiAction::OpenInspector {
-            task_id: id.to_string(),
-            tab: InspectorTab::Activity,
-        };
+        let open = UiAction::OpenThreadCard(id.to_string());
         (task.title.as_str(), Some(status.label), ink, Some(open))
     } else {
         (blocker.title.as_str(), None, tokens.text_muted, None)

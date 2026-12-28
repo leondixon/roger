@@ -24,7 +24,7 @@ use crate::logic::threads::threads_hud::{
 };
 use crate::{AppState, BackendEffect, DeckCard, DeckCardKind};
 use roger_core::{
-    CanvasMode, ComposerAction, DockAction, InspectorTab, PerfDisplayStyle, PerfSample,
+    CanvasMode, ComposerAction, DockAction, PerfDisplayStyle, PerfSample,
     ThreadsDockView, UiAction, UiCommand,
 };
 use roger_protocol::{
@@ -93,8 +93,10 @@ impl DockThreads<'_> {
     pub fn card_index(&self, task_id: &str) -> Option<usize> {
         self.cards.iter().position(|card| {
             // why: opening the blocked card must not move the thread out of Blocked.
-            !matches!(card.kind, DeckCardKind::Blocked | DeckCardKind::Failed)
-                && card.task_ids().any(|id| id == task_id)
+            !matches!(
+                card.kind,
+                DeckCardKind::Blocked | DeckCardKind::Failed | DeckCardKind::Thread
+            ) && card.task_ids().any(|id| id == task_id)
         })
     }
 
@@ -119,6 +121,7 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 }
                 DeckCardKind::Blocked
                 | DeckCardKind::Failed
+                | DeckCardKind::Thread
                 | DeckCardKind::Chat
                 | DeckCardKind::Reply
                 | DeckCardKind::McpSetup => continue,
@@ -353,8 +356,15 @@ impl AppState {
     }
 
     fn open_from_dock(&mut self, task_id: String) -> Option<BackendEffect> {
+        self.open_thread_card(task_id)
+    }
+
+    pub(crate) fn open_thread_card(&mut self, task_id: String) -> Option<BackendEffect> {
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
+        if self.inspector_open() {
+            self.apply_action_inner(UiAction::CloseInspector);
+        }
         if let Some(index) = self
             .deck_cards()
             .iter()
@@ -367,10 +377,16 @@ impl AppState {
             self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             return self.apply_action_inner(UiAction::OpenBlockedCard(task_id));
         }
-        self.apply_action_inner(UiAction::OpenInspector {
-            task_id,
-            tab: InspectorTab::Activity,
-        })
+        self.thread_card_task_id = Some(task_id.clone());
+        self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+        if let Some(index) = self
+            .deck_cards()
+            .iter()
+            .position(|card| card.task_ids().any(|id| id == task_id))
+        {
+            return self.apply_action_inner(UiAction::SelectDeckIndex(index));
+        }
+        None
     }
 
     fn attach_thread(&mut self, task_id: &str) -> Option<BackendEffect> {
@@ -697,10 +713,12 @@ impl AppState {
         } = group_subthreads(self.every_task());
         let cards = self.deck_cards();
         let mut card_keys: HashMap<String, String> = HashMap::new();
-        for card in cards
-            .iter()
-            .filter(|c| !matches!(c.kind, DeckCardKind::Blocked | DeckCardKind::Failed))
-        {
+        for card in cards.iter().filter(|c| {
+            !matches!(
+                c.kind,
+                DeckCardKind::Blocked | DeckCardKind::Failed | DeckCardKind::Thread
+            )
+        }) {
             for task_id in card.task_ids() {
                 card_keys
                     .entry(task_id.to_string())

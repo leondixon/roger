@@ -626,6 +626,9 @@ impl AppState {
         if self.blocked_card_task_id.as_deref() == Some(task_id) {
             self.blocked_card_task_id = None;
         }
+        if self.thread_card_task_id.as_deref() == Some(task_id) {
+            self.thread_card_task_id = None;
+        }
         if self.selected_task_id.as_deref() == Some(task_id) {
             self.selected_task_id = self
                 .selected_deck_card()

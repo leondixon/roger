@@ -15,11 +15,12 @@ use super::reply::build_reply_card;
 use super::results::build_results_card;
 use super::review::build_review_card;
 use super::strip::{card_names, CardNames};
+use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, CanvasStyle, Color, CursorKind, Ease, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
+    IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
@@ -474,6 +475,7 @@ fn build_deck_card(
         }
         DeckCardKind::Failed => build_failed_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Thread => build_thread_card(ctx, base, card, active_idx, total),
     };
     if let Some(strip) = unblocked_strip(ctx, card) {
         shown.children.insert(1, strip);
@@ -498,10 +500,7 @@ fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &st
             Element::row(Role::Button)
                 .with_test_id(tid)
                 .with_label(format!("From {source_ref}"))
-                .with_action(UiAction::OpenInspector {
-                    task_id: source_id.clone(),
-                    tab: InspectorTab::Activity,
-                })
+                .with_action(UiAction::OpenThreadCard(source_id.clone()))
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_style(
@@ -796,7 +795,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Failed => tokens.danger,
-        DeckCardKind::Blocked => tokens.text_muted,
+        DeckCardKind::Blocked | DeckCardKind::Thread => tokens.text_muted,
         DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
         DeckCardKind::McpSetup => tokens.accent_text,

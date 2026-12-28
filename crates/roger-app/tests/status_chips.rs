@@ -233,3 +233,59 @@ fn a_question_and_its_options_show_references_as_chips() {
     assert!(!format!("{tree:?}").contains("](status:"));
     shot(&mut app, "option-chips");
 }
+
+#[test]
+fn clicking_a_thread_status_link_opens_its_card_instead_of_inspector() {
+    let mut state = planning();
+    state.failed_tasks.push(OrchTask {
+        id: "otask_3".into(),
+        title: "Reconcile till drawer".into(),
+        status: OrchTaskStatus::Failed,
+        project_id: Some("p1".into()),
+        error: Some("Drawer count did not match.".into()),
+        ..Default::default()
+    });
+    state.decisions[0].summary =
+        "Follows [the basket work](status:otask_2) and [drawer fix](status:otask_3).".into();
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "plan-approve-body", "dy": 60.0 }]),
+    );
+    let frame = app.render_frame().unwrap();
+    let running_chip = frame
+        .hit_regions
+        .iter()
+        .filter_map(|region| region.test_id.clone())
+        .find(|id| id.starts_with("inline-ref:otask_2#"))
+        .unwrap();
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": running_chip },
+            { "op": "assert_node", "test_id": "thread-card" },
+            { "op": "assert_node", "test_id": "thread-open-activity" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, CanvasMode::Cards);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("otask_2"));
+
+    app.state_mut().apply_action(UiAction::OpenInspector {
+        task_id: "otask_1".into(),
+        tab: roger_core::InspectorTab::Activity,
+    });
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("otask_1"));
+    app.state_mut()
+        .apply_action(UiAction::OpenThreadCard("otask_3".into()));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "failed-card" },
+            { "op": "assert_node", "test_id": "failed-open-activity" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, CanvasMode::Cards);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("otask_3"));
+}
