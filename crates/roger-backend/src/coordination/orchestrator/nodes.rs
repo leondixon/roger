@@ -179,6 +179,7 @@ struct ActiveRemoteRun {
 }
 
 struct LiveConnection {
+    id: Uuid,
     tx: mpsc::UnboundedSender<HubToWorkerFrame>,
     last_heartbeat_at: Instant,
     stop_tx: watch::Sender<bool>,
@@ -523,6 +524,7 @@ impl WorkerNodeManager {
         }
         let (stop_tx, stop_rx) = watch::channel(false);
         let (frame_tx, _frame_rx) = mpsc::unbounded_channel();
+        let conn_id = Uuid::new_v4();
         {
             let mut guard = self.connections.lock().await;
             if guard.contains_key(&node_id) {
@@ -531,6 +533,7 @@ impl WorkerNodeManager {
             guard.insert(
                 node_id.clone(),
                 LiveConnection {
+                    id: conn_id,
                     tx: frame_tx,
                     last_heartbeat_at: Instant::now(),
                     stop_tx,
@@ -542,7 +545,7 @@ impl WorkerNodeManager {
         super::origin_sync::spawn_origin_sync_poller(state.clone());
         let manager = self.clone();
         tokio::spawn(async move {
-            manager.connection_loop(state, node_id, stop_rx).await;
+            manager.connection_loop(state, node_id, conn_id, stop_rx).await;
         });
     }
 
@@ -560,6 +563,7 @@ impl WorkerNodeManager {
         self: Arc<Self>,
         state: AppState,
         node_id: String,
+        conn_id: Uuid,
         mut stop_rx: watch::Receiver<bool>,
     ) {
         let mut backoff = RECONNECT_MIN_BACKOFF;
@@ -708,7 +712,7 @@ impl WorkerNodeManager {
             let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
             {
                 let mut guard = self.connections.lock().await;
-                if let Some(entry) = guard.get_mut(&node_id) {
+                if let Some(entry) = guard.get_mut(&node_id).filter(|e| e.id == conn_id) {
                     entry.tx = frame_tx;
                     entry.last_heartbeat_at = Instant::now();
                     entry.connected = true;
@@ -789,7 +793,7 @@ impl WorkerNodeManager {
             writer_task.abort();
             {
                 let mut guard = self.connections.lock().await;
-                if let Some(entry) = guard.get_mut(&node_id) {
+                if let Some(entry) = guard.get_mut(&node_id).filter(|e| e.id == conn_id) {
                     entry.connected = false;
                 }
             }
@@ -804,7 +808,9 @@ impl WorkerNodeManager {
         }
 
         let mut guard = self.connections.lock().await;
-        guard.remove(&node_id);
+        if guard.get(&node_id).is_some_and(|e| e.id == conn_id) {
+            guard.remove(&node_id);
+        }
     }
 
     async fn check_stale_heartbeats(self: &Arc<Self>, state: &AppState) {
@@ -9081,6 +9087,7 @@ mod tests {
         state.workers.connections.lock().await.insert(
             "studio".to_string(),
             LiveConnection {
+                id: Uuid::new_v4(),
                 tx: frame_tx,
                 last_heartbeat_at: Instant::now(),
                 stop_tx,
@@ -9724,6 +9731,106 @@ for raw in sys.stdin:
         assert_eq!(synced.update_status.state, WorkerUpdateState::Idle);
 
         server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stale_heartbeat_check_ignores_unconnected_and_times_out_silent_live_session() {
+        let dir = std::env::temp_dir().join(format!("roger-hb-stale-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+
+        let unconnected = insert_worker_in_db(
+            &state,
+            "node_unconnected",
+            "Sleeping Mini",
+            "http://127.0.0.1:1",
+            "tok_u",
+            false,
+        );
+        state
+            .db
+            .update_worker_node_runtime(
+                &unconnected.id,
+                WorkerNodeStatus::Offline,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(Some("Worker WS connect failed: Connection refused")),
+            )
+            .unwrap();
+        let _live_stale = insert_worker_in_db(
+            &state,
+            "node_live_stale",
+            "Silent Studio",
+            "http://127.0.0.1:2",
+            "tok_s",
+            false,
+        );
+
+        let (frame_tx_u, _frame_rx_u) = mpsc::unbounded_channel();
+        let (stop_tx_u, _stop_rx_u) = watch::channel(false);
+        let (frame_tx_s, _frame_rx_s) = mpsc::unbounded_channel();
+        let (stop_tx_s, _stop_rx_s) = watch::channel(false);
+        {
+            let mut guard = state.workers.connections.lock().await;
+            guard.insert(
+                "node_unconnected".to_string(),
+                LiveConnection {
+                    id: Uuid::new_v4(),
+                    tx: frame_tx_u,
+                    last_heartbeat_at: Instant::now() - HEARTBEAT_STALE_TIMEOUT - Duration::from_secs(1),
+                    stop_tx: stop_tx_u,
+                    connected: false,
+                },
+            );
+            guard.insert(
+                "node_live_stale".to_string(),
+                LiveConnection {
+                    id: Uuid::new_v4(),
+                    tx: frame_tx_s,
+                    last_heartbeat_at: Instant::now() - HEARTBEAT_STALE_TIMEOUT - Duration::from_secs(1),
+                    stop_tx: stop_tx_s,
+                    connected: true,
+                },
+            );
+        }
+
+        state.workers.check_stale_heartbeats(&state).await;
+
+        let unconnected_after = state.db.get_worker_node("node_unconnected").unwrap().unwrap();
+        assert_eq!(
+            unconnected_after.last_error.as_deref(),
+            Some("Worker WS connect failed: Connection refused")
+        );
+        assert!(
+            state
+                .workers
+                .connections
+                .lock()
+                .await
+                .contains_key("node_unconnected")
+        );
+
+        let live_stale_after = state.db.get_worker_node("node_live_stale").unwrap().unwrap();
+        assert_eq!(live_stale_after.status, WorkerNodeStatus::Offline);
+        assert_eq!(
+            live_stale_after.last_error.as_deref(),
+            Some("Worker heartbeat timed out")
+        );
+        assert!(
+            !state
+                .workers
+                .connections
+                .lock()
+                .await
+                .contains_key("node_live_stale")
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -86,7 +86,36 @@ pub struct WorkerServerConfig {
 }
 
 type TaskWorktreeEntry = (String, String, String, PathBuf);
-type CachedAgentCaps = (Instant, Vec<WorkerAgentCapability>);
+
+#[derive(Default)]
+struct AgentCapsCache {
+    caps: Option<Vec<WorkerAgentCapability>>,
+    captured_at: Option<Instant>,
+    refreshing: bool,
+    needs_reprobe: bool,
+}
+
+struct AgentCapsRefreshGuard {
+    cache: Arc<std::sync::Mutex<AgentCapsCache>>,
+    disarmed: bool,
+}
+
+impl Drop for AgentCapsRefreshGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            guard.refreshing = false;
+        }
+    }
+}
+
+#[cfg(test)]
+type TestAgentCapsProbe = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Vec<WorkerAgentCapability>> + Send>,
+        > + Send
+        + Sync,
+>;
 
 #[derive(Clone)]
 pub struct WorkerServerState {
@@ -115,7 +144,9 @@ pub struct WorkerServerState {
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
     ws_shutdown: watch::Sender<Option<String>>,
     ws_session_closed: Arc<Notify>,
-    cached_agent_caps: Arc<Mutex<Option<CachedAgentCaps>>>,
+    cached_agent_caps: Arc<std::sync::Mutex<AgentCapsCache>>,
+    #[cfg(test)]
+    agent_caps_probe_override: Arc<std::sync::Mutex<Option<TestAgentCapsProbe>>>,
 }
 
 impl WorkerServerState {
@@ -170,7 +201,9 @@ impl WorkerServerState {
             ws_outbound: Arc::new(RwLock::new(None)),
             ws_shutdown: watch::channel(None).0,
             ws_session_closed: Arc::new(Notify::new()),
-            cached_agent_caps: Arc::new(Mutex::new(None)),
+            cached_agent_caps: Arc::new(std::sync::Mutex::new(AgentCapsCache::default())),
+            #[cfg(test)]
+            agent_caps_probe_override: Arc::new(std::sync::Mutex::new(None)),
         };
         Ok((state, proxy_handle))
     }
@@ -183,8 +216,118 @@ impl WorkerServerState {
             .unwrap_or_else(|| "roger-worker".to_string())
     }
 
-    async fn invalidate_agent_caps_cache(&self) {
-        *self.cached_agent_caps.lock().await = None;
+    fn invalidate_agent_caps_cache(&self) {
+        {
+            let mut guard = self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.captured_at = None;
+            if guard.refreshing {
+                guard.needs_reprobe = true;
+                return;
+            }
+        }
+        self.trigger_agent_caps_refresh();
+    }
+
+    fn quick_agent_capabilities(
+        &self,
+        settings: &crate::models::AppSettings,
+    ) -> Vec<WorkerAgentCapability> {
+        let mut agent_caps = Vec::new();
+        if let Some(mock) = self.agents.get("mock") {
+            let resolved = AgentRegistry::resolve_command(&mock, settings);
+            let available = mock.enabled && resolved.is_some();
+            agent_caps.push(WorkerAgentCapability {
+                id: "mock".to_string(),
+                available,
+                version: available.then(|| "test".to_string()),
+                logged_in: available,
+            });
+        }
+        agent_caps
+    }
+
+    async fn probe_agent_capabilities(
+        &self,
+        settings: &crate::models::AppSettings,
+    ) -> Vec<WorkerAgentCapability> {
+        #[cfg(test)]
+        {
+            let probe = self
+                .agent_caps_probe_override
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(probe) = probe {
+                return probe().await;
+            }
+        }
+        let checks = providers::check_all_integrations(settings).await;
+        let mut agent_caps = vec![
+            WorkerAgentCapability {
+                id: "agy".to_string(),
+                available: checks.antigravity.available,
+                version: checks.antigravity.version,
+                logged_in: checks.antigravity.available,
+            },
+            WorkerAgentCapability {
+                id: "claude".to_string(),
+                available: checks.claude_code.available,
+                version: checks.claude_code.version,
+                logged_in: checks.claude_code.available,
+            },
+        ];
+        agent_caps.extend(self.quick_agent_capabilities(settings));
+        agent_caps
+    }
+
+    fn trigger_agent_caps_refresh(&self) {
+        {
+            let mut guard = self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.refreshing {
+                return;
+            }
+            guard.refreshing = true;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut refresh_guard = AgentCapsRefreshGuard {
+                cache: state.cached_agent_caps.clone(),
+                disarmed: false,
+            };
+            loop {
+                let settings = state.db.get_settings().unwrap_or_default();
+                let caps = state.probe_agent_capabilities(&settings).await;
+                let run_again = {
+                    let mut guard = state
+                        .cached_agent_caps
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.caps = Some(caps);
+                    if guard.needs_reprobe {
+                        guard.needs_reprobe = false;
+                        guard.captured_at = None;
+                        true
+                    } else {
+                        guard.captured_at = Some(Instant::now());
+                        guard.refreshing = false;
+                        false
+                    }
+                };
+                if !run_again {
+                    refresh_guard.disarmed = true;
+                }
+                state.push_heartbeat_if_connected().await;
+                if !run_again {
+                    break;
+                }
+            }
+        });
     }
 
     fn reapply_build_slot_throttle(&self) {
@@ -377,41 +520,31 @@ impl WorkerServerState {
         settings: &crate::models::AppSettings,
         force_refresh: bool,
     ) -> Vec<WorkerAgentCapability> {
-        if !force_refresh {
-            let guard = self.cached_agent_caps.lock().await;
-            if let Some((captured_at, caps)) = guard.as_ref() {
-                if captured_at.elapsed() < Duration::from_secs(AGENT_CAPS_CACHE_TTL_SECS) {
-                    return caps.clone();
-                }
-            }
+        if force_refresh {
+            let agent_caps = self.probe_agent_capabilities(settings).await;
+            let mut guard = self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.caps = Some(agent_caps.clone());
+            guard.captured_at = Some(Instant::now());
+            guard.needs_reprobe = false;
+            return agent_caps;
         }
-        let checks = providers::check_all_integrations(settings).await;
-        let mut agent_caps = vec![
-            WorkerAgentCapability {
-                id: "agy".to_string(),
-                available: checks.antigravity.available,
-                version: checks.antigravity.version,
-                logged_in: checks.antigravity.available,
-            },
-            WorkerAgentCapability {
-                id: "claude".to_string(),
-                available: checks.claude_code.available,
-                version: checks.claude_code.version,
-                logged_in: checks.claude_code.available,
-            },
-        ];
-        if let Some(mock) = self.agents.get("mock") {
-            let resolved = AgentRegistry::resolve_command(&mock, settings);
-            let available = mock.enabled && resolved.is_some();
-            agent_caps.push(WorkerAgentCapability {
-                id: "mock".to_string(),
-                available,
-                version: available.then(|| "test".to_string()),
-                logged_in: available,
-            });
+        let (cached, needs_refresh) = {
+            let guard = self
+                .cached_agent_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let fresh = guard
+                .captured_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(AGENT_CAPS_CACHE_TTL_SECS));
+            (guard.caps.clone(), !fresh && !guard.refreshing)
+        };
+        if needs_refresh {
+            self.trigger_agent_caps_refresh();
         }
-        *self.cached_agent_caps.lock().await = Some((Instant::now(), agent_caps.clone()));
-        agent_caps
+        cached.unwrap_or_else(|| self.quick_agent_capabilities(settings))
     }
 
     async fn collect_capabilities_and_telemetry(
@@ -504,14 +637,18 @@ impl WorkerServerState {
         self.active_tasks.lock().await.contains_key(task_id)
     }
 
+    async fn push_heartbeat_if_connected(&self) {
+        let tx = self.ws_outbound.read().ok().and_then(|guard| guard.clone());
+        let Some(tx) = tx else {
+            return;
+        };
+        let hb = self.build_heartbeat().await;
+        let _ = tx.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(hb)));
+    }
+
     #[cfg(test)]
     pub async fn push_heartbeat_now(&self) {
-        let hb = self.build_heartbeat().await;
-        if let Ok(guard) = self.ws_outbound.read() {
-            if let Some(tx) = guard.as_ref() {
-                let _ = tx.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(hb)));
-            }
-        }
+        self.push_heartbeat_if_connected().await;
     }
 
     async fn build_heartbeat(&self) -> WorkerHeartbeat {
@@ -1112,7 +1249,7 @@ async fn config_sync_handler(
     ) {
         Ok(res) => {
             state.reapply_build_slot_throttle();
-            state.invalidate_agent_caps_cache().await;
+            state.invalidate_agent_caps_cache();
             Json(res).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -1450,7 +1587,7 @@ async fn handle_hub_frame(
             ) {
                 Ok(result) => {
                     state.reapply_build_slot_throttle();
-                    state.invalidate_agent_caps_cache().await;
+                    state.invalidate_agent_caps_cache();
                     WorkerToHubFrame::ConfigSyncResponse {
                         req_id,
                         result: Some(result),
@@ -1896,6 +2033,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let worker_name = cfg.worker_name.clone();
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let load_handle = state.spawn_load_loop();
+    state.trigger_agent_caps_refresh();
     let proxy_port = state.proxy_port;
     let active_tasks = state.active_tasks.clone();
     // why: a held lock means a task is starting or ending right now.
@@ -2481,6 +2619,95 @@ for raw in sys.stdin:
         let _ = state.acp_manager.evict_chat_sessions("task_reopen_ok").await;
         let _ = state.acp_manager.evict_chat_sessions("task_reopen_fail").await;
         proxy_handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn heartbeat_does_not_block_on_slow_agent_capability_probe() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let dir = std::env::temp_dir().join(format!("roger-worker-hb-probe-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = "rgw_hb_probe_test".to_string();
+        let (addr, state, handle) =
+            spawn_worker_with_state_for_test(dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+
+        let probe_started = Arc::new(Notify::new());
+        let release_probe = Arc::new(Notify::new());
+        let started_clone = probe_started.clone();
+        let release_clone = release_probe.clone();
+        *state
+            .agent_caps_probe_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move || {
+            let started = started_clone.clone();
+            let release = release_clone.clone();
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                vec![WorkerAgentCapability {
+                    id: "agy".to_string(),
+                    available: true,
+                    version: Some("1.0.0".to_string()),
+                    logged_in: true,
+                }]
+            })
+        }));
+
+        let mut req = format!("ws://{addr}/worker/session")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        let first_frame = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
+            .await
+            .expect("initial heartbeat must not block on slow agent probe")
+            .expect("ws frame")
+            .expect("ok frame");
+        let WsMessage::Text(first_text) = first_frame else {
+            panic!("expected text heartbeat frame, got {first_frame:?}");
+        };
+        let first_hb: WorkerToHubFrame = serde_json::from_str(&first_text).unwrap();
+        assert!(matches!(first_hb, WorkerToHubFrame::WorkerHeartbeat(_)));
+
+        tokio::time::timeout(Duration::from_secs(2), probe_started.notified())
+            .await
+            .expect("background capability probe should start");
+        release_probe.notify_one();
+
+        let updated = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(Ok(WsMessage::Text(text))) = ws_stream.next().await {
+                if let Ok(WorkerToHubFrame::WorkerHeartbeat(hb)) =
+                    serde_json::from_str::<WorkerToHubFrame>(&text)
+                {
+                    if hb
+                        .capabilities
+                        .agents
+                        .iter()
+                        .any(|a| a.id == "agy" && a.available)
+                    {
+                        return hb;
+                    }
+                }
+            }
+            panic!("ws closed before probed capabilities arrived");
+        })
+        .await
+        .expect("probed capabilities should be pushed in a follow-up heartbeat");
+        assert!(updated
+            .capabilities
+            .agents
+            .iter()
+            .any(|a| a.id == "agy" && a.available));
+
+        handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
