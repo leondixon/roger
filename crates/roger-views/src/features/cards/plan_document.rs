@@ -2,11 +2,11 @@ use super::plan_replies::markdown;
 use super::plan_side_chats::settled_edits_pill;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
-    InlinePlanViewMode, RichText, Role, ScrollAxis, Selectable, SpanChip, TextAlign, TextSpan,
-    TextStyle, UiAction,
+    BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontKind,
+    FontWeight, IconKind, InlinePlanViewMode, ResolvedTokens, RichText, Role, ScrollAxis,
+    Selectable, SpanChip, TextAlign, TextSpan, TextStyle, UiAction,
 };
-use roger_kit::rich::highlight_text;
+use roger_kit::rich::{highlight_text, MarkdownView};
 use roger_kit::{
     button, chip_toggle, divider, label, mono_line, paragraph, scroll_area, scroll_axis,
     scroll_scope, spacer, ButtonVariant,
@@ -16,9 +16,10 @@ use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
 use roger_state::features::cards::plan_document::PlanDocumentView;
 use roger_state::logic::plan::plan_diff::{
     diff_markdown_table, word_similarity, DiffTableRowKind, PlanDiffBlock, PlanDiffSection,
-    PlanSectionStatus, TableDiff, WordChange, WordSegment,
+    PlanSectionStatus, TableDiff, WordChange,
 };
 use roger_state::logic::plan::plan_sections::PlanDisplaySection;
+use roger_text::md::{strip_for_plain_text, Block as MdBlock};
 
 fn iconed_chip(
     ctx: &RenderCtx<'_>,
@@ -896,7 +897,12 @@ fn render_code_diff(ctx: &RenderCtx<'_>, old_text: &str, new_text: &str) -> Elem
     card
 }
 
-fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
+fn render_table_diff(
+    ctx: &RenderCtx<'_>,
+    task_id: &str,
+    key: &str,
+    table: &TableDiff,
+) -> Element {
     let tokens = ctx.tokens;
     let cell_style = TextStyle {
         font: FontKind::Sans,
@@ -907,6 +913,36 @@ fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
         align: TextAlign::Left,
         wrap: true,
     };
+    let header_style = TextStyle {
+        font: FontKind::Sans,
+        size: 11.5,
+        weight: FontWeight::SemiBold,
+        line_height: 1.35,
+        color: tokens.text_secondary,
+        align: TextAlign::Left,
+        wrap: true,
+    };
+    let doc_key = format!("plan-inline-tbl:{key}");
+    let doc_view = ctx.state.features.documents.view(&doc_key);
+    let event_doc = doc_key.clone();
+    let event_task = task_id.to_string();
+    let events = move |event| {
+        Some(
+            DocumentsAction::Event {
+                document: event_doc.clone(),
+                task_id: Some(event_task.clone()),
+                chat_id: None,
+                event,
+            }
+            .into(),
+        )
+    };
+    let marks = crate::features::status_chips::status_marks(ctx);
+    let mut md_view = MarkdownView::new(&doc_key);
+    md_view.events = Some(&events);
+    md_view.state = Some(&doc_view);
+    md_view.statuses = Some(&marks);
+
     let mut header_row = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -917,20 +953,10 @@ fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
         )
         .with_background(tokens.bg_surface_hover);
     for h in &table.headers {
+        let spans = md_view.inline_spans(h.as_str(), &header_style, tokens);
         header_row = header_row.child(
-            Element::text(
-                h.as_str(),
-                TextStyle {
-                    font: FontKind::Sans,
-                    size: 11.5,
-                    weight: FontWeight::SemiBold,
-                    line_height: 1.35,
-                    color: tokens.text_secondary,
-                    align: TextAlign::Left,
-                    wrap: true,
-                },
-            )
-            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0).w(0.0)),
+            Element::rich_text(RichText::new(&header_style, spans))
+                .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0).w(0.0)),
         );
     }
 
@@ -960,41 +986,43 @@ fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
             let cell_el = match diff_row.kind {
                 DiffTableRowKind::Removed => {
                     let old_val = cell.old_text.as_deref().unwrap_or("");
-                    let mut span = TextSpan::new(old_val, &cell_style);
-                    span.color = tokens.text_muted;
-                    span.strike = true;
-                    Element::rich_text(RichText::new(&cell_style, vec![span]))
+                    let spans = md_view
+                        .inline_spans(old_val, &cell_style, tokens)
+                        .into_iter()
+                        .map(|mut span| {
+                            span.color = tokens.text_muted;
+                            span.strike = true;
+                            span.action = None;
+                            span.cmd_action = None;
+                            span.href = None;
+                            span.hover = None;
+                            span
+                        })
+                        .collect();
+                    Element::rich_text(RichText::new(&cell_style, spans))
                 }
                 DiffTableRowKind::Modified if cell.changed => {
                     let mut spans = Vec::new();
                     if let Some(old_val) = cell.old_text.as_deref().filter(|s| !s.is_empty()) {
-                        let mut del = TextSpan::new(old_val, &cell_style);
-                        del.color = tokens.danger;
-                        del.strike = true;
-                        del.chip = Some(SpanChip {
-                            fill: tokens.danger.with_alpha(0.12),
-                            border: None,
-                            radius: 3.0,
-                            pad_x: 2.0,
-                        });
-                        spans.push(del);
+                        for span in md_view.inline_spans(old_val, &cell_style, tokens) {
+                            spans.push(style_diff_span(span, WordChange::Removed, tokens));
+                        }
                         if !cell.new_text.is_empty() {
                             spans.push(TextSpan::new(" ", &cell_style));
                         }
                     }
                     if !cell.new_text.is_empty() {
-                        let mut add = TextSpan::new(cell.new_text.as_str(), &cell_style);
-                        add.chip = Some(SpanChip {
-                            fill: tokens.success.with_alpha(0.14),
-                            border: None,
-                            radius: 3.0,
-                            pad_x: 2.0,
-                        });
-                        spans.push(add);
+                        for span in md_view.inline_spans(cell.new_text.as_str(), &cell_style, tokens)
+                        {
+                            spans.push(style_diff_span(span, WordChange::Added, tokens));
+                        }
                     }
                     Element::rich_text(RichText::new(&cell_style, spans))
                 }
-                _ => Element::text(cell.new_text.as_str(), cell_style.clone()),
+                _ => {
+                    let spans = md_view.inline_spans(cell.new_text.as_str(), &cell_style, tokens);
+                    Element::rich_text(RichText::new(&cell_style, spans))
+                }
             };
             cells_row = cells_row.child(
                 cell_el.with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0).w(0.0)),
@@ -1017,7 +1045,167 @@ fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
     container
 }
 
-fn render_word_diff(ctx: &RenderCtx<'_>, words: &[WordSegment]) -> Element {
+struct DiffSpanToken {
+    span: TextSpan,
+    atomic: bool,
+}
+
+fn tokenize_styled_spans(spans: Vec<TextSpan>) -> Vec<DiffSpanToken> {
+    let mut tokens = Vec::new();
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        if span.chip.is_some() || span.pill.is_some() {
+            tokens.push(DiffSpanToken { span, atomic: true });
+            continue;
+        }
+        let mut rest = span.text.as_str();
+        while let Some(first) = rest.chars().next() {
+            let len = if first == '\n' {
+                1
+            } else {
+                let space = first.is_whitespace();
+                rest.find(|c: char| c == '\n' || c.is_whitespace() != space)
+                    .unwrap_or(rest.len())
+            };
+            let mut piece = span.clone();
+            piece.text = rest[..len].to_string();
+            tokens.push(DiffSpanToken {
+                span: piece,
+                atomic: false,
+            });
+            rest = &rest[len..];
+        }
+    }
+    tokens
+}
+
+const MAX_INLINE_DIFF_CELLS: usize = 160_000;
+
+enum InlineDiffOp {
+    Eq(usize),
+    Del(usize),
+    Add(usize),
+}
+
+fn diff_styled_tokens(old: &[DiffSpanToken], new: &[DiffSpanToken]) -> Vec<InlineDiffOp> {
+    let (m, n) = (old.len(), new.len());
+    if m * n > MAX_INLINE_DIFF_CELLS {
+        let mut ops = Vec::with_capacity(m + n);
+        for i in 0..m {
+            ops.push(InlineDiffOp::Del(i));
+        }
+        for j in 0..n {
+            ops.push(InlineDiffOp::Add(j));
+        }
+        return ops;
+    }
+    let width = n + 1;
+    let mut dp = vec![0u32; (m + 1) * width];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * width + j] = if old[i].span.text == new[j].span.text {
+                dp[(i + 1) * width + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * width + j].max(dp[i * width + (j + 1)])
+            };
+        }
+    }
+    let mut ops = Vec::with_capacity(m + n);
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i].span.text == new[j].span.text {
+            ops.push(InlineDiffOp::Eq(j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * width + j] >= dp[i * width + (j + 1)] {
+            ops.push(InlineDiffOp::Del(i));
+            i += 1;
+        } else {
+            ops.push(InlineDiffOp::Add(j));
+            j += 1;
+        }
+    }
+    while i < m {
+        ops.push(InlineDiffOp::Del(i));
+        i += 1;
+    }
+    while j < n {
+        ops.push(InlineDiffOp::Add(j));
+        j += 1;
+    }
+    ops
+}
+
+fn style_diff_span(mut span: TextSpan, change: WordChange, tokens: &ResolvedTokens) -> TextSpan {
+    match change {
+        WordChange::Same => span,
+        WordChange::Removed => {
+            span.color = tokens.danger;
+            span.strike = true;
+            span.action = None;
+            span.cmd_action = None;
+            span.href = None;
+            span.hover = None;
+            span.chip = Some(match span.chip {
+                Some(existing) => SpanChip {
+                    fill: tokens.danger.with_alpha(0.14),
+                    border: Some(Border::new(1.0, tokens.danger.with_alpha(0.25))),
+                    ..existing
+                },
+                None => SpanChip {
+                    fill: tokens.danger.with_alpha(0.12),
+                    border: None,
+                    radius: 3.0,
+                    pad_x: 2.0,
+                },
+            });
+            span
+        }
+        WordChange::Added => {
+            span.chip = Some(match span.chip {
+                Some(existing) => SpanChip {
+                    fill: tokens.success.with_alpha(0.16),
+                    border: Some(Border::new(1.0, tokens.success.with_alpha(0.28))),
+                    ..existing
+                },
+                None => SpanChip {
+                    fill: tokens.success.with_alpha(0.14),
+                    border: None,
+                    radius: 3.0,
+                    pad_x: 2.0,
+                },
+            });
+            span
+        }
+    }
+}
+
+fn can_merge_spans(a: &TextSpan, b: &TextSpan) -> bool {
+    a.font == b.font
+        && a.size == b.size
+        && a.weight == b.weight
+        && a.color == b.color
+        && a.italic == b.italic
+        && a.underline == b.underline
+        && a.strike == b.strike
+        && a.chip == b.chip
+        && a.pill.is_none()
+        && b.pill.is_none()
+        && a.action == b.action
+        && a.cmd_action == b.cmd_action
+        && a.href == b.href
+        && a.hover == b.hover
+}
+
+fn render_word_diff(
+    ctx: &RenderCtx<'_>,
+    task_id: &str,
+    key: &str,
+    old_text: &str,
+    new_text: &str,
+) -> Element {
     let tokens = ctx.tokens;
     let style = TextStyle {
         font: FontKind::Sans,
@@ -1028,35 +1216,96 @@ fn render_word_diff(ctx: &RenderCtx<'_>, words: &[WordSegment]) -> Element {
         align: TextAlign::Left,
         wrap: true,
     };
-    let spans: Vec<TextSpan> = words
-        .iter()
-        .map(|seg| {
-            let mut span = TextSpan::new(seg.text.as_str(), &style);
-            match seg.change {
-                WordChange::Same => {}
-                WordChange::Removed => {
-                    span.color = tokens.danger;
-                    span.strike = true;
-                    span.chip = Some(SpanChip {
-                        fill: tokens.danger.with_alpha(0.12),
-                        border: None,
-                        radius: 3.0,
-                        pad_x: 2.0,
-                    });
-                }
-                WordChange::Added => {
-                    span.chip = Some(SpanChip {
-                        fill: tokens.success.with_alpha(0.14),
-                        border: None,
-                        radius: 3.0,
-                        pad_x: 2.0,
-                    });
-                }
+    let doc_key = format!("plan-inline-wd:{key}");
+    let doc_view = ctx.state.features.documents.view(&doc_key);
+    let event_doc = doc_key.clone();
+    let event_task = task_id.to_string();
+    let events = move |event| {
+        Some(
+            DocumentsAction::Event {
+                document: event_doc.clone(),
+                task_id: Some(event_task.clone()),
+                chat_id: None,
+                event,
             }
-            span
-        })
-        .collect();
-    Element::rich_text(RichText::new(&style, spans))
+            .into(),
+        )
+    };
+    let marks = crate::features::status_chips::status_marks(ctx);
+    let mut md_view = MarkdownView::new(&doc_key);
+    md_view.size = style.size;
+    md_view.line_height = style.line_height;
+    md_view.events = Some(&events);
+    md_view.state = Some(&doc_view);
+    md_view.statuses = Some(&marks);
+
+    let old_tokens = tokenize_styled_spans(md_view.inline_spans(old_text, &style, tokens));
+    let new_tokens = tokenize_styled_spans(md_view.inline_spans(new_text, &style, tokens));
+    let ops = diff_styled_tokens(&old_tokens, &new_tokens);
+
+    let mut spans: Vec<TextSpan> = Vec::new();
+    let mut last_atomic = false;
+    for op in ops {
+        let (token, change) = match op {
+            InlineDiffOp::Eq(j) => (&new_tokens[j], WordChange::Same),
+            InlineDiffOp::Del(i) => (&old_tokens[i], WordChange::Removed),
+            InlineDiffOp::Add(j) => (&new_tokens[j], WordChange::Added),
+        };
+        let styled = style_diff_span(token.span.clone(), change, tokens);
+        if !token.atomic && !last_atomic {
+            if let Some(prev) = spans
+                .last_mut()
+                .filter(|prev| can_merge_spans(prev, &styled))
+            {
+                prev.text.push_str(&styled.text);
+                continue;
+            }
+        }
+        last_atomic = token.atomic;
+        spans.push(styled);
+    }
+
+    let rich = Element::rich_text(RichText::new(&style, spans));
+    let new_blocks = md_view.parse_blocks(new_text);
+    if let [MdBlock::List {
+        ordered,
+        start,
+        items,
+    }] = new_blocks.as_slice()
+    {
+        if items.len() == 1 {
+            let line = style.size * style.line_height;
+            let sign = if *ordered {
+                Element::text(
+                    format!("{start}."),
+                    TextStyle {
+                        align: TextAlign::Right,
+                        wrap: false,
+                        ..style.clone()
+                    },
+                )
+                .with_style(LayoutStyle::default().min_w(14.0).shrink(0.0))
+            } else {
+                Element::container(Role::Region)
+                    .with_style(
+                        LayoutStyle::default()
+                            .w(5.0)
+                            .h(5.0)
+                            .margin(Edges::new(((line - 5.0) * 0.5).round(), 3.0, 0.0, 6.0))
+                            .shrink(0.0),
+                    )
+                    .with_background(style.color)
+                    .with_radius(2.5)
+            };
+            return Element::row(Role::ListItem)
+                .with_style(LayoutStyle::row().w_full().gap(6.0).shrink(0.0))
+                .child(sign)
+                .child(
+                    rich.with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+                );
+        }
+    }
+    rich
 }
 
 pub(super) fn render_inline_diff_blocks(
@@ -1097,11 +1346,12 @@ pub(super) fn render_inline_diff_blocks(
                 let expanded = ctx.state.is_diff_block_expanded(&key);
                 let toggle_id = format!("plan-inline-removed-toggle-{key}");
                 let toggle_hovered = ctx.is_hovered(&toggle_id);
-                let first_line = md
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or("")
-                    .trim();
+                let first_line = strip_for_plain_text(
+                    md.lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or("")
+                        .trim(),
+                );
                 let header = Element::row(Role::Region)
                     .with_style(
                         LayoutStyle::row()
@@ -1155,7 +1405,12 @@ pub(super) fn render_inline_diff_blocks(
                     .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
                     .child(header);
                 if expanded {
-                    inner = inner.child(paragraph(md, 12.5, tokens.text_muted, 1.45));
+                    inner = inner.child(markdown(
+                        ctx,
+                        format!("plan-inline-rem:{key}"),
+                        task_id,
+                        md,
+                    ));
                 }
                 diff_bar_wrap(
                     tokens.danger,
@@ -1175,12 +1430,12 @@ pub(super) fn render_inline_diff_blocks(
                 {
                     render_code_diff(ctx, old_text, new_text)
                 } else if let Some(table) = diff_markdown_table(old_text, new_text) {
-                    render_table_diff(ctx, &table)
+                    render_table_diff(ctx, task_id, &key, &table)
                 } else if word_similarity(words) >= 0.50 {
                     diff_bar_wrap(
                         tokens.success,
                         tokens.success.with_alpha(0.04),
-                        render_word_diff(ctx, words),
+                        render_word_diff(ctx, task_id, &key, old_text, new_text),
                         open_chat(),
                     )
                 } else {
@@ -1278,7 +1533,12 @@ pub(super) fn render_inline_diff_blocks(
                                     FontWeight::SemiBold,
                                     tokens.danger,
                                 ))
-                                .child(paragraph(old_text, 12.0, tokens.text_secondary, 1.45)),
+                                .child(markdown(
+                                    ctx,
+                                    format!("plan-inline-prev:{key}"),
+                                    task_id,
+                                    old_text,
+                                )),
                         );
                     }
                     diff_bar_wrap(

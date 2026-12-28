@@ -2132,3 +2132,184 @@ fn decision_card_wraps_option_descriptions_and_reuses_bottom_note_for_something_
         Some("Use 1440px max-width with subtle glow")
     );
 }
+
+#[test]
+fn plan_inline_diff_renders_markdown_formatting_without_raw_markers() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let base_spec = "## Cleanup Plan\n\n\
+Reclaim **~79.6–82.1 GB** from `100.87.244.99` via *optional* `git worktree remove` in `target/` per [cleanup guide](https://example.com/cleanup).\n\n\
+- Prune **stale** branches in `target/`.\n\n\
+| Step | Command |\n| --- | --- |\n| Prune | `git worktree remove` |";
+    let updated_spec = "## Cleanup Plan\n\n\
+Reclaim **~85.0 GB** from `100.87.244.99` via *required* `git worktree prune` in `target/` per [cleanup guide](https://example.com/cleanup).\n\n\
+- Prune **orphaned** branches in `target/`.\n\n\
+| Step | Command |\n| --- | --- |\n| Prune | `git worktree prune` |";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_md_diff".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Cleanup spec".into(),
+        content: Some(updated_spec.into()),
+        version: 2,
+        ..Default::default()
+    }];
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "pill_md".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Tighten cleanup numbers".into(),
+        section_heading: Some("Cleanup Plan".into()),
+        status: "open".into(),
+        applied_live: true,
+        base_spec_snapshot: Some(base_spec.into()),
+        edits: vec![OrchPlanSideChatEdit {
+            id: "ed_md".into(),
+            summary: "Update reclaim estimate and command".into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Cleanup Plan".into()),
+                before: "**~79.6–82.1 GB**".into(),
+                after: "**~85.0 GB**".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "plan-inline-view-diff" },
+            { "op": "click", "test_id": "plan-inline-view-diff" }
+        ]),
+    );
+    shots(&mut app, "plan-inline-diff-markdown");
+
+    let frame = app.render_frame().unwrap();
+    let rich_texts: Vec<_> = frame
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            PaintCommand::RichText { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+
+    let diff_para = rich_texts
+        .iter()
+        .find(|rt| {
+            let full: String = rt.spans.iter().map(|s| s.text.as_str()).collect();
+            full.contains("Reclaim") && full.contains("100.87.244.99")
+        })
+        .expect("inline diff paragraph should render as RichText");
+
+    let full_text: String = diff_para.spans.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        !full_text.contains("**")
+            && !full_text.contains('`')
+            && !full_text.contains("*optional*")
+            && !full_text.contains("*required*")
+            && !full_text.contains("]("),
+        "raw markdown syntax leaked into inline diff: {full_text:?}"
+    );
+
+    assert!(
+        diff_para.spans.iter().any(|s| {
+            s.text.contains("~79.6–82.1")
+                && s.weight == roger_core::FontWeight::SemiBold
+                && s.strike
+                && s.chip.is_some()
+        }),
+        "removed bold span should stay SemiBold with strike and chip: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para.spans.iter().any(|s| {
+            s.text.contains("~85.0")
+                && s.weight == roger_core::FontWeight::SemiBold
+                && !s.strike
+                && s.chip.is_some()
+        }),
+        "added bold span should stay SemiBold with green chip: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para
+            .spans
+            .iter()
+            .any(|s| s.text == "100.87.244.99" && s.font == roger_core::FontKind::Mono),
+        "unchanged inline code should render in monospace: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para.spans.iter().any(|s| {
+            s.text == "git worktree remove"
+                && s.font == roger_core::FontKind::Mono
+                && s.strike
+                && s.chip.is_some()
+        }),
+        "removed inline code should render in monospace with strike and chip: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para.spans.iter().any(|s| {
+            s.text == "git worktree prune"
+                && s.font == roger_core::FontKind::Mono
+                && !s.strike
+                && s.chip.is_some()
+        }),
+        "added inline code should render in monospace with chip: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para
+            .spans
+            .iter()
+            .any(|s| s.text == "target/" && s.font == roger_core::FontKind::Mono),
+        "unchanged target/ inline code should render in monospace: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para
+            .spans
+            .iter()
+            .any(|s| s.text == "optional" && s.italic && s.strike),
+        "removed italic span should stay italic with strike: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para
+            .spans
+            .iter()
+            .any(|s| s.text == "required" && s.italic && !s.strike && s.chip.is_some()),
+        "added italic span should stay italic with chip: {:?}",
+        diff_para.spans
+    );
+    assert!(
+        diff_para.spans.iter().any(|s| {
+            s.text.contains("cleanup guide")
+                && s.underline
+                && s.href.as_deref() == Some("https://example.com/cleanup")
+        }),
+        "link span should stay underlined with href: {:?}",
+        diff_para.spans
+    );
+
+    let diff_bullet = rich_texts
+        .iter()
+        .find(|rt| {
+            let full: String = rt.spans.iter().map(|s| s.text.as_str()).collect();
+            full.contains("Prune") && full.contains("branches")
+        })
+        .expect("bullet inline diff should render as RichText");
+    let bullet_text: String = diff_bullet.spans.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        !bullet_text.contains("**") && !bullet_text.contains('`'),
+        "raw markdown leaked into bullet diff: {bullet_text:?}"
+    );
+}

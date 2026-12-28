@@ -355,6 +355,35 @@ impl<'a> MarkdownView<'a> {
         (el, top)
     }
 
+    pub fn inline_spans(
+        &self,
+        text: &str,
+        base: &TextStyle,
+        tokens: &ResolvedTokens,
+    ) -> Vec<TextSpan> {
+        let blocks = self.parse_blocks(text);
+        let mut inlines = Vec::new();
+        collect_block_inlines(&blocks, &mut inlines);
+        let builder = Builder {
+            view: self,
+            tokens,
+            copy: RefCell::default(),
+        };
+        let mut pieces = Vec::new();
+        builder.inline(&inlines, &TextSpan::new("", base), None, &mut pieces);
+        let mut spans = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Text(part) => spans.extend(part),
+                Piece::Image { alt, .. } if !alt.is_empty() => {
+                    spans.push(TextSpan::new(alt, base));
+                }
+                Piece::Image { .. } => {}
+            }
+        }
+        spans
+    }
+
     pub fn view(&self, text: &str, tokens: &ResolvedTokens) -> Element {
         if self.options.issues.is_some() {
             return self.build(md::parse_cached(text, &self.options).iter(), tokens);
@@ -1220,6 +1249,32 @@ impl Builder<'_, '_> {
                 .children(step("Next ›", (active + 1) % count)),
         );
         panel
+    }
+}
+
+fn collect_block_inlines(blocks: &[Block], out: &mut Vec<Inline>) {
+    for block in blocks {
+        if !out.is_empty() {
+            out.push(Inline::Break);
+        }
+        match block {
+            Block::Paragraph(inlines) | Block::Heading { content: inlines, .. } => {
+                out.extend(inlines.iter().cloned());
+            }
+            Block::Code { code, .. } => out.push(Inline::Code(code.clone())),
+            Block::Quote(body) | Block::Alert { body, .. } => {
+                collect_block_inlines(body, out);
+            }
+            Block::List { items, .. } => {
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(Inline::Break);
+                    }
+                    collect_block_inlines(&item.body, out);
+                }
+            }
+            Block::Rule | Block::Mermaid { .. } | Block::Carousel(_) | Block::Table { .. } => {}
+        }
     }
 }
 
