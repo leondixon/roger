@@ -35,6 +35,11 @@ pub fn evaluate_decision(task: &OrchTask, decision: &OrchDecision) -> DecisionPo
             reason: "loop_stop_requires_user",
         };
     }
+    if super::node_routing::is_node_routing_decision_card(task, decision) {
+        return DecisionPolicy::PauseForUser {
+            reason: "node_routing_requires_user",
+        };
+    }
     DecisionPolicy::AutoResolve {
         answer: synthesize_recommended_answer(decision),
         action: (decision.kind == "plan").then_some("approve"),

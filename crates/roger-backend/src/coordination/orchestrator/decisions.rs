@@ -32,6 +32,7 @@ pub(crate) async fn auto_resolve_pending_decisions_for_task(
 
     let to_resolve: Vec<(OrchDecision, String, Option<&'static str>)> = pending
         .into_iter()
+        .filter(|d| !super::node_routing::is_node_routing_decision(&state.db, &d.id))
         .filter_map(|d| match super::autonomy::evaluate_decision(task, &d) {
             super::autonomy::DecisionPolicy::AutoResolve { answer, action, .. } => {
                 Some((d, answer, action))
@@ -172,7 +173,9 @@ pub(super) async fn resolve_decision_locked(
         return Err((StatusCode::BAD_REQUEST, "answer is required".to_string()));
     };
 
-    if resume {
+    let is_node_routing = super::node_routing::is_node_routing_decision(&state.db, decision_id);
+
+    if resume && !is_node_routing {
         if let Some(t) = store::get_task(&state.db, &decision.task_id)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
             .filter(|t| t.status != OrchTaskStatus::Cancelled)
@@ -230,6 +233,18 @@ pub(super) async fn resolve_decision_locked(
         &decision.task_id,
         &resolved,
         Some(final_answer.as_str()),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        return Ok(resolved);
+    }
+
+    if super::node_routing::handle_node_routing_decision_resolved(
+        state,
+        &resolved,
+        option_id,
+        &final_answer,
     )
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?

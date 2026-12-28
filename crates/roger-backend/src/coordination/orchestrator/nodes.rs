@@ -1101,13 +1101,23 @@ impl WorkerNodeManager {
             if !published {
                 self.publish_views(state);
             }
+            let dismissed_fallbacks = if rec.enabled
+                && rec.status == WorkerNodeStatus::Online
+                && protocol_mismatch_version(&rec).is_none()
+            {
+                super::node_routing::dismiss_pending_offline_fallbacks_for_node(state, node_id)
+                    .await
+            } else {
+                0
+            };
             let new_free_slots = available_slots(&rec);
             if rec.enabled
                 && rec.status == WorkerNodeStatus::Online
                 && protocol_mismatch_version(&rec).is_none()
                 && rec.telemetry.throttled_metrics.is_empty()
                 && new_free_slots > 0
-                && (prev_free_slots == 0
+                && (dismissed_fallbacks > 0
+                    || prev_free_slots == 0
                     || prev_proto_mismatch
                     || prev.as_ref().is_some_and(|p| p.status == WorkerNodeStatus::Offline))
             {
@@ -1584,6 +1594,10 @@ impl WorkerNodeManager {
             .db
             .get_worker_node(&node_id)?
             .unwrap_or(rec);
+        super::node_routing::spawn_stack_routing_evaluation(
+            state.clone(),
+            format!("pair:{}", updated.name),
+        );
         Ok(self.view_for_record(state, updated))
     }
 
@@ -4837,6 +4851,7 @@ mod tests {
                 os: Some("macos".to_string()),
                 arch: Some("arm64".to_string()),
                 target: None,
+                ..Default::default()
             },
             telemetry: WorkerTelemetry {
                 cpu_pct,
