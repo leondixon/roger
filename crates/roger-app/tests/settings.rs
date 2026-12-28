@@ -802,6 +802,47 @@ fn protected_manual_build_mismatches_show_profile_paused_banner_and_match_hub_bu
 }
 
 #[test]
+fn updating_a_busy_worker_asks_to_wait_or_force() {
+    let mut state = seeded();
+    state.workers = vec![WorkerNodeView {
+        id: "omarchy".into(),
+        name: "omarchy".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        telemetry: WorkerTelemetry {
+            active_slots: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    for (button, force) in [("worker-busy-wait", false), ("worker-busy-force", true)] {
+        clicked(&mut app, "worker-upgrade-omarchy");
+        run(
+            &mut app,
+            json!([
+                { "op": "wait_ms", "ms": 300 },
+                { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
+            ]),
+        );
+        shots(&mut app, "workers-busy-update");
+        assert_eq!(
+            clicked(&mut app, button),
+            UiAction::Settings(SettingsAction::UpdateBusyWorker {
+                id: "omarchy".into(),
+                force
+            })
+        );
+        run(&mut app, json!([{ "op": "wait_ms", "ms": 300 }]));
+    }
+}
+
+#[test]
 fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     let hub_build = WorkerHubBuildInfo {
         version: "0.1.0-alpha.1".into(),

@@ -1,13 +1,15 @@
 use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, BtnSize, Field, View};
 use super::{run, Section};
+use crate::features::shell::{dialog_modal, DialogSpec};
+use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
     SettingsAction, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, label, paragraph, text_field, ButtonVariant, FieldProps, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_kit::{button, divider, label, paragraph, text_field, ButtonVariant, FieldProps, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
+    LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeStatus,
@@ -17,6 +19,8 @@ use roger_state::features::settings::{
     field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
     HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
 };
+
+use roger_state::AppState;
 
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
 const MANUAL_UPDATE_COMMAND: &str =
@@ -1304,16 +1308,148 @@ fn update_error_banner(view: &View<'_>, worker: &WorkerNodeView, allow_retry: bo
                 .child(paragraph(&meta, 11.5, tokens.text_secondary, 1.4)),
         );
     if allow_retry {
-        banner = banner.child(busy_button(
-            view,
-            &format!("worker-retry-inline-{id}"),
-            "Retry",
-            IconKind::Refresh,
-            WorkerCommand::Upgrade { id: id.clone() },
-            true,
-        ));
+        banner = banner.child(upgrade_button(view, &id, &format!("worker-retry-inline-{id}"), "Retry"));
     }
     banner
+}
+
+const BUSY_UPDATE_KEY: &str = "update-worker:";
+const BUSY_UPDATE_MODAL: &str = "worker-busy-update";
+
+fn threads_on<'a>(state: &'a AppState, node_id: &str) -> Vec<&'a str> {
+    state
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.node_id.as_deref() == Some(node_id) && task.status == OrchTaskStatus::Running
+        })
+        .map(|task| task.title.as_str())
+        .collect()
+}
+
+fn is_busy(state: &AppState, worker: &WorkerNodeView) -> bool {
+    worker.telemetry.active_slots > 0
+        || worker.telemetry.open_terminals > 0
+        || !threads_on(state, &worker.id).is_empty()
+}
+
+fn upgrade_button(view: &View<'_>, node_id: &str, id: &str, text: &str) -> Element {
+    let command = WorkerCommand::Upgrade {
+        id: node_id.to_string(),
+    };
+    let busy = view
+        .state
+        .workers
+        .iter()
+        .any(|worker| worker.id == node_id && is_busy(view.state, worker));
+    if !busy {
+        return busy_button(view, id, text, IconKind::Refresh, command, true);
+    }
+    view.card_button(
+        id,
+        text,
+        ButtonVariant::Secondary,
+        Some(IconKind::Refresh),
+        SettingsAction::Confirm(Some(format!("{BUSY_UPDATE_KEY}{node_id}"))),
+    )
+}
+
+pub(crate) fn busy_update_modal(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let worker = ctx
+        .state
+        .features
+        .settings
+        .draft
+        .confirming
+        .as_deref()
+        .and_then(|key| key.strip_prefix(BUSY_UPDATE_KEY))
+        .and_then(|id| ctx.state.workers.iter().find(|worker| worker.id == id));
+    dialog_modal(
+        ctx,
+        DialogSpec {
+            id: BUSY_UPDATE_MODAL,
+            open: worker.is_some(),
+            dismiss: Some(SettingsAction::Confirm(None).into()),
+            autofocus: None,
+            top_anchored: false,
+        },
+        || busy_update_card(ctx, worker),
+    )
+}
+
+fn busy_update_card(ctx: &RenderCtx<'_>, worker: Option<&WorkerNodeView>) -> Element {
+    let tokens = ctx.tokens;
+    let card = Element::column(Role::Dialog)
+        .with_label("Worker is busy")
+        .with_style(LayoutStyle::column().w(420.0).p(20.0).gap(12.0))
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_medium))
+        .with_radius(12.0);
+    let Some(worker) = worker else {
+        return card;
+    };
+    let threads = threads_on(ctx.state, &worker.id);
+    let count = threads.len().max(worker.telemetry.active_slots as usize);
+    let summary = match count {
+        0 => "A terminal is open. Updating restarts the worker.".to_string(),
+        1 => "1 thread is running. Updating restarts the worker.".to_string(),
+        n => format!("{n} threads are running. Updating restarts the worker."),
+    };
+    let footer_button = |id: &str, text: &str, variant, action: SettingsAction| {
+        button(
+            id,
+            text,
+            variant,
+            None,
+            action.into(),
+            ctx.is_hovered(id),
+            ctx.is_focused(id),
+            tokens,
+        )
+    };
+    let update = |force| SettingsAction::UpdateBusyWorker {
+        id: worker.id.clone(),
+        force,
+    };
+    let mut card = card
+        .child(label(
+            format!("{} is busy", worker.name),
+            15.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(paragraph(&summary, 12.0, tokens.text_secondary, 1.4));
+    for title in threads {
+        card = card.child(paragraph(title, 12.0, tokens.text_primary, 1.4));
+    }
+    card.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().gap(8.0).justify(Justify::End))
+            .child(footer_button(
+                "worker-busy-cancel",
+                "Cancel",
+                ButtonVariant::Secondary,
+                SettingsAction::Confirm(None),
+            ))
+            .child(footer_button(
+                "worker-busy-force",
+                "Force update",
+                ButtonVariant::Danger,
+                update(true),
+            ))
+            .child(footer_button(
+                "worker-busy-wait",
+                "Wait until idle",
+                ButtonVariant::Primary,
+                update(false),
+            )),
+    )
+    .child(paragraph(
+        "Force update interrupts running threads.",
+        11.5,
+        tokens.text_muted,
+        1.4,
+    ))
 }
 
 fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
@@ -1691,14 +1827,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             ));
         }
         WorkerUpdateState::Failed if !is_manual_only => {
-            actions = actions.child(busy_button(
-                view,
-                &format!("worker-upgrade-{id}"),
-                "Retry update",
-                IconKind::Refresh,
-                WorkerCommand::Upgrade { id: id.clone() },
-                true,
-            ));
+            actions = actions.child(upgrade_button(view, &id, &format!("worker-upgrade-{id}"), "Retry update"));
         }
         _ if needs_update && !is_manual_only => {
             let label = if worker
@@ -1709,14 +1838,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             } else {
                 "Update Roger"
             };
-            actions = actions.child(busy_button(
-                view,
-                &format!("worker-upgrade-{id}"),
-                label,
-                IconKind::Refresh,
-                WorkerCommand::Upgrade { id: id.clone() },
-                true,
-            ));
+            actions = actions.child(upgrade_button(view, &id, &format!("worker-upgrade-{id}"), label));
         }
         _ => {}
     }

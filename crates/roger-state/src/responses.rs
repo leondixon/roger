@@ -1130,6 +1130,8 @@ impl AppState {
             WorkerReply::Update(worker)
             | WorkerReply::Drain(worker)
             | WorkerReply::Upgrade(worker)
+            | WorkerReply::UpgradeWhenIdle(worker)
+            | WorkerReply::ForceUpgrade(worker)
             | WorkerReply::Test(worker)
             | WorkerReply::SetProjectsRoot(worker)
             | WorkerReply::SetRepoPath(worker) => {

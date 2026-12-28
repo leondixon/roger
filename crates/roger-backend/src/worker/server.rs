@@ -957,7 +957,13 @@ async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoRespo
     })
 }
 
-fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
+#[derive(Default, serde::Deserialize)]
+struct UpdateQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+fn spawn_restart(state: &WorkerServerState, target: UpdateTarget, force: bool) {
     let active_tasks = state.active_tasks.clone();
     let terminals = state.terminals.clone();
     let ws_outbound = state.ws_outbound.clone();
@@ -968,7 +974,7 @@ fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let running = active_tasks.lock().await;
-            if running.is_empty() && !terminals.has_open_terminals() {
+            if force || (running.is_empty() && !terminals.has_open_terminals()) {
                 let notified = ws_session_closed.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -1074,6 +1080,7 @@ async fn set_runtime_env_handler(
 
 async fn update_handler(
     State(state): State<WorkerServerState>,
+    Query(query): Query<UpdateQuery>,
     headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1086,13 +1093,13 @@ async fn update_handler(
             "This worker cannot update itself.".into(),
         );
     };
-    if !state.active_tasks.lock().await.is_empty() {
+    if !query.force && !state.active_tasks.lock().await.is_empty() {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
         );
     }
-    if state.terminals.has_open_terminals() {
+    if !query.force && state.terminals.has_open_terminals() {
         return refuse(
             StatusCode::CONFLICT,
             "An interactive terminal is open on this worker.".into(),
@@ -1105,12 +1112,13 @@ async fn update_handler(
     if let Err(e) = self_update::install(&target.exe, &body, build).await {
         return refuse(StatusCode::BAD_REQUEST, e);
     }
-    spawn_graceful_restart(&state, target);
+    spawn_restart(&state, target, query.force);
     Json(json!({ "ok": true })).into_response()
 }
 
 async fn update_from_git_handler(
     State(state): State<WorkerServerState>,
+    Query(query): Query<UpdateQuery>,
     req: Option<Json<WorkerUpdateFromGitReq>>,
 ) -> Response {
     let refuse = |status: StatusCode, error: String| {
@@ -1134,13 +1142,13 @@ async fn update_from_git_handler(
             "A git self-update build is already running on this worker.".into(),
         );
     };
-    if !state.active_tasks.lock().await.is_empty() {
+    if !query.force && !state.active_tasks.lock().await.is_empty() {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
         );
     }
-    if state.terminals.has_open_terminals() {
+    if !query.force && state.terminals.has_open_terminals() {
         return refuse(
             StatusCode::CONFLICT,
             "An interactive terminal is open on this worker.".into(),
@@ -1159,7 +1167,7 @@ async fn update_from_git_handler(
     .await
     {
         Ok(res) => {
-            spawn_graceful_restart(&state, target);
+            spawn_restart(&state, target, query.force);
             Json(WorkerUpdateFromGitResp {
                 ok: true,
                 build_id: Some(res.build_id),

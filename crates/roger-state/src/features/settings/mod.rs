@@ -201,6 +201,14 @@ impl AppState {
                 self.features.settings.draft.pair_without_sync = !sync;
             }
             SettingsAction::PairWorker => return self.pair_worker(),
+            SettingsAction::UpdateBusyWorker { id, force } => {
+                self.features.settings.draft.confirming = None;
+                return self.request(if force {
+                    WorkerCommand::ForceUpgrade { id }
+                } else {
+                    WorkerCommand::UpgradeWhenIdle { id }
+                });
+            }
             SettingsAction::DeleteWorker(id) => {
                 self.features.settings.draft.confirming = None;
                 return self.request(WorkerCommand::Delete { id });
