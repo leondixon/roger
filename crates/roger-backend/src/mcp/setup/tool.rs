@@ -66,7 +66,7 @@ fn open_card(state: &AppState, auth: &AuthContext, args: &Value) -> Result<Value
 
     let chat = match auth {
         AuthContext::AgentSession(info) => state.db.get_chat(&info.chat_id)?,
-        AuthContext::UiClient => None,
+        AuthContext::UiClient | AuthContext::Device(_) => None,
     };
     let message = match &chat {
         Some(chat) => state

@@ -58,7 +58,10 @@ async fn list_agents(
 ) -> Response {
     let settings = state.db.get_settings().unwrap_or_default();
     let mut list = state.agents.list_with_status(&settings);
-    if matches!(auth_ext, Some(Extension(AuthContext::AgentSession(_)))) {
+    if matches!(
+        auth_ext,
+        Some(Extension(AuthContext::AgentSession(_) | AuthContext::Device(_)))
+    ) {
         for view in &mut list {
             for val in view.config.env.values_mut() {
                 val.clear();
@@ -192,9 +195,17 @@ async fn delete_agent(State(state): State<AppState>, Path(id): Path<String>) -> 
 // Settings & Search
 // ============================================================================
 
-async fn get_settings(State(state): State<AppState>) -> Response {
+async fn get_settings(
+    State(state): State<AppState>,
+    auth_ext: Option<Extension<AuthContext>>,
+) -> Response {
     match state.db.get_settings() {
-        Ok(s) => Json(s).into_response(),
+        Ok(mut s) => {
+            if matches!(auth_ext, Some(Extension(AuthContext::Device(_)))) {
+                crate::auth::devices::redact_settings(&mut s);
+            }
+            Json(s).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -245,8 +256,20 @@ async fn validate_slack_tokens(state: &AppState, req: &PatchSettingsReq) -> Resu
 
 async fn patch_settings(
     State(state): State<AppState>,
+    auth_ext: Option<Extension<AuthContext>>,
     Json(req): Json<PatchSettingsReq>,
 ) -> Response {
+    let from_device = matches!(auth_ext, Some(Extension(AuthContext::Device(_))));
+    if from_device
+        && (req.linear_api_key.is_some()
+            || req.slack_bot_token.is_some()
+            || req.slack_user_token.is_some())
+    {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Forbidden: paired devices cannot change API keys or tokens".to_string(),
+        );
+    }
     if let Err(resp) = validate_slack_tokens(&state, &req).await {
         return resp;
     }
@@ -269,6 +292,10 @@ async fn patch_settings(
                 .events
                 .publish(crate::events::ServerEvent::SettingsUpdated(s.clone()));
             state.workers.on_hub_config_changed(state.clone());
+            let mut s = s;
+            if from_device {
+                crate::auth::devices::redact_settings(&mut s);
+            }
             Json(s).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),

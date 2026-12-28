@@ -1,3 +1,5 @@
+use crate::db::Database;
+use devices::DeviceService;
 use crate::runtime::acp_manager::{SessionTokenInfo, SessionTokenStore};
 use axum::{
     extract::Request,
@@ -12,10 +14,13 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+pub(crate) mod devices;
+
 #[derive(Debug, Clone)]
 pub enum AuthContext {
     UiClient,
     AgentSession(SessionTokenInfo),
+    Device(String),
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -172,6 +177,45 @@ fn is_agent_session_allowed_route(_info: &SessionTokenInfo, method: &Method, pat
 struct AuthMiddlewareState {
     expected_token: Arc<String>,
     session_tokens: SessionTokenStore,
+    db: Database,
+    devices: DeviceService,
+}
+
+fn device_request(auth_state: &AuthMiddlewareState, req: &Request) -> Result<String, Response> {
+    let token = devices::cookie_token(req.headers()).ok_or_else(unauthorized)?;
+    let record = devices::authenticate_cookie(&auth_state.db, &token).ok_or_else(unauthorized)?;
+    let method = req.method();
+    let path = req.uri().path();
+    if !devices::device_route_allowed(method, path) {
+        return Err(devices::forbidden(method, path));
+    }
+    if devices::device_needs_origin(method, path) {
+        let origin = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if !auth_state.devices.origin_allowed(origin, req.headers()) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Forbidden: request origin is not allowed" })),
+            )
+                .into_response());
+        }
+    }
+    if auth_state.devices.should_touch(&record.id) {
+        let _ = auth_state
+            .db
+            .touch_device(&record.id, chrono::Utc::now().timestamp());
+    }
+    Ok(record.id)
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized" })),
+    )
+        .into_response()
 }
 
 async fn auth_middleware(
@@ -242,11 +286,16 @@ async fn auth_middleware(
             }
         }
     }
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "error": "Unauthorized" })),
-    )
-        .into_response()
+    if devices::cookie_token(req.headers()).is_some() {
+        return match device_request(&auth_state, &req) {
+            Ok(id) => {
+                req.extensions_mut().insert(AuthContext::Device(id));
+                next.run(req).await
+            }
+            Err(resp) => resp,
+        };
+    }
+    unauthorized()
 }
 
 pub(crate) fn validate_bind_auth(bind_ip: IpAddr, auth_token: &str) -> Result<(), String> {
@@ -338,11 +387,15 @@ pub(crate) fn wrap_router(
     auth_token: Arc<String>,
     session_tokens: SessionTokenStore,
     port: u16,
+    db: Database,
+    devices: DeviceService,
 ) -> Router {
     let signer = PreviewSigner(auth_token.clone());
     let auth_state = AuthMiddlewareState {
         expected_token: auth_token,
         session_tokens,
+        db,
+        devices,
     };
     router
         .layer(axum::Extension(signer))

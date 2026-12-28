@@ -133,7 +133,7 @@ pub fn tool_definitions() -> Vec<ToolDef> {
 fn auth_chat_id(auth: &AuthContext) -> Option<String> {
     match auth {
         AuthContext::AgentSession(info) => Some(info.chat_id.clone()),
-        AuthContext::UiClient => None,
+        AuthContext::UiClient | AuthContext::Device(_) => None,
     }
 }
 
@@ -445,7 +445,7 @@ async fn execute_tool(
                     }
                     Some(info.chat_id.clone())
                 }
-                AuthContext::UiClient => arg_str(&args, "chat_id"),
+                AuthContext::UiClient | AuthContext::Device(_) => arg_str(&args, "chat_id"),
             };
 
             let req = BrowserCaptureReq {

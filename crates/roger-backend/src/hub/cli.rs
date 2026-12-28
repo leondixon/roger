@@ -30,6 +30,8 @@ pub struct HubConfigFile {
     pub port: u16,
     pub data_dir: PathBuf,
     pub token_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +69,7 @@ pub struct ResolvedHubServe {
     pub port: u16,
     pub data_dir: PathBuf,
     pub token: String,
+    pub public_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +88,7 @@ pub fn run_if_requested() -> Option<i32> {
     let res = match sub {
         "init" => cmd_init(rest),
         "serve" => cmd_serve(rest),
+        "serve-https" => cmd_serve_https(rest),
         "status" => cmd_status(rest),
         "install" => cmd_install(rest),
         "uninstall" => cmd_uninstall(rest),
@@ -111,6 +115,7 @@ fn print_help() {
          Subcommands:\n\
            init       Configure hub, generate 0600 token file, and write config.json (--data-dir required)\n\
            serve      Run the Roger backend in hub mode with daily SQLite backups\n\
+           serve-https  Publish the hub over HTTPS with `tailscale serve` (needed for the phone app)\n\
            status     Show hub configuration, machine ID, backup, and service status\n\
            install    Install the background service (launchd/systemd) or print it with --print\n\
            uninstall  Unload and remove the background service"
@@ -347,6 +352,7 @@ pub fn init_hub(args: &[String]) -> Result<Option<InitSummary>, HubCliError> {
         port,
         data_dir,
         token_path,
+        public_url: None,
     };
     save_config(&config_path, &cfg)?;
 
@@ -530,6 +536,7 @@ fn resolve_serve_options_with_default_config(
         port,
         data_dir,
         token,
+        public_url: file_cfg.and_then(|c| c.public_url),
     }))
 }
 
@@ -561,6 +568,7 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
         exit_with_launcher: false,
         hub_mode: true,
         hub_name: Some(resolved.name),
+        public_url: resolved.public_url,
     };
 
     tokio::runtime::Builder::new_multi_thread()
@@ -568,6 +576,152 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
         .build()
         .map_err(|e| HubCliError::Runtime(format!("Failed to start Tokio runtime: {e}")))?
         .block_on(crate::serve(serve_cfg));
+    Ok(())
+}
+
+pub const TAILSCALE_HTTPS_PORT: u16 = 443;
+
+pub fn tailscale_serve_args(bind_ip: IpAddr, port: u16) -> Vec<String> {
+    let target = match bind_ip {
+        IpAddr::V4(ip) => format!("http://{ip}:{port}"),
+        IpAddr::V6(ip) => format!("http://[{ip}]:{port}"),
+    };
+    vec![
+        "serve".to_string(),
+        "--bg".to_string(),
+        format!("--https={TAILSCALE_HTTPS_PORT}"),
+        target,
+    ]
+}
+
+pub fn parse_tailscale_dns_name(status_json: &str) -> Result<String, HubCliError> {
+    let value: serde_json::Value = serde_json::from_str(status_json).map_err(|e| {
+        HubCliError::Runtime(format!("Could not parse `tailscale status --json`: {e}"))
+    })?;
+    let name = value
+        .get("Self")
+        .and_then(|node| node.get("DNSName"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().trim_end_matches('.').to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HubCliError::Runtime(
+                "`tailscale status --json` has no DNSName; enable MagicDNS and HTTPS certificates for your tailnet"
+                    .to_string(),
+            )
+        })?;
+    Ok(name)
+}
+
+pub fn funnel_is_on_for_port(funnel_status: &str, https_port: u16) -> bool {
+    let mut in_on_section = false;
+    for line in funnel_status.lines() {
+        let text = line.trim().trim_start_matches('#').trim();
+        if text.contains("Funnel on:") {
+            in_on_section = true;
+            continue;
+        }
+        if text.contains("Funnel off:") {
+            in_on_section = false;
+            continue;
+        }
+        let Some(start) = text.find("https://") else {
+            continue;
+        };
+        let on = in_on_section || text.contains("(Funnel on)");
+        if !on {
+            continue;
+        }
+        let authority = text[start + "https://".len()..]
+            .split(|c: char| c == '/' || c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let port = authority
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(443);
+        if port == https_port {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn public_url_for(dns_name: &str) -> String {
+    format!("https://{dns_name}")
+}
+
+fn run_tailscale(args: &[String]) -> Result<String, HubCliError> {
+    let out = std::process::Command::new("tailscale")
+        .args(args)
+        .output()
+        .map_err(|e| HubCliError::Runtime(format!("Failed to run `tailscale {}`: {e}", args.join(" "))))?;
+    if !out.status.success() {
+        return Err(HubCliError::Runtime(format!(
+            "`tailscale {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn cmd_serve_https(args: &[String]) -> Result<(), HubCliError> {
+    let mut config_path = default_config_path();
+    let mut print_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "Usage: roger-backend hub serve-https [--config <file>] [--print]\n\n\
+                     Publish the hub over HTTPS on your tailnet with `tailscale serve`, then save\n\
+                     the public URL in the hub config. The phone app lives at <url>/m/.\n\n\
+                     Options:\n\
+                       --config <file>  Path to hub config.json\n\
+                       --print          Print the tailscale command instead of running it"
+                );
+                return Ok(());
+            }
+            "--config" => {
+                config_path = PathBuf::from(
+                    parse_flag_value(args, &mut i, "--config").map_err(HubCliError::Usage)?,
+                );
+            }
+            "--print" => print_only = true,
+            other => {
+                return Err(HubCliError::Usage(format!(
+                    "Unknown option '{other}' for hub serve-https"
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let mut cfg = load_config(&config_path)?;
+    let bind_ip: IpAddr = cfg.bind_ip.trim().parse().map_err(|e| {
+        HubCliError::Runtime(format!("Invalid bind IP '{}' in hub config: {e}", cfg.bind_ip))
+    })?;
+    let serve_args = tailscale_serve_args(bind_ip, cfg.port);
+    if print_only {
+        println!("tailscale {}", serve_args.join(" "));
+        return Ok(());
+    }
+
+    let funnel = run_tailscale(&["funnel".to_string(), "status".to_string()])?;
+    if funnel_is_on_for_port(&funnel, TAILSCALE_HTTPS_PORT) {
+        return Err(HubCliError::Runtime(format!(
+            "Tailscale Funnel is on for port {TAILSCALE_HTTPS_PORT}, which would expose the hub to the public internet. Turn it off with `tailscale funnel --https={TAILSCALE_HTTPS_PORT} off` and run this again."
+        )));
+    }
+    let status = run_tailscale(&["status".to_string(), "--json".to_string()])?;
+    let dns_name = parse_tailscale_dns_name(&status)?;
+    run_tailscale(&serve_args)?;
+
+    cfg.public_url = Some(public_url_for(&dns_name));
+    save_config(&config_path, &cfg)?;
+    println!("Roger is available at https://{dns_name}/m/");
+    println!("Restart the hub so it picks up the new public URL.");
     Ok(())
 }
 
@@ -844,5 +998,55 @@ fn cmd_uninstall(args: &[String]) -> Result<(), HubCliError> {
             "Service uninstallation is only supported on macOS (launchd) and Linux (systemd)"
                 .to_string(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod serve_https_tests {
+    use super::*;
+
+    #[test]
+    fn serve_command_targets_the_bind_address() {
+        assert_eq!(
+            tailscale_serve_args("100.64.0.7".parse().unwrap(), 47820),
+            ["serve", "--bg", "--https=443", "http://100.64.0.7:47820"]
+        );
+        assert_eq!(
+            tailscale_serve_args("fd7a::1".parse().unwrap(), 1)[3],
+            "http://[fd7a::1]:1"
+        );
+    }
+
+    #[test]
+    fn dns_name_comes_from_self_without_the_trailing_dot() {
+        let json = r#"{"Self":{"DNSName":"mac-mini.tail1234.ts.net.","HostName":"mac-mini"}}"#;
+        assert_eq!(
+            parse_tailscale_dns_name(json).unwrap(),
+            "mac-mini.tail1234.ts.net"
+        );
+        assert_eq!(public_url_for("mac-mini.tail1234.ts.net"), "https://mac-mini.tail1234.ts.net");
+        assert!(parse_tailscale_dns_name(r#"{"Self":{}}"#).is_err());
+        assert!(parse_tailscale_dns_name("not json").is_err());
+    }
+
+    #[test]
+    fn funnel_status_is_read_per_port() {
+        let on = "# Funnel on:\n#     - https://mac.tail1234.ts.net\n\nhttps://mac.tail1234.ts.net (Funnel on)\n|-- / proxy http://100.64.0.7:47820\n";
+        assert!(funnel_is_on_for_port(on, 443));
+        assert!(!funnel_is_on_for_port(on, 8443));
+        let on_8443 = "https://mac.tail1234.ts.net:8443 (Funnel on)\n|-- / proxy http://127.0.0.1:1\n";
+        assert!(funnel_is_on_for_port(on_8443, 8443));
+        assert!(!funnel_is_on_for_port(on_8443, 443));
+        let off = "# Funnel off:\n#     - https://mac.tail1234.ts.net\n";
+        assert!(!funnel_is_on_for_port(off, 443));
+        assert!(!funnel_is_on_for_port("No serve config\n", 443));
+    }
+
+    #[test]
+    fn config_without_public_url_still_loads() {
+        let raw = r#"{"name":"hub","bind_ip":"100.64.0.7","port":47820,"data_dir":"/d","token_path":"/t"}"#;
+        let cfg: HubConfigFile = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.public_url, None);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("public_url"));
     }
 }

@@ -66,6 +66,8 @@ pub struct AppState {
     pub port: u16,
     pub hub_identity: HubIdentity,
     pub sync: Arc<SyncService>,
+    pub devices: crate::auth::devices::DeviceService,
+    pub web_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -141,6 +143,8 @@ impl AppState {
             port,
             sync: Arc::new(SyncService::new(&hub_identity.machine_id)),
             hub_identity,
+            devices: crate::auth::devices::DeviceService::new(None),
+            web_dir: None,
         }
     }
 }

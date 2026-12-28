@@ -701,6 +701,7 @@ fn resolve_caller_task_id(
         AuthContext::UiClient => {
             explicit.ok_or_else(|| "Missing required string argument 'task_id'".to_string())
         }
+        AuthContext::Device(_) => Err("Forbidden: paired devices cannot use vault cards".to_string()),
         AuthContext::AgentSession(info) => {
             if is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false) {
                 return explicit

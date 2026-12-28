@@ -1067,6 +1067,7 @@ fn resolve_worker_task_id(
     let explicit = arg_str(args, "task_id").or_else(|| arg_str(args, "id"));
     match auth {
         AuthContext::UiClient => explicit.ok_or_else(|| "Missing required string argument 'task_id'".to_string()),
+        AuthContext::Device(_) => Err("Forbidden: paired devices cannot use agent tools".to_string()),
         AuthContext::AgentSession(info) => {
             if is_orchestrator_session(&state.db, &info.chat_id).unwrap_or(false) {
                 return explicit
