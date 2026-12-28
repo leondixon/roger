@@ -15,15 +15,15 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Sub-Domains
 
-| Sub-Domain | Owning Paths | Responsibility | Core Types / State Machines |
-|---|---|---|---|
-| **Git Worktrees, Merge & Diffs** | `crates/roger-workspace/src/{git_diff,cargo_seed,run_targets,attachments,file_range,skills}.rs` | Worktree create/attach/remove (`worktrees_dir`), APFS clonefile Cargo target seeding on macOS (`cargo_seed`, 10s budget), origin base sync/push, squash/merge + conflict/zombie detection, scoped/branch/worktree diffs, manifest run-target detection, attachment sanitization (`attachments_dir`), HTTP `Range` streaming (`file_range`), ACP slash-command parsing (`skills`) | `CreatedWorktree`, `MergeStrategy`, `MergeWorktreeOptions`, `MergeWorktreeResult`, `MergeWorktreeError`, `MergeBlockerCode`, `MergeBlockerInfo`, `ScopedGitDiff`, `ResolvedRunTarget`, `SkillsResponse` |
-| **Review Guide & Hunk Ranking** | `crates/roger-workspace/src/{change_guide,review_hunks}.rs`, `crates/roger-backend/src/workspace/review_ranking.rs` | Deterministic diff hunk parsing and risk classification (security/secrets, schema DDL, removed guards, lockfiles/generated), repo review-guide glob matching (`RepoGuide`), AI-assisted story/hunk ranking via prompt builder + parser, SQLite caching in `review_rankings` keyed by `(subject, fingerprint)` | `FileHunkInfo`, `ClassifiedFile`, `RepoGuide`, `GuideArea`, `HunkReview`, `StoryDraft`, `RatedDiff`, `ChangeIntent`, `RankingPrompt`, `Ranking`, `RankedHunk`, `RankedStory` |
-| **Repo Domain Indexer** | `crates/roger-workspace/src/repo_index.rs` | Deterministic repository scan building domain boundaries, ownership cadence, and architecture summaries; path-to-domain matching; LLM refinement prompt/parser; worktree change listing | `ProjectRepoIndex`, `RepoDomainNode`, `WorktreeFileChanges`, `build_repo_index`, `build_refinement_prompt`, `parse_and_apply_refinement` |
-| **Workspace File Access & PTY Terminals** | `crates/roger-backend/src/workspace/{locate,markdown_files,terminal}.rs` | Workspace root resolution (`locate`), safe chat/worktree file reads & raw media serving (blocks sensitive paths; caps: 2 MB read, 512 KB preview, 512 MB raw), interactive login-shell and script PTY sessions (`openpty`, 256 KB scrollback, canonical-mode prompt readiness, `0o700` temp scripts, cached login `PATH`) | `ResolvedChatFile`, `ReadMarkdownError`, `ChatFileContext`, `TerminalManager`, `CreateTerminalReq`, `CommandSessionParams`, `TerminalSessionInfo`, `TerminalBufferResponse` |
-| **SQLite Persistence & Migrations** | `crates/roger-db/src/` | Manages `clankers.db` (`PRAGMA foreign_keys = ON`, `journal_mode = WAL`, 5s busy timeout), 3 data subdirs (`attachments`, `worktrees`, `artifact-media`), 8 logical table groups, and idempotent `SAVEPOINT` migrations + `trg_orch_tasks_ticket_number` trigger; exposes `Database::with_conn` for `orchestrator/store` and `sync` | `Database`, `PersistedAcpSession`, `ProjectWriteError` |
-| **EventHub & Server Bootstrap** | `crates/roger-backend/src/{main,server,app,events}.rs` | CLI dispatch (`build_slots`, `worker`, `hub`, default local server), env token stripping (`ROGER_AUTH_TOKEN`, `ROGER_EXIT_WITH_LAUNCHER`), `AppState` wiring, `EventHub` (`broadcast::channel(512)`) + `CoreEvent` -> `ServerEvent` bridge, middleware stack (`auth::wrap_router` -> `sync::away_middleware` -> `PreviewSigner`), background loops & startup recovery, graceful shutdown handoff | `ServeConfig`, `AppState`, `ActiveStreamEntry`, `EventHub`, `ServerEvent` (27 wire variants), `CoreEventPublisher` |
-| **HTTP REST & WS Transport** | `crates/roger-backend/src/http/{mod,ws,chats,projects,settings,system,workers,workspace,integrations}.rs` | Thin Axum router composition (`build_router`), `/api/ws` upgrade with linearized snapshot replay + inbound `ClientWsMessage` dispatch, chat SSE streaming & `dev-reload-resume.json` reload/shutdown handoff (`chats.rs`), projects/repo-index, settings/agents/limits, compute, worker admin, files/skills/terminals, and MCP/external integration REST endpoints | `ClientWsMessage`, `DevReloadHandoff`, `build_router`, `hand_off_threads_for_shutdown`, `resume_after_restart` |
+| Sub-Domain | Responsibility |
+|---|---|
+| [**Git Worktrees, Merge & Diffs**](git-worktrees-merge-diffs/domain.md) | Worktree create/attach/remove (`worktrees_dir`), APFS clonefile Cargo target seeding on macOS (`cargo_seed`, 10s budget), origin base sync/push, squash/merge + conflict/zombie detection, scoped/branch/worktree diffs, manifest run-target detection, attachment sanitization (`attachments_dir`), HTTP `Range` streaming (`file_range`), ACP slash-command parsing (`skills`) |
+| [**Review Guide & Hunk Ranking**](review-guide-hunk-ranking/domain.md) | Deterministic diff hunk parsing and risk classification (security/secrets, schema DDL, removed guards, lockfiles/generated), repo review-guide glob matching (`RepoGuide`), AI-assisted story/hunk ranking via prompt builder + parser, SQLite caching in `review_rankings` keyed by `(subject, fingerprint)` |
+| [**Repo Domain Indexer**](repo-domain-indexer/domain.md) | Deterministic repository scan building domain boundaries, ownership cadence, and architecture summaries; path-to-domain matching; LLM refinement prompt/parser; worktree change listing |
+| [**Workspace File Access & PTY Terminals**](workspace-file-access-pty-terminals/domain.md) | Workspace root resolution (`locate`), safe chat/worktree file reads & raw media serving (blocks sensitive paths; caps: 2 MB read, 512 KB preview, 512 MB raw), interactive login-shell and script PTY sessions (`openpty`, 256 KB scrollback, canonical-mode prompt readiness, `0o700` temp scripts, cached login `PATH`) |
+| [**SQLite Persistence & Migrations**](sqlite-persistence-migrations/domain.md) | Manages `clankers.db` (`PRAGMA foreign_keys = ON`, `journal_mode = WAL`, 5s busy timeout), 3 data subdirs (`attachments`, `worktrees`, `artifact-media`), 8 logical table groups, and idempotent `SAVEPOINT` migrations + `trg_orch_tasks_ticket_number` trigger; exposes `Database::with_conn` for `orchestrator/store` and `sync` |
+| [**EventHub & Server Bootstrap**](eventhub-server-bootstrap/domain.md) | CLI dispatch (`build_slots`, `worker`, `hub`, default local server), env token stripping (`ROGER_AUTH_TOKEN`, `ROGER_EXIT_WITH_LAUNCHER`), `AppState` wiring, `EventHub` (`broadcast::channel(512)`) + `CoreEvent` -> `ServerEvent` bridge, middleware stack (`auth::wrap_router` -> `sync::away_middleware` -> `PreviewSigner`), background loops & startup recovery, graceful shutdown handoff |
+| [**HTTP REST & WS Transport**](http-rest-ws-transport/domain.md) | Thin Axum router composition (`build_router`), `/api/ws` upgrade with linearized snapshot replay + inbound `ClientWsMessage` dispatch, chat SSE streaming & `dev-reload-resume.json` reload/shutdown handoff (`chats.rs`), projects/repo-index, settings/agents/limits, compute, worker admin, files/skills/terminals, and MCP/external integration REST endpoints |
 
 ## Sub-Domain Wiring
 
@@ -67,36 +67,41 @@ http/ws.rs             http/chats.rs              http/{projects,           http
   - Crate layer: `roger-workspace` -> `{roger-protocol, roger-backend-models}` only; `roger-db` -> `{roger-protocol, roger-backend-models, roger-workspace}` only.
   - Backend module layer: `events` -> `{models}`; `db` -> `{models, events, ticket_prefix}`; `workspace` -> `{models, events, ticket_prefix, db}`; `http`, `main`, `app`, `server` have full backend module access. Tracked legacy exceptions (`KNOWN_EXCEPTIONS`, must not grow): `workspace -> runtime` (4), `workspace -> app` (1), `events -> coordination` (1), `events -> worker` (1).
 
+### Links
+
+| From -> To | Seam / Contract | Purpose |
+|---|---|---|
+| `http-rest-ws-transport` <-> `eventhub-server-bootstrap` | `AppState`, `build_router`, `EventHub` | Server mounts the router; handlers publish and subscribe events |
+| `http-rest-ws-transport` -> `git-worktrees-merge-diffs` & `workspace-file-access-pty-terminals` & `repo-domain-indexer` | `attachments`, `file_range`, `locate`, `TerminalManager`, `build_repo_index` | Serve attachment, file, terminal and repo-index routes |
+| `http-rest-ws-transport` & `eventhub-server-bootstrap` & `workspace-file-access-pty-terminals` -> `sqlite-persistence-migrations` | `Database` | Read and write persisted state |
+| `workspace-file-access-pty-terminals` <-> `eventhub-server-bootstrap` | `EventHub` `TerminalOutput` / `TerminalExit` | Stream PTY output; `AppState` owns `TerminalManager` |
+| `review-guide-hunk-ranking` -> `git-worktrees-merge-diffs` | `git_diff` | Load the diff to rank |
+| `review-guide-hunk-ranking` -> `sqlite-persistence-migrations` | `review_rankings` | Cache rankings by `(subject, fingerprint)` |
+| `sqlite-persistence-migrations` -> `repo-domain-indexer` | `ProjectRepoIndex` | Store and load repo indexes |
+| `git-worktrees-merge-diffs` & `review-guide-hunk-ranking` & `repo-domain-indexer` & `sqlite-persistence-migrations` -> `runtime/shared-backend-models` | `roger_backend_models::models` | Shared DTOs |
+| `review-guide-hunk-ranking` -> `runtime/provider-adapters-model-catalog` | `providers`, Antigravity ACP stream | Request AI hunk ranking |
+| `review-guide-hunk-ranking` & `workspace-file-access-pty-terminals` -> `runtime/acp-transport-session-manager` | `strip_integration_credentials`, `BACKEND_AUTH_TOKEN_ENV` | Keep credentials out of child processes |
+| `workspace-file-access-pty-terminals` -> `runtime/resource-control` | `process_tree` | Clean up terminal process trees |
+| `http-rest-ws-transport` -> `runtime/acp-transport-session-manager` | `AcpSessionManager::stream_turn`, `resolve_permission` | Stream chat turns and answer permissions |
+| `http-rest-ws-transport` -> `runtime/agent-registry-updates-readiness` & `runtime/routing-teams-provider-limits` & `runtime/provider-adapters-model-catalog` | `AgentRegistry`, `AgentUpdateService`, `setup`, `provider_limits`, `oneshot` | Agent, setup, limit and one-shot routes |
+| `http-rest-ws-transport` & `eventhub-server-bootstrap` -> `runtime/resource-control` | `ComputeMonitor`, `build_slots`, `keep_awake` | Compute routes, throttling and background loops |
+| `eventhub-server-bootstrap` -> `runtime/auth-preview-signing` | `wrap_router`, `PreviewSigner` | Authenticate every request |
+| `eventhub-server-bootstrap` -> `runtime/shared-backend-models` | `CoreEvent` -> `ServerEvent` | Bridge lower-crate events onto `EventHub` |
+| `http-rest-ws-transport` & `eventhub-server-bootstrap` -> `client-protocol/wire-dtos-event-schema` | `ServerEvent`, `ClientWsMessage` JSON | Wire contract with the client |
+| `http-rest-ws-transport` & `eventhub-server-bootstrap` -> `coordination/core-orchestrator-bus` | `orchestrator`, `spawn_dispatcher` | Run and hand off orchestrator tasks |
+| `http-rest-ws-transport` -> `coordination/orchestrator-store-routes` | `orchestrator_router`, `orchestrator::store` | Merge task routes |
+| `http-rest-ws-transport` -> `mcp-integrations/approval-gate` | `ApprovalGate::resolve` | Answer approval requests |
+| `http-rest-ws-transport` -> `distributed-sync/coordinator-worker-bridge` | `http/workers.rs`, `node_routing` | Worker admin and routing |
+| `eventhub-server-bootstrap` -> `distributed-sync/away-middleware-outbox-clashes` | `sync::away_middleware` | Intercept requests when away from the hub |
+
 ## Condensed Events
 
-### Produced
+Events live with the sub-domain that owns them.
 
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `chat:stream_snapshot` (`ChatStreamSnapshot`) | `EventHub` / direct WS (`http/ws.rs`, `http/chats.rs`) | `http/ws.rs` (connect), `http/chats.rs` (resume) -> `roger-state` | `ActiveStreamSnapshot` (in-flight assistant text, thoughts, tool calls, plan, usage) |
-| `chat:{user_message,updated,delta,thought,tool_call,plan,usage,done,error}` | `EventHub` -> `/api/ws` & Chat SSE | `http/chats.rs` -> `roger-state` | `ChatMessage`, `Chat`, streaming text/thought/tool/plan/usage deltas, terminal `done`/`error` |
-| `terminal:output` (`TerminalOutput`) | `EventHub` -> `/api/ws` | `workspace/terminal.rs` (PTY reader thread) -> `roger-state` | `{ id, data_b64 }` (base64 PTY stdout/stderr chunk; also appended to 256 KB scrollback) |
-| `terminal:exit` (`TerminalExit`) | `EventHub` -> `/api/ws` | `workspace/terminal.rs` (PTY reader thread) -> `roger-state` | `{ id, exit_code: Option<i32> }` (temp script removed before publish) |
-| `repo_index:updated` (`RepoIndexUpdated`) | `EventHub` -> `/api/ws` | `http/projects.rs` (reindex/refine), `orchestrator/task_lifecycle.rs` -> `roger-state` | `ProjectRepoIndex` |
-| `settings:updated` (`SettingsUpdated`) | `EventHub` -> `/api/ws` | `http/settings.rs` (`PATCH /api/settings`) -> `roger-state` | `AppSettings` |
-| `system:compute_updated` (`ComputeStatsUpdated`) | `EventHub` -> `/api/ws` | `server.rs::spawn_compute_monitor` (3s tick / `changed_notify`) -> `roger-state`, `plan_explainer.rs` | `ComputeSnapshot` (CPU/RAM/pressure, throttled state, active/queued/paused task counts) |
-
-### Consumed
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `CoreEvent::*` (8 variants) | `CoreEventPublisher::publish_core` (`events.rs`) | `roger-runtime` (`acp_manager.rs`), `roger-integrations` (`approval_gate.rs`, `external.rs`) -> `EventHub` | Bridges `ChatDiff`, `Permission{Requested,Resolved}`, `Approval{Requested,Resolved}`, `BrowserScreenshot`, `SkillsUpdated`, `ClaudeUsageUpdated` to `ServerEvent` |
-| `ClientWsMessage::Ping` (`ping`) | `/api/ws` inbound JSON | UI (`roger-state`) -> `http/ws.rs` | `{}` keepalive |
-| `ClientWsMessage::PermissionRespond` (`permission:respond`) | `/api/ws` inbound JSON | UI (`roger-state`) -> `http/ws.rs` -> `acp_manager.resolve_permission` | `{ id, outcome, option_id? }` (REST fallback: `POST /api/permissions/{id}/respond`) |
-| `ClientWsMessage::ApprovalRespond` (`approval:respond`) | `/api/ws` inbound JSON | UI (`roger-state`) -> `http/ws.rs` -> `approval_gate.resolve` | `{ id, decision, edited_payload?, reason? }` (REST fallback: `POST /api/approvals/{id}/respond`) |
-| `ClientWsMessage::Terminal{Input,Resize}` (`terminal:input`, `terminal:resize`) | `/api/ws` inbound JSON | UI (`roger-state`) -> `http/ws.rs` -> `TerminalManager::{write_input,resize}` | `{ id, data }` / `{ id, cols, rows }` (REST fallback: `POST /api/terminals/{id}/{input,resize}`) |
-| `AcpStreamEvent::*` | `mpsc` stream from `AcpSessionManager::stream_turn` | `roger-runtime` -> `http/chats.rs` | `Delta`, `Thought`, `ToolCall`, `Plan`, `Usage`, `Error` fanned out to Chat SSE + `EventHub` |
-
-### Internal & Wire Channels
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `EventHub` fan-out | `tokio::sync::broadcast::channel(512)` (`events.rs`) | All backend producers -> `http/ws.rs`, `orchestrator/bus.rs`, `plan_explainer.rs` | Broadcasts all 27 `ServerEvent` variants (`{ "type", "payload" }` JSON on `/api/ws`; lagged receivers skip) |
-| Chat SSE stream | `POST /api/chats/{id}/messages/stream` (`http/chats.rs`) | `http/chats.rs::emit_sse` -> `roger-state` (`SseParser`) | `user_message`, `chat_updated`, `delta`, `thought`, `tool_call`, `plan`, `usage`, `done`, `error` |
-| Reload / Shutdown Handoff | File `<data_dir>/dev-reload-resume.json` (`http/chats.rs`) | `prepare_dev_reload` / `hand_off_threads_for_shutdown` -> `server.rs::spawn_startup_recovery` -> `resume_after_restart` | `DevReloadHandoff { chat_ids, orchestrator_task_ids, shutdown_task_ids, created_at_unix }` |
-| Compute Monitor Loop | `tokio::spawn` in `server.rs` (3s tick / `ComputeMonitor::changed_notify`) | `server.rs` -> `EventHub`, `ticket_manager`, `linear_blockers` (45s sweep) | Samples `ComputeSnapshot`, auto-pauses/releases queued tasks, runs autopilot tick, sweeps Linear waits |
+- [Git Worktrees, Merge & Diffs](git-worktrees-merge-diffs/domain.md#events)
+- [Review Guide & Hunk Ranking](review-guide-hunk-ranking/domain.md#events)
+- [Repo Domain Indexer](repo-domain-indexer/domain.md#events)
+- [Workspace File Access & PTY Terminals](workspace-file-access-pty-terminals/domain.md#events)
+- [SQLite Persistence & Migrations](sqlite-persistence-migrations/domain.md#events)
+- [EventHub & Server Bootstrap](eventhub-server-bootstrap/domain.md#events)
+- [HTTP REST & WS Transport](http-rest-ws-transport/domain.md#events)

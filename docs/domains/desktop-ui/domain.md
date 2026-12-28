@@ -18,18 +18,18 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Sub-Domains
 
-| Sub-Domain | Owning Paths | Responsibility | Core Types / State Machines |
-|---|---|---|---|
-| **Core UI Primitives** | `crates/roger-core/src/{lib,content,document,image_diff,interaction,native,orbit,web}.rs`, `features/*` | Shared geometry, paint/tree/hit/interaction/web/native contracts, orbit math, and action enums across all UI crates | `FrameOutput`, `PaintList`, `PaintCommand`, `UiTree`, `SemanticNode`, `HitRegion`, `FrameInteraction`, `InputEvent`, `UiAction`, `FeatureAction` (23 variants), `UiCommand`, `NativeAction`, `NativeEvent`, `WebSurface`, `WebEvent`, `HotViewRenderRequest`/`Response` (`HOT_VIEW_ABI_VERSION = 3`), `DevBackendStatus`/`DevBackendState`, `AppUpdateState`, `CaptureState` |
-| **Design Tokens** | `crates/roger-tokens/src/lib.rs`, `tokens/default.toml` | Parses embedded/disk TOML tokens, resolves dark/light themes + 4 accents, hot-reloads on mtime/content change | `TokenBundle`, `TokenStore` (`RwLock` + monotonic `generation`), `ThemeSet`, `AccentSet` (`Indigo`/`Blue`/`Graphite`/`Amber`), `ResolvedTokens` |
-| **Text, Markdown & Diffs** | `crates/roger-text/src/{font,faces,rich,select,markdown,slack_mrkdwn,highlight,diff,composer}.rs`, `crates/roger-text/src/md/` | System font loading, subpixel glyph rasterization & rich layout, markdown/mrkdwn parsing, table-driven lexer highlighting, unified diff & composer token scanning | `FontEngine` (`TextMeasurer` + `GlyphRasterizer`), `MdBlock`, `AlertKind`, `Language`/`TokenKind`, `DiffLine`/`DiffLineKind`, `TextBuffer`, `ComposerToken`/`ComposerTokenKind` |
-| **Layout Solver** | `crates/roger-layout/src/{element,style,solve,emit,floating,editor,interact,text}.rs` | Converts `Element` trees into solved rects via `taffy`, positions anchored layers, wraps text/editors, emits `FrameOutput` | `Element`, `ElementKind`, `LayoutStyle`, `compute_frame()`, `Placement`/`Side`, `EditorSpec`, `ScrollSpec`, `LayerSpec`, `Effects`, `Interact` |
-| **GPU Renderer & 2.5D Orbit** | `crates/roger-gpu/src/{device,pipeline,atlas,image,icons,sprites,robot_faces,path,orbit25,offscreen,capture,paint_hash}.rs`, `crates/roger-gpu/src/ui.wgsl`, `crates/roger-gpu/src/renderer/` | Instanced `wgpu` quad/SDF/text/path/image/group rendering, glyph atlas & backdrop baking, procedural 2.5D orbit scene, off-screen PNG & GIF/MP4 capture | `GpuDevice`, `UiRenderer`, `OffscreenRenderer`, `QuadInstance`, `GlyphAtlas`, `ImageStore`, `Orbit25Cache`, `FrameCapture`, `VideoEncoder` (`VideoFormat`) |
-| **Reusable Widget Kit & Interaction** | `crates/roger-kit/src/{interaction,editor,rich_edit,scroll,popover,modal,controls,surfaces,primitives,code,rich,table,dnd,focus,motion,selection,terminal}.rs` | Stateless widget builders + cross-frame UI state (`Interaction`): focus rings, rich/plain editors + undo/IME, virtual/sticky scroll, popovers/tooltips, DnD, motions, VT100 terminal | `Interaction` (`FocusState`, `Editors`, `Scrolls`, `Popovers`, `DragState`, `Motions`, `PageSelection`, `Capture`), `Host`, `Response`, `KitSnapshot`, `EditCommand`, `EditState`, `Clipboard`/`MemoryClipboard`, `Terminal` (`alacritty_terminal`) |
-| **Pure Feature Views & Hot-Reload Dylib** | `crates/roger-views/src/{lib,main_view,quick_entry,overlays,abi}.rs`, `features/*` (17 modules) | Pure `AppState` + `Interaction` -> `Element` -> `FrameOutput` builders for Main & QuickEntry; C-ABI JSON entrypoint for live `libroger_views.dylib` swapping | `render_view()`, `render_view_with()`, `render_request()`, `RenderCtx`, C exports `roger_views_{abi_version,warmup,render_json,free_buf}` (`SNAPSHOT_CACHE` keyed by `snapshot_key`) |
-| **Native macOS Shell** | `crates/roger-shell/src/{lib,macos,menu,shortcut,quick_entry,notifications,updater,a11y,clipboard,dialogs,files,keychain,opener,perf,spelling,url_policy,window_state}.rs`, `crates/roger-shell/src/web/` | AppKit window chrome/traffic lights/swipes/dock clicks, app & context menus, Carbon `RegisterEventHotKey`, QuickEntry lifecycle, `UNUserNotificationCenter`, sandboxed `WKWebView`, zip auto-updater, AccessKit bridge | `WindowConfig`/`WindowRole`, `AppMenu`/`MenuCommand`, `GlobalShortcut`/`Accelerator`, `QuickEntryShortcut`/`QuickEntryVisibility`, `Notifier`/`Notification`, `WebHost`/`WebBackend` (`HTML_CSP`), `Updater`, `AccessKitBridge`/`A11yTree`/`A11yCommand`, `ClipboardBridge`, `SecretStore` |
-| **App Host, Backend Supervisor & Hot-Loader** | `crates/roger-app/src/{main,instance,hot_loader}.rs`, `backend/*`, `gui.rs`, `gui/*`, `gui/native/*`, `input/mod.rs` | CLI & launch modes (`Demo`/`Snapshot`/`Attach`/`Supervised`), `flock`+FIFO single-instance lock, backend child supervision & dev auto-rebuild/safe-point restart handover, zero-copy/dylib view loader, winit/headless loop, async `BackendLink` & `HubManager` | `NativeApp`, `RogerAppHandler`, `Input`, `HotViewEngine`, `BackendHandle`/`Supervisor`/`DevProgress`, `InstanceLock`, `BackendLink`, `HubManager`, `SafePointBlocker`, `Restart`, `Offscreen`, `HeadlessOptions`, `SharedPrefs` |
-| **Off-Screen Headless Test Harness** | `crates/roger-test/src/lib.rs` | Deterministic off-screen rendering & interaction driver for integration tests and `roger-app --demo test {tree,shot,script}` (live `--headless --stdin-steps` via `gui/native/headless.rs`) | `TestHarness<R: ViewRenderer>`, `ViewRenderer`/`FnViewRenderer`, `TestStep` (JSON-tagged ops), `TestRunSummary`, `assert_node()`, `point_on()` |
+| Sub-Domain | Responsibility |
+|---|---|
+| [**Core UI Primitives**](core-ui-primitives/domain.md) | Shared geometry, paint/tree/hit/interaction/web/native contracts, orbit math, and action enums across all UI crates |
+| [**Design Tokens**](design-tokens/domain.md) | Parses embedded/disk TOML tokens, resolves dark/light themes + 4 accents, hot-reloads on mtime/content change |
+| [**Text, Markdown & Diffs**](text-markdown-diffs/domain.md) | System font loading, subpixel glyph rasterization & rich layout, markdown/mrkdwn parsing, table-driven lexer highlighting, unified diff & composer token scanning |
+| [**Layout Solver**](layout-solver/domain.md) | Converts `Element` trees into solved rects via `taffy`, positions anchored layers, wraps text/editors, emits `FrameOutput` |
+| [**GPU Renderer & 2.5D Orbit**](gpu-renderer-orbit/domain.md) | Instanced `wgpu` quad/SDF/text/path/image/group rendering, glyph atlas & backdrop baking, procedural 2.5D orbit scene, off-screen PNG & GIF/MP4 capture |
+| [**Reusable Widget Kit & Interaction**](reusable-widget-kit-interaction/domain.md) | Stateless widget builders + cross-frame UI state (`Interaction`): focus rings, rich/plain editors + undo/IME, virtual/sticky scroll, popovers/tooltips, DnD, motions, VT100 terminal |
+| [**Pure Feature Views & Hot-Reload Dylib**](pure-feature-views-hot-reload-dylib/domain.md) | Pure `AppState` + `Interaction` -> `Element` -> `FrameOutput` builders for Main & QuickEntry; C-ABI JSON entrypoint for live `libroger_views.dylib` swapping |
+| [**Native macOS Shell**](native-macos-shell/domain.md) | AppKit window chrome/traffic lights/swipes/dock clicks, app & context menus, Carbon `RegisterEventHotKey`, QuickEntry lifecycle, `UNUserNotificationCenter`, sandboxed `WKWebView`, zip auto-updater, AccessKit bridge |
+| [**App Host, Backend Supervisor & Hot-Loader**](app-host-backend-supervisor-hot-loader/domain.md) | CLI & launch modes (`Demo`/`Snapshot`/`Attach`/`Supervised`), `flock`+FIFO single-instance lock, backend child supervision & dev auto-rebuild/safe-point restart handover, zero-copy/dylib view loader, winit/headless loop, async `BackendLink` & `HubManager` |
+| [**Off-Screen Headless Test Harness**](off-screen-headless-test-harness/domain.md) | Deterministic off-screen rendering & interaction driver for integration tests and `roger-app --demo test {tree,shot,script}` (live `--headless --stdin-steps` via `gui/native/headless.rs`) |
 
 ## Sub-Domain Wiring
 
@@ -66,38 +66,42 @@ HotViewEngine (static or libroger_views.dylib) -> roger-views -> roger-kit -> ro
   - `roger-test` -> `{protocol, sync, core, tokens, text, layout, gpu, kit, state}` (**no** `views`, `shell`; view rendering is injected via `ViewRenderer`).
   - `roger-app` -> desktop/client crates only (**zero** dependencies on `roger-backend*`, `roger-db`, `roger-workspace`, `roger-runtime`, `roger-integrations`, or `roger-creator`).
 
+### Links
+
+| From -> To | Seam / Contract | Purpose |
+|---|---|---|
+| `core-ui-primitives` -> `layout-solver` & `gpu-renderer-orbit` | `FrameOutput`, `PaintList`, `TextMeasurer`, `GlyphRasterizer` | Shared geometry, paint and text contracts between solving and drawing |
+| `core-ui-primitives` -> `native-macos-shell` | `NativeAction`, `UiTree`, `WebSurface` | Platform-neutral contracts the AppKit shell implements |
+| `design-tokens` -> `pure-feature-views-hot-reload-dylib` & `app-host-backend-supervisor-hot-loader` | `TokenBundle`, `TokenStore` | Resolved themes and accents for view building and token hot-reload |
+| `text-markdown-diffs` -> `layout-solver` & `gpu-renderer-orbit` | `FontEngine` as `TextMeasurer` / `GlyphRasterizer` | Measure text while solving and rasterize glyphs while drawing |
+| `text-markdown-diffs` -> `reusable-widget-kit-interaction` | `md`, `slack_mrkdwn`, `highlight`, `diff`, `select` | Parsed rich text, code and diffs for widgets |
+| `reusable-widget-kit-interaction` -> `layout-solver` | `Element` trees | Widgets describe layout for the solver |
+| `reusable-widget-kit-interaction` -> `pure-feature-views-hot-reload-dylib` | Widget builders, `Interaction` state | Feature views compose kit widgets |
+| `pure-feature-views-hot-reload-dylib` -> `layout-solver` | `compute_frame()` | Solve the view tree into `FrameOutput` |
+| `app-host-backend-supervisor-hot-loader` <-> `reusable-widget-kit-interaction` | `InputEvent` / `UiAction`, `UiCommand` | Route input into interaction state and actions back to the host |
+| `app-host-backend-supervisor-hot-loader` <-> `pure-feature-views-hot-reload-dylib` | `HotViewEngine`, `HotViewRenderRequest`/`Response` | Render frames statically or through the reloaded dylib |
+| `app-host-backend-supervisor-hot-loader` -> `gpu-renderer-orbit` | `UiRenderer` / `OffscreenRenderer`, `paint_list` | Paint each frame on screen or off screen |
+| `app-host-backend-supervisor-hot-loader` <-> `native-macos-shell` | `NativeRequest` / `NativeAppEvent`, `WebHost`, `AccessKitBridge` | Drive macOS integrations and receive OS events |
+| `app-host-backend-supervisor-hot-loader` -> `off-screen-headless-test-harness` | `TestHarness`, `TestStep`, `ViewRenderer` | `--demo test` and headless stdin steps, with view rendering injected |
+| `off-screen-headless-test-harness` -> `gpu-renderer-orbit` & `reusable-widget-kit-interaction` | `OffscreenRenderer`, `Interaction` | Deterministic rendering and interaction for tests |
+| `client-protocol/wire-dtos-event-schema` -> `core-ui-primitives` & `pure-feature-views-hot-reload-dylib` | `roger-protocol` DTOs | Wire types referenced by shared UI contracts and views |
+| `client-protocol/client-store-reducers` <-> `app-host-backend-supervisor-hot-loader` | `UiAction` / `BackendEffect` | Apply actions to `AppState` and run the resulting effects |
+| `client-protocol/client-store-reducers` -> `pure-feature-views-hot-reload-dylib` | `AppState` | Views are pure functions of client state |
+| `app-host-backend-supervisor-hot-loader` <-> `client-protocol/backend-transport-client` | `BackendClient`, `BackendLink`, `HubManager` | REST, SSE, WS and hub traffic |
+| `app-host-backend-supervisor-hot-loader` -> `client-protocol/local-preferences` | `SharedPrefs`, `UiPrefs` | Persist preferences shared by every window |
+| `app-host-backend-supervisor-hot-loader` -> `workspace-persistence/eventhub-server-bootstrap` | `roger-backend` child process | Spawn, supervise and hand over the local backend |
+
 ## Condensed Events
 
-### Produced (Desktop UI -> Client State / Native Shell / Backend)
+Events are documented with the sub-domain that owns them.
 
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `InputEvent` | Direct call (`Input::translate` -> `Interaction::handle`) | `roger-app/input` -> `roger-kit::Interaction` | `PointerMove`, `PointerDown`/`Up`, `PointerLeave`, `Scroll`, `TextInput`, `KeyDown`, `Ime(ImeEvent)`, `Files{Hover,Drop,Leave}`, `Page{Entered,Left}`, `WindowFocus`, `Resize` |
-| `UiAction` | `Response.actions` / shortcuts / menus -> `RogerAppHandler::dispatch_action` | `roger-kit` / `roger-views` / `roger-app` -> `AppState::apply_action` | Top-level UI intents, `Feature(FeatureAction)` (23 sub-enums), `Run(ApiCommand)`, `Stream(StreamCommand)`, `StopStream(StreamTarget)`, `Native(NativeAction)`, `Ui(UiCommand)` |
-| `UiCommand` | `BackendEffect::Ui` / `Input::assist` -> `Interaction::command` | `AppState` / `roger-app/input` -> `roger-kit::Interaction` | `{Open,Toggle,Close}Popover`, `Focus`, `ScrollIntoView`, `ScrollToEnd`, `ScrollToRow`, `ScrollToText`, `InsertText`, `ClearSelection`, `DismissTrigger` |
-| `NativeRequest` | Per-session `Vec<NativeRequest>` drained by `NativeApp` | `RogerAppHandler` -> `NativeApp` -> `roger-shell` / `HubManager` / `SharedPrefs` | `Action(NativeAction)`, `Notify(ChatNotification)`, `ToggleQuickEntry`, `HideQuickEntry`, `ContextMenu`, `SubmitQuickEntry(QuickMessage)`, `SavePrefs`, `Hub(HubEffect)`, `Close` |
-| `NativeAction` | Inside `NativeRequest::Action` | `AppState` (`BackendEffect::Native`) -> `NativeApp` (`gui/native/actions.rs`) | `OpenExternal`/`OpenPath`/`RevealInFinder`, `CopyText`/`CopyImage`, `SaveAttachment`, `PickFiles`/`PickDirectory`, `SetQuickEntry`, `{CheckFor,Download,Install}Update`, `WatchPerf`, `EnterPage`, `PostWebMessage`, `CaptureScreenshot`, `ToggleScreenRecording` |
-| `ClientWsMessage` / `ApiCommand` / `StreamCommand` | `BackendEffect` -> `BackendLink::run` (Tokio) | `RogerAppHandler` -> `roger-state::BackendClient` -> `roger-backend` | Outbound `/api/ws` messages, REST requests (`Api`/`Batch`), SSE streams (`Stream`/`StopStream`), attachment `Upload`, `RefreshBootstrap`, `Reconnect` |
-
-### Consumed (OS / Native Shell / Client State / Supervisor -> Desktop UI)
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `winit::WindowEvent` | `winit` event loop (`ApplicationHandler::window_event`) | macOS AppKit/winit -> `NativeApp` -> `RogerAppHandler` -> `Input::translate` | Keyboard, mouse, scroll, IME, file DnD, focus/occluded, moved/resized/scale, close, `RedrawRequested` |
-| `AppUserEvent` | `winit::EventLoopProxy<AppUserEvent>` | Async workers / `AccessKitBridge` / `roger-shell` -> `NativeApp` & `RogerAppHandler` | `Wake`, `ImageReady`, `Native(NativeAppEvent)`, `Accessibility(A11yEvent)` |
-| `NativeAppEvent` | `AppUserEvent::Native(...)` | `roger-shell` / `HubManager` / `Updater` / `capture` / FIFO / stdin -> `NativeApp` | `Session(SessionId, NativeEvent)`, `Menu(MenuCommand)`, `ContextMenu`/`ContextMenuClosed`, `ToggleQuickEntry`, `DockClicked`, `Swiped(ShellAction)`, `OpenedAgain`, `NotificationClicked(Option<chat_id>)`, `AppUpdate`/`UpdateChecked`/`UpdateDialogAnswered`, `Hub(HubMessage)`, `Step(Result<Option<TestStep>>)`, `ImageFetched`, `FileFetched`, `WebSnapshotReady`, `RecordingFinished` |
-| `NativeEvent` | `NativeAppEvent::Session` -> `AppState::apply_native_event` | `NativeApp` / `roger-shell` -> `RogerAppHandler` -> `AppState` | `FilesPicked`, `DirectoryPicked`, `Info`, `Failed`, `Saved`, `QuickEntry(QuickEntryStatus)`, `AppUpdate(AppUpdateStatus)`, `PerfSample`, `WindowFocused`, `Web(WebEvent)`, `Capture(CaptureStatus)` |
-| `WebEvent` (`WebEventKind`) | `WKWebView` delegate / JS `postMessage` -> `NativeEvent::Web` | `roger-shell::web::WebHost` -> `RogerAppHandler` -> `AppState` | `{ surface_id, kind: Loaded \| Failed(String) \| Message(json) \| Entered \| Left(PageExit) }` |
-| `A11yCommand` | `AppUserEvent::Accessibility` -> `AccessKitBridge::command` -> `Input::assist` | macOS VoiceOver/AccessKit -> `RogerAppHandler` -> `Interaction` / `UiAction` | `Focus(id)`, `Press(id)`, `Reveal(id)`, `Select { id, anchor, head }`, `ReplaceSelection { id, text }`, `SetText { id, text }` |
-| `MenuCommand` | `NativeAppEvent::{Menu,ContextMenu}` (`roger-shell/menu.rs`) | macOS AppKit menu / context menu -> `gui/native/menu.rs` -> `EditCommand` / `UiAction` | `CheckForUpdates`, `Setup`, `Settings`, `Quit`, `NewRequest`, `NewWindow`, `Close`, `Undo`/`Redo`/`Cut`/`Copy`/`Paste`/`PasteAndMatchStyle`/`Delete`/`SelectAll`, `Search`, `ToggleThreads`, `StopReply`, `Reload`, `ActualSize`/`ZoomIn`/`ZoomOut`, `ToggleFullscreen`, `KeyboardShortcuts`, `OpenLink`/`CopyLink`, `Correct(u8)`/`IgnoreSpelling`/`LearnSpelling` |
-| `EditCommand` | `editor::command_for_key` / `gui/native/menu.rs::edit_command` | Keyboard / AppKit menu -> `roger-app/input` -> `roger-kit::editor` | `Move { motion, extend }`, `Delete(Motion)`, `Newline`, `Submit`, `DeleteSelection`, `SelectAll`, `Copy`/`Cut`/`Paste`/`PasteText`, `Undo`/`Redo`, `ToggleStyle(InlineStyle)`, `Kill`/`Yank`/`Transpose` |
-
-### Internal / Host Channels (`roger-app` & `roger-test`)
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `Arrival::Link(LinkEvent)` | `tokio::sync::mpsc::unbounded_channel` + `WakeCallback` (`gui/effects.rs`) | `BackendLink` WS task -> `RogerAppHandler::drain_live_events` -> `AppState` | `Status(ConnectionStatus)`, `Server(ServerEvent)`, `Resynced(StateSnapshotBundle)`, `ResyncFailed` |
-| `Arrival::Answer(Answer)` | `tokio::sync::mpsc::unbounded_channel` + `WakeCallback` (`gui/effects.rs`) | `BackendLink` HTTP/SSE/upload tasks -> `RogerAppHandler::drain_live_events` -> `AppState` | `Loaded(Result<StateSnapshotBundle>)`, `Finished(ApiCommand, Result<ApiResponse>, elapsed_ms)`, `Streamed(id, target, StreamEvent)`, `StreamEnded(id, target, Result)`, `Uploaded { draft, key, result }` |
-| `HubMessage` (`HubEventKind`) | `NativeAppEvent::Hub` (`gui/hub.rs`, generation-gated) | `HubManager` async tasks -> `NativeApp` -> `AppState::apply_hub_event` | `kind`: `TokenStatus` \| `Test` \| `Connect` \| `Poll` \| `Sync`, `generation`, `event: HubEvent` |
-| `BackendEvent` | `std::sync::mpsc` + `WakeCallback` (`backend/mod.rs`) | `Supervisor` -> `NativeApp` / `BackendEvent::apply(&mut AppState)` | `DevStatus(DevBackendStatus)`, `DevReload { resumed_threads, status }`, `ViewsBuilt` (reloads `HotViewEngine`), `ApplyReady` (triggers safe-point check), `RestartApp` (exits loop for `exec` handover) |
-| `TestStep` | JSON file (`roger-app test script`) or NDJSON stdin (`--headless --stdin-steps`) | `roger-test` / `gui/native/headless.rs` -> `TestHarness` / `NativeApp` | Pointer (`click`, `click_point`, `double_click`, `right_click`, `shift_click`, `cmd_click`, `hover`, `pointer_{down,up,leave}`, `drag`, `drop_files`, `scroll`), text/keys/IME (`type_text`, `press_key`, `ime_{preedit,commit}`), state (`wait`, `set_{theme,accent,view_mode,time}`, `reload_tokens`), assertions (`assert_{node,absent,focus}`), capture (`shot`, `record_frames`, `dump_tree`) |
+- [Core UI Primitives](core-ui-primitives/domain.md#events)
+- [Design Tokens](design-tokens/domain.md#events)
+- [Text, Markdown & Diffs](text-markdown-diffs/domain.md#events)
+- [Layout Solver](layout-solver/domain.md#events)
+- [GPU Renderer & 2.5D Orbit](gpu-renderer-orbit/domain.md#events)
+- [Reusable Widget Kit & Interaction](reusable-widget-kit-interaction/domain.md#events)
+- [Pure Feature Views & Hot-Reload Dylib](pure-feature-views-hot-reload-dylib/domain.md#events)
+- [Native macOS Shell](native-macos-shell/domain.md#events)
+- [App Host, Backend Supervisor & Hot-Loader](app-host-backend-supervisor-hot-loader/domain.md#events)
+- [Off-Screen Headless Test Harness](off-screen-headless-test-harness/domain.md#events)

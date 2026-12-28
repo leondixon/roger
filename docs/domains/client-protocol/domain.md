@@ -15,14 +15,14 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Sub-Domains
 
-| Sub-Domain | Owning Paths | Responsibility | Core Types / State Machines |
-|---|---|---|---|
-| **Wire DTOs & Event Schema** | `crates/roger-protocol/src/{lib,events,snapshot,tasks,decisions,artifacts,chats,common,define,files,hub,integrations,mcp,merge,projects,providers,review,routing,runs,settings,standalone_chats,thread_proposals,tool_activity,workers}.rs` | Canonical serde wire types shared by backend and UI; forward-compatible `ServerEvent::Unknown` / `OrchEvent::Unknown`; outbound `ClientWsMessage`; offline-sanitizable `StateSnapshotBundle` (`SNAPSHOT_BUNDLE_SCHEMA_VERSION = 1`); hub/sync DTOs (`HubInfo`, `SyncStatus`) | `ServerEvent`, `OrchEvent`, `ClientWsMessage`, `OrchestratorSnapshot`, `StateSnapshotBundle`, `LoadFailure`, `RuntimeDiscoveryManifest`, `HealthResponse`, `HubInfo`, `SyncHubConfig`, `SyncStatus`, `SyncState` |
-| **Typed Command & Stream Contracts** | `crates/roger-protocol/src/commands/{mod,artifacts,chats,decisions,file_paths,linear,mcp,plans,projects,reviews,runs,settings,slack,streams,tasks,workers}.rs` | Macro-generated (`api_commands!`, `command_groups!`) typed HTTP request/response pairs across 13 groups (`Task`, `Decision`, `Plan`, `Artifact`, `Chat`, `Review`, `Project`, `Settings`, `Mcp`, `Linear`, `Slack`, `Run`, `Worker`) with read/write tagging & URL encoding; 5 SSE stream targets + incremental byte-safe `SseParser` | `ApiCommand`, `ApiResponse`, `ApiRequest`, `HttpMethod`, `Ack`, `StreamCommand`, `StreamTarget` (`Orchestrator`/`DecisionChat`/`PlanSideChat`/`ArtifactSideChat`/`StandaloneChat`), `StreamEvent`, `SseParser` |
-| **Backend Transport Client** | `crates/roger-state/src/client/{mod,bootstrap,discovery,error,hub,socket,stream,urls}.rs` | `runtime.json` discovery (`DEFAULT_BACKEND_URL = http://127.0.0.1:47821`); read-only mutation guard; REST `execute`, raw `/api/attachments/raw` upload, parallel 10-call `fetch_bootstrap`, SSE `stream`; `/api/ws` `spawn_link` (25s ping / 10s pong timeout, 5s sleep-jump watchdog >15s drift, 1s–10s backoff, 5-try reconnect resync); `probe_hub` (`GET /api/hub`, Tailscale/localhost HTTP gate, no-redirect/no-proxy) & loopback-only `/api/sync/hub\|status` | `BackendClient`, `ApiError`, `LinkEvent` (`Status`/`Server`/`Resynced`/`ResyncFailed`), `WakeCallback`, `HubProbeOutcome`, `SyncApiOutcome`, `ArtifactPreviewOptions` |
-| **Client Store & Reducers** | `crates/roger-state/src/{lib,actions,bootstrap,effect,events,native,requests,responses,approvals,clock,decisions,deck,demo,fields,followups,permissions,replies,side_chat,stick_to_bottom,threads}.rs` | Single-source-of-truth `AppState` & `SharedAppState` (`Arc<RwLock<AppState>>`); `ConnectionStatus` lifecycle; `apply_action` -> `BackendEffect` / `HubEffect`; `Requests` in-flight dedup & failed-mutation bootstrap refresh; `apply_response` / `apply_failure` / `apply_server_event` / `apply_orch_event` / `apply_bootstrap` / `resync_after_reconnect` / `apply_native_event`; `hot_view_projection()` trim for cdylib UI; OS notification derivation | `AppState`, `SharedAppState`, `ConnectionStatus` (`Demo`/`Snapshot`/`Connecting`/`Connected`/`Reconnecting`/`Offline`), `BackendEffect`, `HubEffect`, `Requests`, `RequestStatus`, `NativeState`, `WebSurfaceState`, `ChatNotification`, `DeckCard`, `StickToBottomState` |
-| **Feature Sub-States & Pure Logic** | `crates/roger-state/src/features/` *(23 states)*, `crates/roger-state/src/logic/{integrations,plan,review,threads}/` | 23 modular `FeatureState` reducers (`shell`, `canvas`, `composer`, `define`, `cards`, `chats`, `inspector`, `artifacts`, `diff`, `guide`, `linear`, `slack`, `settings`, `setup`, `documents`, `review`, `artifact_stage`, `run_to_test`, `terminal`, `dock`, `scripts`, `files`, `impact`) dispatched via `FeatureAction`; `HubState` / `HubEvent` sync UI state; stateless projection & formatting logic | `FeatureState`, `HubEvent`, `HubStatusTone`, `ThreadProposalEditDraft`, `WorkerMismatchAlert`, `WorkerAlertSeverity`, `WorkTypeRoutingPreview` |
-| **Local Preferences** | `crates/roger-state/src/prefs/{mod,store}.rs` | Atomic temp-file + `sync_all` + rename persistence of `ui-prefs.json` (`PREFS_VERSION = 1`); refuses to overwrite damaged JSON; write-gated by `prefs_writable` (off in demo/snapshot/read-only modes) | `UiPrefs`, `HubPrefs`, `LinearPanePrefs`, `OpenedPrefs`, `Notice` |
+| Sub-Domain | Responsibility |
+|---|---|
+| [**Wire DTOs & Event Schema**](wire-dtos-event-schema/domain.md) | Canonical serde wire types shared by backend and UI; forward-compatible `ServerEvent::Unknown` / `OrchEvent::Unknown`; outbound `ClientWsMessage`; offline-sanitizable `StateSnapshotBundle` (`SNAPSHOT_BUNDLE_SCHEMA_VERSION = 1`); hub/sync DTOs (`HubInfo`, `SyncStatus`) |
+| [**Typed Command & Stream Contracts**](typed-command-stream-contracts/domain.md) | Macro-generated (`api_commands!`, `command_groups!`) typed HTTP request/response pairs across 13 groups (`Task`, `Decision`, `Plan`, `Artifact`, `Chat`, `Review`, `Project`, `Settings`, `Mcp`, `Linear`, `Slack`, `Run`, `Worker`) with read/write tagging & URL encoding; 5 SSE stream targets + incremental byte-safe `SseParser` |
+| [**Backend Transport Client**](backend-transport-client/domain.md) | `runtime.json` discovery (`DEFAULT_BACKEND_URL = http://127.0.0.1:47821`); read-only mutation guard; REST `execute`, raw `/api/attachments/raw` upload, parallel 10-call `fetch_bootstrap`, SSE `stream`; `/api/ws` `spawn_link` (25s ping / 10s pong timeout, 5s sleep-jump watchdog >15s drift, 1s–10s backoff, 5-try reconnect resync); `probe_hub` (`GET /api/hub`, Tailscale/localhost HTTP gate, no-redirect/no-proxy) & loopback-only `/api/sync/hub\|status` |
+| [**Client Store & Reducers**](client-store-reducers/domain.md) | Single-source-of-truth `AppState` & `SharedAppState` (`Arc<RwLock<AppState>>`); `ConnectionStatus` lifecycle; `apply_action` -> `BackendEffect` / `HubEffect`; `Requests` in-flight dedup & failed-mutation bootstrap refresh; `apply_response` / `apply_failure` / `apply_server_event` / `apply_orch_event` / `apply_bootstrap` / `resync_after_reconnect` / `apply_native_event`; `hot_view_projection()` trim for cdylib UI; OS notification derivation |
+| [**Feature Sub-States & Pure Logic**](feature-sub-states-pure-logic/domain.md) | 23 modular `FeatureState` reducers (`shell`, `canvas`, `composer`, `define`, `cards`, `chats`, `inspector`, `artifacts`, `diff`, `guide`, `linear`, `slack`, `settings`, `setup`, `documents`, `review`, `artifact_stage`, `run_to_test`, `terminal`, `dock`, `scripts`, `files`, `impact`) dispatched via `FeatureAction`; `HubState` / `HubEvent` sync UI state; stateless projection & formatting logic |
+| [**Local Preferences**](local-preferences/domain.md) | Atomic temp-file + `sync_all` + rename persistence of `ui-prefs.json` (`PREFS_VERSION = 1`); refuses to overwrite damaged JSON; write-gated by `prefs_writable` (off in demo/snapshot/read-only modes) |
 
 ## Sub-Domain Wiring
 
@@ -48,34 +48,33 @@ roger-app effect runner ──► BackendClient (client/*) ───────
   - `roger-protocol` is a zero-workspace-dependency leaf (`CRATE_ALLOWED["roger-protocol"] = {}`).
   - `roger-state` may depend only on `{roger-protocol, roger-sync, roger-core, roger-tokens, roger-text, roger-layout, roger-kit}` — forbidden from importing `roger-gpu`, `roger-shell`, `roger-views`, `roger-app`, or backend crates (`roger-db`, `roger-runtime`, `roger-backend`).
 
+### Links
+
+| From -> To | Seam / Contract | Purpose |
+|---|---|---|
+| `typed-command-stream-contracts` -> `wire-dtos-event-schema` | wire DTOs | Typed request and reply payloads |
+| `backend-transport-client` -> `wire-dtos-event-schema` & `typed-command-stream-contracts` | `ApiCommand`, `StreamCommand`, `SseParser`, `ServerEvent` | Encode requests and decode responses, streams and socket frames |
+| `client-store-reducers` -> `wire-dtos-event-schema` & `typed-command-stream-contracts` | `apply_server_event`, `apply_orch_event`, `apply_response` | Reduce wire data into `AppState` |
+| `client-store-reducers` -> `backend-transport-client` | `client` types (`ApiError`, `LinkEvent`) | Consume transport outcomes |
+| `client-store-reducers` <-> `feature-sub-states-pure-logic` | `FeatureAction`, `FeatureState`, `logic` | Dispatch feature reducers and projections |
+| `client-store-reducers` -> `local-preferences` | `UiPrefs` | Hold and request saving of local preferences |
+| `feature-sub-states-pure-logic` -> `wire-dtos-event-schema` & `typed-command-stream-contracts` | wire DTOs, `ApiCommand` | Feature state and commands |
+| `feature-sub-states-pure-logic` -> `backend-transport-client` | `ApiError` | Surface request failures |
+| `local-preferences` -> `feature-sub-states-pure-logic` | `logic::integrations::shortcuts` | Persist shortcut bindings |
+| `backend-transport-client` -> `workspace-persistence/http-rest-ws-transport` | REST, SSE, `/api/ws` | Talk to the backend |
+| `backend-transport-client` -> `distributed-sync/hub-identity-cli-backups` | `GET /api/hub` | Probe a hub |
+| `backend-transport-client` -> `distributed-sync/hub-spoke-sync-service` | `/api/sync/hub`, `/api/sync/status` | Connect and check hub sync |
+| `client-store-reducers` & `feature-sub-states-pure-logic` -> `desktop-ui/core-ui-primitives` | `roger_core` `UiAction` and UI vocabulary | Shared UI actions and enums |
+| `feature-sub-states-pure-logic` -> `desktop-ui/reusable-widget-kit-interaction` | `roger_kit` `Terminal`, `EditState`, `slack_mrkdwn` | Terminal emulation, editing and Slack markup |
+| `feature-sub-states-pure-logic` -> `desktop-ui/layout-solver` | `roger_layout::Element` | Terminal state layout element |
+
 ## Condensed Events
 
-### Produced (Client -> Backend & Host)
+Events live with the sub-domain that owns them. Produced events flow Client -> Backend & Host; consumed events flow Backend & Host -> Client Store.
 
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `ClientWsMessage` (`ping`, `permission:respond`, `approval:respond`, `terminal:input`, `terminal:resize`) | Outbound `/api/ws` JSON (`BackendEffect::Socket`) | `AppState` -> `BackendClient::spawn_link` -> `roger-backend` `http/ws.rs` | Keepalive, permission/approval responses, PTY stdin & resize dimensions |
-| `BackendEffect` — network & data | Return value & `pending_effects` | `AppState` -> `roger-app` -> `BackendClient` | `Api(ApiCommand)`, `Batch(Vec<ApiCommand>)`, `Stream(StreamCommand)`, `StopStream(StreamTarget)`, `Upload { draft, key, path }`, `Socket(ClientWsMessage)`, `RefreshBootstrap`, `Reconnect` |
-| `BackendEffect` — host, UI & dev | Return value & `pending_effects` | `AppState` -> `roger-app` / `roger-shell` | `SavePrefs`, `Hub(HubEffect)`, `ReloadTokens`, `ReloadViews`, `ReloadDevBackend`, `SetDevAutoSync(bool)`, `ToggleQuickEntry`, `Native(NativeAction)`, `Ui(UiCommand)` |
-| `HubEffect` | Wrapped in `BackendEffect::Hub` | `features/settings/hub.rs` -> `roger-app` (`gui/hub.rs`) -> `BackendClient` / Keychain | `Test { address, token? }`, `Connect { address, token? }`, `Disconnect`, `ClearToken` |
-| `ChatNotification` | Pure derivation (`notification_for`) | `AppState` (`native.rs`) -> `roger-app` OS notification bridge | `{ title, body, chat_id }` derived for `ChatDone`, `WakeupStatus`, new `PermissionRequested` / `ApprovalRequested` |
-
-### Consumed (Backend & Host -> Client Store)
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `ServerEvent` (27 wire types + `Unknown`) | Inbound `/api/ws` JSON via `LinkEvent::Server` | `roger-backend` `EventHub` -> `socket.rs` -> `AppState::apply_server_event` | `chat:*`, `permission:*`, `approval:*`, `browser:screenshot`, `skills:updated`, `usage:claude_updated`, `provider_limits:updated`, `settings:updated`, `terminal:{output,exit}`, `repo_index:updated`, `slack_thread:updated`, `system:compute_updated`, `workers:updated`, `orchestrator:event` |
-| `OrchEvent` (33 wire kinds + `Unknown`) | Wrapped in `ServerEvent::OrchestratorEvent` | `roger-backend` `OrchBus` / `sync/arrivals` -> `AppState::apply_orch_event` | Task lifecycle/progress/merge/test runs, decisions, artifacts, plan replies/side-chats/explainer, standalone chats, thread proposals, MCP setup, worker pair cards, origin status, wakeup status |
-| `StreamEvent` | HTTP SSE (`SseParser` -> `BackendClient::stream`) | `roger-backend` chat/side-chat endpoints -> `AppState::apply_stream_event` | `UserMessage`, `ChatUpdated`, `Delta`, `Thought`, `ToolCall`, `Plan`, `Usage`, `LiveEdit`, `ThreadProposal`, `Done { message?, side_chat? }`, `Error`, `Unknown` |
-| `NativeEvent` | Host event loop -> `AppState::apply_native_event` | `roger-shell` / `roger-app` -> `AppState` (`native.rs`) | `FilesPicked`, `DirectoryPicked`, `Info`, `Failed`, `Saved`, `QuickEntry`, `AppUpdate`, `PerfSample`, `WindowFocused`, `Web(WebEvent)`, `Capture` |
-| `UiAction` / `FeatureAction` | Direct call (`apply_action`) | `roger-views` / `roger-app` -> `AppState` (`actions.rs`, `features/mod.rs`) | User interaction intents, `Run(ApiCommand)`, `Stream(StreamCommand)`, `StopStream`, 23 typed `FeatureAction` sub-enums |
-
-### Internal & Transport Channels
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `LinkEvent` | Tokio `mpsc::UnboundedSender` + `WakeCallback` | `BackendClient::spawn_link` (`client/socket.rs`) -> `roger-app` -> `AppState` | `Status(ConnectionStatus)`, `Server(ServerEvent)`, `Resynced(Box<StateSnapshotBundle>)`, `ResyncFailed(String)` |
-| `HubEvent` | Async hub task -> `AppState::apply_hub_event` | `roger-app` (`gui/hub.rs`) -> `features/settings/hub.rs` | `TokenStatus`, `TestFinished`, `ConnectFinished`, `HealthCheck`, `SyncStatusUpdated`, `SyncUnsupported`, `SyncRefusedNonLoopback` |
-| `ApiCommand` / `ApiResponse` (13 groups) | HTTP JSON (`BackendClient::execute`) | `AppState::request` -> `roger-app` -> `AppState::apply_response` / `apply_failure` | `Task`, `Decision`, `Plan`, `Artifact`, `Chat`, `Review`, `Project`, `Settings`, `Mcp`, `Linear`, `Slack`, `Run`, `Worker`; failed mutations trigger `BackendEffect::RefreshBootstrap` |
-| `StreamCommand` / `StreamTarget` (5 targets) | HTTP POST SSE (`BackendClient::stream`) | `AppState::start_stream` -> `roger-app` -> `apply_stream_event` / `apply_stream_end` / `apply_stream_stopped` | `/api/chats/{id}/messages/stream`, `/api/orchestrator/decisions/{id}/chat`, `/api/orchestrator/decisions/{id}/side-chats/{cid}/stream`, `/api/orchestrator/artifacts/{id}/side-chats/{cid}/stream`, `/api/orchestrator/side-chats/{id}/stream` (1 active stream per `StreamTarget::key()`) |
-| Bootstrap & Hub Sync HTTP | Parallel REST (`fetch_bootstrap`, `probe_hub`, `*_sync_hub`) | `BackendClient` <-> `roger-backend` | `OrchestratorSnapshot` + 9 secondary endpoints (`StateSnapshotBundle` with per-part `LoadFailure[]`); `GET /api/hub`; loopback `PUT/DELETE /api/sync/hub`, `GET /api/sync/status` |
+- [Wire DTOs & Event Schema](wire-dtos-event-schema/domain.md#events)
+- [Typed Command & Stream Contracts](typed-command-stream-contracts/domain.md#events)
+- [Backend Transport Client](backend-transport-client/domain.md#events)
+- [Client Store & Reducers](client-store-reducers/domain.md#events)
+- [Feature Sub-States & Pure Logic](feature-sub-states-pure-logic/domain.md#events)
+- [Local Preferences](local-preferences/domain.md#events)

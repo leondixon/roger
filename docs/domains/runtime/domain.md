@@ -14,15 +14,15 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 
 ## Sub-Domains
 
-| Sub-Domain | Owning Paths | Responsibility | Core Types / State Machines |
-|---|---|---|---|
-| **ACP Transport & Session Manager** | `roger-runtime/src/{acp_transport,acp_manager}.rs` | Line-delimited JSON-RPC 2.0 over child stdio, `initialize` capability negotiation, session reopen chain (`fork->resume->load->new`), MCP server injection, credential stripping, per-chat live session pool, permission gates (300s timeout), `clks_*` session tokens, git diff publishing | `AcpTransport`, `AcpSessionManager`, `AcpTurnRequest`, `AcpStreamEvent`, `SessionTokenStore`, `SessionTokenInfo`, `ChatMcpProfile`, `McpServerProvider`, `AcpMcpCapabilities`, `AcpSessionCapabilities`, `AcpSessionOpenMode`, `McpSignInRequest`, `DetachedSessions` |
-| **Provider Adapters & Model Catalog** | `roger-runtime/src/providers/{mod,cli,antigravity,claude,models,usage}.rs`, `oneshot.rs` | Provider CLI binary resolution (`claude`, `agy`), warm Antigravity ACP pool, Claude CLI `stream-json` runner & resume, dynamic ACP model catalog parsing, quota/usage polling & window pruning, one-shot non-chat LLM turns | `AcpSessionKey`, `AcpSessionRequest`, `ClaudeSessionRequest`, `ScopeContextUsage`, `ReceiverStream<T>` |
-| **Agent Registry, Updates & Readiness** | `roger-runtime/src/{agent_registry,agent_updates,engine_probe,engine_errors}.rs`, `roger-backend/src/setup.rs` | Persistent `agents.json` definitions & executable resolution, CLI version checks & in-place updates, real ACP session readiness probes, actionable error mapping, onboarding tool/engine status, installers & sign-in flows | `AgentRegistry`, `AgentUpdateService`, `AgentUpdateInfo`, `ProbedSession`, `ReadyEngine`, `ProbeError`, `EngineProblem`, `SetupStatus`, `SetupEngine`, `EngineState`, `SetupTool`, `SetupGroup`, `InstallAction` |
-| **Routing Teams & Provider Limits** | `roger-runtime/src/{build_team,provider_limits}.rs` | Model-to-agent routing (`BuildTeam`, `ClaudeBuilder`), provider rate-limit/quota detection (`Anthropic`/`Antigravity`), cooldown/reset window persistence in `settings`, Claude quota update parsing | `BuildTeam`, `ClaudeBuilder`, `LimitProvider`, `LimitWindow`, `ExceededWindow`, `LimitObservation`, `ClaudeUsageUpdate` |
-| **Resource Control** | `roger-runtime/src/{compute_monitor,build_slots,keep_awake,process_tree}.rs` | CPU/RAM/GPU/thermal sampling, auto-pause triggers & hardware profiling, file-locked build-slot `PATH` shims (`cargo`/`rustc`/etc.) with throttled cap, macOS `caffeinate` sleep prevention while busy, orphan child process-tree snapshotting & cleanup | `ComputeMonitor`, `RawComputeSample`, `GpuSample`, `WorkerLoadSnapshot`, `AutoPauseTrigger`, `LocalHardwareProfile`, `ProcessSnapshot` |
-| **Shared Backend Models** | `roger-backend-models/src/{events,llm,models,sandbox_env,ticket_prefix,worker_types}.rs` | Core backend DTOs shared across workspace crates (`AppSettings`, `Chat`, `Project`, `AgentConfig`, `ChangeGuideResponse`, `ProjectRepoIndex`, `ProviderLimitsStatus`, `WorkerNodeRecord`), `CoreEvent`/`CoreEventPublisher` bridge, prompt/history helpers, ticket prefix validation, sandbox env override | `CoreEvent`, `CoreEventPublisher`, `CoreEventHub`, `AcpHistoryTurn`, `AppSettings`, `Chat`, `ChatMessage`, `PermissionRequestEvent`, `ProviderLimitsStatus`, `WorkerNodeRecord`, `WorkerNodeStatus` |
-| **Auth & Preview Signing** | `roger-backend/src/auth.rs` | Axum auth & CORS wrapping (`wrap_router`), `ROGER_AUTH_TOKEN` constant-time checks, `clks_*` agent-session route allowlist (blocks mutating UI/admin routes), single-artifact `?pt=` HMAC-SHA256 preview tokens, non-loopback bind guard | `AuthContext` (`UiClient \| AgentSession`), `PreviewSigner`, `validate_bind_auth`, `wrap_router` |
+| Sub-Domain | Responsibility |
+|---|---|
+| [**ACP Transport & Session Manager**](acp-transport-session-manager/domain.md) | Line-delimited JSON-RPC 2.0 over child stdio, `initialize` capability negotiation, session reopen chain (`fork->resume->load->new`), MCP server injection, credential stripping, per-chat live session pool, permission gates (300s timeout), `clks_*` session tokens, git diff publishing |
+| [**Provider Adapters & Model Catalog**](provider-adapters-model-catalog/domain.md) | Provider CLI binary resolution (`claude`, `agy`), warm Antigravity ACP pool, Claude CLI `stream-json` runner & resume, dynamic ACP model catalog parsing, quota/usage polling & window pruning, one-shot non-chat LLM turns |
+| [**Agent Registry, Updates & Readiness**](agent-registry-updates-readiness/domain.md) | Persistent `agents.json` definitions & executable resolution, CLI version checks & in-place updates, real ACP session readiness probes, actionable error mapping, onboarding tool/engine status, installers & sign-in flows |
+| [**Routing Teams & Provider Limits**](routing-teams-provider-limits/domain.md) | Model-to-agent routing (`BuildTeam`, `ClaudeBuilder`), provider rate-limit/quota detection (`Anthropic`/`Antigravity`), cooldown/reset window persistence in `settings`, Claude quota update parsing |
+| [**Resource Control**](resource-control/domain.md) | CPU/RAM/GPU/thermal sampling, auto-pause triggers & hardware profiling, file-locked build-slot `PATH` shims (`cargo`/`rustc`/etc.) with throttled cap, macOS `caffeinate` sleep prevention while busy, orphan child process-tree snapshotting & cleanup |
+| [**Shared Backend Models**](shared-backend-models/domain.md) | Core backend DTOs shared across workspace crates (`AppSettings`, `Chat`, `Project`, `AgentConfig`, `ChangeGuideResponse`, `ProjectRepoIndex`, `ProviderLimitsStatus`, `WorkerNodeRecord`), `CoreEvent`/`CoreEventPublisher` bridge, prompt/history helpers, ticket prefix validation, sandbox env override |
+| [**Auth & Preview Signing**](auth-preview-signing/domain.md) | Axum auth & CORS wrapping (`wrap_router`), `ROGER_AUTH_TOKEN` constant-time checks, `clks_*` agent-session route allowlist (blocks mutating UI/admin routes), single-artifact `?pt=` HMAC-SHA256 preview tokens, non-loopback bind guard |
 
 ## Sub-Domain Wiring
 
@@ -50,42 +50,34 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
   - Backend module `runtime` -> `{models, events, ticket_prefix, db, workspace, llm}`; `auth` adds `runtime`; `setup` has full backend module access.
   - Tracked legacy exceptions (must not grow): `workspace -> runtime` (4), `coordination -> setup` (2).
 
+### Links
+
+| From -> To | Seam / Contract | Purpose |
+|---|---|---|
+| `acp-transport-session-manager` <-> `provider-adapters-model-catalog` | `providers` runners; `strip_integration_credentials` | Turns run through provider adapters; adapters launch CLIs with integration credentials stripped |
+| `acp-transport-session-manager` <-> `agent-registry-updates-readiness` | `AgentRegistry`, `engine_errors`, `AcpTransport` | Sessions resolve agent definitions and map failures; readiness probes open a real ACP session |
+| `agent-registry-updates-readiness` <-> `provider-adapters-model-catalog` | `providers::cli`, `probe_session`, `default_agents` | CLI resolution for agent definitions; Antigravity adapter probes sessions |
+| `acp-transport-session-manager` -> `routing-teams-provider-limits` | `ClaudeBuilder`, `LimitObservation` | Apply build-team routing and record provider limits |
+| `provider-adapters-model-catalog` <-> `routing-teams-provider-limits` | `lead_model`, `split_claude_model_and_effort`, `provider_limits` | Model selection and limit detection |
+| `acp-transport-session-manager` -> `resource-control` | `ProcessSnapshot` (`process_tree`) | Reap orphan agent processes |
+| `agent-registry-updates-readiness` -> `resource-control` | `build_slots` `PATH` shims | Agent CLIs run under the build-slot cap |
+| `auth-preview-signing` -> `acp-transport-session-manager` | `SessionTokenStore`, `SessionTokenInfo` | Resolve `clks_*` agent tokens |
+| `acp-transport-session-manager` & `provider-adapters-model-catalog` & `agent-registry-updates-readiness` & `routing-teams-provider-limits` & `resource-control` -> `shared-backend-models` | `AppSettings`, `AgentConfig`, `CoreEventPublisher` | Shared DTOs, events and prompt helpers |
+| `acp-transport-session-manager` & `routing-teams-provider-limits` -> `workspace-persistence/sqlite-persistence-migrations` | `Database`, `PersistedAcpSession` | Persist ACP sessions and limit state |
+| `acp-transport-session-manager` -> `workspace-persistence/git-worktrees-merge-diffs` | `git_diff`, `skills` | Publish chat diffs and slash commands |
+| `acp-transport-session-manager` -> `workspace-persistence/eventhub-server-bootstrap` | `CoreEventPublisher` -> `EventHub` | Publish runtime events to `/api/ws` |
+| `mcp-integrations/external-mcp-registry-secret-relay` -> `acp-transport-session-manager` | `McpServerProvider` | Supply MCP server config on session open |
+| `resource-control` -> `client-protocol/wire-dtos-event-schema` | `WorkerLoad`, `LoadStage`, `LoadCaps` | Report machine load in wire types |
+| `shared-backend-models` -> `client-protocol/wire-dtos-event-schema` | `roger_protocol` re-exports | Backend models build on the wire DTOs |
+
 ## Condensed Events
 
-### Produced
+Events live with the sub-domain that owns them.
 
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `CoreEvent::ChatDiff` -> `chat:diff` | `CoreEventPublisher` -> `EventHub` (`/api/ws`) | `acp_manager.rs` (after write tool / turn end) -> `roger-state` | `{ chat_id, diff: GitDiffResponse }` |
-| `CoreEvent::PermissionRequested` -> `permission:requested` | `CoreEventPublisher` -> `EventHub` (`/api/ws`) | `acp_manager.rs` (`session/request_permission`) -> `roger-state`, `orchestrator/bus.rs`, `worker/server.rs` | `PermissionRequestEvent` (`id, chat_id, agent_id, tool_call_id, title, kind, options[]`) |
-| `CoreEvent::PermissionResolved` -> `permission:resolved` | `CoreEventPublisher` -> `EventHub` (`/api/ws`) | `acp_manager.rs` (decision/timeout/cancel) -> `roger-state`, `orchestrator/bus.rs` | `{ id, chat_id, outcome, option_id }` |
-| `CoreEvent::SkillsUpdated` -> `skills:updated` | `CoreEventPublisher` -> `EventHub` (`/api/ws`) | `acp_manager.rs` (`available_commands_update`) -> `roger-state` | `{ agent_id, workspace_dir, skills: Vec<SkillInfo> }` |
-| `CoreEvent::ClaudeUsageUpdated` -> `usage:claude_updated` | `CoreEventPublisher` -> `EventHub` (`/api/ws`) | `acp_manager.rs` (`quota/status` / `quota/status_update`) -> `roger-state` | `AntigravityUsageResponse` (Claude quota windows) |
-| `AcpStreamEvent::Delta`, `AcpStreamEvent::Thought` | `mpsc::Sender<AcpStreamEvent>` | `acp_manager.rs::stream_turn` -> `http/chats.rs`, `orchestrator/runner.rs`, side-chats, `worker/server.rs` | Incremental assistant text / reasoning chunk (`String`) |
-| `AcpStreamEvent::ToolCall`, `Plan`, `Usage`, `Error` | `mpsc::Sender<AcpStreamEvent>` | `acp_manager.rs::stream_turn` -> `http/chats.rs`, `orchestrator/runner.rs`, side-chats, `worker/server.rs` | `ToolCallRecord`, `Vec<PlanEntry>`, `ContextWindowUsage`, error string |
-| `system:compute_updated` (`ComputeStatsUpdated`) | `ServerEvent` (`EventHub` -> `/api/ws`, 3s / `changed_notify`) | `ComputeMonitor` via `server.rs::spawn_compute_monitor` -> `roger-state`, `plan_explainer.rs` | `ComputeSnapshot` (CPU/RAM/GPU/thermal/slots/throttle state) |
-| `provider_limits:updated` (`ProviderLimitsUpdated`) | `ServerEvent` (`EventHub` -> `/api/ws`) | `provider_limits` + `limits_changed` via `orchestrator/fallback.rs` -> `roger-state` | `ProviderLimitsStatus` (per-provider cooldown & reset windows) |
-
-### Consumed
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `session/update` (`agent_message_chunk`, `agent_thought_chunk`, `plan`, `plan_update`, `plan_removed`, `available_commands_update`, `notice`, `usage_update`, `tool_call`, `tool_call_update`) | ACP JSON-RPC 2.0 stdio (inbound) | Child agent (`claude`, `agy`, custom ACP) -> `acp_manager.rs`, `providers/antigravity.rs` | Translated to `AcpStreamEvent`, `CoreEvent::SkillsUpdated`, and live tool/usage state |
-| `quota/status_update` | ACP JSON-RPC 2.0 stdio (inbound) | `claude` ACP child -> `acp_manager.rs` | Parsed via `providers::usage::parse_claude_acp_quota_pools` -> `CoreEvent::ClaudeUsageUpdated` |
-| `session/request_permission` | ACP JSON-RPC 2.0 stdio (inbound) | Child agent -> `acp_manager.rs` | Auto-approved per mode or suspended on `perm_rx` + emits `CoreEvent::PermissionRequested` |
-| `elicitation/create`, `elicitation/complete`, `$/cancel_request` | ACP JSON-RPC 2.0 stdio (inbound) | Child agent -> `acp_manager.rs` | MCP OAuth sign-in notices (`McpSignInRequest`) and peer request cancellation |
-| `stream_event` (`content_block_start`, `content_block_delta`), `assistant`, `result` | Claude CLI `stream-json` stdout lines | `claude` CLI child -> `providers/claude.rs` | Mapped to text deltas, token counts (`extract_claude_result_input_tokens`), and final result |
-| `PermissionDecisionReq` | `oneshot<PermissionDecisionReq>` via `acp_manager.resolve_permission` | `http/ws.rs` (`permission:respond`), `orchestrator` -> `acp_manager.rs` | `{ outcome, option_id }` resolving pending `session/request_permission` |
-| Turn cancel signal | `oneshot<()>` (`cancel_rx`) | `http/chats.rs`, `orchestrator/runner.rs`, `worker/server.rs` -> `acp_manager.rs` | Sends `session/cancel`; kills child after `CANCEL_GRACE_SECS` (5s) |
-
-### Internal & Wire Channels
-
-| Event | Transport | Producer -> Consumer | Payload Summary |
-|---|---|---|---|
-| `initialize` | ACP JSON-RPC 2.0 stdio (outbound) | `AcpTransport`, `acp_manager`, `engine_probe`, `providers/{antigravity,models,usage}` -> child stdin | Negotiates `AcpMcpCapabilities` & `AcpSessionCapabilities` (30s timeout) |
-| `session/{fork,resume,load,new}` | ACP JSON-RPC 2.0 stdio (outbound) | `AcpTransport` -> child stdin | Reopens persisted session or starts fresh with `McpServerProvider` server list |
-| `session/{set_mode,set_model,set_config_option,prompt,cancel}`, `quota/status` | ACP JSON-RPC 2.0 stdio (outbound) | `AcpTransport`, `acp_manager`, `providers/{antigravity,usage}` -> child stdin | Configures mode/model/effort, dispatches turns, cancels runs, polls quota pools |
-| `limits_changed` | `Arc<Notify>` (`AcpSessionManager::limits_changed`) | `acp_manager.rs` (limit hit/cleared) -> `orchestrator/fallback.rs` | Wakes `FallbackEngine` for immediate `ProviderLimitsStatus` publish & failover |
-| `compute.changed` | `Arc<Notify>` (`ComputeMonitor::changed_notify`) | `ComputeMonitor` -> `server.rs::spawn_compute_monitor` | Wakes WS compute broadcast immediately on auto-pause or throttle change |
-| `perm_tx` / `perm_rx` | `oneshot<PermissionDecisionReq>` (`PERMISSION_TIMEOUT_SECS=300`) | `acp_manager::resolve_permission` -> suspended ACP reader loop | Bridges async UI/coordinator permission answer back to JSON-RPC response |
-| Raw provider text stream | `mpsc::channel<Result<String, String>>` (`32`/`64`) + `ReceiverStream<T>` | `providers/{antigravity,claude}.rs` -> `acp_manager.rs`, `oneshot.rs` | Chunked text/error stream for Claude CLI and one-shot calls |
+- [ACP Transport & Session Manager](acp-transport-session-manager/domain.md#events)
+- [Provider Adapters & Model Catalog](provider-adapters-model-catalog/domain.md#events)
+- [Agent Registry, Updates & Readiness](agent-registry-updates-readiness/domain.md#events)
+- [Routing Teams & Provider Limits](routing-teams-provider-limits/domain.md#events)
+- [Resource Control](resource-control/domain.md#events)
+- [Shared Backend Models](shared-backend-models/domain.md#events)
+- [Auth & Preview Signing](auth-preview-signing/domain.md#events)
