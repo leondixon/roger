@@ -1304,7 +1304,7 @@ mod tests {
             roger_protocol::WorkerNodeView {
                 id: "mini".into(),
                 name: "Mac Mini".into(),
-                status: roger_protocol::WorkerNodeStatus::Offline,
+                status: roger_protocol::WorkerNodeStatus::Online,
                 last_error: Some("Worker unreachable (connection timed out)".into()),
                 mismatch: Some(roger_protocol::WorkerMismatchKind::BuildMismatch),
                 update_available: true,
@@ -1319,6 +1319,7 @@ mod tests {
             roger_protocol::WorkerNodeView {
                 id: "omarchy".into(),
                 name: "omarchy".into(),
+                status: roger_protocol::WorkerNodeStatus::Online,
                 mismatch: Some(roger_protocol::WorkerMismatchKind::PlatformMismatch),
                 update_available: true,
                 telemetry: roger_protocol::WorkerTelemetry {

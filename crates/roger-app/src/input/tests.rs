@@ -125,7 +125,7 @@ fn dropped_and_pasted_files_wait_as_attachments_and_text_goes_to_the_field() {
     app.run_script_json(
         &json!([
             { "op": "drop_files", "test_id": "launcher-pill", "paths": ["/tmp/a.png"] },
-            { "op": "drop_files", "test_id": "active-deck-card", "paths": ["/tmp/b.png"] },
+            { "op": "drop_files", "test_id": "card-head", "paths": ["/tmp/b.png"] },
         ])
         .to_string(),
     )
