@@ -284,6 +284,26 @@ pub(crate) async fn cancel_task_impl(state: &AppState, id: &str) -> Result<Optio
                 .cleanup_remote_worktree(&node_id, &project_id, &branch)
                 .await;
         });
+    } else if let Some(node_id) = task
+        .node_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if task
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+        {
+            let workers = state.workers.clone();
+            let state_clone = state.clone();
+            let task_id = task.id.clone();
+            tokio::spawn(async move {
+                let _ = workers
+                    .cleanup_remote_task(&state_clone, &node_id, &task_id)
+                    .await;
+            });
+        }
     }
     Ok(updated)
 }
@@ -752,10 +772,19 @@ pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<b
     artifact_side_chat::stop_task_side_chats(state, id).await;
 
     let mut cleaned_worktree = false;
+    let has_project = task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let remote_node_id = task
+        .node_id
+        .clone()
+        .filter(|s| !s.trim().is_empty());
     if let (Some(node_id), Some(project_id), Some(branch)) = (
-        task.node_id.clone(),
-        task.project_id.clone(),
-        task.branch.clone(),
+        remote_node_id.clone(),
+        task.project_id.clone().filter(|s| !s.trim().is_empty()),
+        task.branch.clone().filter(|s| !s.trim().is_empty()),
     ) {
         let workers = state.workers.clone();
         tokio::spawn(async move {
@@ -763,6 +792,27 @@ pub(super) async fn delete_thread(state: &AppState, task: &OrchTask) -> Result<b
                 .cleanup_remote_worktree(&node_id, &project_id, &branch)
                 .await;
         });
+    } else if let Some(node_id) = remote_node_id {
+        if !has_project {
+            let workers = state.workers.clone();
+            let state_clone = state.clone();
+            let task_id = task.id.clone();
+            tokio::spawn(async move {
+                let _ = workers
+                    .cleanup_remote_task(&state_clone, &node_id, &task_id)
+                    .await;
+            });
+        }
+    } else if !has_project
+        && !task.id.is_empty()
+        && !task.id.contains('/')
+        && !task.id.contains('\\')
+        && !task.id.contains("..")
+    {
+        let scratch_dir = state.data_dir.join("research-scratch").join(&task.id);
+        if scratch_dir.exists() {
+            let _ = std::fs::remove_dir_all(&scratch_dir);
+        }
     }
     if let Some(wt_path_str) = task
         .worktree_path

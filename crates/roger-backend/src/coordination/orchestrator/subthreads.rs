@@ -234,6 +234,28 @@ async fn create_subthread(
     parent: &OrchTask,
     spec: SubthreadSpec,
 ) -> Result<OrchTask, String> {
+    let parent_is_projectless = parent
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty);
+    let inherited_requested_node = if !parent.is_turbo_lead() && parent_is_projectless {
+        parent
+            .node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                parent
+                    .requested_node_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            })
+            .map(str::to_string)
+    } else {
+        None
+    };
     let task = store::create_task(
         &state.db,
         CreateOrchTaskParams {
@@ -254,7 +276,7 @@ async fn create_subthread(
             allow_duplicate_work_key: false,
             parent_task_id: Some(parent.id.clone()),
             source_task_ids: Vec::new(),
-            requested_node_id: None,
+            requested_node_id: inherited_requested_node,
         },
     )?;
     match ensure_task_worktree(state, &task).await {

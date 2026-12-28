@@ -356,6 +356,17 @@ pub enum HubToWorkerFrame {
         task_id: String,
         rel_path: String,
     },
+    #[serde(rename = "task:image_request")]
+    TaskImageRequest {
+        req_id: String,
+        task_id: String,
+        rel_path: String,
+    },
+    #[serde(rename = "task:cleanup")]
+    TaskCleanup {
+        req_id: String,
+        task_id: String,
+    },
     #[serde(rename = "worktree:cleanup")]
     WorktreeCleanup {
         req_id: String,
@@ -433,6 +444,23 @@ pub enum WorkerToHubFrame {
         req_id: String,
         #[serde(default)]
         content: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename = "task:image_response")]
+    TaskImageResponse {
+        req_id: String,
+        #[serde(default)]
+        mime: Option<String>,
+        #[serde(default)]
+        content_b64: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    #[serde(rename = "task:cleanup_response")]
+    TaskCleanupResponse {
+        req_id: String,
+        ok: bool,
         #[serde(default)]
         error: Option<String>,
     },

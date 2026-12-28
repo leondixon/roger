@@ -136,6 +136,48 @@ pub(super) async fn api_task_image(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    if let Some(node_id) = task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let trimmed = q.path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return err_resp(StatusCode::BAD_REQUEST, "invalid path");
+        }
+        if FsPath::new(trimmed)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "Path traversal outside task workspace is not allowed",
+            );
+        }
+        if image_content_type(FsPath::new(trimmed)).is_none() {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "Unsupported image extension (expected .png, .jpg, .jpeg, .webp, .gif, .svg)",
+            );
+        }
+        return match state
+            .workers
+            .fetch_remote_image(&state, node_id, &task.id, trimmed.to_string())
+            .await
+        {
+            Ok((mime, bytes)) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
+        };
+    }
     let settings = state.db.get_settings().unwrap_or_default();
     let workspace = resolve_task_workspace(&state, &task, &settings);
     let (resolved, _) = match resolve_safe_workspace_path(&workspace, &q.path) {
