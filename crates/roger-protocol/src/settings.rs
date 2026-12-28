@@ -206,6 +206,8 @@ pub struct AppSettings {
     pub ticket_manager_move_to_started: bool,
     #[serde(default)]
     pub node_routing_mode: NodeRoutingMode,
+    #[serde(default)]
+    pub node_routing_instructions: String,
 }
 
 impl AppSettings {

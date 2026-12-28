@@ -242,6 +242,7 @@ impl WorkerServerState {
 
         let cached_project_ids = git_sync::list_cached_project_ids(&self.data_dir);
         let hostname = Self::hostname();
+        let hw = crate::runtime::compute_monitor::local_hardware_profile();
         let capabilities = WorkerCapabilities {
             agents: agent_caps,
             max_concurrent_tasks: self.max_concurrent_tasks,
@@ -263,6 +264,9 @@ impl WorkerServerState {
             protocol_version: Some(WORKER_PROTOCOL_VERSION),
             can_self_update: Some(self.update_target.is_some()),
             can_git_update: Some(self.can_git_update),
+            cpu_model: hw.cpu_model.clone(),
+            gpu_model: hw.gpu_model.clone(),
+            gpu_vram_mb: hw.gpu_vram_mb,
         };
 
         let mut throttled_metrics = Vec::new();

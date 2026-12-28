@@ -369,6 +369,10 @@ impl Database {
         if let Some(v) = req.node_routing_mode {
             s.node_routing_mode = v;
         }
+        if let Some(v) = req.node_routing_instructions {
+            s.node_routing_instructions =
+                roger_backend_models::models::normalize_node_routing_instructions(&v);
+        }
         self.save_settings(&s)?;
         Ok(s)
     }

@@ -467,6 +467,23 @@ pub struct AppSettings {
     pub ticket_manager_move_to_started: bool,
     #[serde(default)]
     pub node_routing_mode: NodeRoutingMode,
+    #[serde(default)]
+    pub node_routing_instructions: String,
+}
+
+pub const MAX_NODE_ROUTING_INSTRUCTIONS_CHARS: usize = 4000;
+
+pub fn normalize_node_routing_instructions(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= MAX_NODE_ROUTING_INSTRUCTIONS_CHARS {
+        return trimmed.to_string();
+    }
+    trimmed
+        .chars()
+        .take(MAX_NODE_ROUTING_INSTRUCTIONS_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
 }
 
 fn default_compute_max_cpu_pct() -> u8 {
@@ -579,6 +596,7 @@ impl Default for AppSettings {
             ticket_manager_autopilot: false,
             ticket_manager_move_to_started: false,
             node_routing_mode: NodeRoutingMode::default(),
+            node_routing_instructions: String::new(),
         }
     }
 }
@@ -650,6 +668,8 @@ pub struct PatchSettingsReq {
     pub ticket_manager_move_to_started: Option<bool>,
     #[serde(default)]
     pub node_routing_mode: Option<NodeRoutingMode>,
+    #[serde(default)]
+    pub node_routing_instructions: Option<String>,
 }
 
 // ============================================================================
