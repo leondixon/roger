@@ -173,6 +173,8 @@ pub fn build_review_card(
     };
 
     let (test_artifacts, other_artifacts) = card.partitioned_artifacts();
+    let checks_strip = checks::checks_strip(ctx, card.task, &test_artifacts);
+    let has_check_pills = checks_strip.is_some();
 
     let mut body = scroll_scope(
         scroll_area(ctx.ui, "review-body", ctx.tokens),
@@ -190,8 +192,8 @@ pub fn build_review_card(
                 .clip(),
         )
         .children(crate::features::cards::catch_up_block(ctx, deck))
-        .child(card.copy());
-    body = body.children(checks::checks_strip(ctx, card.task, &test_artifacts));
+        .child(card.copy(has_check_pills));
+    body = body.children(checks_strip);
     body = body.children(card.work(other_artifacts));
     body = body.children(card.suggestions());
     body = body.children(card.warning());
@@ -546,7 +548,7 @@ impl<'a, 'c> Card<'a, 'c> {
             .child(right)
     }
 
-    fn copy(&self) -> Element {
+    fn copy(&self, strip_verification: bool) -> Element {
         let tokens = self.ctx.tokens;
         let title = strip_status_refs(&self.task.title).into_owned();
         let mut copy = section().child(
@@ -573,7 +575,7 @@ impl<'a, 'c> Card<'a, 'c> {
         );
         copy = copy.children(self.domains());
 
-        let outcome = self.ctx.state.review_outcome(self.task);
+        let outcome = self.ctx.state.review_outcome(self.task, strip_verification);
         let raw = self.state.is_some_and(|c| c.show_raw_summary);
         if raw && !outcome.raw.is_empty() {
             let raw = strip_status_refs(&outcome.raw).into_owned();

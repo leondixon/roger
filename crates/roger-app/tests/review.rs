@@ -784,6 +784,105 @@ fn review_card_strips_domains_and_subdomains_section_while_keeping_domain_pills(
 }
 
 #[test]
+fn review_card_strips_verification_bullets_when_test_pills_shown_and_keeps_caveats() {
+    let mut state = live();
+    state.artifacts.push(OrchArtifact {
+        id: "art1".into(),
+        task_id: "t1".into(),
+        kind: "test_results".into(),
+        title: "Workspace checks".into(),
+        content: Some(
+            json!({
+                "command": "cargo nextest run -p roger-app",
+                "cases": [
+                    { "name": "clippy", "status": "passed" },
+                    { "name": "review_card", "status": "passed" },
+                    { "name": "live_oauth", "status": "skipped" }
+                ]
+            })
+            .to_string(),
+        ),
+        ..Default::default()
+    });
+    let mut review_task = task();
+    review_task.latest_summary = [
+        "### Capabilities Added",
+        "- Updated till totals for refund receipts.",
+        "",
+        "### Verification",
+        "- `cargo clippy --workspace --all-targets -- -D warnings`: passed (0 warnings)",
+        "- `scripts/lint-comments.py`: passed",
+        "- `cargo nextest run -p roger-app`: 42 passed, 0 failed",
+        "- Could not verify native macOS menu visually in headless mode.",
+        "",
+        "> [!TIP]",
+        "> **Why / Mental model:** Refunds adjust the net total directly.",
+    ]
+    .join("\n");
+
+    let mut app = harness(showing_in(state, review_task, changes()));
+    let rendered = app.dump_tree().expect("tree");
+    assert!(
+        !rendered.contains("cargo clippy"),
+        "expected routine clippy verification bullet to be stripped:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("lint-comments.py"),
+        "expected routine lint verification bullet to be stripped:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("42 passed"),
+        "expected routine nextest verification bullet to be stripped:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("Could not verify native macOS menu visually in headless mode."),
+        "expected verification caveat bullet to stay visible:\n{rendered}"
+    );
+    assert!(rendered.contains("Updated till totals for refund receipts."));
+    assert!(rendered.contains("Refunds adjust the net total directly."));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-checks-strip" },
+            {
+                "op": "assert_node",
+                "test_id": "review-test-results-art1",
+                "label_contains": "2 passed, 1 skipped"
+            },
+            { "op": "assert_absent", "test_id": "review-raw-toggle" }
+        ]),
+    );
+}
+
+#[test]
+fn review_card_keeps_verification_bullets_when_no_check_pills_exist() {
+    let mut review_task = task();
+    review_task.latest_summary = [
+        "### Capabilities Added",
+        "- Updated till totals for refund receipts.",
+        "",
+        "### Verification",
+        "- `cargo clippy --workspace --all-targets -- -D warnings`: passed",
+    ]
+    .join("\n");
+
+    let mut app = harness(showing(review_task, changes()));
+    let rendered = app.dump_tree().expect("tree");
+    assert!(
+        rendered.contains("cargo clippy"),
+        "expected verification bullet to stay when no check pills exist:\n{rendered}"
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "review-checks-strip" }
+        ]),
+    );
+}
+
+#[test]
 fn read_only_mode_sends_nothing() {
     let mut state = live();
     state.read_only = true;

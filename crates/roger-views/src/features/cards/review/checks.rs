@@ -130,10 +130,20 @@ fn test_results_chip(
     } else {
         summary.clone()
     };
-    let tooltip = match parsed.and_then(|p| p.command.as_deref()) {
-        Some(cmd) => format!("{} — {summary}\n{cmd}\nClick to inspect test results", artifact.title),
-        None => format!("{} — {summary}\nClick to inspect test results", artifact.title),
-    };
+    let mut tooltip = format!("{} — {summary}", artifact.title);
+    if let Some(cmd) = parsed.and_then(|p| p.command.as_deref()) {
+        tooltip.push('\n');
+        tooltip.push_str(cmd);
+    }
+    if let Some(note) = parsed.and_then(|p| p.count_note.as_deref()) {
+        tooltip.push('\n');
+        tooltip.push_str(note);
+    }
+    if let Some(reason) = parsed.and_then(|p| p.unparsed_reason.as_deref()) {
+        tooltip.push('\n');
+        tooltip.push_str(reason);
+    }
+    tooltip.push_str("\nClick to inspect test results");
     let mut chip = Element::row(Role::Button)
         .with_test_id(&id)
         .with_label(accessible)
