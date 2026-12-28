@@ -1872,6 +1872,7 @@ impl WorkerNodeManager {
         );
         let payload = serde_json::json!({
             "project_id": project.id,
+            "repo_slug": slugify_branch_hint(&project.name),
             "branch": branch,
             "base_sha": held,
             "known_shas": known_shas,
@@ -2234,6 +2235,7 @@ impl WorkerNodeManager {
 
         let mut outcome_res = Ok(());
         let mut worker_finished = false;
+        let mut worker_head_sha: Option<String> = None;
         loop {
             tokio::select! {
                 _ = &mut cancel_rx => {
@@ -2277,14 +2279,16 @@ impl WorkerNodeManager {
                                     last_context_size: None,
                                 });
                             }
-                            if dirty || head_sha.as_deref().is_some_and(|s| !s.is_empty() && s != base_sha) {
+                            let clean_head_sha = head_sha.filter(|s| !s.trim().is_empty());
+                            if dirty || clean_head_sha.as_deref().is_some_and(|s| s != base_sha) {
                                 if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
                                     if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
                                         state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
                                     }
                                 }
                             }
-                            if let Some(sha) = head_sha.filter(|s| !s.trim().is_empty()) {
+                            if let Some(sha) = clean_head_sha {
+                                worker_head_sha = Some(sha.clone());
                                 let _ = store::update_task(
                                     &state.db,
                                     &task.id,
@@ -2318,7 +2322,10 @@ impl WorkerNodeManager {
 
         self.active_runs.lock().await.remove(&task.id);
         state.session_tokens.revoke_for_chat(&task.id);
-        if worker_finished && project.default_use_worktree {
+        if worker_finished
+            && project.default_use_worktree
+            && (outcome_res.is_ok() || worker_head_sha.is_some())
+        {
             if git_diff::get_origin_url(&repo_dir).await.is_some() {
                 if let Err(err) = self
                     .push_remote_branch(&state, &node_id, &task.id, &project.id, &branch)
@@ -2334,7 +2341,14 @@ impl WorkerNodeManager {
                 .bring_branch_home(&state, &task.id, &project, Some(&base_sha))
                 .await
             {
-                outcome_res = Err(e);
+                if outcome_res.is_ok() {
+                    outcome_res = Err(e);
+                } else {
+                    eprintln!(
+                        "[worker] branch export failed after failed turn for {}: {e}",
+                        task.id
+                    );
+                }
             }
         }
         outcome_res
@@ -3079,15 +3093,21 @@ async fn create_git_bundle(
     } else if trimmed.starts_with("refs/") {
         trimmed.to_string()
     } else {
-        let candidate = format!("refs/heads/{trimmed}");
-        if run_git_capture(repo_dir, &["rev-parse", "--verify", &candidate])
-            .await
-            .is_ok()
-        {
-            candidate
-        } else {
-            "HEAD".to_string()
+        let mut resolved = None;
+        for candidate in [
+            format!("refs/heads/{trimmed}"),
+            format!("refs/remotes/{trimmed}"),
+            format!("refs/tags/{trimmed}"),
+        ] {
+            if run_git_capture(repo_dir, &["rev-parse", "--verify", &candidate])
+                .await
+                .is_ok()
+            {
+                resolved = Some(candidate);
+                break;
+            }
         }
+        resolved.unwrap_or_else(|| "HEAD".to_string())
     };
     if let Some(known) = known_sha {
         let range = format!("{known}..{ref_name}");
@@ -4175,6 +4195,307 @@ mod tests {
         let hub_branch_file = run_git(&repo_dir, &["show", "roger/remote-delta:delta.txt"]);
         assert_eq!(hub_branch_file, "small delta");
 
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn remote_turn_preserves_worktree_setup_error_instead_of_export_400() {
+        let base = std::env::temp_dir().join(format!("roger-wt-err-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        let origin_dir = base.join("origin.git");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        std::fs::create_dir_all(&origin_dir).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&origin_dir, &["init", "--bare", "-b", "main"]);
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.email", "test@roger.local"]);
+        run_git(&repo_dir, &["config", "user.name", "Test User"]);
+        std::fs::write(repo_dir.join("README.md"), "hello\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        let origin_str = origin_dir.to_string_lossy().to_string();
+        run_git(&repo_dir, &["remote", "add", "origin", &origin_str]);
+        run_git(&repo_dir, &["push", "-u", "origin", "main"]);
+
+        let token = "rgw_test_wt_err_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+        std::fs::write(worker_dir.join("worktrees").join("demo"), "not-a-directory").unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Fail Test".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut connected = false;
+        for _ in 0..50 {
+            if state
+                .workers
+                .send_frame(
+                    &paired.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "worker WS session did not connect");
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Demo".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("DEM".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Plan: Cross-platform support".to_string(),
+                goal: "Test worktree error preservation".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: None,
+                base_branch: Some("main".to_string()),
+                worktree_path: None,
+                agent_id: "claude".to_string(),
+                model: "sonnet-high".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (acp_tx, _acp_rx) = mpsc::channel(16);
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        let err = state
+            .workers
+            .execute_remote_turn(
+                state.clone(),
+                task,
+                "run_test_1".to_string(),
+                paired.id.clone(),
+                "plan something".to_string(),
+                String::new(),
+                acp_tx,
+                cancel_rx,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            !err.contains("Unknown task worktree"),
+            "masked worktree error: {err}"
+        );
+        assert!(
+            !err.contains("The worker's branch could not be brought back"),
+            "masked branch export error: {err}"
+        );
+        assert!(
+            err.contains("create "),
+            "expected real ensure_task_worktree failure, got: {err}"
+        );
+
+        state.workers.disconnect_node(&paired.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn remote_sync_detached_head_and_export_detached_worktree() {
+        let base = std::env::temp_dir().join(format!("roger-detached-sync-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.email", "test@roger.local"]);
+        run_git(&repo_dir, &["config", "user.name", "Test User"]);
+        std::fs::write(repo_dir.join("README.md"), "detached hub\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "init"]);
+        run_git(&repo_dir, &["checkout", "--detach", "HEAD"]);
+        run_git(&repo_dir, &["branch", "-D", "main"]);
+
+        let token = "rgw_test_detached_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Detached Test".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "Demo".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("DEM".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let base_sha = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+
+        let wt_path = crate::worker::git_sync::ensure_task_worktree(
+            &worker_dir,
+            &project.id,
+            "demo",
+            "roger/detached-export",
+            &base_sha,
+        )
+        .await
+        .unwrap();
+        run_git(&wt_path, &["config", "user.email", "test@roger.local"]);
+        run_git(&wt_path, &["config", "user.name", "Test User"]);
+        std::fs::write(wt_path.join("plan.txt"), "saved before detach\n").unwrap();
+        run_git(&wt_path, &["add", "."]);
+        run_git(&wt_path, &["commit", "-m", "worker commit"]);
+        run_git(&wt_path, &["checkout", "--detach", "HEAD"]);
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Detached export".to_string(),
+                goal: "Test export after detached worktree".to_string(),
+                project_id: Some(project.id.clone()),
+                branch: Some("roger/detached-export".to_string()),
+                base_branch: Some("main".to_string()),
+                worktree_path: None,
+                agent_id: "claude".to_string(),
+                model: "sonnet-high".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let task = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(paired.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let exported = state
+            .workers
+            .export_remote_branch_to_hub(&state, &task, &project)
+            .await
+            .unwrap();
+        assert!(exported);
+        let hub_file = run_git(&repo_dir, &["show", "roger/detached-export:plan.txt"]);
+        assert_eq!(hub_file, "saved before detach");
+
+        state.workers.disconnect_node(&paired.id).await;
         worker_handle.abort();
         let _ = std::fs::remove_dir_all(&base);
     }
