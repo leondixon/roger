@@ -14,6 +14,46 @@ pub enum ShellCommand {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CompactTab {
+    #[default]
+    Threads,
+    Cards,
+    Orbit,
+    Linear,
+    More,
+}
+
+impl CompactTab {
+    pub const ALL: [Self; 5] = [
+        Self::Threads,
+        Self::Cards,
+        Self::Orbit,
+        Self::Linear,
+        Self::More,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Threads => "threads",
+            Self::Cards => "cards",
+            Self::Orbit => "orbit",
+            Self::Linear => "linear",
+            Self::More => "more",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Threads => "Threads",
+            Self::Cards => "Cards",
+            Self::Orbit => "Orbit",
+            Self::Linear => "Linear",
+            Self::More => "More",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SearchFilter {
     #[default]
@@ -66,6 +106,7 @@ pub enum ApiKeyAction {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ShellAction {
+    SetCompactTab(CompactTab),
     DismissToast(u64),
     RunToastAction(u64),
     HoldToast(u64),
@@ -93,7 +134,10 @@ pub enum ShellAction {
     Project(ProjectFormAction),
     QuickPicker,
     QuickRepository(Option<String>),
-    DecideTrust { root: String, trusted: bool },
+    DecideTrust {
+        root: String,
+        trusted: bool,
+    },
     RunAppUpdate,
     UpdateAgents,
     OpenLightbox {
