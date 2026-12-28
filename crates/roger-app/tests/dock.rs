@@ -1210,8 +1210,10 @@ fn launcher_device_picker_right_click_toggles_auto_exclusion() {
             { "op": "click", "test_id": "launcher-node-local" }
         ]),
     );
+    assert_eq!(app.state().features.composer.node_id, None);
+    run(&mut app, json!([{ "op": "click", "test_id": "launcher-node-w1" }]));
     assert_eq!(
         app.state().features.composer.node_id.as_deref(),
-        Some("local")
+        Some("w1")
     );
 }

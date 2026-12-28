@@ -588,6 +588,7 @@ impl AppState {
             let subtitle = match vault_card.kind {
                 VaultCardKind::RequestSecret => "Request secret".to_string(),
                 VaultCardKind::AddToVault => "Add to vault".to_string(),
+                VaultCardKind::AllowStored => "Allow stored key".to_string(),
             };
             let card = DeckCard {
                 id: card_id.clone(),

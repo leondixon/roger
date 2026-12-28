@@ -103,6 +103,10 @@ pub fn is_forbidden_injected_env_key(key: &str) -> bool {
         return true;
     }
     let upper = trimmed.to_ascii_uppercase();
+    // why: stripped from what agents inherit, but a terminal hand-over may give it to one thread.
+    if upper == "BW_SESSION" {
+        return false;
+    }
     if STRIPPED_CREDENTIAL_ENV_VARS
         .iter()
         .any(|blocked| upper == *blocked)
@@ -116,6 +120,48 @@ pub fn is_forbidden_injected_env_key(key: &str) -> bool {
         || upper.starts_with("LD_")
         || upper.starts_with("DYLD_")
         || upper.starts_with("CLAUDE_CODE_")
+}
+
+pub fn validate_runtime_env_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("Environment variable name must be 1 to 128 characters".to_string());
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err("Environment variable name is required".to_string());
+    };
+    if !(first.is_ascii_uppercase() || first == '_')
+        || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(
+            "Environment variable name must use uppercase letters, digits, and underscores"
+                .to_string(),
+        );
+    }
+    const FORBIDDEN_PREFIXES: &[&str] = &["ROGER_", "LD_", "DYLD_"];
+    const FORBIDDEN_NAMES: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "SHELL",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "PYTHONPATH",
+        "NODE_OPTIONS",
+        "RUBYOPT",
+        "PERL5OPT",
+    ];
+    if FORBIDDEN_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+        || FORBIDDEN_NAMES.contains(&trimmed)
+    {
+        return Err(format!(
+            "Environment variable '{trimmed}' is reserved and cannot be set"
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// Approval-gated MCP calls stay open until the user answers, but Claude Code aborts HTTP tool calls

@@ -467,8 +467,8 @@ pub enum HubToWorkerFrame {
         #[serde(default)]
         explicit_key: Option<String>,
     },
-    #[serde(rename = "vault:consume_drop")]
-    VaultConsumeDrop {
+    #[serde(rename = "vault:read_drop")]
+    VaultReadDrop {
         req_id: String,
         task_id: String,
         drop_id: String,
@@ -604,8 +604,8 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         error: Option<String>,
     },
-    #[serde(rename = "vault:consume_drop_response")]
-    VaultConsumeDropResponse {
+    #[serde(rename = "vault:read_drop_response")]
+    VaultReadDropResponse {
         req_id: String,
         #[serde(default)]
         key: Option<String>,
@@ -775,7 +775,7 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 .field("sha256_prefix", sha256_prefix)
                 .field("error", error)
                 .finish(),
-            Self::VaultConsumeDropResponse {
+            Self::VaultReadDropResponse {
                 req_id,
                 key,
                 value,
@@ -783,7 +783,7 @@ impl std::fmt::Debug for WorkerToHubFrame {
                 sha256_prefix,
                 error,
             } => f
-                .debug_struct("VaultConsumeDropResponse")
+                .debug_struct("VaultReadDropResponse")
                 .field("req_id", req_id)
                 .field("key", key)
                 .field("value", &value.as_ref().map(|_| "[REDACTED]"))
@@ -1044,6 +1044,8 @@ pub struct WorkerCreateTerminalReq {
     pub cols: u16,
     #[serde(default = "default_terminal_rows")]
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_files: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_secs: Option<u64>,
 }
@@ -1075,10 +1077,19 @@ pub enum WorkerTerminalWorkerMsg {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WorkerSetRuntimeEnvReq {
     pub name: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for WorkerSetRuntimeEnvReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerSetRuntimeEnvReq")
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1087,47 +1098,7 @@ pub struct WorkerSetRuntimeEnvResp {
     pub name: String,
 }
 
-pub fn validate_runtime_env_name(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("Environment variable name must be 1 to 128 characters".to_string());
-    }
-    let mut chars = trimmed.chars();
-    let Some(first) = chars.next() else {
-        return Err("Environment variable name is required".to_string());
-    };
-    if !(first.is_ascii_uppercase() || first == '_')
-        || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    {
-        return Err(
-            "Environment variable name must use uppercase letters, digits, and underscores"
-                .to_string(),
-        );
-    }
-    const FORBIDDEN_PREFIXES: &[&str] = &["ROGER_", "LD_", "DYLD_"];
-    const FORBIDDEN_NAMES: &[&str] = &[
-        "PATH",
-        "HOME",
-        "USER",
-        "SHELL",
-        "IFS",
-        "ENV",
-        "BASH_ENV",
-        "ZDOTDIR",
-        "PYTHONPATH",
-        "NODE_OPTIONS",
-        "RUBYOPT",
-        "PERL5OPT",
-    ];
-    if FORBIDDEN_PREFIXES.iter().any(|p| trimmed.starts_with(p))
-        || FORBIDDEN_NAMES.contains(&trimmed)
-    {
-        return Err(format!(
-            "Environment variable '{trimmed}' cannot be set from a terminal card"
-        ));
-    }
-    Ok(trimmed.to_string())
-}
+pub use roger_runtime::acp_transport::validate_runtime_env_name;
 
 pub fn is_encrypted_or_local_worker_url(raw: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
@@ -1169,7 +1140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_redacts_remote_turn_secrets_and_consume_drop_value() {
+    fn debug_redacts_remote_turn_secrets_and_drop_value() {
         let mut env_overrides = HashMap::new();
         env_overrides.insert("Z_KEY".to_string(), "super-secret-z".to_string());
         env_overrides.insert("A_KEY".to_string(), "super-secret-a".to_string());
@@ -1203,7 +1174,7 @@ mod tests {
         assert!(dispatch_dbg.contains("env_override_keys: [\"A_KEY\", \"Z_KEY\"]"));
         assert!(dispatch_dbg.contains("session_token: \"[REDACTED]\""));
 
-        let frame = WorkerToHubFrame::VaultConsumeDropResponse {
+        let frame = WorkerToHubFrame::VaultReadDropResponse {
             req_id: "req1".to_string(),
             key: Some("GEMINI_API_KEY".to_string()),
             value: Some("sk-live-secret-999".to_string()),
@@ -1215,5 +1186,13 @@ mod tests {
         assert!(!frame_dbg.contains("sk-live-secret-999"));
         assert!(frame_dbg.contains("[REDACTED]"));
         assert!(frame_dbg.contains("GEMINI_API_KEY"));
+
+        let set_env = WorkerSetRuntimeEnvReq {
+            name: "DEMO_API_KEY".to_string(),
+            value: "fake-runtime-value".to_string(),
+        };
+        let set_env_dbg = format!("{set_env:?}");
+        assert!(!set_env_dbg.contains("fake-runtime-value"));
+        assert!(set_env_dbg.contains("DEMO_API_KEY"));
     }
 }

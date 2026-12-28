@@ -22,6 +22,7 @@ pub mod oneshot;
 pub mod process_tree;
 pub mod provider_limits;
 pub mod providers;
+pub mod secret_redactor;
 
 pub struct ReceiverStream<T>(tokio::sync::mpsc::Receiver<T>);
 

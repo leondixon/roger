@@ -12,7 +12,7 @@ use crate::coordination::orchestrator::routes::{
     resolve_decision_with_attachments, SafeFileError,
 };
 use crate::coordination::orchestrator::runner::{
-    ensure_task_worktree, promote_task_worktree, resolve_task_workspace,
+    ensure_task_worktree, promote_task_worktree, refuse_if_excluded, resolve_task_workspace,
     send_or_queue_task_message,
 };
 use crate::coordination::orchestrator::settle::{has_unmerged_changes, settle_finished_task};
@@ -238,13 +238,14 @@ fn worker_pair_open_tool() -> ToolDef {
 fn terminal_open_tool() -> ToolDef {
     ToolDef::new(
         "terminal_open",
-        "Open an interactive Terminal Card in the user's Card Deck so the user can sign in, run interactive CLI auth, or hand over an environment variable on this Mac or a paired worker. The user must click Start; the terminal never runs automatically. Prefer non-browser flags like `--no-launch-browser` when suggesting a command, and never pass secrets or tokens in `command`.",
+        "Open an interactive Terminal Card in the user's Card Deck when the user must run something or sign in on this Mac or a paired worker. For an API key or token the user already has, use vault_request_secret instead. If the command produces a value you need, such as a session key, name it in `keys` and have the command write it to `$ROGER_KEY_FILE_<NAME>`: Roger passes it to this thread only and resumes you, and you never see it. The user must click Start; the terminal never runs automatically. Prefer non-browser flags like `--no-launch-browser` when suggesting a command, and never pass secrets or tokens in `command`.",
         json!({
             "type": "object",
             "properties": {
                 "machine": { "type": "string", "description": "Optional target machine: 'local', a paired worker name, or a worker node id. Defaults to where this thread runs." },
                 "reason": { "type": "string", "description": "Short one-line reason shown to the user on the card." },
-                "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." }
+                "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." },
+                "keys": { "type": "array", "items": { "type": "string" }, "description": "Optional environment variable names the command will produce, e.g. ['BW_SESSION'] with command `bw login --raw > \"$ROGER_KEY_FILE_BW_SESSION\"`. If the command fails, nothing is passed. Set for this thread until Roger restarts." }
             },
             "required": ["reason"],
             "additionalProperties": false
@@ -255,7 +256,7 @@ fn terminal_open_tool() -> ToolDef {
 fn vault_request_secret_tool() -> ToolDef {
     ToolDef::new(
         "vault_request_secret",
-        "Pause the task and open a blind Secret Request card in the user's Card Deck so the user can enter a secret value directly into the vault without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
+        "Get an API key or token you will reuse. If it is already in the vault and allowed here, nothing opens and the status is 'available'. Otherwise this pauses the task and opens a card where the user allows the stored key or enters its value directly into the vault, without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
         json!({
             "type": "object",
             "properties": {
@@ -264,6 +265,7 @@ fn vault_request_secret_tool() -> ToolDef {
                 "reason": { "type": "string", "description": "Short explanation of why this secret is needed." },
                 "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
                 "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "replace": { "type": "boolean", "description": "Ask for a new value even if the key is already stored, because the stored one is wrong or expired (default: false)." },
                 "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
             },
             "required": ["key"],
@@ -1044,6 +1046,7 @@ pub async fn handle_orchestrator_mcp(
         let auth = auth.clone();
         // why: Boxing prevents handle_mcp_http/handle_single_message from stacking copies of execute_tool's large debug future.
         Box::pin(async move {
+            let args = super::redact_agent_args(&state, &auth, args);
             if let Some(answer) = crate::sync::away_tool(&state, &name, &args).await {
                 return match answer {
                     Ok(done) => ToolOutput::ok_json(&done),
@@ -1401,6 +1404,9 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
     };
+    if requested_node_id.is_some() {
+        refuse_if_excluded(state, requested_node_id.as_deref())?;
+    }
     let parent = store::create_task(
         &state.db,
         CreateOrchTaskParams {

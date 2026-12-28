@@ -7,12 +7,13 @@ use crate::vault::drops::DropFileStore;
 use roger_protocol::{
     VaultConfigUpdateReq, VaultProjectSummary, VaultSecretMeta, VaultStatus, VaultTestResponse,
 };
-use roger_runtime::acp_transport::is_forbidden_injected_env_key;
+use roger_runtime::acp_transport::{is_forbidden_injected_env_key, validate_runtime_env_name};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const BWS_ACCESS_TOKEN_KEY: &str = "vault/bws_access_token";
 pub const BWS_DEFAULT_PROJECT_KEY: &str = "vault/bws_default_project_id";
+pub const REUSED_LOGIN_KEY: &str = "BW_SESSION";
 pub const LOCAL_SECRET_PREFIX: &str = "vault/local/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,12 @@ pub struct StoredSecretOutcome {
     pub key: String,
     pub backend: String,
     pub project_id: Option<String>,
+}
+
+pub struct ResolvedSecrets {
+    pub env: BTreeMap<String, String>,
+    pub missing: Vec<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -218,7 +225,7 @@ impl VaultBroker {
         &self,
         keys: &[String],
         project_id: Option<&str>,
-    ) -> BTreeMap<String, String> {
+    ) -> ResolvedSecrets {
         let mut requested = Vec::new();
         for raw in keys {
             if let Ok(valid) = validate_vault_key(raw) {
@@ -227,38 +234,54 @@ impl VaultBroker {
                 }
             }
         }
+        let mut env = BTreeMap::new();
+        let mut reason = None;
         if requested.is_empty() {
-            return BTreeMap::new();
+            return ResolvedSecrets {
+                env,
+                missing: requested,
+                reason,
+            };
         }
 
-        let mut resolved = BTreeMap::new();
-        if let Ok(Some(token)) = self.access_token() {
-            let effective_project = self.resolve_project_id(project_id);
-            if let Ok(records) = self
-                .bws
-                .list_secrets(&token, effective_project.as_deref())
-                .await
-            {
+        let listed = match self.access_token() {
+            Ok(Some(token)) => {
+                let effective_project = self.resolve_project_id(project_id);
+                self.bws
+                    .list_secrets(&token, effective_project.as_deref())
+                    .await
+            }
+            Ok(None) => Ok(Vec::new()),
+            Err(err) => Err(err),
+        };
+        match listed {
+            Ok(records) => {
                 for rec in records {
                     if requested.iter().any(|k| k == &rec.key) {
-                        resolved.insert(rec.key, rec.value);
+                        env.insert(rec.key, rec.value);
                     }
                 }
             }
+            Err(err) => reason = Some(err),
         }
 
         for key in &requested {
-            if resolved.contains_key(key) {
+            if env.contains_key(key) {
                 continue;
             }
             if let Ok(Some(val)) = self.secrets.get(&format!("{LOCAL_SECRET_PREFIX}{key}")) {
                 if !val.is_empty() {
-                    resolved.insert(key.clone(), val);
+                    env.insert(key.clone(), val);
                 }
             }
         }
 
-        resolved
+        requested.retain(|key| !env.contains_key(key));
+        ResolvedSecrets {
+            env,
+            missing: requested,
+            reason,
+        }
     }
 
     pub fn default_project_id(&self) -> Option<String> {
@@ -288,26 +311,13 @@ impl VaultBroker {
 }
 
 pub fn validate_vault_key(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("Secret key name must be 1..=128 characters".to_string());
-    }
-    let bytes = trimmed.as_bytes();
-    let valid_first = bytes[0].is_ascii_uppercase() || bytes[0] == b'_';
-    let valid_rest = bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
-    if !valid_first || !valid_rest {
+    let key = validate_runtime_env_name(raw)?;
+    if key == REUSED_LOGIN_KEY || is_forbidden_injected_env_key(&key) {
         return Err(format!(
-            "Invalid secret key '{trimmed}': expected uppercase env var name like GEMINI_API_KEY"
+            "Secret key '{key}' is reserved and cannot be kept in the vault"
         ));
     }
-    if is_forbidden_injected_env_key(trimmed) {
-        return Err(format!(
-            "Secret key '{trimmed}' is reserved and cannot be injected"
-        ));
-    }
-    Ok(trimmed.to_string())
+    Ok(key)
 }
 
 #[cfg(test)]

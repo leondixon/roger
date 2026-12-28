@@ -3486,3 +3486,78 @@ fn legacy_upgrade_preserves_data_across_restarts_without_starting_to_sync() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn a_key_the_agent_prints_never_reaches_the_stream_or_its_artifacts() {
+    let (addr, state, server_handle) = spawn_test_server("").await;
+    std::env::set_var("MOCK_ACP_FAST", "1");
+    let task = crate::coordination::orchestrator::store::create_task(
+        &state.db,
+        crate::coordination::orchestrator::store::CreateOrchTaskParams {
+            title: "Use a key".into(),
+            goal: "Use a key".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let value = "fake-demo-key-value-0001";
+
+    let (tx, mut rx) = mpsc::channel::<AcpStreamEvent>(64);
+    let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    let req = AcpTurnRequest {
+        chat_id: task.id.clone(),
+        agent_id: "mock".into(),
+        model: Some("mock-default".into()),
+        project: None,
+        workspace_override: None,
+        branch: None,
+        extra_dirs: Vec::new(),
+        history: vec![mock_user_message("m1", &task.id, "Go\nprintenv: DEMO_API_KEY")],
+        context_block: String::new(),
+        settings: AppSettings::default(),
+        attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: [("DEMO_API_KEY".to_string(), value.to_string())].into(),
+    };
+    let manager = state.acp_manager.clone();
+    let turn = tokio::spawn(async move { manager.stream_turn(req, tx, cancel_rx).await });
+    let mut streamed = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            AcpStreamEvent::Delta(text) => streamed.push_str(&text),
+            other => assert!(!format!("{other:?}").contains(value)),
+        }
+    }
+    turn.await.unwrap().unwrap();
+    assert!(
+        streamed.contains("DEMO_API_KEY=[secret:DEMO_API_KEY];"),
+        "the agent should hold the key and only its marker should show: {}",
+        streamed.replace(value, "<LEAKED>")
+    );
+    assert!(!streamed.contains(value));
+
+    let token = state.session_tokens.mint(&task.id, "mock", "/tmp").token;
+    let published = reqwest::Client::new()
+        .post(format!("http://{addr}/mcp/orchestrator?role=task-worker"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "task_publish_artifact",
+                "arguments": { "kind": "doc", "title": "Notes", "content": format!("key is {value}") }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(published.status(), 200);
+    let artifacts =
+        crate::coordination::orchestrator::store::list_artifacts(&state.db, Some(&task.id)).unwrap();
+    assert_eq!(artifacts.len(), 1);
+    let stored = serde_json::to_string(&artifacts).unwrap();
+    assert!(stored.contains("key is [secret:DEMO_API_KEY]"));
+    assert!(!stored.contains(value));
+
+    server_handle.abort();
+}

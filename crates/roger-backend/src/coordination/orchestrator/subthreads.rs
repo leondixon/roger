@@ -7,7 +7,8 @@ use super::routes::{
     DEFAULT_RESUME_PROMPT,
 };
 use super::runner::{
-    continue_task_turn, ensure_task_worktree, require_project_folder, spawn_task_turn,
+    continue_task_turn, ensure_task_worktree, inherited_node_unless_excluded,
+    require_project_folder, spawn_task_turn,
     spawn_task_turn_with_attachments,
 };
 use super::settle::{close_task, has_unmerged_changes};
@@ -235,7 +236,7 @@ async fn create_subthread(
     spec: SubthreadSpec,
 ) -> Result<OrchTask, String> {
     let inherited_requested_node = if !parent.is_turbo_lead() {
-        parent
+        let inherited = parent
             .node_id
             .as_deref()
             .map(str::trim)
@@ -247,7 +248,8 @@ async fn create_subthread(
                     .map(str::trim)
                     .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
             })
-            .map(str::to_string)
+            .map(str::to_string);
+        inherited_node_unless_excluded(state, inherited)
     } else {
         None
     };
@@ -288,7 +290,10 @@ async fn create_subthread(
                 &task.id,
                 UpdateOrchTaskParams {
                     autonomy_mode: Some(AutonomyMode::Full),
-                    requested_node_id: Some(parent.requested_node_id.clone()),
+                    requested_node_id: Some(inherited_node_unless_excluded(
+                        state,
+                        parent.requested_node_id.clone(),
+                    )),
                     ..Default::default()
                 },
             )?;

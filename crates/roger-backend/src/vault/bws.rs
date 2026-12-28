@@ -2,11 +2,15 @@ use roger_protocol::{VaultProjectSummary, VaultSecretMeta};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::process::Command;
+
+const BWS_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct BwsClient {
     bin_override: Option<PathBuf>,
+    pub(super) timeout: Duration,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,7 +47,10 @@ impl Default for BwsClient {
 
 impl BwsClient {
     pub fn new(bin_override: Option<PathBuf>) -> Self {
-        Self { bin_override }
+        Self {
+            bin_override,
+            timeout: BWS_TIMEOUT,
+        }
     }
 
     pub fn resolve_bin(&self) -> PathBuf {
@@ -86,9 +93,13 @@ impl BwsClient {
             .env_remove("ROGER_AUTH_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
-        let output = cmd.output().await.map_err(|err| {
+        let finished = tokio::time::timeout(self.timeout, cmd.output())
+            .await
+            .map_err(|_| format!("bws timed out after {:?}", self.timeout))?;
+        let output = finished.map_err(|err| {
             let msg = format!("Failed to invoke bws ({}): {err}", bin.display());
             sanitize_error(&msg, token, redact_values)
         })?;
@@ -131,8 +142,7 @@ impl BwsClient {
             args.push(pid);
         }
         let raw = self.run_json(token, &args, &[]).await?;
-        serde_json::from_str(&raw)
-            .map_err(|err| sanitize_error(&format!("Failed to parse bws secrets: {err}"), token, &[]))
+        serde_json::from_str(&raw).map_err(|err| parse_error("secrets", &err))
     }
 
     pub async fn upsert_secret(
@@ -145,8 +155,7 @@ impl BwsClient {
     ) -> Result<VaultSecretMeta, String> {
         let existing = self
             .list_secrets(token, Some(project_id))
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .find(|s| s.key == key);
 
@@ -166,13 +175,8 @@ impl BwsClient {
             self.run_json(token, &args, &[value]).await?
         };
 
-        let created: BwsSecretRecord = serde_json::from_str(&raw).map_err(|err| {
-            sanitize_error(
-                &format!("Failed to parse bws upsert response: {err}"),
-                token,
-                &[value],
-            )
-        })?;
+        let created: BwsSecretRecord =
+            serde_json::from_str(&raw).map_err(|err| parse_error("upsert response", &err))?;
         Ok(VaultSecretMeta {
             id: created.id,
             key: created.key,
@@ -180,6 +184,15 @@ impl BwsClient {
             backend: "bitwarden".to_string(),
         })
     }
+}
+
+// why: serde quotes the offending input in its message, which here can be a secret value.
+fn parse_error(what: &str, err: &serde_json::Error) -> String {
+    format!(
+        "Failed to parse bws {what} at line {}, column {}",
+        err.line(),
+        err.column()
+    )
 }
 
 pub fn sanitize_error(raw: &str, token: &str, secrets: &[&str]) -> String {

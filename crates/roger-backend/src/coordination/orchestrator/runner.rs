@@ -9,13 +9,17 @@ use super::fallback::{self, Retarget};
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
+use super::vault_cards;
 use super::types::{
     compact_single_line, ConflictResolution, LoopPhase, LoopStopReason, OrchEvent, OrchLoopState,
     OrchTask, OrchTaskMessage, OrchTaskStatus,
 };
 use crate::db::Database;
 use crate::app::AppState;
-use crate::models::{AppSettings, Attachment, ChatMessage, Project, ToolCallRecord};
+use crate::models::{
+    excluded_node_refusal, is_node_excluded, AppSettings, Attachment, ChatMessage, Project,
+    ToolCallRecord,
+};
 use crate::runtime::acp_manager::{AcpStreamEvent, AcpTurnRequest};
 use crate::workspace::git_diff;
 use serde::Serialize;
@@ -726,6 +730,56 @@ pub(super) async fn spawn_pinned_task_turn(
 
 /// Starts a turn on new instructions, which end any conflict resolution: the work changed, so it
 /// must not merge by itself any more.
+pub const EXCLUDED_NODE_MARKER: &str = "is excluded, so no new work starts there";
+
+const LOCAL_MACHINE_NAME: &str = "This Mac";
+
+fn node_is_auto(node_id: &str) -> bool {
+    node_id.is_empty() || node_id.eq_ignore_ascii_case("auto")
+}
+
+pub(crate) fn refuse_if_excluded(state: &AppState, node_id: Option<&str>) -> Result<(), String> {
+    let node_id = match node_id.map(str::trim) {
+        Some(id) if node_is_auto(id) => return Ok(()),
+        Some(id) => id,
+        None => "local",
+    };
+    let settings = state.db.get_settings().unwrap_or_default();
+    if !is_node_excluded(&settings.node_routing_excluded_nodes, node_id) {
+        return Ok(());
+    }
+    let name = if node_id.eq_ignore_ascii_case("local") {
+        LOCAL_MACHINE_NAME.to_string()
+    } else {
+        state
+            .db
+            .get_worker_node(node_id)
+            .ok()
+            .flatten()
+            .map_or_else(|| node_id.to_string(), |node| node.name)
+    };
+    Err(excluded_node_refusal(&name))
+}
+
+pub(crate) fn inherited_node_unless_excluded(
+    state: &AppState,
+    node_id: Option<String>,
+) -> Option<String> {
+    node_id.filter(|id| node_is_auto(id) || refuse_if_excluded(state, Some(id)).is_ok())
+}
+
+fn thread_machine(task: &OrchTask) -> Option<&str> {
+    [&task.node_id, &task.requested_node_id]
+        .into_iter()
+        .filter_map(|value| value.as_deref().map(str::trim))
+        .find(|id| !node_is_auto(id))
+}
+
+fn refuse_follow_up_on_excluded_machine(state: &AppState, task: &OrchTask) -> Result<(), String> {
+    refuse_if_excluded(state, thread_machine(task))
+        .map_err(|refusal| format!("{refusal} Move this thread to another machine, or include the machine again."))
+}
+
 pub async fn spawn_task_turn_with_attachments(
     state: AppState,
     task_id: String,
@@ -761,6 +815,7 @@ pub async fn send_or_queue_task_message(
         return Err(refusal);
     }
     super::home::must_run_here(&state.db, &task_id)?;
+    refuse_follow_up_on_excluded_machine(&state, &existing)?;
     let queued = state
         .orchestrator
         .while_task_busy(&task_id, || {
@@ -1158,6 +1213,9 @@ async fn start_turn(
         return Err(refusal);
     }
     super::home::must_run_here(&state.db, &task_id)?;
+    if !after_restart {
+        refuse_follow_up_on_excluded_machine(&state, &existing)?;
+    }
     if state.orchestrator.is_task_busy(&task_id).await {
         return Err(format!("Task '{task_id}' is already running"));
     }
@@ -1440,22 +1498,16 @@ async fn start_turn(
                     .await
             })
         } else {
-            let mut vault_keys: Vec<String> = project
-                .as_ref()
-                .map(|p| p.vault_secret_keys.clone())
-                .unwrap_or_default();
-            for key in &task.vault_secret_keys {
-                if !vault_keys.contains(key) {
-                    vault_keys.push(key.clone());
-                }
+            let (env_overrides, missing_note) = Box::pin(vault_cards::resolve_turn_secrets(
+                &state,
+                &task,
+                project.as_ref(),
+            ))
+            .await;
+            if let Some(note) = &missing_note {
+                context_block.push_str("\n\n");
+                context_block.push_str(note);
             }
-            let project_vault_id = project
-                .as_ref()
-                .and_then(|p| p.vault_project_id.as_deref());
-            let env_overrides = state
-                .vault
-                .resolve_env_for_keys(&vault_keys, project_vault_id)
-                .await;
             let turn_req = AcpTurnRequest {
                 chat_id: task.id.clone(),
                 agent_id: task.agent_id.clone(),
@@ -1472,7 +1524,14 @@ async fn start_turn(
             };
             let retarget = {
                 let (state, task_id) = (state.clone(), task.id.clone());
-                move || async move { retarget_thread(&state, &task_id).await }
+                move || async move {
+                    let mut next = retarget_thread(&state, &task_id).await?;
+                    if let Some(note) = missing_note {
+                        next.context_block.push_str("\n\n");
+                        next.context_block.push_str(&note);
+                    }
+                    Some(next)
+                }
             };
             let st = state.clone();
             tokio::spawn(async move {

@@ -42,6 +42,7 @@ pub fn build_vault_card(
     let head_kind = match vault_card.kind {
         VaultCardKind::RequestSecret => "Request secret",
         VaultCardKind::AddToVault => "Add to vault",
+        VaultCardKind::AllowStored => "Allow stored key",
     };
 
     let mut details = vec![badge(&vault_card.key, Tone::Accent, tokens)];
@@ -88,6 +89,16 @@ pub fn build_vault_card(
                 .child(view.project_id_block())
                 .child(view.grant_checkbox());
         }
+        VaultCardKind::AllowStored => {
+            content = content
+                .child(prose(
+                    "This key is already in your vault. Allow it and this thread gets it without you pasting it again.",
+                    12.5,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                ))
+                .child(view.grant_checkbox());
+        }
     }
 
     let dismiss_id = format!("vault-card:{}:dismiss", vault_card.id);
@@ -114,9 +125,14 @@ pub fn build_vault_card(
             .enabled(!busy)
             .build(ctx)]
         }
-        VaultCardKind::AddToVault => {
+        VaultCardKind::AddToVault | VaultCardKind::AllowStored => {
             let approve_id = format!("vault-card:{}:approve", vault_card.id);
-            let approve_label = if busy { "Adding…" } else { "Add to Vault" };
+            let approve_label = match (&vault_card.kind, busy) {
+                (VaultCardKind::AllowStored, true) => "Allowing…",
+                (VaultCardKind::AllowStored, false) => "Allow",
+                (_, true) => "Adding…",
+                (_, false) => "Add to Vault",
+            };
             vec![CardButton::new(
                 &approve_id,
                 approve_label,
@@ -268,7 +284,7 @@ impl Card<'_, '_> {
         let field_id = vault_card_project_field(&self.card.id);
         let on_submit = match self.card.kind {
             VaultCardKind::RequestSecret => VaultCardAction::Submit,
-            VaultCardKind::AddToVault => VaultCardAction::Approve,
+            VaultCardKind::AddToVault | VaultCardKind::AllowStored => VaultCardAction::Approve,
         };
         let editor = text_field(
             ctx.ui,
@@ -405,7 +421,7 @@ impl Card<'_, '_> {
         } else {
             tokens.bg_surface
         };
-        let title = "Allow for project (grant to this repo's threads)";
+        let title = "Allow for every thread in this project";
         let option = Element::row(Role::Switch)
             .with_test_id(id)
             .with_label(title)

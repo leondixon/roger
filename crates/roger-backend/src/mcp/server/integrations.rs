@@ -153,7 +153,10 @@ pub async fn handle_integrations_mcp(
     handle_mcp_http(SERVER_NAME, &tools, body, move |name, args| {
         let state = state.clone();
         let auth = auth.clone();
-        async move { execute_tool(&state, &auth, &name, args).await }
+        async move {
+            let args = super::redact_agent_args(&state, &auth, args);
+            execute_tool(&state, &auth, &name, args).await
+        }
     })
     .await
 }

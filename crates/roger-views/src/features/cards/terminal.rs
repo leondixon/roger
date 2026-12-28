@@ -237,6 +237,9 @@ impl<'a, 'b> Card<'a, 'b> {
 
     fn handover_parts(&self) -> Vec<Element> {
         let mut parts = Vec::new();
+        if !self.card.expected_keys.is_empty() {
+            parts.push(self.expected_keys_row());
+        }
         if !self.can_hand_over() {
             return parts;
         }
@@ -484,6 +487,46 @@ impl<'a, 'b> Card<'a, 'b> {
         frame.child(crate::features::inspector::terminal::view(ctx, terminal_id))
     }
 
+    fn expected_keys_row(&self) -> Element {
+        let tokens = self.ctx.tokens;
+        let waiting: Vec<&str> = self
+            .card
+            .expected_keys
+            .iter()
+            .filter(|key| !self.card.passed_keys.contains(key))
+            .map(String::as_str)
+            .collect();
+        let thread = self
+            .card
+            .source_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or("the asking thread");
+        let mut column = Element::column(Role::Region)
+            .with_test_id(format!("terminal-card-expected-keys:{}", self.card.id))
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
+        if !waiting.is_empty() {
+            column = column.child(prose(
+                format!(
+                    "When the command writes {}, Roger passes it straight to “{thread}” and no other chat.",
+                    waiting.join(", ")
+                ),
+                12.5,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            ));
+        }
+        if !self.card.passed_keys.is_empty() {
+            let mut pills = row();
+            for key in &self.card.passed_keys {
+                pills = pills.child(badge(format!("Passed: {key}"), Tone::Success, tokens));
+            }
+            column = column.child(pills);
+        }
+        column
+    }
+
     fn shared_keys_row(&self) -> Element {
         let tokens = self.ctx.tokens;
         let mut pills = Element::row(Role::Region)
@@ -574,10 +617,16 @@ impl<'a, 'b> Card<'a, 'b> {
             .with_border(Border::new(1.0, tokens.border_medium))
             .with_radius(tokens.radius_md)
             .child(label(
-                "Share environment variable with agents on this machine",
+                "Share with every chat on this machine",
                 12.0,
                 FontWeight::SemiBold,
                 tokens.text_primary,
+            ))
+            .child(prose(
+                "Kept in memory until Roger restarts there. To keep a key, save it to the vault instead.",
+                12.0,
+                FontWeight::Regular,
+                tokens.text_muted,
             ))
             .child(
                 Element::row(Role::Region)

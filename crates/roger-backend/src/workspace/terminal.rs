@@ -379,15 +379,7 @@ fn spawn_pty_process(
     Ok((master_fd, read_fd, child))
 }
 
-pub(crate) fn spawn_pty_shell(
-    cwd: &str,
-    cols: u16,
-    rows: u16,
-) -> Result<(RawFd, RawFd, Child), String> {
-    spawn_pty_shell_with_env(cwd, cols, rows, &[])
-}
-
-fn spawn_pty_shell_with_env(
+pub(crate) fn spawn_pty_shell_with_env(
     cwd: &str,
     cols: u16,
     rows: u16,
@@ -690,7 +682,7 @@ impl TerminalManager {
         self.create_session_with_env(req, &[]).await
     }
 
-    async fn create_session_with_env(
+    pub(crate) async fn create_session_with_env(
         &self,
         req: CreateTerminalReq,
         extra_env: &[(&str, &str)],
@@ -705,9 +697,9 @@ impl TerminalManager {
 
         let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, extra_env)?;
         let child_pid = child.id();
-        // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell`.
+        // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell_with_env`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
-        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell`.
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell_with_env`.
         let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
