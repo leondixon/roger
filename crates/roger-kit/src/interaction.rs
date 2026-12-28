@@ -14,7 +14,7 @@ use crate::selection::{on_link, press_target, PageSelection, Selected, Selection
 use roger_core::{
     Anchor, AnchorTo, Color, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
     HitRegion, ImeEvent, InputEvent, KeyCode, LayerKind, Modifiers, NativeAction, NodeId, PageExit, PaintCommand, Point,
-    PointerButton, ResolvedTokens, Role, TextMeasurer, UiAction, UiCommand,
+    PointerButton, ResolvedTokens, Role, ScrollAxis, TextMeasurer, UiAction, UiCommand,
 };
 use roger_text::select::SelectionMap;
 use serde::{Deserialize, Serialize};
@@ -1842,6 +1842,12 @@ impl Interaction {
             state.reveal = false;
             return true;
         }
+        let sideways = dx == 0.0
+            && frame
+                .interaction
+                .scroll(&id)
+                .is_some_and(|region| region.axis == ScrollAxis::Horizontal);
+        let (dx, dy) = if sideways { (dy, 0.0) } else { (dx, dy) };
         let smooth = !precise && !self.motion.reduced;
         let state = self.scroll.entry(&id);
         if smooth {

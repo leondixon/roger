@@ -27,7 +27,8 @@ use roger_core::{
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, badge, hstack, label, scroll_area, scroll_axis, scroll_into_view, Tone,
+    autonomy_toggle, badge, hstack, label, scroll_area, scroll_axis, scroll_into_view,
+    steady_scrollbar, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchPlanSideChat, OrchTask};
@@ -287,6 +288,8 @@ fn deck_is_over_orbit(ctx: &RenderCtx<'_>) -> bool {
     )
 }
 
+const SCROLLBAR_LANE: f32 = 8.0;
+
 fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) -> Element {
     let tokens = ctx.tokens;
     let pills_scroll = scroll_area(ctx.ui, "deck-pills", tokens);
@@ -304,11 +307,11 @@ fn build_deck_nav(ctx: &RenderCtx<'_>, cards: &[DeckCard], active_idx: usize) ->
                 .min_w(0.0)
                 .gap(4.0)
                 .align(Align::Center)
+                .padding(Edges::new(0.0, 0.0, SCROLLBAR_LANE, 0.0))
+                .margin(Edges::new(0.0, 0.0, -SCROLLBAR_LANE, 0.0))
                 .clip(),
         );
-    if let Some(scroll) = pills.interact_mut().scroll.as_mut() {
-        scroll.thumb = Color::TRANSPARENT;
-    }
+    pills = steady_scrollbar(pills, ctx.ui, tokens);
 
     for (idx, card) in cards.iter().enumerate() {
         let test_id = format!("deck-tab-{idx}");
