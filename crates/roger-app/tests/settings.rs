@@ -554,6 +554,7 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
         protocol_version: 2,
         os: "macos".into(),
         arch: "aarch64".into(),
+        ..Default::default()
     };
 
     let mut state = seeded();
@@ -706,4 +707,95 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
         ]),
     );
     shots(&mut app, "hub-needs-update");
+}
+
+#[test]
+fn protected_manual_build_mismatches_show_profile_paused_banner_and_match_hub_build_button() {
+    let hub_build = WorkerHubBuildInfo {
+        version: "0.1.0-alpha.1".into(),
+        commit: Some("efc744699999".into()),
+        build_profile: Some("debug".into()),
+        build_id: Some("a77cb2cd00001111".into()),
+        protocol_version: 2,
+        os: "macos".into(),
+        arch: "aarch64".into(),
+        ..Default::default()
+    };
+
+    let mut state = seeded();
+    state.workers = vec![
+        WorkerNodeView {
+            id: "studio".into(),
+            name: "Studio Mac".into(),
+            tailscale_url: "http://studio:4820".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            mismatch: Some(WorkerMismatchKind::DifferentProfile),
+            capabilities: WorkerCapabilities {
+                worker_version: Some("0.1.0-alpha.1".into()),
+                commit: Some("efc744699999".into()),
+                build_profile: Some("release".into()),
+                build_id: Some("87984a1012345678".into()),
+                protocol_version: Some(2),
+                os: Some("macos".into()),
+                arch: Some("aarch64".into()),
+                ..Default::default()
+            },
+            hub_build: Some(hub_build.clone()),
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "mini".into(),
+            name: "Mac Mini".into(),
+            tailscale_url: "http://mini:4820".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            mismatch: Some(WorkerMismatchKind::WorkerNewer),
+            capabilities: WorkerCapabilities {
+                worker_version: Some("0.2.0".into()),
+                commit: Some("abcdef123456".into()),
+                build_profile: Some("release".into()),
+                build_id: Some("1122334455667788".into()),
+                protocol_version: Some(2),
+                os: Some("macos".into()),
+                arch: Some("aarch64".into()),
+                ..Default::default()
+            },
+            hub_build: Some(hub_build),
+            ..Default::default()
+        },
+    ];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1400.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-build-compare-studio", "label_contains": "v0.1.0-alpha.1 · efc7446 · release · build 87984a10" },
+            { "op": "assert_node", "test_id": "worker-build-compare-studio", "label_contains": "v0.1.0-alpha.1 · efc7446 · debug · build a77cb2cd" },
+            { "op": "assert_node", "test_id": "worker-update-state-studio", "label_contains": "Auto-update is paused; click Match Hub Build to replace it." },
+            { "op": "assert_node", "test_id": "worker-upgrade-studio", "label_contains": "Match Hub Build" },
+            { "op": "assert_node", "test_id": "worker-update-state-mini", "label_contains": "Auto-update is paused to avoid downgrading; click Match Hub Build to replace it." },
+            { "op": "assert_node", "test_id": "worker-upgrade-mini", "label_contains": "Match Hub Build" }
+        ]),
+    );
+
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("Different profile"), "{tree}");
+    assert!(tree.contains("Newer Roger"), "{tree}");
+    assert!(!tree.contains("Update Roger"), "{tree}");
+
+    assert_eq!(
+        clicked(&mut app, "worker-upgrade-studio"),
+        UiAction::Run(Box::new(ApiCommand::from(WorkerCommand::Upgrade {
+            id: "studio".into()
+        })))
+    );
+    assert_eq!(
+        clicked(&mut app, "worker-upgrade-mini"),
+        UiAction::Run(Box::new(ApiCommand::from(WorkerCommand::Upgrade {
+            id: "mini".into()
+        })))
+    );
 }

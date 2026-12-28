@@ -1560,7 +1560,7 @@ impl WorkerNodeManager {
         state: &AppState,
         rec: &WorkerNodeRecord,
         hub_build: &WorkerHubBuildInfo,
-        _mismatch: WorkerMismatchKind,
+        mismatch: WorkerMismatchKind,
     ) -> bool {
         let target_build = hub_build.build_id.as_deref();
         let can_push = self_update::can_push_binary(&rec.capabilities, hub_build);
@@ -1593,6 +1593,17 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
+            } else if tracker.state == WorkerUpdateState::Uploading {
+                Action::None { publish: changed }
+            } else if mismatch.is_protected_manual_build() {
+                if tracker.state != WorkerUpdateState::Idle
+                    || tracker.error.is_some()
+                    || tracker.next_retry_at.is_some()
+                {
+                    tracker.reset_for_build(target_build.map(str::to_string));
+                    changed = true;
+                }
+                Action::None { publish: changed }
             } else if !can_push {
                 let reason = unsupported_reason(&rec.capabilities, hub_build);
                 if tracker.state != WorkerUpdateState::Unsupported
@@ -1614,8 +1625,6 @@ impl WorkerNodeManager {
                     tracker.updated_at = Utc::now().to_rfc3339();
                     changed = true;
                 }
-                Action::None { publish: changed }
-            } else if tracker.state == WorkerUpdateState::Uploading {
                 Action::None { publish: changed }
             } else if !rec.auto_sync_configs {
                 if tracker.state == WorkerUpdateState::WaitingForIdle {
@@ -3989,6 +3998,10 @@ mod tests {
             capabilities: WorkerCapabilities {
                 build_id: None,
                 commit: None,
+                build_profile: None,
+                commit_epoch: None,
+                built_at_epoch: None,
+                git_dirty: None,
                 protocol_version: None,
                 can_self_update: None,
                 agents: agents
@@ -5761,7 +5774,7 @@ mod tests {
     ) -> WorkerHeartbeat {
         WorkerHeartbeat {
             node_id: node_id.to_string(),
-            worker_version: "0.9.1".to_string(),
+            worker_version: "0.0.1".to_string(),
             protocol_version,
             hostname: "mini-host".to_string(),
             os: std::env::consts::OS.to_string(),
@@ -5879,13 +5892,14 @@ mod tests {
             false,
         );
 
-        let hb = make_test_heartbeat(
+        let mut hb = make_test_heartbeat(
             "node_legacy",
             0,
             None,
             WORKER_PROTOCOL_VERSION,
             Some(true),
         );
+        hb.worker_version = "0.9.1".to_string();
         state
             .workers
             .handle_heartbeat(&state, "node_legacy", hb)
@@ -6231,6 +6245,10 @@ mod tests {
             version: env!("CARGO_PKG_VERSION").to_string(),
             commit: None,
             build_id: Some(hub_build_id.clone()),
+            build_profile: None,
+            commit_epoch: None,
+            built_at_epoch: None,
+            git_dirty: None,
             protocol_version: WORKER_PROTOCOL_VERSION,
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
@@ -6570,6 +6588,280 @@ mod tests {
             .await;
         assert!(state.workers.has_eligible_capacity(&state));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn classify_mismatch_protects_manual_builds_and_detects_hub_newer() {
+        let base_hub = || WorkerHubBuildInfo {
+            version: "0.1.0-alpha.1".to_string(),
+            commit: Some("aaaa11112222".to_string()),
+            build_id: Some("hub_build".to_string()),
+            build_profile: Some("debug".to_string()),
+            commit_epoch: Some(1_700_000_100),
+            built_at_epoch: Some(1_700_000_500),
+            git_dirty: Some(false),
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+        };
+
+        let base_caps = || WorkerCapabilities {
+            worker_version: Some("0.1.0-alpha.1".to_string()),
+            os: Some("macos".to_string()),
+            arch: Some("aarch64".to_string()),
+            build_id: Some("worker_build".to_string()),
+            commit: Some("aaaa11112222".to_string()),
+            build_profile: Some("debug".to_string()),
+            commit_epoch: Some(1_700_000_100),
+            built_at_epoch: Some(1_700_000_500),
+            git_dirty: Some(false),
+            protocol_version: Some(WORKER_PROTOCOL_VERSION),
+            can_self_update: Some(true),
+            ..Default::default()
+        };
+
+        let hub = base_hub();
+        let mut caps = base_caps();
+        caps.build_profile = Some("release".to_string());
+        caps.built_at_epoch = Some(1_700_000_200);
+        assert_eq!(
+            self_update::classify_mismatch(&caps, &hub),
+            Some(WorkerMismatchKind::DifferentProfile)
+        );
+
+        let mut dirty_same_commit = base_caps();
+        dirty_same_commit.build_profile = Some("release".to_string());
+        dirty_same_commit.git_dirty = Some(true);
+        dirty_same_commit.built_at_epoch = Some(1_700_000_200);
+        assert_eq!(
+            self_update::classify_mismatch(&dirty_same_commit, &hub),
+            Some(WorkerMismatchKind::DifferentProfile)
+        );
+
+        let mut worker_newer_semver = base_caps();
+        worker_newer_semver.worker_version = Some("0.1.0".to_string());
+        assert_eq!(
+            self_update::classify_mismatch(&worker_newer_semver, &hub),
+            Some(WorkerMismatchKind::WorkerNewer)
+        );
+
+        let mut worker_newer_commit = base_caps();
+        worker_newer_commit.commit = Some("bbbb33334444".to_string());
+        worker_newer_commit.commit_epoch = Some(1_700_000_200);
+        assert_eq!(
+            self_update::classify_mismatch(&worker_newer_commit, &hub),
+            Some(WorkerMismatchKind::WorkerNewer)
+        );
+
+        let mut worker_newer_built_at = base_caps();
+        worker_newer_built_at.built_at_epoch = Some(1_700_000_900);
+        assert_eq!(
+            self_update::classify_mismatch(&worker_newer_built_at, &hub),
+            Some(WorkerMismatchKind::WorkerNewer)
+        );
+
+        let mut hub_newer_commit = base_caps();
+        hub_newer_commit.commit = Some("999900001111".to_string());
+        hub_newer_commit.commit_epoch = Some(1_700_000_050);
+        assert_eq!(
+            self_update::classify_mismatch(&hub_newer_commit, &hub),
+            Some(WorkerMismatchKind::BuildMismatch)
+        );
+
+        let mut legacy_worker = base_caps();
+        legacy_worker.commit = None;
+        legacy_worker.build_profile = None;
+        legacy_worker.commit_epoch = None;
+        legacy_worker.built_at_epoch = None;
+        legacy_worker.git_dirty = None;
+        assert_eq!(
+            self_update::classify_mismatch(&legacy_worker, &hub),
+            Some(WorkerMismatchKind::BuildMismatch)
+        );
+
+        let mut ambiguous_worker = base_caps();
+        ambiguous_worker.commit = Some("cccc55556666".to_string());
+        ambiguous_worker.commit_epoch = None;
+        ambiguous_worker.built_at_epoch = None;
+        assert_eq!(
+            self_update::classify_mismatch(&ambiguous_worker, &hub),
+            Some(WorkerMismatchKind::DifferentBuild)
+        );
+
+        let mut cross_platform_clean = base_caps();
+        cross_platform_clean.os = Some("linux".to_string());
+        assert_eq!(self_update::classify_mismatch(&cross_platform_clean, &hub), None);
+
+        let mut cross_platform_dirty = cross_platform_clean;
+        cross_platform_dirty.git_dirty = Some(true);
+        assert_eq!(
+            self_update::classify_mismatch(&cross_platform_dirty, &hub),
+            Some(WorkerMismatchKind::PlatformMismatch)
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_auto_update_protects_manual_builds_while_allowing_manual_update() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(15), Duration::from_millis(80));
+        let hub_build_id = self_update::build_id().unwrap().to_string();
+        let build_for_reader = hub_build_id.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            Ok((b"fake-binary".to_vec(), build_for_reader.clone()))
+        })));
+
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+        let body_err = Arc::new(std::sync::Mutex::new(None));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (addr, server) =
+            spawn_mock_update_endpoint(status.clone(), body_err.clone(), hits.clone()).await;
+
+        insert_worker_in_db(
+            &state,
+            "node_protected",
+            "Protected Mini",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+        let rec = state
+            .db
+            .get_worker_node("node_protected")
+            .unwrap()
+            .unwrap();
+        let hub = WorkerHubBuildInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            commit: Some("aaaa11112222".to_string()),
+            build_id: Some(hub_build_id.clone()),
+            build_profile: Some("debug".to_string()),
+            commit_epoch: Some(1_700_000_100),
+            built_at_epoch: Some(1_700_000_500),
+            git_dirty: Some(false),
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+        };
+
+        let mut events_rx = state.events.subscribe();
+        for kind in [
+            WorkerMismatchKind::DifferentProfile,
+            WorkerMismatchKind::WorkerNewer,
+            WorkerMismatchKind::DifferentBuild,
+        ] {
+            {
+                let mut guard = state.workers.update_trackers.lock().unwrap();
+                let tracker = guard
+                    .entry("node_protected".to_string())
+                    .or_insert_with(|| NodeUpdateTracker::new(Some(hub_build_id.clone())));
+                tracker.state = WorkerUpdateState::WaitingForIdle;
+                tracker.error = Some("stale error".to_string());
+            }
+            let _ = drain_worker_update_states(&mut events_rx, "node_protected");
+
+            let published = state
+                .workers
+                .reconcile_auto_update(&state, &rec, &hub, kind)
+                .await;
+            assert!(published, "expected publish when resetting tracker for {kind:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+            let view = state.workers.view_for_record(
+                &state,
+                state.db.get_worker_node("node_protected").unwrap().unwrap(),
+            );
+            assert_eq!(view.update_status.state, WorkerUpdateState::Idle);
+            assert_eq!(view.update_status.error, None);
+            assert_eq!(
+                drain_worker_update_states(&mut events_rx, "node_protected"),
+                vec![WorkerUpdateState::Idle]
+            );
+        }
+
+        let manual_view = state
+            .workers
+            .update_node(&state, "node_protected")
+            .await
+            .unwrap();
+        assert_eq!(
+            manual_view.update_status.state,
+            WorkerUpdateState::Restarting
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        state
+            .workers
+            .mark_node_offline(&state, "node_protected", "restarting")
+            .await;
+        state.workers.on_worker_reconnected(&state, "node_protected");
+        state
+            .workers
+            .reconcile_auto_update(&state, &rec, &hub, WorkerMismatchKind::DifferentProfile)
+            .await;
+        let failed_after_manual = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_protected").unwrap().unwrap(),
+        );
+        assert_eq!(
+            failed_after_manual.update_status.state,
+            WorkerUpdateState::Failed
+        );
+
+        state.db.delete_worker_node("node_protected").unwrap();
+        insert_worker_in_db(
+            &state,
+            "node_older",
+            "Older Mini",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+        let mut older_hb = make_test_heartbeat(
+            "node_older",
+            0,
+            Some("older_build"),
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        older_hb.worker_version = env!("CARGO_PKG_VERSION").to_string();
+        older_hb.commit = Some("000011112222".to_string());
+        older_hb.capabilities.commit_epoch = Some(1);
+        older_hb.capabilities.build_profile = self_update::build_profile();
+        older_hb.capabilities.git_dirty = Some(false);
+        state
+            .workers
+            .handle_heartbeat(&state, "node_older", older_hb)
+            .await;
+        wait_for_update_state(&state, "node_older", WorkerUpdateState::Restarting).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        state.db.delete_worker_node("node_older").unwrap();
+        insert_worker_in_db(
+            &state,
+            "node_legacy_auto",
+            "Legacy Auto Mini",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+        let mut legacy_hb = make_test_heartbeat(
+            "node_legacy_auto",
+            0,
+            Some("legacy_build"),
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        legacy_hb.worker_version = env!("CARGO_PKG_VERSION").to_string();
+        legacy_hb.commit = None;
+        state
+            .workers
+            .handle_heartbeat(&state, "node_legacy_auto", legacy_hb)
+            .await;
+        wait_for_update_state(&state, "node_legacy_auto", WorkerUpdateState::Restarting).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        server.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

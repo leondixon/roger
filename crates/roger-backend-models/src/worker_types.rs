@@ -69,6 +69,14 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub commit: Option<String>,
     #[serde(default)]
+    pub build_profile: Option<String>,
+    #[serde(default)]
+    pub commit_epoch: Option<i64>,
+    #[serde(default)]
+    pub built_at_epoch: Option<i64>,
+    #[serde(default)]
+    pub git_dirty: Option<bool>,
+    #[serde(default)]
     pub protocol_version: Option<u32>,
     #[serde(default)]
     pub can_self_update: Option<bool>,
