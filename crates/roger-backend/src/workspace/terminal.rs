@@ -413,7 +413,7 @@ pub(crate) fn run_pty_batch_reader(mut read_file: File, mut on_batch: impl FnMut
                         continue;
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
@@ -449,7 +449,7 @@ pub(crate) fn run_pty_batch_reader(mut read_file: File, mut on_batch: impl FnMut
                     break;
                 }
                 Ok(n) => pending.extend_from_slice(&buf[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => {
                     eof = true;
                     break;

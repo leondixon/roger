@@ -1111,3 +1111,127 @@ fn worker_pair_card_renders_and_dispatches_probe_and_pair() {
         }]
     );
 }
+
+fn sent_run(app: &mut TestHarness<impl ViewRenderer>) -> Vec<RunCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(cmd) => match *cmd {
+                ApiCommand::Run(run) => Some(run),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn terminal_card_renders_states_handover_and_dispatches_commands() {
+    let mut ready_state = live();
+    ready_state.features.settings.terminal_cards = vec![TerminalCard {
+        id: "tc1".into(),
+        target: TerminalTarget::Worker {
+            node_id: "wkr_omarchy".into(),
+        },
+        machine_name: "omarchy".into(),
+        account: Some("leon@omarchy".into()),
+        reason: "Unlock Bitwarden vault for deploy".into(),
+        command: Some("bw unlock".into()),
+        source_task_id: Some("otask_1".into()),
+        source_title: Some("Deploy service".into()),
+        state: TerminalCardStatus::Ready,
+        ..Default::default()
+    }];
+    let mut ready_app = harness(ready_state);
+    run(
+        &mut ready_app,
+        json!([
+            { "op": "assert_node", "test_id": "terminal-card-ready:tc1" },
+            { "op": "assert_node", "test_id": "terminal-card-command:tc1" },
+            { "op": "assert_node", "test_id": "terminal-card-start:tc1" },
+            { "op": "assert_node", "test_id": "terminal-card-dismiss:tc1" }
+        ]),
+    );
+    shots(&mut ready_app, "terminal-card-ready");
+    sent_run(&mut ready_app);
+    run(
+        &mut ready_app,
+        json!([{ "op": "click", "test_id": "terminal-card-start:tc1" }]),
+    );
+    assert!(matches!(
+        sent_run(&mut ready_app).as_slice(),
+        [RunCommand::StartTerminalCard { id, .. }] if id == "tc1"
+    ));
+
+    let mut live_state = live();
+    live_state.apply_server_event(ServerEvent::OrchestratorEvent(
+        OrchEvent::TerminalCardUpdated {
+            update: TerminalCardUpdate {
+                card_id: "tc2".into(),
+                card: Some(Box::new(TerminalCard {
+                    id: "tc2".into(),
+                    target: TerminalTarget::Worker {
+                        node_id: "wkr_omarchy".into(),
+                    },
+                    machine_name: "omarchy".into(),
+                    account: Some("leon@omarchy".into()),
+                    reason: "Unlock Bitwarden vault".into(),
+                    command: Some("bw unlock".into()),
+                    state: TerminalCardStatus::Live {
+                        terminal_id: "term_live_1".into(),
+                    },
+                    ..Default::default()
+                })),
+            },
+        },
+    ));
+    live_state.apply_server_event(ServerEvent::TerminalOutput {
+        id: "term_live_1".into(),
+        data_b64: "R28gdG8gaHR0cHM6Ly9hY2NvdW50cy5nb29nbGUuY29tL28vb2F1dGgyL2F1dGg/Y29kZT0xMjMK"
+            .into(),
+    });
+    let mut live_app = harness(live_state);
+    run(
+        &mut live_app,
+        json!([
+            { "op": "assert_node", "test_id": "terminal-card-frame:tc2" },
+            { "op": "assert_node", "test_id": "terminal-card-handover-toggle:tc2" },
+            { "op": "assert_node", "test_id": "terminal-card-end:tc2" },
+            { "op": "assert_node", "test_id": "terminal-card-done:tc2" }
+        ]),
+    );
+    shots(&mut live_app, "terminal-card-live");
+    run(
+        &mut live_app,
+        json!([
+            { "op": "click", "test_id": "terminal-card-handover-toggle:tc2" },
+            { "op": "assert_node", "test_id": "terminal-card-handover-drawer:tc2" }
+        ]),
+    );
+    shots(&mut live_app, "terminal-card-handover");
+
+    let mut ended_state = live();
+    ended_state.features.settings.terminal_cards = vec![TerminalCard {
+        id: "tc3".into(),
+        target: TerminalTarget::Local,
+        machine_name: "This Mac".into(),
+        reason: "Authenticate gcloud".into(),
+        state: TerminalCardStatus::Ended {
+            reason: TerminalEndReason::Exited,
+            exit_code: Some(0),
+        },
+        handed_over_keys: vec!["BW_SESSION".into()],
+        ..Default::default()
+    }];
+    let mut ended_app = harness(ended_state);
+    run(
+        &mut ended_app,
+        json!([
+            { "op": "assert_node", "test_id": "terminal-card-ended:tc3" },
+            { "op": "assert_node", "test_id": "terminal-card-shared-keys:tc3" },
+            { "op": "assert_node", "test_id": "terminal-card-start:tc3" },
+            { "op": "assert_node", "test_id": "terminal-card-done:tc3" }
+        ]),
+    );
+    shots(&mut ended_app, "terminal-card-ended");
+}

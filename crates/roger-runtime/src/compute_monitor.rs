@@ -1248,7 +1248,7 @@ fn detect_gpu_identity(_cpu_model: Option<&str>) -> (Option<String>, Option<u64>
     (None, None)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(all(not(target_os = "linux"), not(test)), expect(dead_code, reason = "only used on linux"))]
 fn parse_nvidia_smi_gpu_info(text: &str) -> Option<(Option<String>, Option<u64>)> {
     let mut best: Option<(String, Option<u64>)> = None;
     for line in text.lines() {

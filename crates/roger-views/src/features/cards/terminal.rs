@@ -345,12 +345,17 @@ impl Card<'_, '_> {
     fn terminal_frame(&self, terminal_id: &str, reconnecting: bool) -> Element {
         let ctx = self.ctx;
         let tokens = ctx.tokens;
+        let min_height = if ctx.state.terminal_card_draft(&self.card.id).handover_open {
+            180.0
+        } else {
+            360.0
+        };
         let mut frame = Element::column(Role::Region)
             .with_test_id(format!("terminal-card-frame:{}", self.card.id))
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .min_h(360.0)
+                    .min_h(min_height)
                     .grow(1.0)
                     .clip(),
             )

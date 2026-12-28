@@ -42,9 +42,11 @@ struct LinkInner {
     stop_tx: watch::Sender<bool>,
 }
 
+type LinkMap = Arc<Mutex<HashMap<String, Arc<Mutex<LinkInner>>>>>;
+
 #[derive(Clone, Default)]
 pub struct RemoteTerminalRelay {
-    links: Arc<Mutex<HashMap<String, Arc<Mutex<LinkInner>>>>>,
+    links: LinkMap,
 }
 
 impl RemoteTerminalRelay {
@@ -197,11 +199,7 @@ impl RemoteTerminalRelay {
         }
     }
 
-    fn remove_and_wipe(
-        &self,
-        links: &Arc<Mutex<HashMap<String, Arc<Mutex<LinkInner>>>>>,
-        terminal_id: &str,
-    ) {
+    fn remove_and_wipe(&self, links: &LinkMap, terminal_id: &str) {
         if let Some(link) = links
             .lock()
             .unwrap_or_else(|e| e.into_inner())

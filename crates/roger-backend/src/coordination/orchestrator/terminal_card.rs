@@ -1406,4 +1406,211 @@ mod tests {
         assert!(!disk.contains(secret));
         assert!(disk.contains("MY_API_KEY"));
     }
+
+    #[tokio::test]
+    async fn remote_worker_terminal_card_e2e_stream_privacy_handover_and_wakeup() {
+        use crate::worker::protocol::{WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus};
+        use crate::worker::server::{build_worker_router, WorkerServerConfig, WorkerServerState};
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use std::net::IpAddr;
+
+        let fx = setup_fixture().await;
+        let worker_dir = fx.tmp.join("worker_data");
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let worker_token = "rgw_e2e_terminal_token".to_string();
+        let node_id = "wkr_e2e_term".to_string();
+
+        let cfg = WorkerServerConfig {
+            node_id: node_id.clone(),
+            worker_name: "Omarchy Test".to_string(),
+            bind_ip: IpAddr::from([127, 0, 0, 1]),
+            port: 0,
+            data_dir: worker_dir.clone(),
+            token: worker_token.clone(),
+            max_concurrent_tasks: 2,
+            max_heavy_commands: 2,
+            register_mock_agent: false,
+            update_target: None,
+            source_dir: None,
+            allow_terminals: true,
+        };
+        let (worker_state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
+        let worker_app = build_worker_router(worker_state.clone());
+        let worker_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_addr = worker_listener.local_addr().unwrap();
+        let worker_handle = tokio::spawn(async move {
+            let _ = axum::serve(worker_listener, worker_app).await;
+            proxy_handle.abort();
+        });
+
+        let caps = WorkerCapabilities {
+            supports_terminal: true,
+            ..Default::default()
+        };
+        let now = Utc::now().to_rfc3339();
+        let secret_key = format!("worker/{node_id}/token");
+        fx.state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: node_id.clone(),
+                name: "Omarchy Test".into(),
+                tailscale_url: format!("http://{worker_addr}"),
+                token_secret_key: secret_key.clone(),
+                enabled: true,
+                auto_sync_configs: false,
+                routing_priority: 0,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: caps,
+                telemetry: Default::default(),
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: Some(now.clone()),
+                last_error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+        fx.state
+            .mcp
+            .secrets()
+            .set(&secret_key, &worker_token)
+            .unwrap();
+
+        let task = store::create_task(
+            &fx.state.db,
+            CreateOrchTaskParams {
+                title: "Deploy auth".into(),
+                goal: "Authenticate on Omarchy Test".into(),
+                agent_id: "claude".into(),
+                model: "sonnet".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let card = fx
+            .state
+            .terminal_cards
+            .create_card_ready(
+                &fx.state,
+                TerminalTarget::Worker {
+                    node_id: node_id.clone(),
+                },
+                "Run interactive login".into(),
+                None,
+                Some(task.id.clone()),
+                Some(task.title.clone()),
+            )
+            .unwrap();
+
+        let started: TerminalCard = fx
+            .client
+            .post(format!("{}/api/terminal-cards/{}/start", fx.base, card.id))
+            .json(&StartTerminalCardReq {
+                cols: Some(80),
+                rows: Some(24),
+            })
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let term_id = match started.state {
+            TerminalCardStatus::Live { terminal_id } => terminal_id,
+            other => panic!("expected Live state, got {other:?}"),
+        };
+
+        let secret_marker = "PRIVATE_PTY_MARKER_88421";
+        let input_resp = fx
+            .client
+            .post(format!("{}/api/terminals/{term_id}/input", fx.base))
+            .json(&json!({ "data": format!("echo {secret_marker}\n") }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(input_resp.status(), StatusCode::OK);
+
+        let mut saw_marker = false;
+        for _ in 0..40 {
+            let buf: TerminalBufferResponse = fx
+                .client
+                .get(format!("{}/api/terminals/{term_id}/buffer", fx.base))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let decoded = STANDARD.decode(&buf.data_b64).unwrap_or_default();
+            if String::from_utf8_lossy(&decoded).contains(secret_marker) {
+                saw_marker = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(saw_marker, "expected remote terminal buffer to echo marker");
+
+        let bw_secret = "bw_session_secret_991122";
+        let handed: TerminalCard = fx
+            .client
+            .post(format!(
+                "{}/api/terminal-cards/{}/handover-env",
+                fx.base, card.id
+            ))
+            .json(&HandOverTerminalEnvReq {
+                name: "BW_SESSION".into(),
+                value: bw_secret.into(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(handed.handed_over_keys, vec!["BW_SESSION".to_string()]);
+        assert_eq!(
+            worker_state
+                .acp_manager
+                .runtime_env_snapshot()
+                .get("BW_SESSION")
+                .map(String::as_str),
+            Some(bw_secret)
+        );
+
+        let close_resp = fx
+            .client
+            .post(format!("{}/api/terminal-cards/{}/close", fx.base, card.id))
+            .json(&CloseTerminalCardReq {
+                outcome: TerminalCardCloseOutcome::Done,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(close_resp.status(), StatusCode::OK);
+
+        let msgs = store::list_task_messages(&fx.state.db, &task.id).unwrap();
+        let joined = msgs
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("Omarchy Test"));
+        assert!(joined.contains("BW_SESSION"));
+        assert!(!joined.contains(secret_marker));
+        assert!(!joined.contains(bw_secret));
+
+        let cards_json = std::fs::read_to_string(fx.state.data_dir.join(CARDS_FILENAME)).unwrap();
+        assert!(!cards_json.contains(secret_marker));
+        assert!(!cards_json.contains(bw_secret));
+
+        worker_handle.abort();
+    }
 }
