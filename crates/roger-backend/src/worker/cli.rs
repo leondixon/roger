@@ -7,6 +7,9 @@ use crate::worker::protocol::{validate_worker_bind_ip, DEFAULT_WORKER_PORT};
 use crate::worker::server::{serve_worker, WorkerServerConfig};
 use crate::worker::systemd;
 use ring::rand::{SecureRandom, SystemRandom};
+use roger_workspace::checkout::{
+    validate_and_prepare_projects_root, DEFAULT_WORKER_PROJECTS_ROOT,
+};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -31,6 +34,8 @@ pub struct WorkerConfigFile {
     pub max_heavy_commands: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
 }
 
 fn default_max_tasks() -> u32 {
@@ -170,6 +175,18 @@ fn save_config(path: &Path, cfg: &WorkerConfigFile) -> Result<(), String> {
     write_private(path, &json)
 }
 
+pub(crate) fn update_config_projects_root(
+    config_path: &Path,
+    projects_root: &str,
+) -> Result<(), String> {
+    if !config_path.is_file() {
+        return Ok(());
+    }
+    let mut cfg = load_config(config_path)?;
+    cfg.projects_root = Some(projects_root.to_string());
+    save_config(config_path, &cfg)
+}
+
 pub(crate) fn default_host_name(fallback: &str) -> String {
     sysinfo::System::host_name()
         .map(|s| s.trim().to_string())
@@ -187,6 +204,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     let mut bind_arg: Option<String> = None;
     let mut data_dir = default_data_dir();
     let mut config_dir = default_config_dir();
+    let mut projects_dir_arg = DEFAULT_WORKER_PROJECTS_ROOT.to_string();
     let mut allow_non_tailscale = false;
     let mut no_service = false;
 
@@ -205,6 +223,9 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
             "--config-dir" => {
                 config_dir = PathBuf::from(parse_flag_value(args, &mut i, "--config-dir")?)
             }
+            "--projects-dir" => {
+                projects_dir_arg = parse_flag_value(args, &mut i, "--projects-dir")?
+            }
             "--allow-non-tailscale" => allow_non_tailscale = true,
             "--no-launchd" | "--no-service" => no_service = true,
             other => return Err(format!("Unknown option '{other}' for worker init")),
@@ -220,6 +241,9 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         None => resolve_tailscale_ip()?,
     };
     validate_worker_bind_ip(bind_ip, allow_non_tailscale)?;
+
+    let projects_root_path = validate_and_prepare_projects_root(&projects_dir_arg)?;
+    let projects_root_str = projects_root_path.to_string_lossy().to_string();
 
     fs::create_dir_all(&config_dir)
         .map_err(|e| format!("create {}: {e}", config_dir.display()))?;
@@ -240,6 +264,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         max_concurrent_tasks: default_max_tasks(),
         max_heavy_commands: default_max_heavy(),
         source_dir: None,
+        projects_root: Some(projects_root_str.clone()),
     };
     save_config(&config_path, &cfg)?;
 
@@ -286,6 +311,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     println!("  Config:        {}", config_path.display());
     println!("  Token File:    {} (0600)", token_path.display());
     println!("  Data Dir:      {}", data_dir.display());
+    println!("  Projects Dir:  {projects_root_str}");
     println!(
         "  Agents:        claude={}, agy={}",
         if checks.claude_code.available { "ready" } else { "missing" },
@@ -518,6 +544,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         return Err("Worker token cannot be empty".to_string());
     }
 
+    let resolved_config_path = file_cfg.as_ref().map(|_| config_path.clone());
+    let projects_root = file_cfg.as_ref().and_then(|c| c.projects_root.clone());
     let server_cfg = WorkerServerConfig {
         node_id,
         worker_name,
@@ -530,6 +558,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         register_mock_agent: false,
         update_target: Some(crate::worker::self_update::UpdateTarget::this_program()?),
         source_dir: file_cfg.and_then(|c| c.source_dir),
+        config_path: resolved_config_path,
+        projects_root,
     };
 
     tokio::runtime::Builder::new_multi_thread()
@@ -580,6 +610,12 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
     println!("  Name:        {}", cfg.name);
     println!("  Bind:        {}:{}", cfg.bind_ip, cfg.port);
     println!("  Data Dir:    {}", cfg.data_dir.display());
+    println!(
+        "  Projects Dir: {}",
+        cfg.projects_root
+            .as_deref()
+            .unwrap_or(DEFAULT_WORKER_PROJECTS_ROOT)
+    );
     println!(
         "  Token File:  {} ({})",
         cfg.token_path.display(),
