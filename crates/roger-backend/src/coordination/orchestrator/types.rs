@@ -413,6 +413,10 @@ pub struct OrchTaskBlocker {
     pub outcome: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub require_merge: bool,
+    #[serde(default)]
+    pub ended: Option<String>,
 }
 
 impl OrchTaskBlocker {

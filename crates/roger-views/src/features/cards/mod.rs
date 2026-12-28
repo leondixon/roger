@@ -1,7 +1,7 @@
 mod approval;
 mod artifacts;
 mod ask;
-mod blocked;
+pub(crate) mod blocked;
 mod catch_up;
 mod decision;
 mod deck;

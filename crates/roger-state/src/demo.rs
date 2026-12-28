@@ -467,7 +467,7 @@ pub fn build_demo_state() -> AppState {
             merged_at: None,
             acknowledged_at: None,
             work_stage: "blocked".to_string(),
-            blocked_by: vec![OrchTaskBlocker {
+            blocked_by: vec![OrchTaskBlocker { require_merge: false, ended: None,
                 task_id: "otask_fruit_5".to_string(),
                 title: "Plan gift wrapping".to_string(),
                 kind: "task".to_string(),

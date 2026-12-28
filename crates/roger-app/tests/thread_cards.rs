@@ -1404,3 +1404,81 @@ fn the_chat_tab_closes_and_an_access_request_tab_does_not() {
     );
     assert_eq!(kinds(app.state()), [DeckCardKind::Permission]);
 }
+
+#[test]
+fn a_proposed_thread_shows_what_it_starts_after_and_lets_the_blocker_go() {
+    let mut state = live();
+    state.tasks = vec![thread("otask_map", "Seed to map", OrchTaskStatus::Running)];
+    let blocker = |id: &str, title: &str| ThreadProposalBlocker {
+        id: id.into(),
+        title: title.into(),
+    };
+    state.standalone_chats = vec![OrchStandaloneChat {
+        id: "c1".into(),
+        messages: vec![OrchStandaloneChatMessage {
+            id: "m1".into(),
+            chat_id: "c1".into(),
+            role: "assistant".into(),
+            content: "I can do that.".into(),
+            thread_proposals: vec![OrchThreadProposal {
+                id: "tp1".into(),
+                chat_id: "c1".into(),
+                message_id: "m1".into(),
+                title: "Shut down omarchy".into(),
+                prompt: "Shut the machine down".into(),
+                blocked_by: vec![blocker("otask_map", "Seed to map"), blocker("AOES-9", "")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.features.chats.standalone_open = true;
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "blocker-otask_map", "label_contains": "Seed to map" },
+            { "op": "assert_node", "test_id": "proposal-unblock-tp1-AOES-9" }
+        ]),
+    );
+    shots(&mut app, "proposal-blocked");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "proposal-unblock-tp1-AOES-9" },
+            { "op": "assert_absent", "test_id": "proposal-unblock-tp1-AOES-9" },
+            { "op": "assert_node", "test_id": "blocker-otask_map" }
+        ]),
+    );
+}
+
+#[test]
+fn a_thread_whose_blocker_can_no_longer_merge_returns_to_the_deck_until_dismissed() {
+    let mut held = waiting(None);
+    held.blocked_by = vec![OrchTaskBlocker {
+        task_id: "otask_export".into(),
+        title: "Price list export".into(),
+        require_merge: true,
+        ..Default::default()
+    }];
+    let mut state = live();
+    state.tasks = vec![held.clone()];
+    assert!(state.deck_cards().is_empty());
+
+    held.blocked_by[0].ended = Some("cancelled".into());
+    state.tasks = vec![held];
+    assert_eq!(state.needs_attention_task_ids(), ["till"]);
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "blocker-otask_export", "label_contains": "Price list export" },
+            { "op": "assert_node", "test_id": "blocked-start-anyway" }
+        ]),
+    );
+    shots(&mut app, "blocker-cancelled");
+    run(&mut app, json!([{ "op": "click", "test_id": "deck-dismiss" }]));
+    assert!(app.state().deck_cards().is_empty());
+    assert!(app.state().needs_attention_task_ids().is_empty());
+}

@@ -113,6 +113,10 @@ pub enum ChatsAction {
         proposal_id: String,
         work_type: String,
     },
+    RemoveThreadProposalBlocker {
+        proposal_id: String,
+        blocker_id: String,
+    },
     SetThreadProposalNode {
         proposal_id: String,
         node_id: Option<String>,

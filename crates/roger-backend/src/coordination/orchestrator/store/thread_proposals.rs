@@ -3,6 +3,7 @@ use super::super::types::{
     cap_text, OrchThreadProposal, ThreadProposalDeliveryOutcome, ThreadProposalKind,
     ThreadProposalStatus,
 };
+use roger_protocol::ThreadProposalBlocker;
 use crate::db::Database;
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 const MAX_PROPOSAL_TITLE_CHARS: usize = 120;
 const MAX_PROPOSAL_PROMPT_CHARS: usize = 8_000;
 
-const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at";
+const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at, blocked_by_json";
 
 fn parse_kind(raw: &str) -> ThreadProposalKind {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -58,6 +59,14 @@ fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
         position: r.get(15)?,
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
+        blocked_by: r
+            .get::<_, Option<String>>(18)?
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(18, rusqlite::types::Type::Text, e.into())
+            })?
+            .unwrap_or_default(),
     })
 }
 
@@ -74,6 +83,7 @@ pub struct CreateThreadProposalParams<'a> {
     pub requested_node_id: Option<&'a str>,
     pub target_task_id: Option<&'a str>,
     pub position: Option<i64>,
+    pub blocked_by: &'a [ThreadProposalBlocker],
 }
 
 pub fn create_thread_proposal(
@@ -137,9 +147,27 @@ pub fn create_thread_proposal(
             )
             .map_err(|e| format!("insert thread proposal: {e}"))?;
         }
+        set_blocked_by(conn, &id, p.blocked_by)?;
         Ok(())
     })?;
     get_thread_proposal(db, &id)?.ok_or_else(|| "Failed to load created thread proposal".to_string())
+}
+
+fn set_blocked_by(
+    conn: &rusqlite::Connection,
+    id: &str,
+    blockers: &[ThreadProposalBlocker],
+) -> Result<(), String> {
+    let raw = (!blockers.is_empty())
+        .then(|| serde_json::to_string(blockers))
+        .transpose()
+        .map_err(|e| format!("encode thread proposal blockers: {e}"))?;
+    conn.execute(
+        "UPDATE orch_thread_proposals SET blocked_by_json = ?2 WHERE id = ?1",
+        params![id, raw],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("store thread proposal blockers: {e}"))
 }
 
 pub fn get_thread_proposal(db: &Database, id: &str) -> Result<Option<OrchThreadProposal>, String> {
@@ -184,6 +212,7 @@ pub struct UpdateThreadProposalParams<'a> {
     pub work_type: Option<&'a str>,
     pub work_key: Option<Option<&'a str>>,
     pub requested_node_id: Option<Option<&'a str>>,
+    pub blocked_by: Option<&'a [ThreadProposalBlocker]>,
 }
 
 pub fn update_thread_proposal(
@@ -236,6 +265,9 @@ pub fn update_thread_proposal(
         )
         .map_err(|e| format!("update thread proposal: {e}"))
     })?;
+    if let Some(blockers) = p.blocked_by {
+        db.with_conn(|conn| set_blocked_by(conn, id, blockers))?;
+    }
     if updated == 0 {
         return Ok(None);
     }

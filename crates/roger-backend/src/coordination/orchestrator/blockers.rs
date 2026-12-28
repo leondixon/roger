@@ -17,6 +17,7 @@ use super::waits::{self, WaitRule, WaitRule::Settled};
 use crate::app::AppState;
 use crate::workspace::git_diff;
 use axum::http::StatusCode;
+use roger_protocol::ThreadProposalBlocker;
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
@@ -66,7 +67,9 @@ pub fn refusal(task: &OrchTask) -> Option<String> {
     };
     let all_linear = waiting.iter().all(|b| b.is_linear());
     let any_linear = waiting.iter().any(|b| b.is_linear());
-    let condition = if all_linear {
+    let condition = if waiting.iter().all(|b| b.require_merge) {
+        "It can act once each is merged (or use Start anyway)."
+    } else if all_linear {
         "It can act once each is completed or canceled in Linear (or use Start anyway)."
     } else if any_linear {
         "It can act once each blocker is settled (or use Start anyway)."
@@ -240,6 +243,25 @@ pub async fn block_linear(
     let blocked = load(state, task_id)?;
     publish(state, blocked.clone());
     Ok(blocked)
+}
+
+pub fn hold_until_merged(
+    state: &AppState,
+    task_id: &str,
+    blockers: &[ThreadProposalBlocker],
+) -> Result<OrchTask, String> {
+    let waits: Vec<(String, String)> = blockers
+        .iter()
+        .map(|b| (b.id.clone(), b.title.clone()))
+        .collect();
+    waits::add_merge_waits(&state.db, task_id, &waits)?;
+    // why: A blocker may have merged since it was checked, and nothing else would report it again.
+    for blocker in blockers {
+        settle(state, &blocker.id);
+    }
+    let task = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Thread '{task_id}' not found"))?;
+    Ok(task)
 }
 
 /// The worker put its own thread on hold, so its turn is over. A card it already asked for stays.

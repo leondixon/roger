@@ -1486,6 +1486,8 @@ fn card_eyebrows_and_unblocked_strip_are_selectable() {
         id: "task-unb".into(),
         title: "Wire worker placement".into(),
         blocked_by: vec![OrchTaskBlocker {
+            require_merge: false,
+            ended: None,
             task_id: "otask_prev".into(),
             title: "Add node metrics".into(),
             kind: "thread".into(),

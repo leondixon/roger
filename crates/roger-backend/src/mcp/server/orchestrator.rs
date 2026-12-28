@@ -2616,6 +2616,7 @@ async fn execute_tool(
                 model: arg_str(&args, "model"),
                 work_key,
                 blocked_by,
+                merge_blockers: Vec::new(),
                 block_note: arg_str_raw(&args, "block_note"),
                 autonomy_mode,
                 loop_config,

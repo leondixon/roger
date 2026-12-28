@@ -18,7 +18,7 @@ use axum::{
 };
 use roger_protocol::{
     merged_work_type_index, DismissThreadProposalBody, PatchThreadProposalBody,
-    ThreadProposalResponse,
+    ThreadProposalBlocker, ThreadProposalResponse,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -154,6 +154,46 @@ pub(super) struct ParsedThreadProposal {
     pub work_key: Option<String>,
     #[serde(default, alias = "node_id")]
     pub requested_node_id: Option<String>,
+    #[serde(default)]
+    pub blocked_by: Option<BlockedByField>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(super) enum BlockedByField {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl BlockedByField {
+    fn into_ids(self) -> Vec<String> {
+        match self {
+            Self::One(id) => vec![id],
+            Self::Many(ids) => ids,
+        }
+    }
+}
+
+fn resolve_blockers(db: &Database, raw: &[String]) -> Vec<ThreadProposalBlocker> {
+    let mut blockers: Vec<ThreadProposalBlocker> = Vec::new();
+    for name in raw.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
+        let found = resolve_target_task_id(db, "", "", Some(name))
+            .and_then(|id| store::get_task(db, &id).ok().flatten());
+        let blocker = match found {
+            Some(task) => ThreadProposalBlocker {
+                id: task.id,
+                title: task.title,
+            },
+            None => ThreadProposalBlocker {
+                id: name.to_string(),
+                title: String::new(),
+            },
+        };
+        if !blockers.iter().any(|b| b.id == blocker.id) {
+            blockers.push(blocker);
+        }
+    }
+    blockers
 }
 
 fn unwrap_code_fence(raw: &str) -> &str {
@@ -384,6 +424,10 @@ pub(super) fn persist_parsed_proposals(
                     .filter(|s| !s.is_empty())
                     .and_then(|k| store::normalize_work_key(k).ok());
                 let requested_node_id = route_proposal_node(item.requested_node_id.as_deref());
+                let blocked_by = resolve_blockers(
+                    &state.db,
+                    &item.blocked_by.map(BlockedByField::into_ids).unwrap_or_default(),
+                );
                 store::create_thread_proposal(
                     &state.db,
                     CreateThreadProposalParams {
@@ -399,6 +443,7 @@ pub(super) fn persist_parsed_proposals(
                         requested_node_id: requested_node_id.as_deref(),
                         target_task_id: None,
                         position,
+                        blocked_by: &blocked_by,
                     },
                 )
                 .ok()
@@ -430,6 +475,7 @@ pub(super) fn persist_parsed_proposals(
                         requested_node_id: None,
                         target_task_id: Some(&target_task_id),
                         position,
+                        blocked_by: &[],
                     },
                 )
                 .ok()
@@ -456,6 +502,7 @@ pub(super) fn build_thread_proposal_context_block(
         "### Proposing New Threads".to_string(),
         "This chat is strictly read-only: you cannot edit files or spawn threads directly. Whenever the user asks to start work or you propose concrete follow-up threads, emit inline JSON blocks wrapped in `<new-thread>` and `</new-thread>` tags (at most 4 per reply) so the user can review and start each thread in one click:".to_string(),
         r#"<new-thread>{"title":"Short action title","prompt":"Self-contained instructions for the new thread","project_id":"<project_id or null>","work_type":"<work_type_slug>","work_key":null}</new-thread>"#.to_string(),
+        "- When the new thread must not begin until other threads are merged, add `\"blocked_by\":[\"<task_id>\"]` (thread ids or ticket ids). The app holds it and starts it by itself once every one is merged; if one is cancelled, closed or deleted it stays on hold and the user is told. Never tell the new thread to poll or wait for another thread. Omit the field otherwise.".to_string(),
         "- The block must be valid JSON (escape newlines as \\n and double quotes as \\\").".to_string(),
         "- Use `\"project_id\": null` for repo-less research, or pick an ID from Registered Projects below.".to_string(),
         "- Omit new-thread blocks for pure Q&A when no follow-up thread is requested or warranted.".to_string(),
@@ -469,6 +516,16 @@ pub(super) fn build_thread_proposal_context_block(
         lines.push("- Use send-message blocks to follow up on an existing attached/open thread using its real `task_id` from the context above; use new-thread blocks only when proposing separate new work.".to_string());
         lines.push("- Only use real `task_id` values present in the context above; never invent a `task_id`.".to_string());
         lines.push("- Omit action cards for pure Q&A when no follow-up message or new thread is requested or warranted.".to_string());
+    }
+
+    match runner::open_thread_lines(db, None) {
+        Ok(threads) if !threads.is_empty() => {
+            lines.push(String::new());
+            lines.push("Open Threads (ids for `blocked_by`):".to_string());
+            lines.extend(threads);
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("[orchestrator] cannot list open threads for a side chat: {e}"),
     }
 
     let projects = db.list_projects().unwrap_or_default();
@@ -613,10 +670,25 @@ fn apply_proposal_patch(
         None => None,
     };
 
+    let blockers_patch = body
+        .blocked_by
+        .as_ref()
+        .map(|ids| resolve_blockers(db, ids))
+        .map(|mut blockers| {
+            // why: A thread deleted since the card was made keeps the title the card showed.
+            for blocker in blockers.iter_mut().filter(|b| b.title.is_empty()) {
+                if let Some(known) = existing.blocked_by.iter().find(|b| b.id == blocker.id) {
+                    blocker.title.clone_from(&known.title);
+                }
+            }
+            blockers
+        });
+
     store::update_thread_proposal(
         db,
         &existing.id,
         store::UpdateThreadProposalParams {
+            blocked_by: blockers_patch.as_deref(),
             title: body.title.as_deref(),
             prompt: body.prompt.as_deref(),
             project_id: project_patch.as_ref().map(|o| o.as_deref()),
@@ -728,7 +800,8 @@ pub(super) async fn api_start_thread_proposal(
         || patch_body.project_id.is_some()
         || patch_body.work_type.is_some()
         || patch_body.work_key.is_some()
-        || patch_body.requested_node_id.is_some();
+        || patch_body.requested_node_id.is_some()
+        || patch_body.blocked_by.is_some();
     if has_patch {
         if let Err((status, msg)) = apply_proposal_patch(&state.db, &existing, &patch_body) {
             return err_resp(status, msg);
@@ -799,6 +872,17 @@ pub(super) async fn api_start_thread_proposal(
         };
     }
 
+    if let Some(unknown) = claimed.blocked_by.iter().find(|b| b.title.is_empty()) {
+        let _ = store::release_thread_proposal_start_claim(&state.db, &id);
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "No thread matches “{}”. Remove that blocker to start.",
+                unknown.id
+            ),
+        );
+    }
+
     let source_task_ids = collect_source_task_ids(&state.db, &claimed);
     let spawn_req = SpawnTaskRequest {
         title: claimed.title.clone(),
@@ -809,6 +893,7 @@ pub(super) async fn api_start_thread_proposal(
         work_type: Some(claimed.work_type.clone()),
         work_key: claimed.work_key.clone(),
         requested_node_id: claimed.requested_node_id.clone(),
+        merge_blockers: claimed.blocked_by.clone(),
         consume_pending_launcher_node: false,
         start: true,
         ..Default::default()
@@ -1107,7 +1192,7 @@ mod tests {
 
         let p1 = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1125,7 +1210,7 @@ mod tests {
         .unwrap();
         let p2 = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1172,7 +1257,7 @@ mod tests {
             &chat.id,
             &msg.id,
             Some(&project.id),
-            vec![ParsedProposal::NewThread(ParsedThreadProposal {
+            vec![ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
                 title: "Routed proposal".to_string(),
                 prompt: "Check routed target".to_string(),
                 project_id: None,
@@ -1546,7 +1631,7 @@ mod tests {
                     message: "Follow up on attached thread".to_string(),
                     title: None,
                 }),
-                ParsedProposal::NewThread(ParsedThreadProposal {
+                ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
                     title: "New companion thread".to_string(),
                     prompt: "Build companion".to_string(),
                     project_id: None,
@@ -1608,7 +1693,7 @@ mod tests {
         .unwrap();
 
         let proposal = |requested: Option<&str>| {
-            ParsedProposal::NewThread(ParsedThreadProposal {
+            ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
                 title: "Thread".to_string(),
                 prompt: "Do the thing".to_string(),
                 project_id: None,
@@ -1761,7 +1846,7 @@ mod tests {
 
         let p_busy = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1779,7 +1864,7 @@ mod tests {
         .unwrap();
         let p_blocked = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1797,7 +1882,7 @@ mod tests {
         .unwrap();
         let p_deleted = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1815,7 +1900,7 @@ mod tests {
         .unwrap();
         let p_completed = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams {
+            CreateThreadProposalParams { blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,

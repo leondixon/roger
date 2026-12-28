@@ -233,6 +233,28 @@ impl AppState {
         })
     }
 
+    pub(crate) fn remove_thread_proposal_blocker(
+        &mut self,
+        proposal_id: String,
+        blocker_id: String,
+    ) -> Option<BackendEffect> {
+        let mut proposal = self.find_thread_proposal(&proposal_id)?.clone();
+        proposal.blocked_by.retain(|b| b.id != blocker_id);
+        let remaining = proposal.blocked_by.iter().map(|b| b.id.clone()).collect();
+        self.features.chats.proposal_errors.remove(&proposal_id);
+        self.upsert_thread_proposal(proposal);
+        if self.connection.is_demo() {
+            return None;
+        }
+        self.request(ChatCommand::PatchThreadProposal {
+            proposal_id,
+            body: PatchThreadProposalBody {
+                blocked_by: Some(remaining),
+                ..Default::default()
+            },
+        })
+    }
+
     pub(crate) fn save_thread_proposal(
         &mut self,
         proposal_id: String,
@@ -263,6 +285,7 @@ impl AppState {
                 work_type: None,
                 work_key: None,
                 requested_node_id: None,
+                blocked_by: None,
             }
         } else {
             let project_id = match &draft {
@@ -287,6 +310,7 @@ impl AppState {
                 work_type: (!work_type.is_empty()).then_some(work_type),
                 work_key: None,
                 requested_node_id: Some(requested_node_id),
+                blocked_by: None,
             }
         };
         self.features.chats.editing_proposal = None;

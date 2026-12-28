@@ -313,6 +313,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             requested_node_id TEXT,
             target_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
             delivery_outcome TEXT,
+            blocked_by_json TEXT,
             status TEXT NOT NULL DEFAULT 'pending',
             spawned_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
             position INTEGER NOT NULL DEFAULT 0,
@@ -686,12 +687,27 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             created_at TEXT NOT NULL,
             released_at TEXT,
             outcome TEXT,
+            require_merge INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (task_id, waits_for_id)
         );
         CREATE INDEX IF NOT EXISTS idx_orch_task_waits_for
             ON orch_task_waits(waits_for_id);",
     )
     .map_err(|e| format!("create orch_task_waits: {e}"))?;
+    let has_require_merge: bool = conn
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('orch_task_waits') WHERE name='require_merge'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("inspect orch_task_waits.require_merge: {e}"))?;
+    if !has_require_merge {
+        conn.execute(
+            "ALTER TABLE orch_task_waits ADD COLUMN require_merge INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_task_waits.require_merge: {e}"))?;
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS sync_machines(
             id TEXT PRIMARY KEY, name TEXT NOT NULL, home_machine_id TEXT);",
@@ -867,6 +883,10 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         (
             "requested_node_id",
             "ALTER TABLE orch_thread_proposals ADD COLUMN requested_node_id TEXT",
+        ),
+        (
+            "blocked_by_json",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN blocked_by_json TEXT",
         ),
     ] {
         if !prop_cols.iter().any(|c| c == col) {

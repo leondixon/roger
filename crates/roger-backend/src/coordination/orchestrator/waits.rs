@@ -24,6 +24,16 @@ pub enum AutofixClaim {
     AlreadyHandled,
 }
 
+macro_rules! settled_outcome_sql {
+    () => {
+        "CASE WHEN t.id IS NULL THEN 'discarded'
+                      WHEN t.status = 'cancelled' THEN 'cancelled'
+                      WHEN t.status = 'completed' AND t.merged_at IS NOT NULL THEN 'merged'
+                      WHEN t.status = 'completed' AND t.acknowledged_at IS NOT NULL THEN 'closed' END"
+    };
+}
+pub(super) use settled_outcome_sql;
+
 /// why: A macro so that queries over tasks can stay constants.
 macro_rules! finished_outcome_sql {
     () => {
@@ -60,12 +70,7 @@ impl WaitRule {
     /// while it still has to be waited for.
     pub fn outcome_sql(self) -> &'static str {
         match self {
-            Self::Settled | Self::AutofixMerged => {
-                "CASE WHEN t.id IS NULL THEN 'discarded'
-                      WHEN t.status = 'cancelled' THEN 'cancelled'
-                      WHEN t.status = 'completed' AND t.merged_at IS NOT NULL THEN 'merged'
-                      WHEN t.status = 'completed' AND t.acknowledged_at IS NOT NULL THEN 'closed' END"
-            }
+            Self::Settled | Self::AutofixMerged => settled_outcome_sql!(),
             Self::LinearSettled => "NULL",
             Self::Finished => finished_outcome_sql!(),
         }
@@ -206,8 +211,30 @@ pub fn add_waits(
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (task_id, waits_for_id) DO UPDATE SET
                      waits_for_title = excluded.waits_for_title, rule = excluded.rule, held = 0,
+                     require_merge = CASE WHEN released_at IS NULL THEN require_merge ELSE 0 END,
                      created_at = excluded.created_at, released_at = NULL, outcome = NULL",
                 params![task_id, id, target, rule.as_str(), now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    })
+}
+
+/// why: The other thread may already have ended or be gone, so its title is passed in.
+pub fn add_merge_waits(db: &Database, task_id: &str, blockers: &[(String, String)]) -> Result<(), String> {
+    db.with_conn(|conn| {
+        let now = now_rfc3339();
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (id, title) in blockers {
+            tx.execute(
+                "INSERT INTO orch_task_waits (task_id, waits_for_id, waits_for_title, rule, created_at, require_merge)
+                 VALUES (?1, ?2, ?3, 'settled', ?4, 1)
+                 ON CONFLICT (task_id, waits_for_id) DO UPDATE SET
+                     waits_for_title = excluded.waits_for_title, rule = 'settled', held = 0,
+                     require_merge = 1, created_at = excluded.created_at, released_at = NULL,
+                     outcome = NULL",
+                params![task_id, id, title, now],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -398,14 +425,17 @@ pub fn mark_done(db: &Database, waits_for_id: &str, rule: WaitRule) -> Result<Ve
         let Some(outcome) = outcome else {
             return Ok(Vec::new());
         };
-        let waiting = query(
-            conn,
-            "waits_for_id = ?1 AND rule = ?2 AND released_at IS NULL",
-            &[waits_for_id, rule.as_str()],
-        )?;
+        let releasable = if outcome == "merged" {
+            "waits_for_id = ?1 AND rule = ?2 AND released_at IS NULL"
+        } else {
+            "waits_for_id = ?1 AND rule = ?2 AND released_at IS NULL AND require_merge = 0"
+        };
+        let waiting = query(conn, releasable, &[waits_for_id, rule.as_str()])?;
         conn.execute(
-            "UPDATE orch_task_waits SET released_at = ?3, outcome = ?4, held = 0
-             WHERE waits_for_id = ?1 AND rule = ?2 AND released_at IS NULL",
+            &format!(
+                "UPDATE orch_task_waits SET released_at = ?3, outcome = ?4, held = 0
+                 WHERE {releasable}"
+            ),
             params![waits_for_id, rule.as_str(), now_rfc3339(), outcome],
         )
         .map_err(|e| e.to_string())?;

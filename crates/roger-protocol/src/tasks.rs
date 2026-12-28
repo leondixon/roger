@@ -306,6 +306,10 @@ impl OrchTask {
         self.blocked_by.iter().any(|b| b.resolved_at.is_none())
     }
 
+    pub fn is_stuck(&self) -> bool {
+        self.blocked_by.iter().any(OrchTaskBlocker::is_stuck)
+    }
+
     /// True when the task is attached to a project repository or worktree.
     pub fn has_git_context(&self) -> bool {
         self.project_id
@@ -364,6 +368,18 @@ pub struct OrchTaskBlocker {
     pub created_at: String,
     #[serde(default)]
     pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub require_merge: bool,
+    #[serde(default)]
+    pub ended: Option<String>,
+}
+
+impl OrchTaskBlocker {
+    pub fn is_stuck(&self) -> bool {
+        self.require_merge
+            && self.resolved_at.is_none()
+            && self.ended.as_deref().is_some_and(|ended| ended != "merged")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

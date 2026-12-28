@@ -290,6 +290,10 @@ impl AppState {
                 proposal_id,
                 work_type,
             } => self.set_thread_proposal_work_type(proposal_id, work_type),
+            ChatsAction::RemoveThreadProposalBlocker {
+                proposal_id,
+                blocker_id,
+            } => return self.remove_thread_proposal_blocker(proposal_id, blocker_id),
             ChatsAction::SetThreadProposalNode {
                 proposal_id,
                 node_id,
