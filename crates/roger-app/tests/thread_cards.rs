@@ -1335,3 +1335,72 @@ fn the_card_tabs_get_a_scrollbar_only_when_they_overflow() {
     }
     assert!(strip(&mut many).offset.x > swiped.offset.x);
 }
+
+#[test]
+fn a_hovered_card_tab_closes_only_its_own_card() {
+    let mut state = deck_of(3);
+    state.apply_action(UiAction::SelectDeckIndex(2));
+    let ids = |state: &AppState| -> Vec<String> {
+        state.deck_cards().into_iter().map(|card| card.id).collect()
+    };
+    let before = ids(&state);
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+    let width = |app: &mut TestHarness<_>| {
+        let frame = app.render_frame().unwrap();
+        frame.ui_tree.find_by_test_id("deck-tab-1").unwrap().bounds.width
+    };
+    let resting = width(&mut app);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "deck-tab-close-1" },
+            { "op": "hover", "test_id": "deck-tab-1" },
+            { "op": "assert_node", "test_id": "deck-tab-close-1", "label_contains": "Close" },
+            { "op": "assert_absent", "test_id": "deck-tab-close-0" }
+        ]),
+    );
+    assert_eq!(width(&mut app), resting);
+    shots(&mut app, "deck-tab-close-hover");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "deck-tab-close-1" },
+            { "op": "assert_node", "test_id": "deck-tab-close-1" },
+            { "op": "click", "test_id": "deck-tab-close-1" }
+        ]),
+    );
+    assert_eq!(ids(app.state()), [before[0].clone(), before[2].clone()]);
+    assert_eq!(app.state().selected_deck_card().unwrap().id, before[2]);
+}
+
+#[test]
+fn the_chat_tab_closes_and_an_access_request_tab_does_not() {
+    let kinds = |state: &AppState| -> Vec<DeckCardKind> {
+        state.deck_cards().into_iter().map(|card| card.kind).collect()
+    };
+    let mut state = live();
+    state.features.chats.standalone_open = true;
+    state.apply_server_event(ServerEvent::PermissionRequested(PermissionRequestEvent {
+        id: "p1".into(),
+        chat_id: "chat_main".into(),
+        title: "Run the till tests".into(),
+        ..Default::default()
+    }));
+    assert_eq!(kinds(&state), [DeckCardKind::Chat, DeckCardKind::Permission]);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "deck-tab-1" },
+            { "op": "assert_absent", "test_id": "deck-tab-close-1" },
+            { "op": "hover", "test_id": "deck-tab-0" },
+            { "op": "click", "test_id": "deck-tab-close-0" }
+        ]),
+    );
+    assert_eq!(kinds(app.state()), [DeckCardKind::Permission]);
+}
