@@ -402,6 +402,18 @@ impl AppState {
                 })
             }),
             DeckCardKind::Failed => Some(roger_core::DockAction::Resume(card.task_id).into()),
+            DeckCardKind::Thread => {
+                let task = self.task_by_id(&card.task_id)?;
+                if crate::features::dock::can_resume(task, false) {
+                    Some(roger_core::DockAction::Resume(card.task_id).into())
+                } else if task.status == roger_protocol::OrchTaskStatus::Queued
+                    && !crate::logic::threads::thread_blocking::is_thread_blocked(task)
+                {
+                    Some(roger_core::DockAction::StartNow(card.task_id).into())
+                } else {
+                    None
+                }
+            }
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval

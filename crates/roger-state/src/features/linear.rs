@@ -158,7 +158,10 @@ impl AppState {
     pub fn linear_card_keys_from(cards: &[crate::DeckCard]) -> HashMap<String, String> {
         let mut map = HashMap::new();
         for card in cards {
-            if card.kind == crate::DeckCardKind::Blocked {
+            if matches!(
+                card.kind,
+                crate::DeckCardKind::Blocked | crate::DeckCardKind::Thread
+            ) {
                 continue;
             }
             if !card.task_id.is_empty() {

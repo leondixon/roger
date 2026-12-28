@@ -949,8 +949,10 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         )
         .child(line.indicator);
     let has_card = dock.threads.cards.iter().any(|card| {
-        card.kind != roger_state::DeckCardKind::Blocked
-            && card.task_ids().any(|tid| tid == line.task.id)
+        !matches!(
+            card.kind,
+            roger_state::DeckCardKind::Blocked | roger_state::DeckCardKind::Thread
+        ) && card.task_ids().any(|tid| tid == line.task.id)
     });
     let tooltip = format!(
         "{} · Right-click for options",
