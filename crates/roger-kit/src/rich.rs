@@ -833,7 +833,7 @@ impl Builder<'_, '_> {
                         if style.href.is_none() {
                             span.color = tokens.text_primary;
                         }
-                        span.chip = chip(self.overlay(0.08, 0.06), None, 5.0, 5.0);
+                        span.chip = chip(tokens.inline_code_bg, None, 5.0, 5.0);
                     }
                     push(out, span);
                 }

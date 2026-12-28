@@ -1,6 +1,7 @@
 use super::deck::SideChatFit;
 use super::head::measure_head_text;
 use super::note::box_composer;
+use super::shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
 use super::plan_replies::{edit_blocks, markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
@@ -14,7 +15,7 @@ use roger_core::{
     ScrollAxis, Shadow, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_into_view,
+    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis,
     scroll_scope, spacer, ButtonVariant,
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
@@ -1283,14 +1284,7 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     };
     let merged = chat.status == "merged";
     let count = active_edit_count(chat);
-    let mut footer = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .w_full()
-            .padding(Edges::xy(18.0, 11.0))
-            .gap(8.0)
-            .align(Align::Center)
-            .shrink(0.0),
-    );
+    let mut footer = Element::row(Role::Region).with_style(side_chat_footer_style());
     if merged {
         footer = footer.child(
             Element::row(Role::Region)
@@ -1432,112 +1426,48 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         ctx.ui,
         chat.decision_id.as_str(),
     );
-    let mut tabs = scroll_into_view(
-        scroll_axis(area, ScrollAxis::Horizontal),
-        format!("plan-side-tab-{}", chat.id),
-    )
-        .with_role(Role::TabList)
-        .with_label("Plan side chats")
-        .with_style(
-            LayoutStyle::row()
-                .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
-                .gap(10.0)
-                .align(Align::Stretch)
-                .clip(),
-        );
-    if let Some(scroll) = tabs.interact_mut().scroll.as_mut() {
-        scroll.thumb = Color::TRANSPARENT;
-    }
-    for tab in chats {
-        let selected = tab.id == chat.id;
-        let test_id = format!("plan-side-tab-{}", tab.id);
-        let hovered = ctx.is_hovered(&test_id);
-        let fg = if selected {
-            tokens.text_strong
-        } else if hovered {
-            tokens.text_primary
-        } else {
-            tokens.text_muted
-        };
-        let underline = Element::container(Role::Region)
-            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
-            .with_background(if selected {
-                tokens.accent_color
-            } else {
-                Color::TRANSPARENT
-            });
-        let mut label_row = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .align(Align::Center)
-                    .gap(6.0)
-                    .min_w(0.0)
-                    .shrink(1.0)
-                    .clip(),
-            );
-        if tab.working {
-            label_row = label_row.child(Element::icon(IconKind::Loader2, tokens.accent_text, 11.0));
-        } else if let Some(dot_color) = if tab.error.is_some() {
-            Some(tokens.danger)
-        } else if active_edit_count(tab) > 0 {
-            Some(if tab.applied_live {
-                tokens.success
-            } else {
-                tokens.spark
-            })
-        } else if tab.status == "merged" {
-            Some(tokens.success)
-        } else {
-            None
-        } {
-            label_row = label_row.child(
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-                    .with_background(dot_color)
-                    .with_radius(3.0),
-            );
-        }
-        label_row = label_row.child(
-            label(
-                tab.title.as_str(),
-                11.0,
-                if selected {
-                    FontWeight::SemiBold
+    let tabs = chats
+        .into_iter()
+        .map(|tab| {
+            let test_id = format!("plan-side-tab-{}", tab.id);
+            let dot = if tab.error.is_some() {
+                Some(tokens.danger)
+            } else if active_edit_count(tab) > 0 {
+                Some(if tab.applied_live {
+                    tokens.success
                 } else {
-                    FontWeight::Medium
-                },
-                fg,
-            )
-            .ellipsis(),
-        );
-        let mut tab_el = Element::column(Role::Tab)
-            .with_test_id(&test_id)
-            .with_label(tab.title.clone())
-            .with_selected(selected)
-            .with_action(
-                CardsAction::ShowSideChat {
+                    tokens.spark
+                })
+            } else if tab.status == "merged" {
+                Some(tokens.success)
+            } else {
+                None
+            };
+            let leading = if tab.working {
+                Some(Element::icon(IconKind::Loader2, tokens.accent_text, 11.0))
+            } else {
+                dot.map(|dot_color| {
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                        .with_background(dot_color)
+                        .with_radius(3.0)
+                })
+            };
+            SideChatTab {
+                hovered: ctx.is_hovered(&test_id),
+                test_id,
+                title: tab.title.clone(),
+                selected: tab.id == chat.id,
+                leading,
+                tooltip: false,
+                action: CardsAction::ShowSideChat {
                     decision_id: chat.decision_id.clone(),
                     chat_id: Some(tab.id.clone()),
                 }
                 .into(),
-            )
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
-            .with_style(
-                LayoutStyle::column()
-                    .padding(Edges::new(10.0, 2.0, 0.0, 2.0))
-                    .gap(8.0)
-                    .align(Align::Stretch)
-                    .shrink(0.0)
-                    .clip(),
-            )
-            .child(label_row)
-            .child(underline);
-        tab_el.style.max_width = Dim::Px(156.0);
-        tabs = tabs.child(tab_el);
-    }
+            }
+        })
+        .collect();
     let close = icon_button(
         ctx,
         "plan-reply-home",
@@ -1549,18 +1479,15 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         }
         .into(),
     );
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_h(40.0)
-                .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .child(tabs)
-        .child(close)
+    side_chat_tab_bar(
+        ctx,
+        area,
+        format!("plan-side-tab-{}", chat.id),
+        "Plan side chats",
+        tabs,
+        vec![close],
+        false,
+    )
 }
 
 fn toolbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView) -> Option<Element> {

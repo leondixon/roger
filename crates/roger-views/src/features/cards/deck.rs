@@ -536,7 +536,7 @@ fn build_deck_card(
         offset_y: 2.0,
         blur: 14.0,
         spread: 0.0,
-        color: Color::rgba(0.0, 0.0, 0.0, 0.16),
+        color: tokens.shadow_pop,
     };
 
     let base = Element::column(Role::Region)
@@ -547,7 +547,7 @@ fn build_deck_card(
         .with_style(LayoutStyle::column().w_full().shrink(1.0).min_h(0.0).clip())
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
-        .with_radius(12.0)
+        .with_radius(tokens.radius_lg)
         .with_shadow(shadow);
 
     let mut shown = match card.kind {

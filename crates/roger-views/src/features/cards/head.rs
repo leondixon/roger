@@ -674,10 +674,7 @@ pub(super) enum RequestButtonTone {
 }
 
 pub(super) fn danger_soft(tokens: &ResolvedTokens) -> Color {
-    match tokens.theme {
-        ThemeMode::Dark => Color::rgba(229.0 / 255.0, 72.0 / 255.0, 77.0 / 255.0, 0.14),
-        ThemeMode::Light => Color::rgba(196.0 / 255.0, 38.0 / 255.0, 43.0 / 255.0, 0.09),
-    }
+    tokens.danger.with_alpha(if tokens.theme == ThemeMode::Dark { 0.14 } else { 0.09 })
 }
 
 #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]

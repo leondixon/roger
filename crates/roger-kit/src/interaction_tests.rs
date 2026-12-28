@@ -51,6 +51,11 @@ fn sample_tokens(theme: roger_core::ThemeMode) -> roger_core::ResolvedTokens {
         bg_track: Color::parse_css(if dark { "#16171b" } else { "#eceef2" }).unwrap(),
         bg_track_active: Color::parse_css(if dark { "#252730" } else { "#ffffff" }).unwrap(),
         bg_composer: Color::parse_css(if dark { "#1c1d22" } else { "#f2f3f6" }).unwrap(),
+        code_bg: Color::TRANSPARENT,
+        code_header_bg: Color::TRANSPARENT,
+        code_divider: Color::TRANSPARENT,
+        code_button_bg: Color::TRANSPARENT,
+        inline_code_bg: Color::TRANSPARENT,
         bg_elevated: Color::parse_css(if dark { "#22242c" } else { "#ffffff" }).unwrap(),
         bg_selected: Color::parse_css(if dark {
             "rgba(255, 255, 255, 0.065)"
