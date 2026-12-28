@@ -175,6 +175,7 @@ impl AppState {
             }
         }
         let covered = self.inspector_open()
+            || self.paused_card_task().is_some()
             || self.linear_pane_open
             || self.canvas_mode != roger_core::CanvasMode::Cards;
         if covered {

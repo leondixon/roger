@@ -14,6 +14,8 @@ pub enum DockAction {
     Remove(String),
     ConfirmRemove(String),
     CancelRemove,
+    ClosePaused,
+    SendPaused(String),
     CancelMerge(String),
     ShowResults(String),
     ToggleSubthreads(String),

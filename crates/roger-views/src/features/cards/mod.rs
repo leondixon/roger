@@ -10,6 +10,7 @@ pub(crate) mod head;
 mod hold;
 mod mcp;
 mod note;
+mod paused;
 mod permission;
 mod plan;
 mod plan_document;
@@ -31,6 +32,7 @@ mod vault;
 mod worker_pair;
 
 pub(crate) use deck::{active_card_max_width, build_card_deck_stage};
+pub(crate) use paused::build_paused_card;
 pub(crate) use note::{box_composer, note_composer_with_submit, ComposerSurface};
 pub(crate) use shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
 pub(crate) use strip::build_card_strip;

@@ -324,6 +324,8 @@ pub struct AppState {
     pub blocked_card_task_id: Option<String>,
     #[serde(default)]
     pub thread_card_task_id: Option<String>,
+    #[serde(skip)]
+    pub paused_card_task_id: Option<String>,
     #[serde(default = "default_mcp_add_mode")]
     pub mcp_add_mode: String,
     #[serde(default)]
@@ -527,6 +529,7 @@ impl Default for AppState {
             selected_audit_suggestions: Vec::new(),
             blocked_card_task_id: None,
             thread_card_task_id: None,
+            paused_card_task_id: None,
             mcp_add_mode: default_mcp_add_mode(),
             orbit_focused_planet: None,
             repos_popover_open: false,

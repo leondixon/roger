@@ -597,6 +597,7 @@ impl AppState {
         {
             self.thread_card_task_id = None;
         }
+        self.close_stale_paused_card(&task);
         let home = task_home(&task);
         self.note_orbit_change(&task, home);
         if self.connection.is_demo() {
@@ -683,6 +684,9 @@ impl AppState {
         }
         if self.thread_card_task_id.as_deref() == Some(task_id) {
             self.thread_card_task_id = None;
+        }
+        if self.paused_card_task_id.as_deref() == Some(task_id) {
+            self.paused_card_task_id = None;
         }
         if self.selected_task_id.as_deref() == Some(task_id) {
             self.selected_task_id = self
