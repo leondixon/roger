@@ -129,6 +129,7 @@ fn hub_cli_init_status_and_install_print_work_end_to_end() {
     } else {
         &[
             "Description=Roger hub",
+            " hub serve --config ",
             "Restart=on-failure",
             "WantedBy=default.target",
         ]

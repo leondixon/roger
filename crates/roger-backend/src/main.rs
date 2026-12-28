@@ -175,6 +175,8 @@ fn main() {
     let config = serve_config_from_env(auth_token, exit_with_launcher);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        // why: unoptimised builds overflow the 2 MiB default on the MCP tool call chain.
+        .thread_stack_size(8 * 1024 * 1024)
         .build()
         .expect("Failed to start the async runtime")
         .block_on(server::serve(config));
