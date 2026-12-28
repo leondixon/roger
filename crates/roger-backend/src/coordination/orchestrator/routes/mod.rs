@@ -15,6 +15,7 @@ pub(super) use super::artifacts::{
 pub(super) use super::artifacts::prepare_design_preview_html;
 pub(crate) use super::artifacts::read_artifact_text;
 #[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use super::artifacts::MOCKUP_PREVIEW_CSP;
 pub(super) use super::decisions::resolve_decision_locked;
 pub(crate) use super::decisions::{

@@ -573,6 +573,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 

@@ -133,8 +133,8 @@ fn hub_cli_init_status_and_install_print_work_end_to_end() {
             "WantedBy=default.target",
         ]
     };
-    for part in expected {
-        assert!(service.contains(part), "{part}: {service}");
+    for line in expected {
+        assert!(service.contains(line), "missing {line} in {service}");
     }
     assert!(!service.contains(&token));
 

@@ -20,6 +20,8 @@ pub const PROJECT_PREFIX: &str = "project:prefix";
 pub const PROJECT_PATH: &str = "project:path";
 pub const PROJECT_DESCRIPTION: &str = "project:description";
 pub const PROJECT_TEAMS: &str = "project:teams";
+pub const PROJECT_VAULT_KEYS: &str = "project:vault-keys";
+pub const PROJECT_VAULT_PROJECT_ID: &str = "project:vault-project-id";
 pub const PROJECT_ORIGIN_URL: &str = "project:origin-url";
 const RUN: &str = "run:";
 const DEFAULT_COLOR: &str = "#1884fc";
@@ -76,6 +78,8 @@ pub struct ProjectValues {
     pub default_branch: String,
     pub description: String,
     pub linear_team_keys: String,
+    pub vault_secret_keys: String,
+    pub vault_project_id: String,
     pub color: String,
     pub default_use_worktree: bool,
     pub auto_push_on_merge: bool,
@@ -100,6 +104,8 @@ impl ProjectValues {
             default_branch: text(&project.default_branch),
             description: project.description.clone(),
             linear_team_keys: project.linear_team_keys.join(", "),
+            vault_secret_keys: project.vault_secret_keys.join(", "),
+            vault_project_id: text(&project.vault_project_id),
             color: project.color.clone(),
             default_use_worktree: project.default_use_worktree,
             auto_push_on_merge: project.auto_push_on_merge,
@@ -129,6 +135,25 @@ impl ProjectValues {
             }
         }
         keys
+    }
+
+    pub fn vault_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = Vec::new();
+        for part in self
+            .vault_secret_keys
+            .split(|c: char| c == ',' || c.is_whitespace())
+        {
+            let key = part.trim().to_string();
+            if !key.is_empty() && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        keys
+    }
+
+    pub fn vault_project_id_opt(&self) -> Option<String> {
+        let trimmed = self.vault_project_id.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
 
     fn run_specs(&self) -> Vec<RunCommandSpec> {
@@ -295,6 +320,8 @@ impl AppState {
             "default-branch" => values.default_branch = text,
             "description" => values.description = text,
             "teams" => values.linear_team_keys = text,
+            "vault-keys" => values.vault_secret_keys = text,
+            "vault-project-id" => values.vault_project_id = text,
             _ => {
                 let Some((key, part)) = field.strip_prefix(RUN).and_then(|f| f.split_once(':'))
                 else {
@@ -512,6 +539,8 @@ impl AppState {
                     auto_push_on_merge: Some(values.auto_push_on_merge),
                     linear_team_keys: Some(values.team_keys()),
                     run_commands: Some(values.run_specs()),
+                    vault_secret_keys: Some(values.vault_keys()),
+                    vault_project_id: Some(values.vault_project_id.trim().to_string()),
                     ..UpdateProjectReq::default()
                 },
             },
@@ -526,6 +555,8 @@ impl AppState {
                     auto_push_on_merge: Some(values.auto_push_on_merge),
                     linear_team_keys: Some(values.team_keys()),
                     run_commands: Some(values.run_specs()),
+                    vault_secret_keys: Some(values.vault_keys()),
+                    vault_project_id: values.vault_project_id_opt(),
                     ..CreateProjectReq::default()
                 },
             },

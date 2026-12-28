@@ -47,6 +47,7 @@ pub fn augmented_path(home: &Path, current: Option<OsString>) -> OsString {
     let mut paths: Vec<PathBuf> = vec![
         "/opt/homebrew/bin".into(),
         "/usr/local/bin".into(),
+        home.join(".cargo/bin"),
         home.join(".local/share/vite-plus/bin"),
         home.join(".bun/bin"),
         home.join(".volta/bin"),
@@ -105,7 +106,10 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
 
         let path = path.into_string().unwrap();
-        assert!(path.starts_with("/opt/homebrew/bin:/usr/local/bin:"));
+        assert!(path.starts_with(&format!(
+            "/opt/homebrew/bin:/usr/local/bin:{}:",
+            home.join(".cargo/bin").display()
+        )));
         assert!(path.ends_with(&format!(
             "{}:/usr/bin:/bin",
             home.join(".nvm/versions/node/v22.12.1/bin").display()

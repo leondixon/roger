@@ -143,6 +143,11 @@ fn to_taffy_style(style: &LayoutStyle, border: Option<Border>) -> taffy::Style {
             Direction::Row => taffy::FlexDirection::Row,
             Direction::Column => taffy::FlexDirection::Column,
         },
+        flex_wrap: if style.flex_wrap {
+            taffy::FlexWrap::Wrap
+        } else {
+            taffy::FlexWrap::NoWrap
+        },
         size: taffy::Size { width, height },
         min_size: taffy::Size {
             width: dim_to_lpa(style.min_width),
