@@ -831,7 +831,7 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
         run(
             &mut app,
             json!([
-                { "op": "wait_ms", "ms": 300 },
+                { "op": "wait", "seconds": 0.3 },
                 { "op": "assert_node", "test_id": "worker-busy-update-card", "label_contains": "Worker is busy" }
             ]),
         );
@@ -843,7 +843,7 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
                 force
             })
         );
-        run(&mut app, json!([{ "op": "wait_ms", "ms": 300 }]));
+        run(&mut app, json!([{ "op": "wait", "seconds": 0.3 }]));
     }
 }
 
