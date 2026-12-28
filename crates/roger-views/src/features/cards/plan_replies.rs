@@ -5,6 +5,26 @@ use roger_layout::{Element, LayoutStyle};
 use roger_protocol::OrchPlanEdit;
 
 pub(super) fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &str) -> Element {
+    plan_markdown(ctx, key, task_id, text, false)
+}
+
+pub(super) fn runnable_markdown(
+    ctx: &RenderCtx<'_>,
+    key: String,
+    task_id: &str,
+    text: &str,
+) -> Element {
+    plan_markdown(ctx, key, task_id, text, true)
+}
+
+fn plan_markdown(
+    ctx: &RenderCtx<'_>,
+    key: String,
+    task_id: &str,
+    text: &str,
+    runnable: bool,
+) -> Element {
+    let worker = super::run_block::worker(ctx, Some(task_id));
     let view = ctx.state.features.documents.view(&key);
     let document = key.clone();
     let task_id = task_id.to_string();
@@ -20,6 +40,9 @@ pub(super) fn markdown(ctx: &RenderCtx<'_>, key: String, task_id: &str, text: &s
         )
     };
     let mut rendered = MarkdownView::new(&key);
+    if runnable {
+        rendered.run = super::run_block::options(ctx, worker.as_ref());
+    }
     rendered.events = Some(&events);
     rendered.state = Some(&view);
     rendered.view(text, ctx.tokens)

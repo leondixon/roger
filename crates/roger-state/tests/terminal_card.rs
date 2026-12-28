@@ -1,11 +1,14 @@
-use roger_core::{CanvasMode, CardsAction, ChatPane, TerminalCardAction, UiAction};
+use roger_core::{
+    CanvasMode, CardsAction, ChatPane, DocumentsAction, MdEvent, TerminalCardAction, UiAction,
+};
 use roger_protocol::{
+    BlockDelivery, BlockOrigin, BlockRun, CreateTerminalCardReq, SandboxListResponse,
     Ack, ApiCommand, ApiResponse, OrchEvent, RunCommand, RunReply, ServerEvent, TerminalCard,
     TerminalCardCloseOutcome, TerminalCardOrigin, TerminalCardStatus, TerminalCardUpdate,
     TerminalEndReason, TerminalTarget,
 };
 use roger_state::fields::{terminal_env_name_field, terminal_env_value_field};
-use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
+use roger_state::{ApiError, AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
 
 fn live_state() -> AppState {
     let mut state = AppState::empty_live(DEFAULT_BACKEND_URL, false);
@@ -270,4 +273,88 @@ fn open_terminal_for_target_creates_and_reveals_it_in_the_terminal_tab() {
         state.field_text(&terminal_env_name_field("tcard-local")),
         ""
     );
+}
+
+fn run_click(code: &str) -> UiAction {
+    DocumentsAction::Event {
+        document: "reply-t1".into(),
+        task_id: Some("otask_1".into()),
+        chat_id: None,
+        event: MdEvent::RunCode {
+            block: "reply-t1/1".into(),
+            lang: "bash".into(),
+            code: code.into(),
+            target: TerminalTarget::Local,
+        },
+    }
+    .into()
+}
+
+#[test]
+fn running_a_block_sends_one_request_until_it_is_answered() {
+    let mut state = live_state();
+    state.apply_server_event(ServerEvent::OrchestratorEvent(
+        OrchEvent::TerminalCardUpdated {
+            update: TerminalCardUpdate {
+                card_id: "tcard-1".into(),
+                card: Some(Box::new(sample_card("tcard-1"))),
+            },
+        },
+    ));
+    let shown = state.selected_deck_card().map(|card| card.id).unwrap_or_default();
+
+    let command = unwrap_run_command(state.apply_action(run_click("git status\ngit log")));
+    let RunCommand::CreateTerminalCard { body } = &command else {
+        panic!("expected CreateTerminalCard, got {command:?}");
+    };
+    assert_eq!(
+        *body,
+        CreateTerminalCardReq {
+            target: TerminalTarget::Local,
+            reason: Some("Run a code block".into()),
+            command: None,
+            block: Some(Box::new(BlockRun {
+                code: "git status\ngit log".into(),
+                lang: "bash".into(),
+                delivery: BlockDelivery::Paste,
+                origin: BlockOrigin {
+                    card_id: shown,
+                    document: "reply-t1".into(),
+                    block: "reply-t1/1".into(),
+                    task_id: Some("otask_1".into()),
+                },
+            })),
+            start_immediately: true,
+            cols: Some(80),
+            rows: Some(24),
+        }
+    );
+    assert!(state.apply_action(run_click("git status\ngit log")).is_none());
+
+    state.apply_failure(
+        &ApiCommand::Run(command),
+        &ApiError::local("Update this worker"),
+    );
+    assert!(state
+        .features
+        .shell
+        .toasts
+        .iter()
+        .any(|toast| toast.message.contains("Update this worker")));
+    assert!(state.apply_action(run_click("ls")).is_some());
+}
+
+#[test]
+fn a_sandbox_backend_offers_no_block_runs() {
+    let mut state = live_state();
+    assert!(state.can_run_blocks());
+    state.apply_response(
+        &ApiCommand::Run(RunCommand::ListSandboxes {}),
+        ApiResponse::Run(RunReply::ListSandboxes(Box::new(SandboxListResponse {
+            supported: false,
+            unsupported_reason: Some("A sandbox cannot start another sandbox.".into()),
+            sandboxes: Vec::new(),
+        }))),
+    );
+    assert!(!state.can_run_blocks());
 }

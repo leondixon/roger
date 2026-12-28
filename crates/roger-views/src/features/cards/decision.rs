@@ -321,7 +321,9 @@ fn decision_markdown(
         )
     };
     let marks = crate::features::status_chips::status_marks(ctx);
+    let worker = super::run_block::worker(ctx, Some(task_id));
     let md = MarkdownView {
+        run: super::run_block::options(ctx, worker.as_ref()),
         options: crate::features::status_chips::md_options(ctx),
         size,
         line_height,
