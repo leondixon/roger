@@ -5,6 +5,7 @@ use crate::worker::config_sync;
 use crate::worker::launchd;
 use crate::worker::protocol::{validate_worker_bind_ip, DEFAULT_WORKER_PORT};
 use crate::worker::server::{serve_worker, WorkerServerConfig};
+use crate::worker::systemd;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -38,6 +39,12 @@ fn default_max_heavy() -> u32 {
     2
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerInstallOutcome {
+    Printed(String),
+    Installed(PathBuf),
+}
+
 pub fn run_if_requested() -> Option<i32> {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) != Some("worker") {
@@ -47,6 +54,7 @@ pub fn run_if_requested() -> Option<i32> {
     let rest = if args.len() > 3 { &args[3..] } else { &[] };
     let res = match sub {
         "init" => cmd_init(rest),
+        "install" => cmd_install(rest),
         "serve" => cmd_serve(rest),
         "status" => cmd_status(rest),
         "rotate" => cmd_rotate(rest),
@@ -70,11 +78,12 @@ fn print_help() {
     println!(
         "Usage: roger-backend worker <subcommand> [options]\n\n\
          Subcommands:\n\
-           init      Configure worker, generate token, and install launchd service\n\
+           init      Configure worker, generate token, and install background service\n\
+           install   Install the background service (launchd/systemd) or print it with --print\n\
            serve     Run the headless worker HTTP/WebSocket server\n\
            status    Show worker configuration, agent availability, and service status\n\
            rotate    Generate and save a new pairing token\n\
-           uninstall Unload and remove the macOS launchd service"
+           uninstall Unload and remove the background service"
     );
 }
 
@@ -177,7 +186,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
     let mut data_dir = default_data_dir();
     let mut config_dir = default_config_dir();
     let mut allow_non_tailscale = false;
-    let mut no_launchd = false;
+    let mut no_service = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -195,7 +204,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
                 config_dir = PathBuf::from(parse_flag_value(args, &mut i, "--config-dir")?)
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
-            "--no-launchd" => no_launchd = true,
+            "--no-launchd" | "--no-service" => no_service = true,
             other => return Err(format!("Unknown option '{other}' for worker init")),
         }
         i += 1;
@@ -237,15 +246,33 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("runtime init failed: {e}"))?;
     let checks = rt.block_on(providers::check_all_integrations(&AppSettings::default()));
 
-    let launchd_note = if cfg!(target_os = "macos") && !no_launchd {
+    let mut installed_systemd = false;
+    let (service_label, service_note) = if no_service {
+        if cfg!(target_os = "linux") {
+            ("systemd", "skipped".to_string())
+        } else {
+            ("launchd", "skipped".to_string())
+        }
+    } else if cfg!(target_os = "macos") {
         let exe = env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
         let logs_dir = data_dir.join("logs");
-        match launchd::install_launchd_service(&exe, &config_path, &logs_dir) {
+        let note = match launchd::install_launchd_service(&exe, &config_path, &logs_dir) {
             Ok(plist) => format!("installed ({})", plist.display()),
             Err(e) => format!("failed ({e})"),
-        }
+        };
+        ("launchd", note)
+    } else if cfg!(target_os = "linux") {
+        let exe = env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
+        let note = match systemd::install_worker_service(&exe, &config_path) {
+            Ok(unit) => {
+                installed_systemd = true;
+                format!("installed ({})", unit.display())
+            }
+            Err(e) => format!("failed ({e})"),
+        };
+        ("systemd", note)
     } else {
-        "skipped".to_string()
+        ("service", "unsupported on this OS".to_string())
     };
 
     println!("Roger worker initialized");
@@ -261,8 +288,124 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         if checks.claude_code.available { "ready" } else { "missing" },
         if checks.antigravity.available { "ready" } else { "missing" }
     );
-    println!("  launchd:       {launchd_note}");
+    println!("  {service_label}:       {service_note}");
+    if installed_systemd {
+        println!("  {}", systemd::LINGER_HINT);
+    }
     Ok(())
+}
+
+pub fn run_worker_install(
+    args: &[String],
+    default_binary: &Path,
+) -> Result<Option<WorkerInstallOutcome>, String> {
+    let mut config_path = default_config_path();
+    let mut binary_path = default_binary.to_path_buf();
+    let mut logs_dir_arg: Option<PathBuf> = None;
+    let mut print_only = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "Usage: roger-backend worker install [options]\n\n\
+                     Options:\n\
+                       --config <file>    Path to worker config.json\n\
+                       --binary <file>    Path to roger-backend executable (default: current binary)\n\
+                       --logs-dir <dir>   Override launchd log folder (macOS)\n\
+                       --print            Print the service definition without installing it"
+                );
+                return Ok(None);
+            }
+            "--config" => {
+                config_path = PathBuf::from(parse_flag_value(args, &mut i, "--config")?);
+            }
+            "--binary" => {
+                binary_path = PathBuf::from(parse_flag_value(args, &mut i, "--binary")?);
+            }
+            "--logs-dir" => {
+                logs_dir_arg = Some(PathBuf::from(parse_flag_value(args, &mut i, "--logs-dir")?));
+            }
+            "--print" => print_only = true,
+            other => return Err(format!("Unknown option '{other}' for worker install")),
+        }
+        i += 1;
+    }
+
+    let config_path = std::path::absolute(&config_path)
+        .map_err(|e| format!("resolve {}: {e}", config_path.display()))?;
+    let binary_path = std::path::absolute(&binary_path)
+        .map_err(|e| format!("resolve {}: {e}", binary_path.display()))?;
+    let logs_dir_arg = logs_dir_arg
+        .as_deref()
+        .map(|p| std::path::absolute(p).map_err(|e| format!("resolve {}: {e}", p.display())))
+        .transpose()?;
+
+    if print_only {
+        if cfg!(target_os = "macos") {
+            let logs_dir = if let Some(dir) = logs_dir_arg {
+                dir
+            } else if config_path.is_file() {
+                load_config(&config_path)?.data_dir.join("logs")
+            } else {
+                default_data_dir().join("logs")
+            };
+            let xml = launchd::render_launchd_plist(&binary_path, &config_path, &logs_dir);
+            return Ok(Some(WorkerInstallOutcome::Printed(xml)));
+        }
+        if cfg!(target_os = "linux") {
+            let unit = systemd::render_worker_unit(&binary_path, &config_path);
+            return Ok(Some(WorkerInstallOutcome::Printed(unit)));
+        }
+        return Err(
+            "Service installation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        );
+    }
+
+    let cfg = load_config(&config_path)?;
+    if cfg!(target_os = "macos") {
+        let logs_dir = logs_dir_arg.unwrap_or_else(|| cfg.data_dir.join("logs"));
+        let plist = launchd::install_launchd_service(&binary_path, &config_path, &logs_dir)?;
+        Ok(Some(WorkerInstallOutcome::Installed(plist)))
+    } else if cfg!(target_os = "linux") {
+        let unit = systemd::install_worker_service(&binary_path, &config_path)?;
+        Ok(Some(WorkerInstallOutcome::Installed(unit)))
+    } else {
+        Err(
+            "Service installation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        )
+    }
+}
+
+fn cmd_install(args: &[String]) -> Result<(), String> {
+    let exe = env::current_exe().map_err(|e| format!("find current executable: {e}"))?;
+    match run_worker_install(args, &exe)? {
+        None => Ok(()),
+        Some(WorkerInstallOutcome::Printed(content)) => {
+            print!("{content}");
+            Ok(())
+        }
+        Some(WorkerInstallOutcome::Installed(path)) => {
+            if cfg!(target_os = "linux") {
+                println!(
+                    "Installed systemd user unit ({}) at {}",
+                    systemd::SYSTEMD_WORKER_UNIT,
+                    path.display()
+                );
+                println!("  {}", systemd::LINGER_HINT);
+            } else {
+                println!(
+                    "Installed launchd service ({}) at {}",
+                    launchd::LAUNCHD_LABEL,
+                    path.display()
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn cmd_serve(args: &[String]) -> Result<(), String> {
@@ -410,10 +553,22 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("runtime init failed: {e}"))?;
     let checks = rt.block_on(providers::check_all_integrations(&AppSettings::default()));
     let marker = config_sync::load_synced_marker(&cfg.data_dir);
-    let plist_status = match launchd::plist_path() {
-        Ok(p) if p.is_file() => format!("installed ({})", p.display()),
-        Ok(p) => format!("not installed ({})", p.display()),
-        Err(e) => format!("unknown ({e})"),
+    let (service_label, service_status) = if cfg!(target_os = "macos") {
+        let status = match launchd::plist_path() {
+            Ok(p) if p.is_file() => format!("installed ({})", p.display()),
+            Ok(p) => format!("not installed ({})", p.display()),
+            Err(e) => format!("unknown ({e})"),
+        };
+        ("launchd", status)
+    } else if cfg!(target_os = "linux") {
+        let status = match systemd::worker_unit_path() {
+            Ok(p) if p.is_file() => format!("installed ({})", p.display()),
+            Ok(p) => format!("not installed ({})", p.display()),
+            Err(e) => format!("unknown ({e})"),
+        };
+        ("systemd", status)
+    } else {
+        ("service", "unsupported".to_string())
     };
 
     println!("Roger worker status");
@@ -435,7 +590,7 @@ fn cmd_status(args: &[String]) -> Result<(), String> {
         Some(m) => println!("  Config Sync: {} (at {})", m.config_hash, m.synced_at),
         None => println!("  Config Sync: not synced yet"),
     }
-    println!("  launchd:     {plist_status}");
+    println!("  {service_label}:     {service_status}");
     Ok(())
 }
 
@@ -468,11 +623,67 @@ fn cmd_uninstall(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let removed = launchd::uninstall_launchd_service()?;
-    if removed {
-        println!("Uninstalled launchd service ({})", launchd::LAUNCHD_LABEL);
+    if cfg!(target_os = "macos") {
+        let removed = launchd::uninstall_launchd_service()?;
+        if removed {
+            println!("Uninstalled launchd service ({})", launchd::LAUNCHD_LABEL);
+        } else {
+            println!("launchd service ({}) was not installed", launchd::LAUNCHD_LABEL);
+        }
+        Ok(())
+    } else if cfg!(target_os = "linux") {
+        let removed = systemd::uninstall_worker_service()?;
+        if removed {
+            println!(
+                "Uninstalled systemd user unit ({})",
+                systemd::SYSTEMD_WORKER_UNIT
+            );
+        } else {
+            println!(
+                "systemd user unit ({}) was not installed",
+                systemd::SYSTEMD_WORKER_UNIT
+            );
+        }
+        Ok(())
     } else {
-        println!("launchd service ({}) was not installed", launchd::LAUNCHD_LABEL);
+        Err(
+            "Service uninstallation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        )
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_install_print_renders_platform_service() {
+        let args = vec![
+            "--print".to_string(),
+            "--config".to_string(),
+            "/tmp/roger-worker-test/config.json".to_string(),
+            "--logs-dir".to_string(),
+            "/tmp/roger-worker-test/logs".to_string(),
+        ];
+        let outcome = run_worker_install(&args, Path::new("/usr/local/bin/roger-backend"));
+        if cfg!(target_os = "macos") {
+            let Ok(Some(WorkerInstallOutcome::Printed(xml))) = outcome else {
+                panic!("expected printed launchd plist, got {outcome:?}");
+            };
+            assert!(xml.contains("<string>com.roger.worker</string>"));
+            assert!(xml.contains("<string>worker</string>"));
+            assert!(xml.contains("<string>/tmp/roger-worker-test/config.json</string>"));
+        } else if cfg!(target_os = "linux") {
+            let Ok(Some(WorkerInstallOutcome::Printed(unit))) = outcome else {
+                panic!("expected printed systemd unit, got {outcome:?}");
+            };
+            assert!(unit.contains("Description=Roger worker"));
+            assert!(unit.contains(
+                "ExecStart=/usr/local/bin/roger-backend worker serve --config /tmp/roger-worker-test/config.json"
+            ));
+        } else {
+            assert!(outcome.is_err());
+        }
+    }
 }

@@ -10,6 +10,7 @@ use crate::worker::launchd::{
     xml_escape,
 };
 use crate::worker::protocol::validate_worker_bind_ip;
+use crate::worker::systemd::{self, SYSTEMD_HUB_UNIT};
 use crate::ServeConfig;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -110,9 +111,9 @@ fn print_help() {
          Subcommands:\n\
            init       Configure hub, generate 0600 token file, and write config.json (--data-dir required)\n\
            serve      Run the Roger backend in hub mode with daily SQLite backups\n\
-           status     Show hub configuration, machine ID, backup, and launchd status\n\
-           install    Install the macOS launchd agent ({HUB_LAUNCHD_LABEL}) or print it with --print\n\
-           uninstall  Unload and remove the macOS launchd agent ({HUB_LAUNCHD_LABEL})"
+           status     Show hub configuration, machine ID, backup, and service status\n\
+           install    Install the background service (launchd/systemd) or print it with --print\n\
+           uninstall  Unload and remove the background service"
     );
 }
 
@@ -607,10 +608,22 @@ pub fn format_status(config_path: &Path) -> Result<String, HubCliError> {
         Err(e) => format!("error ({e})"),
     };
 
-    let plist_status = match plist_path_for(HUB_LAUNCHD_LABEL) {
-        Ok(p) if p.is_file() => format!("installed ({})", p.display()),
-        Ok(p) => format!("not installed ({})", p.display()),
-        Err(e) => format!("unknown ({e})"),
+    let (service_label, service_status) = if cfg!(target_os = "macos") {
+        let status = match plist_path_for(HUB_LAUNCHD_LABEL) {
+            Ok(p) if p.is_file() => format!("installed ({})", p.display()),
+            Ok(p) => format!("not installed ({})", p.display()),
+            Err(e) => format!("unknown ({e})"),
+        };
+        ("launchd", status)
+    } else if cfg!(target_os = "linux") {
+        let status = match systemd::hub_unit_path() {
+            Ok(p) if p.is_file() => format!("installed ({})", p.display()),
+            Ok(p) => format!("not installed ({})", p.display()),
+            Err(e) => format!("unknown ({e})"),
+        };
+        ("systemd", status)
+    } else {
+        ("service", "unsupported".to_string())
     };
 
     Ok(format!(
@@ -621,7 +634,7 @@ pub fn format_status(config_path: &Path) -> Result<String, HubCliError> {
          \x20 Data Dir:   {}\n\
          \x20 Token File: {} ({})\n\
          \x20 Backups:    {}\n\
-         \x20 launchd:    {}",
+         \x20 {}:    {}",
         cfg.name,
         machine_id,
         cfg.bind_ip,
@@ -630,7 +643,8 @@ pub fn format_status(config_path: &Path) -> Result<String, HubCliError> {
         cfg.token_path.display(),
         token_status,
         backups_line,
-        plist_status,
+        service_label,
+        service_status,
     ))
 }
 
@@ -679,8 +693,8 @@ pub fn run_install(args: &[String], default_binary: &Path) -> Result<Option<Inst
                      Options:\n\
                        --config <file>    Path to hub config.json\n\
                        --binary <file>    Path to roger-backend executable (default: current binary)\n\
-                       --logs-dir <dir>   Override launchd log folder\n\
-                       --print            Print the launchd plist XML without installing it"
+                       --logs-dir <dir>   Override launchd log folder (macOS)\n\
+                       --print            Print the service definition without installing it"
                 );
                 return Ok(None);
             }
@@ -714,28 +728,49 @@ pub fn run_install(args: &[String], default_binary: &Path) -> Result<Option<Inst
     let logs_dir_arg = logs_dir_arg.as_deref().map(absolute).transpose()?;
 
     if print_only {
-        let logs_dir = if let Some(dir) = logs_dir_arg {
-            dir
-        } else if config_path.is_file() {
-            load_config(&config_path)?.data_dir.join("logs")
-        } else {
-            config_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(default_config_dir)
-                .join("logs")
-        };
-        let xml = render_hub_launchd_plist(&binary_path, &config_path, &logs_dir);
-        return Ok(Some(InstallOutcome::Printed(xml)));
+        if cfg!(target_os = "macos") {
+            let logs_dir = if let Some(dir) = logs_dir_arg {
+                dir
+            } else if config_path.is_file() {
+                load_config(&config_path)?.data_dir.join("logs")
+            } else {
+                config_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(default_config_dir)
+                    .join("logs")
+            };
+            let xml = render_hub_launchd_plist(&binary_path, &config_path, &logs_dir);
+            return Ok(Some(InstallOutcome::Printed(xml)));
+        }
+        if cfg!(target_os = "linux") {
+            let unit = systemd::render_hub_unit(&binary_path, &config_path);
+            return Ok(Some(InstallOutcome::Printed(unit)));
+        }
+        return Err(HubCliError::Runtime(
+            "Service installation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        ));
     }
 
     let cfg = load_config(&config_path)?;
     let _ = read_token_file(&cfg.token_path)?;
-    let logs_dir = logs_dir_arg.unwrap_or_else(|| cfg.data_dir.join("logs"));
-    let xml = render_hub_launchd_plist(&binary_path, &config_path, &logs_dir);
-    let plist = install_launchd_plist(HUB_LAUNCHD_LABEL, &xml, &logs_dir)
-        .map_err(HubCliError::Runtime)?;
-    Ok(Some(InstallOutcome::Installed(plist)))
+    if cfg!(target_os = "macos") {
+        let logs_dir = logs_dir_arg.unwrap_or_else(|| cfg.data_dir.join("logs"));
+        let xml = render_hub_launchd_plist(&binary_path, &config_path, &logs_dir);
+        let plist = install_launchd_plist(HUB_LAUNCHD_LABEL, &xml, &logs_dir)
+            .map_err(HubCliError::Runtime)?;
+        Ok(Some(InstallOutcome::Installed(plist)))
+    } else if cfg!(target_os = "linux") {
+        let unit = systemd::install_hub_service(&binary_path, &config_path)
+            .map_err(HubCliError::Runtime)?;
+        Ok(Some(InstallOutcome::Installed(unit)))
+    } else {
+        Err(HubCliError::Runtime(
+            "Service installation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        ))
+    }
 }
 
 fn cmd_install(args: &[String]) -> Result<(), HubCliError> {
@@ -743,12 +778,23 @@ fn cmd_install(args: &[String]) -> Result<(), HubCliError> {
         .map_err(|e| HubCliError::Runtime(format!("find current executable: {e}")))?;
     match run_install(args, &exe)? {
         None => Ok(()),
-        Some(InstallOutcome::Printed(xml)) => {
-            print!("{xml}");
+        Some(InstallOutcome::Printed(content)) => {
+            print!("{content}");
             Ok(())
         }
-        Some(InstallOutcome::Installed(plist)) => {
-            println!("Installed launchd agent ({HUB_LAUNCHD_LABEL}) at {}", plist.display());
+        Some(InstallOutcome::Installed(path)) => {
+            if cfg!(target_os = "linux") {
+                println!(
+                    "Installed systemd user unit ({SYSTEMD_HUB_UNIT}) at {}",
+                    path.display()
+                );
+                println!("  {}", systemd::LINGER_HINT);
+            } else {
+                println!(
+                    "Installed launchd agent ({HUB_LAUNCHD_LABEL}) at {}",
+                    path.display()
+                );
+            }
             Ok(())
         }
     }
@@ -761,7 +807,7 @@ fn cmd_uninstall(args: &[String]) -> Result<(), HubCliError> {
             "--help" | "-h" => {
                 println!(
                     "Usage: roger-backend hub uninstall\n\n\
-                     Unload and remove the macOS launchd agent ({HUB_LAUNCHD_LABEL})."
+                     Unload and remove the background service (launchd/systemd)."
                 );
                 return Ok(());
             }
@@ -776,12 +822,27 @@ fn cmd_uninstall(args: &[String]) -> Result<(), HubCliError> {
         }
         i += 1;
     }
-    let removed =
-        uninstall_launchd_service_for(HUB_LAUNCHD_LABEL).map_err(HubCliError::Runtime)?;
-    if removed {
-        println!("Uninstalled launchd agent ({HUB_LAUNCHD_LABEL})");
+    if cfg!(target_os = "macos") {
+        let removed =
+            uninstall_launchd_service_for(HUB_LAUNCHD_LABEL).map_err(HubCliError::Runtime)?;
+        if removed {
+            println!("Uninstalled launchd agent ({HUB_LAUNCHD_LABEL})");
+        } else {
+            println!("launchd agent ({HUB_LAUNCHD_LABEL}) was not installed");
+        }
+        Ok(())
+    } else if cfg!(target_os = "linux") {
+        let removed = systemd::uninstall_hub_service().map_err(HubCliError::Runtime)?;
+        if removed {
+            println!("Uninstalled systemd user unit ({SYSTEMD_HUB_UNIT})");
+        } else {
+            println!("systemd user unit ({SYSTEMD_HUB_UNIT}) was not installed");
+        }
+        Ok(())
     } else {
-        println!("launchd agent ({HUB_LAUNCHD_LABEL}) was not installed");
+        Err(HubCliError::Runtime(
+            "Service uninstallation is only supported on macOS (launchd) and Linux (systemd)"
+                .to_string(),
+        ))
     }
-    Ok(())
 }
