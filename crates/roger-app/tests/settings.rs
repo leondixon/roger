@@ -856,3 +856,125 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
     assert!(tree.contains("Worker heartbeat timed out"), "{tree}");
     shots(&mut app, "workers-offline-no-mismatch");
 }
+
+#[test]
+fn worker_alert_minimizes_to_left_tray_and_reopens() {
+    let mut state = seeded();
+    state.workers = vec![WorkerNodeView {
+        id: "mini".into(),
+        name: "Mac Mini".into(),
+        tailscale_url: "http://100.64.0.10:47822".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        config_in_sync: true,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        update_status: WorkerUpdateStatus {
+            state: WorkerUpdateState::Uploading,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    state.tick(10_000);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "version-mismatch-banner", "label_contains": "Mac Mini: updating Roger" },
+            { "op": "assert_node", "test_id": "version-mismatch-open-workers" },
+            { "op": "assert_node", "test_id": "version-mismatch-minimize" },
+            { "op": "assert_absent", "test_id": "version-mismatch-tray" },
+        ]),
+    );
+    let expanded_frame = app.render_frame().unwrap();
+    let expanded_bounds = expanded_frame
+        .ui_tree
+        .find_by_test_id("version-mismatch-banner")
+        .unwrap()
+        .bounds;
+    shots(&mut app, "worker-alert-expanded");
+
+    run(
+        &mut app,
+        json!([{ "op": "hover", "test_id": "version-mismatch-open-workers" }]),
+    );
+    app.state_mut().tick(16_000);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "version-mismatch-banner" },
+            { "op": "assert_absent", "test_id": "version-mismatch-tray" },
+        ]),
+    );
+
+    run(&mut app, json!([{ "op": "pointer_leave" }]));
+    app.state_mut().tick(21_000);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "version-mismatch-banner" },
+            { "op": "assert_node", "test_id": "version-mismatch-tray", "label_contains": "Mac Mini: updating Roger" },
+            { "op": "assert_node", "test_id": "version-mismatch-tray-count", "label_contains": "1" },
+        ]),
+    );
+    let tray_frame = app.render_frame().unwrap();
+    let tray_bounds = tray_frame
+        .ui_tree
+        .find_by_test_id("version-mismatch-tray")
+        .unwrap()
+        .bounds;
+    assert!((tray_bounds.x - expanded_bounds.x).abs() < 1.0);
+    assert!(tray_bounds.width < expanded_bounds.width * 0.3);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "version-mismatch-tray" },
+            { "op": "assert_node", "test_id": "version-mismatch-banner" },
+            { "op": "assert_absent", "test_id": "version-mismatch-tray" },
+        ]),
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "version-mismatch-minimize" },
+            { "op": "assert_absent", "test_id": "version-mismatch-banner" },
+            { "op": "assert_node", "test_id": "version-mismatch-tray" },
+        ]),
+    );
+
+    let mut two_workers = app.state().workers.clone();
+    two_workers.push(WorkerNodeView {
+        id: "studio".into(),
+        name: "Mac Studio".into(),
+        tailscale_url: "http://100.64.0.11:47822".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Online,
+        config_in_sync: true,
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        ..Default::default()
+    });
+    app.state_mut()
+        .apply_server_event(roger_protocol::ServerEvent::WorkersUpdated(two_workers));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "version-mismatch-banner", "label_contains": "2 workers" },
+            { "op": "assert_absent", "test_id": "version-mismatch-tray" },
+        ]),
+    );
+    app.state_mut().tick(26_000);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "version-mismatch-banner" },
+            { "op": "assert_node", "test_id": "version-mismatch-tray-count", "label_contains": "2" },
+        ]),
+    );
+    shots(&mut app, "worker-alert-tray");
+}

@@ -1,7 +1,7 @@
 use crate::features::settings::widgets::mix;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow,
+    Border, Color, CursorKind, Ease, Edges, FontWeight, IconKind, Role, SettingsSection, Shadow,
     ShellAction, UiAction,
 };
 use roger_kit::{label, paragraph, ButtonVariant};
@@ -10,6 +10,9 @@ use roger_state::features::shell::FirstLoad;
 use roger_state::{WorkerAlertSeverity, WorkerMismatchAlert};
 
 const GAP: f32 = 8.0;
+const WORKER_ALERT_MOTION_KEY: &str = "worker-alert:expand";
+const WORKER_ALERT_MOTION_MS: u32 = 220;
+const TRAY_WIDTH: f32 = 56.0;
 
 fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool, Option<WorkerMismatchAlert>) {
     let state = ctx.state;
@@ -64,40 +67,171 @@ pub(super) fn connection_banners(ctx: &RenderCtx<'_>, width: f32) -> Option<Elem
         );
     }
     if let Some(alert) = mismatch {
-        let (accent, role, btn_variant) = match alert.severity {
-            WorkerAlertSeverity::Danger => (tokens.danger, Role::Alert, ButtonVariant::Danger),
-            WorkerAlertSeverity::Warning => (
-                tokens.warning,
-                Role::Status,
-                ButtonVariant::Secondary,
-            ),
-        };
-        banners.push(
-            banner(tokens, accent, role, "version-mismatch-banner", width)
-                .with_label(format!("{}: {}", alert.title, alert.detail))
-                .child(banner_body(
-                    IconKind::AlertTriangle,
-                    accent,
-                    &alert.title,
-                    Some(alert.detail),
-                    tokens,
-                ))
-                .child(banner_action(
-                    ctx,
-                    "version-mismatch-open-workers",
-                    "Open Workers",
-                    btn_variant,
-                    None,
-                    UiAction::OpenSettings(SettingsSection::Workers),
-                )),
-        );
+        banners.push(worker_alert_view(ctx, alert, width));
     }
     (!banners.is_empty()).then(|| {
         Element::column(Role::Region)
             .with_test_id("connection-banners")
-            .with_style(LayoutStyle::column().w(width).gap(GAP).shrink(0.0))
+            .with_style(
+                LayoutStyle::column()
+                    .max_w(width)
+                    .gap(GAP)
+                    .align(Align::Start)
+                    .shrink(0.0),
+            )
             .children(banners)
     })
+}
+
+fn worker_alert_view(ctx: &RenderCtx<'_>, alert: WorkerMismatchAlert, width: f32) -> Element {
+    let tokens = ctx.tokens;
+    let (accent, role, btn_variant) = match alert.severity {
+        WorkerAlertSeverity::Danger => (tokens.danger, Role::Alert, ButtonVariant::Danger),
+        WorkerAlertSeverity::Warning => (tokens.warning, Role::Status, ButtonVariant::Secondary),
+    };
+    let minimized = ctx.state.worker_alert_minimized();
+    let expand_t = ctx
+        .ui
+        .motion
+        .value(WORKER_ALERT_MOTION_KEY, if minimized { 0.0 } else { 1.0 });
+
+    if minimized {
+        let hovered = ctx.is_hovered("version-mismatch-tray");
+        let focused = ctx.is_focused("version-mismatch-tray");
+        let border_color = if focused {
+            tokens.focus_ring
+        } else {
+            accent.with_alpha(if hovered { 0.85 } else { 0.55 })
+        };
+        let mut style = LayoutStyle::row()
+            .h(32.0)
+            .px(9.0)
+            .gap(6.0)
+            .align(Align::Center)
+            .justify(Justify::Start)
+            .shrink(0.0)
+            .clip();
+        if expand_t > 0.001 {
+            style = style.w((TRAY_WIDTH + (width - TRAY_WIDTH) * expand_t).clamp(TRAY_WIDTH, width));
+        }
+        let count_text = alert.count.to_string();
+        return Element::row(Role::Button)
+            .with_test_id("version-mismatch-tray")
+            .with_label(format!("Show notification ({}): {}", alert.count, alert.title))
+            .with_tooltip(format!("{}: {}", alert.title, alert.detail))
+            .with_action(UiAction::from(ShellAction::ExpandWorkerAlert))
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(style)
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_elevated
+            })
+            .with_border(Border::new(1.0, border_color))
+            .with_radius(tokens.radius_md)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 12.0,
+                blur: 32.0,
+                spread: 0.0,
+                color: tokens.shadow_toast,
+            })
+            .with_motion(
+                WORKER_ALERT_MOTION_KEY,
+                0.0,
+                0.0,
+                WORKER_ALERT_MOTION_MS,
+                Ease::Out,
+            )
+            .child(Element::icon(IconKind::AlertTriangle, accent, 14.0))
+            .child(
+                Element::row(Role::Region)
+                    .with_test_id("version-mismatch-tray-count")
+                    .with_label(count_text.clone())
+                    .with_style(
+                        LayoutStyle::row()
+                            .h(18.0)
+                            .min_w(18.0)
+                            .px(5.0)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .shrink(0.0),
+                    )
+                    .with_background(accent.with_alpha(0.18))
+                    .with_border(Border::new(1.0, accent.with_alpha(0.35)))
+                    .with_radius(999.0)
+                    .child(label(count_text, 10.5, FontWeight::SemiBold, accent)),
+            );
+    }
+
+    let anim_w = (TRAY_WIDTH + (width - TRAY_WIDTH) * expand_t).clamp(TRAY_WIDTH, width);
+    let min_hovered = ctx.is_hovered("version-mismatch-minimize");
+    let minimize_btn = Element::row(Role::Button)
+        .with_test_id("version-mismatch-minimize")
+        .with_label("Minimize notification")
+        .with_tooltip("Minimize notification")
+        .with_action(UiAction::from(ShellAction::MinimizeWorkerAlert))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_background(if min_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_radius(tokens.radius_sm)
+        .with_style(
+            LayoutStyle::row()
+                .w(22.0)
+                .h(22.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(Element::icon(
+            IconKind::Minimize2,
+            if min_hovered {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            },
+            13.0,
+        ));
+
+    let actions = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+        .child(banner_action(
+            ctx,
+            "version-mismatch-open-workers",
+            "Open Workers",
+            btn_variant,
+            None,
+            UiAction::OpenSettings(SettingsSection::Workers),
+        ))
+        .child(minimize_btn);
+
+    banner(tokens, accent, role, "version-mismatch-banner", anim_w)
+        .with_label(format!("{}: {}", alert.title, alert.detail))
+        .with_motion(
+            WORKER_ALERT_MOTION_KEY,
+            0.0,
+            1.0,
+            WORKER_ALERT_MOTION_MS,
+            Ease::Out,
+        )
+        .with_effects(
+            (0.25 + 0.75 * expand_t).clamp(0.0, 1.0),
+            (expand_t - 1.0) * 10.0,
+            0.0,
+        )
+        .child(banner_body(
+            IconKind::AlertTriangle,
+            accent,
+            &alert.title,
+            Some(alert.detail),
+            tokens,
+        ))
+        .child(actions)
 }
 
 fn banner(
