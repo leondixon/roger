@@ -557,7 +557,16 @@ impl AppState {
                     },
                 );
             }
-            OrchEvent::RepoCheckoutUpdated { .. } => {}
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id,
+                node_id,
+                state,
+            } => {
+                self.features
+                    .composer
+                    .repo_checkouts
+                    .insert((repo_id, node_id), state);
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

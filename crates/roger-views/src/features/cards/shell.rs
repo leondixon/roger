@@ -1,11 +1,14 @@
 use super::head::{head_text_style, measure_head_text, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Color, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle,
-    UiAction,
+    Border, Color, DockAction, DocumentsAction, Edges, FontKind, FontWeight, IconKind, Role,
+    TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{button_with_kbd, hstack, rich::MarkdownView, spacer, ButtonVariant};
+use roger_kit::{button_with_kbd, hstack, label, rich::MarkdownView, spacer, ButtonVariant};
 use roger_layout::{Align, Element, LayoutStyle};
+use roger_protocol::{
+    CheckoutFailure, CheckoutState, OrchTask, OrchTaskStatus, SettingsCommand, TaskCommand,
+};
 
 pub(super) fn head(
     ctx: &RenderCtx<'_>,
@@ -253,4 +256,274 @@ pub(super) fn markdown(
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0))
         .child(markdown.view(text, ctx.tokens))
+}
+
+fn checkout_failure_message(reason: CheckoutFailure, message: &str) -> String {
+    let trimmed = message.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    match reason {
+        CheckoutFailure::NoAccess => {
+            "GitHub access was denied for this repository.".to_string()
+        }
+        CheckoutFailure::Unreachable => "Could not reach GitHub to clone.".to_string(),
+        CheckoutFailure::DiskFull => "Not enough disk space to clone this repository.".to_string(),
+        CheckoutFailure::FolderBlocked => {
+            "Target folder already exists and could not be reused.".to_string()
+        }
+        CheckoutFailure::Stalled => "Clone stalled before finishing.".to_string(),
+        CheckoutFailure::Unknown => "Repository checkout failed.".to_string(),
+    }
+}
+
+pub(super) fn checkout_progress_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element> {
+    if !matches!(task.status, OrchTaskStatus::Queued | OrchTaskStatus::Failed) {
+        return None;
+    }
+    let project_id = task.project_id.as_deref()?;
+    let project = ctx.state.projects.iter().find(|p| p.id == project_id)?;
+    if project.repos.is_empty() {
+        return None;
+    }
+    let node_id = task
+        .node_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .unwrap_or("local");
+
+    let entries: Vec<_> = project
+        .repos
+        .iter()
+        .map(|repo| (repo, ctx.state.repo_checkout_state(&repo.repo_id, node_id)))
+        .collect();
+
+    let any_tracked = entries.iter().any(|(_, state)| state.is_some());
+    if !any_tracked {
+        return None;
+    }
+
+    let mut has_failed = false;
+    let mut has_no_access = false;
+    let mut has_folder_blocked = false;
+    let mut primary_failure_message: Option<String> = None;
+
+    for (_, state) in &entries {
+        if let Some(CheckoutState::Failed { reason, message }) = state {
+            has_failed = true;
+            if *reason == CheckoutFailure::NoAccess {
+                has_no_access = true;
+            }
+            if *reason == CheckoutFailure::FolderBlocked {
+                has_folder_blocked = true;
+            }
+            if primary_failure_message.is_none() {
+                primary_failure_message = Some(checkout_failure_message(*reason, message));
+            }
+        }
+    }
+
+    if task.status == OrchTaskStatus::Failed && !has_failed {
+        return None;
+    }
+
+    let tokens = ctx.tokens;
+    let mut section = Element::column(Role::Region)
+        .with_test_id("thread-checkout-progress")
+        .with_label("Repository checkout")
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(12.0, 10.0))
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(
+            1.0,
+            if has_failed {
+                tokens.danger
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .with_radius(tokens.radius_md);
+
+    for (repo, state) in entries {
+        let fallback_name = if !repo.path.is_empty() {
+            repo.path.as_str()
+        } else {
+            repo.repo_id.as_str()
+        };
+        let repo_name = repo
+            .github_repo
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_name);
+
+        let (status_text, status_color, percent, bar_color) = match state {
+            Some(CheckoutState::Ready { .. }) => {
+                ("Ready".to_string(), tokens.success, 100u8, tokens.success)
+            }
+            Some(CheckoutState::Cloning { phase, percent }) => {
+                let pct = percent.unwrap_or(0).min(100);
+                let phase_clean = phase.trim();
+                let text = match (!phase_clean.is_empty(), percent) {
+                    (true, Some(p)) => format!("{phase_clean}, {p}%"),
+                    (true, None) => phase_clean.to_string(),
+                    (false, Some(p)) => format!("Cloning, {p}%"),
+                    (false, None) => "Cloning…".to_string(),
+                };
+                (text, tokens.text_secondary, pct, tokens.accent_color)
+            }
+            Some(CheckoutState::Failed { reason, message }) => (
+                checkout_failure_message(*reason, message),
+                tokens.danger,
+                0u8,
+                tokens.danger,
+            ),
+            Some(CheckoutState::Missing | CheckoutState::Unknown) | None => (
+                "Waiting".to_string(),
+                tokens.text_muted,
+                0u8,
+                tokens.border_medium,
+            ),
+        };
+
+        let header = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(Element::text(
+                repo_name,
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.3,
+                    color: tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            ))
+            .child(spacer())
+            .child(
+                label(status_text.clone(), 11.5, FontWeight::Medium, status_color)
+                    .with_test_id(format!("checkout-status-{}", repo.repo_id)),
+            );
+
+        let mut bar = Element::row(Role::Status)
+            .with_test_id(format!("checkout-progress-{}", repo.repo_id))
+            .with_label(format!("{percent}%"))
+            .with_style(LayoutStyle::row().w_full().h(4.0).clip().shrink(0.0))
+            .with_background(tokens.bg_surface_active)
+            .with_radius(2.0);
+        if percent > 0 {
+            bar = bar.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().h_full().grow(percent as f32))
+                    .with_background(bar_color)
+                    .with_radius(2.0),
+            );
+        }
+        if percent < 100 {
+            bar = bar.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().h_full().grow((100 - percent) as f32)),
+            );
+        }
+
+        section = section.child(
+            Element::column(Role::Region)
+                .with_test_id(format!("checkout-repo-{}", repo.repo_id))
+                .with_label(format!("{repo_name} — {status_text}"))
+                .with_style(LayoutStyle::column().w_full().gap(4.0).shrink(0.0))
+                .child(header)
+                .child(bar),
+        );
+    }
+
+    if has_failed {
+        if let Some(error_msg) = primary_failure_message {
+            section = section.child(
+                prose(error_msg, 12.0, FontWeight::Regular, tokens.danger)
+                    .with_test_id("checkout-error-message"),
+            );
+        }
+
+        let mut actions = Element::row(Role::Region)
+            .with_test_id("checkout-failure-actions")
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            );
+
+        if has_no_access {
+            let signing_in = ctx.state.is_loading(SettingsCommand::SignInTool {
+                id: "gh".to_string(),
+            });
+            actions = actions.child(
+                CardButton::new(
+                    "checkout-sign-in-gh",
+                    if signing_in {
+                        "Signing in…"
+                    } else {
+                        "Sign in on this Mac"
+                    },
+                    UiAction::run(SettingsCommand::SignInTool {
+                        id: "gh".to_string(),
+                    }),
+                )
+                .variant(ButtonVariant::Primary)
+                .enabled(!signing_in)
+                .build(ctx),
+            );
+        }
+
+        let (retry_action, retry_loading): (UiAction, bool) = if task.status == OrchTaskStatus::Queued {
+            (
+                DockAction::StartNow(task.id.clone()).into(),
+                ctx.state.is_loading(TaskCommand::StartNow {
+                    task_id: task.id.clone(),
+                }),
+            )
+        } else {
+            (
+                DockAction::Resume(task.id.clone()).into(),
+                ctx.state.is_loading(TaskCommand::Resume {
+                    task_id: task.id.clone(),
+                    prompt: None,
+                }),
+            )
+        };
+        let retry_label = if retry_loading {
+            "Starting…"
+        } else if has_folder_blocked {
+            "Clone again"
+        } else {
+            "Try again"
+        };
+        actions = actions.child(
+            CardButton::new("checkout-retry", retry_label, retry_action)
+                .variant(if has_no_access {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Primary
+                })
+                .icon(IconKind::RotateCcw)
+                .enabled(!retry_loading)
+                .build(ctx),
+        );
+
+        section = section.child(actions);
+    }
+
+    Some(section)
 }
