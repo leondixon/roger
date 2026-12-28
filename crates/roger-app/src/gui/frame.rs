@@ -7,6 +7,8 @@ use roger_gpu::wgpu;
 use roger_kit::interaction::cursor_at;
 use roger_shell::{map_cursor, spelling};
 use roger_state::clock::now_ms;
+use roger_state::features::shell::InlineAlert;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub(super) fn frame_interval_for_refresh(
@@ -335,7 +337,10 @@ impl RogerAppHandler {
         if !self.state.dev_backend_status.enabled {
             return;
         }
-        let alerts = inline_errors(&self.last_frame.ui_tree);
+        let alerts = inline_errors(
+            &self.last_frame.ui_tree,
+            self.state.inspector_task_id.as_deref(),
+        );
         self.state.report_alerts(alerts);
     }
 
@@ -538,7 +543,29 @@ fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
             .any(|prefix| node.label.starts_with(prefix))
 }
 
-fn inline_errors(tree: &UiTree) -> Vec<String> {
+fn failed_body_task_id(
+    tree: &UiTree,
+    parents: &HashMap<roger_core::NodeId, roger_core::NodeId>,
+    mut id: roger_core::NodeId,
+) -> Option<String> {
+    while let Some(&parent_id) = parents.get(&id) {
+        if let Some(parent) = tree.get(parent_id) {
+            if let Some(task_id) = parent
+                .test_id
+                .as_deref()
+                .and_then(|tid| tid.strip_prefix("failed-body-"))
+                .filter(|tid| !tid.is_empty())
+            {
+                return Some(task_id.to_string());
+            }
+        }
+        id = parent_id;
+    }
+    None
+}
+
+fn inline_errors(tree: &UiTree, inspector_task_id: Option<&str>) -> Vec<InlineAlert> {
+    let mut parents = None;
     tree.nodes
         .iter()
         .filter(|node| node.role == Role::Alert && !is_non_error_alert(node))
@@ -554,7 +581,27 @@ fn inline_errors(tree: &UiTree) -> Vec<String> {
                 }
                 waiting.extend(child.children.iter().rev());
             }
-            Some(said.trim().to_string()).filter(|said| !said.is_empty())
+            let message = said.trim().to_string();
+            if message.is_empty() {
+                return None;
+            }
+            let task_id = match node.test_id.as_deref() {
+                Some("failed-card-error") => {
+                    let map = parents.get_or_insert_with(|| {
+                        let mut map = HashMap::new();
+                        for parent in &tree.nodes {
+                            for &child in &parent.children {
+                                map.insert(child, parent.id);
+                            }
+                        }
+                        map
+                    });
+                    failed_body_task_id(tree, map, node.id)
+                }
+                Some("inspector-failure") => inspector_task_id.map(str::to_string),
+                _ => None,
+            };
+            Some(InlineAlert { message, task_id })
         })
         .collect()
 }
@@ -716,7 +763,7 @@ mod tests {
                 "expected rendered callout starting with {prefix} in {labels:?}"
             );
         }
-        assert_eq!(inline_errors(&frame.ui_tree), Vec::<String>::new());
+        assert_eq!(inline_errors(&frame.ui_tree, None), Vec::<InlineAlert>::new());
 
         state.connection = roger_state::ConnectionStatus::Offline("Backend unreachable".into());
         let error_frame = roger_views::render_view_with(
@@ -729,9 +776,9 @@ mod tests {
             1,
             &fonts,
         );
-        let errors = inline_errors(&error_frame.ui_tree);
+        let errors = inline_errors(&error_frame.ui_tree, None);
         assert!(
-            errors.iter().any(|msg| msg.contains("Backend unreachable")),
+            errors.iter().any(|alert| alert.message.contains("Backend unreachable")),
             "expected real alert banner to be reported, got {errors:?}"
         );
     }
@@ -788,7 +835,7 @@ mod tests {
 
         let blocker = frame.ui_tree.find_by_test_id("review-blocker").unwrap();
         assert_eq!(blocker.role, Role::Status);
-        assert_eq!(inline_errors(&frame.ui_tree), Vec::<String>::new());
+        assert_eq!(inline_errors(&frame.ui_tree, None), Vec::<InlineAlert>::new());
 
         state.tasks[0].merge_blocker = None;
         state.tasks[0].merge_push_error = Some("! [rejected] main -> main (fetch first)".into());
@@ -808,7 +855,7 @@ mod tests {
             .find_by_test_id("review-push-recovery")
             .unwrap();
         assert_eq!(push_bar.role, Role::Status);
-        assert_eq!(inline_errors(&push_frame.ui_tree), Vec::<String>::new());
+        assert_eq!(inline_errors(&push_frame.ui_tree, None), Vec::<InlineAlert>::new());
     }
 
     #[test]
@@ -859,7 +906,10 @@ mod tests {
             .unwrap();
         assert_eq!(resumed_banner.label, "Resumed after restart");
         assert_eq!(resumed_banner.role, Role::Status);
-        assert_eq!(inline_errors(&resumed_frame.ui_tree), Vec::<String>::new());
+        assert_eq!(
+            inline_errors(&resumed_frame.ui_tree, state.inspector_task_id.as_deref()),
+            Vec::<InlineAlert>::new()
+        );
 
         state.tasks[0].status = roger_protocol::OrchTaskStatus::Paused;
         let paused_frame = render(&state);
@@ -869,7 +919,10 @@ mod tests {
             .unwrap();
         assert_eq!(paused_banner.label, "Thread paused");
         assert_eq!(paused_banner.role, Role::Status);
-        assert_eq!(inline_errors(&paused_frame.ui_tree), Vec::<String>::new());
+        assert_eq!(
+            inline_errors(&paused_frame.ui_tree, state.inspector_task_id.as_deref()),
+            Vec::<InlineAlert>::new()
+        );
 
         state.tasks[0].status = roger_protocol::OrchTaskStatus::Failed;
         state.tasks[0].error = Some("Worker crashed unexpectedly".into());
@@ -879,11 +932,12 @@ mod tests {
             .find_by_test_id("inspector-failure")
             .unwrap();
         assert_eq!(failure_banner.role, Role::Alert);
-        let errors = inline_errors(&failed_frame.ui_tree);
+        let errors = inline_errors(&failed_frame.ui_tree, state.inspector_task_id.as_deref());
         assert!(
-            errors
-                .iter()
-                .any(|msg| msg.contains("Worker crashed unexpectedly")),
+            errors.iter().any(|alert| {
+                alert.message.contains("Worker crashed unexpectedly")
+                    && alert.task_id.as_deref() == Some("otask_1")
+            }),
             "expected danger banner to be reported as an inline error, got {errors:?}"
         );
     }
@@ -919,7 +973,7 @@ mod tests {
             .find_by_label("Checking this Mac…")
             .unwrap();
         assert_eq!(checking.role, Role::Status);
-        assert_eq!(inline_errors(&checking_frame.ui_tree), Vec::<String>::new());
+        assert_eq!(inline_errors(&checking_frame.ui_tree, None), Vec::<InlineAlert>::new());
 
         let mut demo = roger_state::AppState::demo();
         demo.setup_open = true;
@@ -929,7 +983,7 @@ mod tests {
             .find_by_label("Setup isn't available in the demo.")
             .unwrap();
         assert_eq!(unavailable.role, Role::Status);
-        assert_eq!(inline_errors(&demo_frame.ui_tree), Vec::<String>::new());
+        assert_eq!(inline_errors(&demo_frame.ui_tree, None), Vec::<InlineAlert>::new());
 
         state.apply_failure(
             &roger_protocol::ApiCommand::from(roger_protocol::SettingsCommand::SetupStatus {
@@ -938,11 +992,11 @@ mod tests {
             &roger_state::ApiError::local("Backend unreachable"),
         );
         let failed_frame = render(&state);
-        let errors = inline_errors(&failed_frame.ui_tree);
+        let errors = inline_errors(&failed_frame.ui_tree, None);
         assert!(
             errors
                 .iter()
-                .any(|msg| msg.contains("Couldn't check this Mac. Backend unreachable")),
+                .any(|alert| alert.message.contains("Couldn't check this Mac. Backend unreachable")),
             "expected setup load error banner to be reported as an inline error, got {errors:?}"
         );
     }
@@ -993,7 +1047,13 @@ mod tests {
         });
         tree.nodes[err_idx].children.push(btn_id);
 
-        assert_eq!(inline_errors(&tree), vec!["Agent exited".to_string()]);
+        assert_eq!(
+            inline_errors(&tree, None),
+            vec![InlineAlert {
+                message: "Agent exited".to_string(),
+                task_id: None,
+            }]
+        );
     }
 
     #[test]
@@ -1014,23 +1074,24 @@ mod tests {
                 &fonts,
             )
         };
-        let drain_reports = |state: &mut roger_state::AppState| -> Vec<String> {
-            state.now_ms += 2_000;
-            state.send_error_reports(Vec::new);
-            state
-                .take_effects()
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    roger_state::BackendEffect::Api(cmd) => match *cmd {
-                        roger_protocol::ApiCommand::Settings(
-                            roger_protocol::SettingsCommand::ReportError { report },
-                        ) => Some(report.message),
+        let drain_reports =
+            |state: &mut roger_state::AppState| -> Vec<roger_protocol::ErrorReport> {
+                state.now_ms += 2_000;
+                state.send_error_reports(Vec::new);
+                state
+                    .take_effects()
+                    .into_iter()
+                    .filter_map(|effect| match effect {
+                        roger_state::BackendEffect::Api(cmd) => match *cmd {
+                            roger_protocol::ApiCommand::Settings(
+                                roger_protocol::SettingsCommand::ReportError { report },
+                            ) => Some(report),
+                            _ => None,
+                        },
                         _ => None,
-                    },
-                    _ => None,
-                })
-                .collect()
-        };
+                    })
+                    .collect()
+            };
 
         let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
         state.connection = roger_state::ConnectionStatus::Connected;
@@ -1057,14 +1118,31 @@ mod tests {
         let card_banner = card_frame.ui_tree.find_by_test_id("failed-card-error").unwrap();
         assert_eq!(card_banner.role, Role::Alert);
         assert!(card_frame.ui_tree.find_by_test_id("failed-open-setup").is_some());
-        let card_alerts = inline_errors(&card_frame.ui_tree);
+        let card_alerts = inline_errors(&card_frame.ui_tree, state.inspector_task_id.as_deref());
         assert_eq!(
             card_alerts,
-            vec!["Thread failed Claude Code is signed out. Open setup to fix it.".to_string()]
+            vec![InlineAlert {
+                message: "Thread failed Claude Code is signed out. Open setup to fix it."
+                    .to_string(),
+                task_id: Some("otask_1".to_string()),
+            }]
         );
         state.report_alerts(card_alerts);
-        assert_eq!(drain_reports(&mut state), Vec::<String>::new());
+        assert!(drain_reports(&mut state).is_empty());
 
+        state.tasks[0].error = Some("Card worker crashed".into());
+        let card_crash_frame = render(&state);
+        assert!(state.inspector_task_id.is_none());
+        state.report_alerts(inline_errors(
+            &card_crash_frame.ui_tree,
+            state.inspector_task_id.as_deref(),
+        ));
+        let card_reported = drain_reports(&mut state);
+        assert_eq!(card_reported.len(), 1);
+        assert_eq!(card_reported[0].message, "Thread failed Card worker crashed");
+        assert_eq!(card_reported[0].task_id.as_deref(), Some("otask_1"));
+
+        state.tasks[0].error = Some("Claude Code is signed out. Open setup to fix it.".into());
         state.apply_action(roger_core::UiAction::OpenInspector {
             task_id: "otask_1".into(),
             tab: roger_core::InspectorTab::Activity,
@@ -1075,16 +1153,104 @@ mod tests {
             .find_by_test_id("inspector-failure")
             .unwrap();
         assert_eq!(inspector_banner.role, Role::Alert);
-        state.report_alerts(inline_errors(&inspector_frame.ui_tree));
-        assert_eq!(drain_reports(&mut state), Vec::<String>::new());
+        state.report_alerts(inline_errors(
+            &inspector_frame.ui_tree,
+            state.inspector_task_id.as_deref(),
+        ));
+        assert!(drain_reports(&mut state).is_empty());
 
         state.tasks[0].error = Some("Worker crashed unexpectedly".into());
         let crash_frame = render(&state);
-        state.report_alerts(inline_errors(&crash_frame.ui_tree));
+        state.report_alerts(inline_errors(
+            &crash_frame.ui_tree,
+            state.inspector_task_id.as_deref(),
+        ));
         let reported = drain_reports(&mut state);
-        assert_eq!(
-            reported,
-            vec!["Thread failed Worker crashed unexpectedly".to_string()]
-        );
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].message, "Thread failed Worker crashed unexpectedly");
+        assert_eq!(reported[0].task_id.as_deref(), Some("otask_1"));
+    }
+
+    #[test]
+    fn autofix_links_render_on_failed_card_inspector_and_review_card() {
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.now_ms = 1_000_000;
+        state.projects = vec![roger_protocol::Project {
+            id: "p1".into(),
+            name: "Roger".into(),
+            ticket_prefix: "ROGR".into(),
+            ..Default::default()
+        }];
+        state.tasks = vec![
+            roger_protocol::OrchTask {
+                id: "otask_broken".into(),
+                ticket_number: 10,
+                title: "Broken worker thread".into(),
+                status: roger_protocol::OrchTaskStatus::Failed,
+                project_id: Some("p1".into()),
+                error: Some("Fetch crashed".into()),
+                autofix_link: Some(roger_protocol::OrchAutofixLink {
+                    task_id: "otask_fix".into(),
+                    state: roger_protocol::AutofixLinkState::Active,
+                }),
+                ..Default::default()
+            },
+            roger_protocol::OrchTask {
+                id: "otask_fix".into(),
+                ticket_number: 11,
+                title: "Fix: Thread failed Fetch crashed".into(),
+                status: roger_protocol::OrchTaskStatus::ReadyToShip,
+                project_id: Some("p1".into()),
+                work_key: Some("autofix/abcdef1234567890".into()),
+                source_task_ids: vec!["otask_broken".into()],
+                branch: Some("roger/fix-fetch".into()),
+                ..Default::default()
+            },
+        ];
+        state.apply_action(roger_core::UiAction::SetCanvasMode(CanvasMode::Cards));
+
+        let review_frame = render(&state);
+        assert!(review_frame
+            .ui_tree
+            .find_by_test_id("card-source-chip-otask_broken")
+            .is_some());
+
+        state.apply_action(roger_core::UiAction::OpenInspector {
+            task_id: "otask_broken".into(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+        let inspector_frame = render(&state);
+        let link = inspector_frame
+            .ui_tree
+            .find_by_test_id("inspector-autofix-link")
+            .expect("inspector autofix link row");
+        assert_ne!(link.role, Role::Alert);
+
+        state.tasks.retain(|t| t.id != "otask_fix");
+        state.apply_action(roger_core::UiAction::CloseInspector);
+        let failed_frame = render(&state);
+        let card_link = failed_frame
+            .ui_tree
+            .find_by_test_id("failed-card-autofix-link")
+            .expect("failed card autofix link row");
+        assert_ne!(card_link.role, Role::Alert);
     }
 }

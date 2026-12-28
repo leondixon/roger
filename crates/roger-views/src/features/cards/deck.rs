@@ -16,6 +16,7 @@ use super::results::build_results_card;
 use super::review::build_review_card;
 use super::strip::{card_names, CardNames};
 use super::unblocked::unblocked_strip;
+use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, CanvasStyle, Color, CursorKind, Ease, Edges, FontKind, FontWeight,
@@ -23,13 +24,15 @@ use roger_core::{
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
-    autonomy_toggle, hstack, label, scroll_area, scroll_axis, scroll_into_view,
+    autonomy_toggle, badge, hstack, label, scroll_area, scroll_axis, scroll_into_view, Tone,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchPlanSideChat, OrchTask};
 use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
-use roger_state::logic::threads::assignments::{assigned_issue_key, thread_ticket_id};
+use roger_state::logic::threads::assignments::{
+    assigned_issue_key, is_auto_fix_task, thread_ticket_id,
+};
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
 use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
 
@@ -484,18 +487,59 @@ fn build_deck_card(
     under_parent(ctx, card, shown)
 }
 
-fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &str) -> Vec<Element> {
+fn source_thread_chips(
+    ctx: &RenderCtx<'_>,
+    task: Option<&OrchTask>,
+    prefix: &str,
+) -> Vec<(Element, f32)> {
     let Some(t) = task else {
         return Vec::new();
     };
     let tokens = ctx.tokens;
+    let auto_fix = is_auto_fix_task(t);
     t.source_task_ids
         .iter()
         .map(|source_id| {
             let source_ref = ctx.state.format_source_thread_ref(source_id);
+            if auto_fix {
+                let chip_data = ctx.state.reference_chip(source_id, &source_ref);
+                let width = measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                    + 5.0
+                    + measure_head_text(
+                        &chip_data.name,
+                        FontKind::Sans.normal(),
+                        12.5,
+                        FontWeight::Medium,
+                    )
+                    + chip_data.status.as_deref().map_or(0.0, |status| {
+                        5.0 + measure_head_text(
+                            status,
+                            FontKind::Sans.normal(),
+                            11.5,
+                            FontWeight::Regular,
+                        )
+                    })
+                    + 26.0;
+                let row = hstack(5.0)
+                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                    .child(
+                        Element::text(
+                            "Fixes",
+                            head_text_style(FontKind::Sans, FontWeight::Regular, tokens.text_muted),
+                        )
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                    )
+                    .child(status_chip(
+                        ctx,
+                        &format!("{prefix}-source-chip"),
+                        source_id,
+                        &source_ref,
+                    ));
+                return (row, width);
+            }
             let tid = format!("{prefix}-source-chip-{source_id}");
             let hovered = ctx.is_hovered(&tid);
-            Element::row(Role::Button)
+            let el = Element::row(Role::Button)
                 .with_test_id(tid)
                 .with_label(format!("From {source_ref}"))
                 .with_action(UiAction::OpenInspector {
@@ -540,7 +584,8 @@ fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &st
                         align: TextAlign::Left,
                         wrap: false,
                     },
-                ))
+                ));
+            (el, 80.0)
         })
         .collect()
 }
@@ -576,6 +621,13 @@ pub(super) fn build_card_head(
         12.0 + measure_head_text(kind_label, kind_font, 11.0, FontWeight::SemiBold),
     )];
 
+    if task.is_some_and(is_auto_fix_task) {
+        items.push(HeadItem::without_sep(
+            badge("Auto-fix", Tone::Accent, tokens),
+            measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
+        ));
+    }
+
     if !ticket.is_empty() {
         let is_issue_key = task.and_then(assigned_issue_key).is_some();
         let width = if is_issue_key {
@@ -601,8 +653,8 @@ pub(super) fn build_card_head(
         items.push(HeadItem::new(ticket_el, width));
     }
 
-    for chip in source_thread_chips(ctx, task, "card") {
-        items.push(HeadItem::new(chip, 80.0));
+    for (chip, width) in source_thread_chips(ctx, task, "card") {
+        items.push(HeadItem::new(chip, width));
     }
 
     let decision = card

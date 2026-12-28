@@ -621,3 +621,266 @@ async fn route_is_absent_outside_dev_mode() {
     let f = fixture(Setup::NotDev).await;
     assert_eq!(f.send(&error("boom")).await.status(), 404);
 }
+
+async fn wait_until<F>(mut check: F) -> bool
+where
+    F: FnMut() -> bool,
+{
+    for _ in 0..80 {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    check()
+}
+
+fn seed_failed_thread(f: &Fixture, title: &str, err: &str) -> OrchTask {
+    let project_id = f.state.db.list_projects().unwrap().first().map(|p| p.id.clone());
+    let task = store::create_task(
+        &f.state.db,
+        CreateOrchTaskParams {
+            title: title.into(),
+            goal: "Keep working".into(),
+            project_id,
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &f.state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Failed),
+            error: Some(Some(err.into())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn links_broken_thread_and_repeats_without_blocking_manual_retry() {
+    use crate::coordination::orchestrator::types::{AutofixLinkState, OrchAutofixLink};
+
+    let f = fixture(Setup::GitProject).await;
+    let broken_a = seed_failed_thread(&f, "Sync worker repos", "Worker fetch failed");
+    let broken_b = seed_failed_thread(&f, "Sync second repo", "Worker fetch failed");
+
+    let first = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed Worker fetch failed",
+            "task_id": broken_a.id,
+        }))
+        .await;
+    assert_eq!(first["outcome"], "started");
+    let fix_id = first["task_id"].as_str().unwrap().to_string();
+
+    let fix = store::get_task(&f.state.db, &fix_id).unwrap().unwrap();
+    assert_eq!(fix.source_task_ids, vec![broken_a.id.clone()]);
+    let prompt = f.prompt(&fix_id);
+    assert!(
+        prompt.contains(&format!("[Sync worker repos](status:{})", broken_a.id)),
+        "{prompt}"
+    );
+
+    let reloaded_a = store::get_task(&f.state.db, &broken_a.id).unwrap().unwrap();
+    assert!(!reloaded_a.is_blocked());
+    assert_eq!(
+        reloaded_a.autofix_link,
+        Some(OrchAutofixLink {
+            task_id: fix_id.clone(),
+            state: AutofixLinkState::Active,
+        })
+    );
+
+    let repeat = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed Worker fetch failed",
+            "task_id": broken_b.id,
+        }))
+        .await;
+    assert_eq!(repeat["outcome"], "repeat");
+    assert_eq!(repeat["task_id"], fix_id.as_str());
+
+    let fix_after = store::get_task(&f.state.db, &fix_id).unwrap().unwrap();
+    assert_eq!(
+        fix_after.source_task_ids,
+        vec![broken_a.id.clone(), broken_b.id.clone()]
+    );
+    let reloaded_b = store::get_task(&f.state.db, &broken_b.id).unwrap().unwrap();
+    assert_eq!(
+        reloaded_b.autofix_link,
+        Some(OrchAutofixLink {
+            task_id: fix_id,
+            state: AutofixLinkState::Active,
+        })
+    );
+}
+
+#[tokio::test]
+async fn cancelling_autofix_clears_link_without_reviving_broken_thread() {
+    let f = fixture(Setup::GitProject).await;
+    let broken = seed_failed_thread(&f, "Broken task", "Crash on load");
+    let started = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed Crash on load",
+            "task_id": broken.id,
+        }))
+        .await;
+    let fix_id = started["task_id"].as_str().unwrap().to_string();
+
+    store::update_task(
+        &f.state.db,
+        &fix_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Cancelled),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    crate::coordination::orchestrator::blockers::settle(&f.state, &fix_id);
+
+    let after = store::get_task(&f.state.db, &broken.id).unwrap().unwrap();
+    assert_eq!(after.status, OrchTaskStatus::Failed);
+    assert!(after.autofix_link.is_none());
+}
+
+#[tokio::test]
+async fn merging_ui_autofix_revives_immediately_and_backend_autofix_waits_for_reload() {
+    use crate::coordination::orchestrator::types::{AutofixLinkState, OrchAutofixLink};
+    use crate::coordination::orchestrator::waits::{self, AutofixClaim, WaitRule};
+
+    let f = fixture(Setup::GitProject).await;
+    let broken_ui = seed_failed_thread(&f, "UI broken thread", "View panic");
+    let started_ui = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed View panic",
+            "task_id": broken_ui.id,
+        }))
+        .await;
+    let fix_ui_id = started_ui["task_id"].as_str().unwrap().to_string();
+
+    std::fs::create_dir_all(f.repo.join("crates/roger-views/src")).unwrap();
+    std::fs::write(f.repo.join("crates/roger-views/src/view.rs"), "// ui\n").unwrap();
+    git(&f.repo, &["add", "crates/roger-views/src/view.rs"]);
+    git(&f.repo, &["commit", "-m", "fix view"]);
+
+    let merged_ui = store::update_task(
+        &f.state.db,
+        &fix_ui_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            latest_summary: Some("Fixed view panic".into()),
+            merged_at: Some(Some(Utc::now().to_rfc3339())),
+            acknowledged_at: Some(Some(Utc::now().to_rfc3339())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    super::on_task_merged(&f.state, &merged_ui, "main").await;
+
+    let revived = wait_until(|| {
+        store::get_task(&f.state.db, &broken_ui.id)
+            .unwrap()
+            .unwrap()
+            .status
+            != OrchTaskStatus::Failed
+    })
+    .await;
+    assert!(revived, "broken_ui should revive immediately for UI-only merge");
+    let after_ui = store::get_task(&f.state.db, &broken_ui.id).unwrap().unwrap();
+    assert!(after_ui.error.is_none());
+    assert!(after_ui.autofix_link.is_none());
+    let msgs = store::list_task_messages(&f.state.db, &broken_ui.id).unwrap();
+    assert!(
+        msgs.iter()
+            .any(|m| m.content.contains(&format!("status:{fix_ui_id}"))
+                && m.content.contains("Fixed view panic")),
+        "{msgs:?}"
+    );
+
+    let broken_be = seed_failed_thread(&f, "Backend broken thread", "Backend fetch bug");
+    let started_be = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed Backend fetch bug",
+            "task_id": broken_be.id,
+        }))
+        .await;
+    let fix_be_id = started_be["task_id"].as_str().unwrap().to_string();
+
+    std::fs::create_dir_all(f.repo.join("crates/roger-backend/src")).unwrap();
+    std::fs::write(f.repo.join("crates/roger-backend/src/fix.rs"), "// be\n").unwrap();
+    git(&f.repo, &["add", "crates/roger-backend/src/fix.rs"]);
+    git(&f.repo, &["commit", "-m", "fix backend"]);
+
+    let merged_be = store::update_task(
+        &f.state.db,
+        &fix_be_id,
+        UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            latest_summary: Some("Fixed backend fetch bug".into()),
+            merged_at: Some(Some(Utc::now().to_rfc3339())),
+            acknowledged_at: Some(Some(Utc::now().to_rfc3339())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    super::on_task_merged(&f.state, &merged_be, "main").await;
+
+    let waiting_reload = store::get_task(&f.state.db, &broken_be.id).unwrap().unwrap();
+    assert_eq!(waiting_reload.status, OrchTaskStatus::Failed);
+    assert_eq!(
+        waiting_reload.autofix_link,
+        Some(OrchAutofixLink {
+            task_id: fix_be_id.clone(),
+            state: AutofixLinkState::PendingReload,
+        })
+    );
+
+    super::sweep_pending_revivals(&f.state).await;
+    let revived_be = wait_until(|| {
+        store::get_task(&f.state.db, &broken_be.id)
+            .unwrap()
+            .unwrap()
+            .status
+            != OrchTaskStatus::Failed
+    })
+    .await;
+    assert!(revived_be, "broken_be should revive after reload sweep");
+
+    let extra_fix_1 = f.seed("cap1", OrchTaskStatus::Running, None);
+    let extra_fix_2 = f.seed("cap2", OrchTaskStatus::Running, None);
+    waits::add_waits(
+        &f.state.db,
+        &broken_be.id,
+        std::slice::from_ref(&extra_fix_1.id),
+        WaitRule::AutofixMerged,
+    )
+    .unwrap();
+    assert_eq!(
+        waits::claim_autofix_revival(&f.state.db, &broken_be.id, &extra_fix_1.id, 2).unwrap(),
+        AutofixClaim::Claimed
+    );
+    waits::add_waits(
+        &f.state.db,
+        &broken_be.id,
+        std::slice::from_ref(&extra_fix_2.id),
+        WaitRule::AutofixMerged,
+    )
+    .unwrap();
+    assert_eq!(
+        waits::claim_autofix_revival(&f.state.db, &broken_be.id, &extra_fix_2.id, 2).unwrap(),
+        AutofixClaim::OverCap
+    );
+}

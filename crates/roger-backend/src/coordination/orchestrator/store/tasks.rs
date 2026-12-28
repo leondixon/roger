@@ -162,7 +162,16 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
     base_routing_slot,
     slot_escalation_reason,
     verification_failures_on_slot,
-    is_writer");
+    is_writer,
+    (SELECT json_object(
+                'task_id', w.waits_for_id,
+                'state', CASE WHEN w.outcome = 'merged_pending_reload' THEN 'pending_reload' ELSE 'active' END)
+     FROM orch_task_waits w
+     WHERE w.task_id = orch_tasks.id
+       AND w.rule = 'autofix_merged'
+       AND (w.released_at IS NULL OR w.outcome = 'merged_pending_reload')
+     ORDER BY w.created_at DESC, w.rowid DESC
+     LIMIT 1)");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -188,6 +197,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let slot_escalation_reason: Option<String> = r.get(52)?;
     let verification_failures_on_slot: u32 = r.get::<_, Option<i64>>(53)?.unwrap_or(0).max(0) as u32;
     let is_writer_int: i64 = r.get::<_, Option<i64>>(54)?.unwrap_or(0);
+    let autofix_link_json: Option<String> = r.get(55)?;
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -232,6 +242,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         changed_code: r.get(32)?,
         parent_task_id: r.get(33)?,
         source_task_ids: serde_json::from_str(&source_task_ids_json).unwrap_or_default(),
+        autofix_link: autofix_link_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         unfinished_subthreads: r.get(34)?,
         waits_held: r.get(35)?,
         preferred_agent_id: r.get(36)?,
@@ -1272,6 +1283,52 @@ pub fn delete_task(db: &Database, id: &str) -> Result<bool, String> {
         }
     }
     Ok(deleted)
+}
+
+pub fn append_source_task_id(
+    db: &Database,
+    task_id: &str,
+    source_id: &str,
+) -> Result<Option<OrchTask>, String> {
+    let source = source_id.trim();
+    if source.is_empty() || source == task_id {
+        return Ok(None);
+    }
+    db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT source_task_ids_json FROM orch_tasks WHERE id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let mut sources: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        if sources.len() >= 16 || sources.iter().any(|existing| existing == source) {
+            return Ok(None);
+        }
+        sources.push(source.to_string());
+        let encoded = serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string());
+        tx.execute(
+            "UPDATE orch_tasks SET source_task_ids_json = ?2, updated_at = ?3 WHERE id = ?1",
+            params![task_id, encoded, now_rfc3339()],
+        )
+        .map_err(|e| e.to_string())?;
+        let updated = tx
+            .query_row(
+                &format!("SELECT {TASK_COLS} FROM orch_tasks WHERE id = ?1"),
+                params![task_id],
+                row_to_task,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    })
 }
 
 

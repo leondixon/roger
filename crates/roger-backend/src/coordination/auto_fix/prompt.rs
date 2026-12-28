@@ -52,7 +52,15 @@ fn section(parts: &mut Vec<String>, heading: &str, lines: impl IntoIterator<Item
     }
 }
 
+#[cfg(test)]
 pub fn build_prompt(ctx: &PromptContext<'_>) -> String {
+    build_prompt_with_broken(ctx, None)
+}
+
+pub fn build_prompt_with_broken(
+    ctx: &PromptContext<'_>,
+    broken_task: Option<&OrchTask>,
+) -> String {
     let report = ctx.report;
     let mut parts = vec![INSTRUCTIONS.to_string()];
 
@@ -81,6 +89,12 @@ pub fn build_prompt(ctx: &PromptContext<'_>) -> String {
     }
     facts.push(format!("message:\n{}", report.message));
     section(&mut parts, "What happened", facts);
+    if let Some(broken) = broken_task {
+        parts.push(format!(
+            "Broken thread: [{}](status:{}) (use `task_get_source` to inspect its messages and context).",
+            broken.title, broken.id
+        ));
+    }
 
     section(
         &mut parts,

@@ -60,7 +60,7 @@ fn primary_repo_of_worktree(worktree: &str) -> Option<PathBuf> {
 }
 
 
-pub(super) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::types::OrchTask) -> Option<PathBuf> {
+pub(crate) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::types::OrchTask) -> Option<PathBuf> {
     if let Some(pid) = task.project_id.as_deref() {
         if let Ok(Some(proj)) = state.db.get_project(pid) {
             let trimmed = proj.path.trim();
@@ -491,7 +491,7 @@ pub(super) async fn finalize_merged_task(
         if let Some(repo_dir) = resolve_task_primary_repo_dir(state, task) {
             let st = state.clone();
             let project_id = task.project_id.clone();
-            let base_branch = merged_base_branch;
+            let base_branch = merged_base_branch.clone();
             let source_branch = merged_source_branch;
             tokio::spawn(async move {
                 if let Some(pid) = project_id {
@@ -525,6 +525,7 @@ pub(super) async fn finalize_merged_task(
                 .await;
         });
     }
+    crate::coordination::auto_fix::on_task_merged(state, &updated, &merged_base_branch).await;
     blockers::settle(state, &updated.id);
     updated
 }
@@ -1132,7 +1133,7 @@ pub(super) fn retry_conflict_resolution(
 }
 
 
-pub(super) async fn resolve_task_merge_base(state: &AppState, task: &OrchTask, repo_dir: &FsPath) -> String {
+pub(crate) async fn resolve_task_merge_base(state: &AppState, task: &OrchTask, repo_dir: &FsPath) -> String {
     match resolve_task_base_branch_hint(state, task) {
         Some(base) => base,
         None => git_diff::current_git_branch(repo_dir)

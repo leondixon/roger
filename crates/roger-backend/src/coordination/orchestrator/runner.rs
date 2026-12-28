@@ -1114,7 +1114,14 @@ async fn start_turn(
     let next_loop_state = if current.loop_config.as_ref().is_some_and(|c| c.is_active()) {
         match current.loop_state.clone() {
             None => Some(Some(OrchLoopState::initial_running())),
-            Some(mut st) if matches!(st.phase, LoopPhase::Idle | LoopPhase::WaitingRetry) => {
+            Some(mut st)
+                if matches!(st.phase, LoopPhase::Idle | LoopPhase::WaitingRetry)
+                    || (matches!(
+                        current.status,
+                        OrchTaskStatus::Failed | OrchTaskStatus::Queued
+                    ) && st.phase == LoopPhase::Stopped
+                        && st.stop_reason == Some(LoopStopReason::TurnError)) =>
+            {
                 st.iteration = st.iteration.max(1);
                 st.phase = LoopPhase::Running;
                 st.stop_reason = None;

@@ -331,6 +331,7 @@ pub async fn resume_after_restart(state: AppState) {
         eprintln!("[orchestrator] reconciled {reconciled} orphaned/interrupted task(s) on startup");
     }
     crate::coordination::orchestrator::blockers::sweep(&state, true).await;
+    crate::coordination::auto_fix::sweep_pending_revivals(&state).await;
 
     if handoff.chat_ids.is_empty() && threads.ids.is_empty() {
         return;

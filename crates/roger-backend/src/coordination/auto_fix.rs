@@ -3,9 +3,13 @@
 
 mod prompt;
 mod report;
+mod revive;
 #[cfg(test)]
 mod tests;
 
+pub use revive::{on_task_merged, sweep_pending_revivals};
+
+use crate::coordination::orchestrator::waits::{self, WaitRule};
 use crate::coordination::orchestrator::work_types::resolve_work_type_routing;
 use crate::coordination::orchestrator::routes::discard_unstarted_task;
 use crate::coordination::orchestrator::runner::{
@@ -28,7 +32,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, TimeDelta, Utc};
-use prompt::{build_prompt, PromptContext, Screenshot};
+use prompt::{build_prompt_with_broken, PromptContext, Screenshot};
 use report::ErrorReport;
 use serde::Serialize;
 use serde_json::json;
@@ -186,6 +190,8 @@ async fn handle_report(state: AppState, report: ErrorReport) -> Result<ReportRes
         return answer(Outcome::Ignored, None);
     }
 
+    let broken_task = resolve_broken_task(&state, &report).map_err(internal)?;
+
     let fix_tasks =
         store::list_tasks_by_work_key_prefix(&state.db, WORK_KEY_PREFIX).map_err(internal)?;
     let attempts: Vec<&OrchTask> = fix_tasks
@@ -193,6 +199,40 @@ async fn handle_report(state: AppState, report: ErrorReport) -> Result<ReportRes
         .filter(|t| t.work_key.as_deref() == Some(work_key.as_str()))
         .collect();
     if let Some(active) = attempts.iter().find(|t| is_active(t)) {
+        if let Some(broken) = broken_task
+            .as_ref()
+            .filter(|t| t.status == OrchTaskStatus::Failed)
+        {
+            match store::append_source_task_id(&state.db, &active.id, &broken.id) {
+                Ok(Some(updated_fix)) => {
+                    state.orchestrator.publish_event(
+                        &state,
+                        OrchEvent::TaskUpdated { task: updated_fix },
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!(
+                    "[auto-fix] failed to link broken thread {} onto {}: {e}",
+                    broken.id, active.id
+                ),
+            }
+            if let Err(e) = waits::add_waits(
+                &state.db,
+                &broken.id,
+                std::slice::from_ref(&active.id),
+                WaitRule::AutofixMerged,
+            ) {
+                eprintln!(
+                    "[auto-fix] failed to register autofix wait for {} -> {}: {e}",
+                    broken.id, active.id
+                );
+            } else if let Ok(Some(refreshed)) = store::get_task(&state.db, &broken.id) {
+                state.orchestrator.publish_event(
+                    &state,
+                    OrchEvent::TaskUpdated { task: refreshed },
+                );
+            }
+        }
         return answer(Outcome::Repeat, Some(active.id.clone()));
     }
 
@@ -254,6 +294,7 @@ async fn handle_report(state: AppState, report: ErrorReport) -> Result<ReportRes
         dev_root,
         occurrences,
         previous,
+        broken_task: broken_task.as_ref(),
     };
     match start_fix_thread(&state, fix).await {
         Ok(task_id) => answer(Outcome::Started, Some(task_id)),
@@ -266,6 +307,28 @@ async fn handle_report(state: AppState, report: ErrorReport) -> Result<ReportRes
             Err(failure)
         }
     }
+}
+
+fn resolve_broken_task(state: &AppState, report: &ErrorReport) -> Result<Option<OrchTask>, String> {
+    let Some(task_id) = report
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let Some(task) = store::get_task(&state.db, task_id)? else {
+        return Ok(None);
+    };
+    if task
+        .work_key
+        .as_deref()
+        .is_some_and(|key| key.starts_with(WORK_KEY_PREFIX))
+    {
+        return Ok(None);
+    }
+    Ok(Some(task))
 }
 
 fn came_from_fix_thread(state: &AppState, report: &ErrorReport) -> Result<bool, String> {
@@ -337,6 +400,7 @@ struct FixRequest<'a> {
     dev_root: &'a Path,
     occurrences: u64,
     previous: Option<&'a OrchTask>,
+    broken_task: Option<&'a OrchTask>,
 }
 
 async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<String, Failure> {
@@ -368,6 +432,10 @@ async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<Strin
             base_routing_slot: Some(resolved.base_slot),
             slot_escalation_reason: resolved.escalation_reason,
             work_key: Some(fix.work_key),
+            source_task_ids: fix
+                .broken_task
+                .map(|t| vec![t.id.clone()])
+                .unwrap_or_default(),
             ..Default::default()
         },
     )
@@ -408,14 +476,17 @@ async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<Strin
     let uncommitted = uncommitted_files(fix.dev_root)
         .await
         .unwrap_or_else(|e| vec![format!("unknown ({e})")]);
-    let prompt = build_prompt(&PromptContext {
-        report: fix.report,
-        occurrences: fix.occurrences,
-        commit: &commit,
-        uncommitted: &uncommitted,
-        previous: fix.previous,
-        screenshot,
-    });
+    let prompt = build_prompt_with_broken(
+        &PromptContext {
+            report: fix.report,
+            occurrences: fix.occurrences,
+            commit: &commit,
+            uncommitted: &uncommitted,
+            previous: fix.previous,
+            screenshot,
+        },
+        fix.broken_task,
+    );
 
     if let Err(e) =
         spawn_task_turn_with_attachments(state.clone(), created.id.clone(), prompt, attachments)
@@ -423,6 +494,26 @@ async fn start_fix_thread(state: &AppState, fix: FixRequest<'_>) -> Result<Strin
     {
         discard_unstarted_task(state, &created.id).await;
         return Err((StatusCode::CONFLICT, e));
+    }
+    if let Some(broken) = fix
+        .broken_task
+        .filter(|t| t.status == OrchTaskStatus::Failed)
+    {
+        if let Err(e) = waits::add_waits(
+            &state.db,
+            &broken.id,
+            std::slice::from_ref(&created.id),
+            WaitRule::AutofixMerged,
+        ) {
+            eprintln!(
+                "[auto-fix] failed to register autofix wait for {} -> {}: {e}",
+                broken.id, created.id
+            );
+        } else if let Ok(Some(refreshed)) = store::get_task(&state.db, &broken.id) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: refreshed });
+        }
     }
     Ok(created.id)
 }
@@ -451,7 +542,7 @@ async fn save_screenshot(state: &AppState, encoded: &str) -> Result<Attachment, 
     .map_err(|e| format!("write failed: {e}"))
 }
 
-async fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) async fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
     let run = tokio::process::Command::new("git")
         // Reading status must not take the index lock from the user's own git commands.
         .arg("--no-optional-locks")

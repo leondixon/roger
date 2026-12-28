@@ -5,7 +5,7 @@ mod run;
 use crate::features::cards::artifacts::{build_artifact_stage, ArtifactStage, DiffPills};
 use crate::features::cards::{flat_composer, measure_head_text, model_flag, wrap_head_items, HeadItem};
 use crate::features::composer::Composer;
-use crate::features::status_chips::{relations_strip, status_linked_text, status_marks};
+use crate::features::status_chips::{relations_strip, status_chip, status_linked_text, status_marks};
 use crate::main_view::RenderCtx;
 use decide::{close_confirm, footer, recovery};
 use roger_core::{
@@ -386,24 +386,51 @@ impl<'a, 'c> Card<'a, 'c> {
                 ));
             }
         }
+        let auto_fix = is_auto_fix_task(task);
         for source in &task.source_task_ids {
             let name = ctx.state.format_source_thread_ref(source);
-            let label_str = format!("From {name}");
-            let width =
-                measure_head_text(&label_str, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
-                    + 14.0;
-            let chip = self.button(
-                &format!("card-source-chip-{source}"),
-                label_str,
-                ButtonVariant::Ghost,
-                None,
-                self.open(source, InspectorTab::Activity),
-            );
-            items.push(HeadItem::new(
-                chip.with_label(format!("From source thread {name}"))
-                    .with_tooltip(format!("Open source thread {name}")),
-                width,
-            ));
+            if auto_fix {
+                let chip_data = ctx.state.reference_chip(source, &name);
+                let width = measure_head_text("Fixes", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                    + 5.0
+                    + measure_head_text(
+                        &chip_data.name,
+                        FontKind::Sans.normal(),
+                        12.5,
+                        FontWeight::Medium,
+                    )
+                    + chip_data.status.as_deref().map_or(0.0, |status| {
+                        5.0 + measure_head_text(
+                            status,
+                            FontKind::Sans.normal(),
+                            11.5,
+                            FontWeight::Regular,
+                        )
+                    })
+                    + 26.0;
+                let row = hstack(5.0)
+                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                    .child(meta("Fixes".to_string()).with_style(LayoutStyle::default().shrink(0.0)))
+                    .child(status_chip(ctx, "card-source-chip", source, &name));
+                items.push(HeadItem::new(row, width));
+            } else {
+                let label_str = format!("From {name}");
+                let width =
+                    measure_head_text(&label_str, FontKind::Mono.normal(), 11.0, FontWeight::Medium)
+                        + 14.0;
+                let chip = self.button(
+                    &format!("card-source-chip-{source}"),
+                    label_str,
+                    ButtonVariant::Ghost,
+                    None,
+                    self.open(source, InspectorTab::Activity),
+                );
+                items.push(HeadItem::new(
+                    chip.with_label(format!("From source thread {name}"))
+                        .with_tooltip(format!("Open source thread {name}")),
+                    width,
+                ));
+            }
         }
         let branch = task.branch.as_deref().filter(|branch| !branch.is_empty());
         match branch.filter(|_| !facts.no_diff && !facts.read_only) {
