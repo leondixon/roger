@@ -210,6 +210,12 @@ impl AppState {
             (WorkerCommand::Upgrade { .. }, WorkerReply::Upgrade(worker)) => {
                 self.set_info_toast(format!("{} is restarting with the new build", worker.name));
             }
+            (WorkerCommand::ForceUpgrade { .. }, WorkerReply::ForceUpgrade(worker)) => {
+                self.set_info_toast(format!("{} is restarting with the new build", worker.name));
+            }
+            (WorkerCommand::UpgradeWhenIdle { .. }, WorkerReply::UpgradeWhenIdle(worker)) => {
+                self.set_info_toast(format!("{} will update when it is idle", worker.name));
+            }
             (WorkerCommand::SyncConfig { id, .. }, WorkerReply::SyncConfig(reply)) => {
                 let name = self.worker_name(id);
                 self.set_success_toast(format!(

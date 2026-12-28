@@ -143,6 +143,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::setup::build_setup_modal(ctx));
     root = root.children(crate::features::settings::build_settings_modal(ctx));
     root = root.children(crate::features::shell::project_modal(ctx));
+    root = root.children(crate::features::settings::busy_update_modal(ctx));
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 

@@ -64,6 +64,10 @@ pub enum SettingsAction {
     SetPairAutoSync(bool),
     PairWorker,
     DeleteWorker(String),
+    UpdateBusyWorker {
+        id: String,
+        force: bool,
+    },
     ToggleReveal(String),
     PickAgentModel(String),
     SaveCredentials,
