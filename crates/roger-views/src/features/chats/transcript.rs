@@ -17,7 +17,7 @@ use roger_state::logic::integrations::linear_mentions::{
 };
 use roger_state::DeckCardKind;
 
-const SIDE: f32 = 18.0;
+pub(crate) const TRANSCRIPT_SIDE: f32 = 18.0;
 const GAP: f32 = 14.0;
 const THUMBNAIL: Size = Size::new(240.0, 180.0);
 
@@ -102,7 +102,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
                     .grow(1.0)
                     .min_h(0.0)
                     .justify(Justify::Center)
-                    .padding(Edges::xy(SIDE, GAP))
+                    .padding(Edges::xy(TRANSCRIPT_SIDE, GAP))
                     .gap(GAP),
             )
             .child(props.empty);
@@ -180,7 +180,7 @@ pub fn transcript(ctx: &RenderCtx<'_>, props: Transcript<'_>) -> Element {
                     } else {
                         Justify::Start
                     })
-                    .padding(Edges::new(top, SIDE, bottom, SIDE)),
+                    .padding(Edges::new(top, TRANSCRIPT_SIDE, bottom, TRANSCRIPT_SIDE)),
             )
             .child(content)
     });

@@ -2467,3 +2467,165 @@ fn the_plan_card_note_bar_is_painted_like_the_decision_card_note_bar() {
         );
     }
 }
+
+const WIREFRAME_END: &str = "|END";
+
+fn wireframe(columns: usize) -> String {
+    let edge = format!("+{}+", "-".repeat(columns));
+    let body = format!("| Till{}{WIREFRAME_END}", " ".repeat(columns - 8));
+    format!("```text\n{edge}\n{body}\n{edge}\n```")
+}
+
+fn side_chat_between_side_cards(reply: String) -> AppState {
+    let mut state = live();
+    three_question_plan(&mut state);
+    state.now_ms = 1_800_000_000_000;
+    state.linear_issues = vec![serde_json::from_value(json!({
+        "id": "l1", "identifier": "ORC-9", "title": "Add pagination", "priority": 2,
+        "url": "https://linear.app/orchard/issue/ORC-9",
+        "state": { "name": "Todo", "type": "unstarted" }
+    }))
+    .unwrap()];
+    state.features.linear.loaded_at_ms = state.now_ms;
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_w".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Mocks".into(),
+        status: "open".into(),
+        messages: vec![OrchDecisionChatMessage {
+            id: "w1".into(),
+            role: "assistant".into(),
+            content: reply,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.artifacts = vec![OrchArtifact {
+        id: "spec".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        content: Some("## Totals\n\nSales only.".into()),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    state
+}
+
+fn open_side_chat(state: AppState, width: f32) -> TestHarness<impl ViewRenderer> {
+    let mut app = harness(state);
+    app.set_viewport(Size::new(width, 1000.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-side-tab-side_w" },
+            { "op": "wait", "seconds": 0.6 }
+        ]),
+    );
+    app
+}
+
+fn assert_clear_of_side_cards(app: &mut TestHarness<impl ViewRenderer>) -> roger_core::Rect {
+    let card = bounds(app, "active-deck-card");
+    let frame = app.render_frame().unwrap();
+    let mut found = 0;
+    for id in ["linear-pane", "threads-sidebar"] {
+        let Some(side) = frame.ui_tree.find_by_test_id(id) else {
+            continue;
+        };
+        let side = side.bounds;
+        found += 1;
+        assert!(
+            card.x + card.width <= side.x || side.x + side.width <= card.x,
+            "card {card:?} overlaps {id} {side:?}"
+        );
+    }
+    assert!(found > 0, "no side cards on screen");
+    card
+}
+
+#[test]
+fn a_wide_side_chat_grows_the_card_up_to_the_side_cards_and_no_further() {
+    for width in [1280.0, 1680.0, 2560.0] {
+        let narrow_reply = "Refunds would follow the sale.".to_string();
+        let mut app = open_side_chat(side_chat_between_side_cards(narrow_reply), width);
+        let resting = assert_clear_of_side_cards(&mut app);
+
+        let reply = format!(
+            "{}\n\n| Screen | State | Owner |\n| --- | --- | --- |\n| Checkout | Rounded | Till |",
+            wireframe(70)
+        );
+        let mut app = open_side_chat(side_chat_between_side_cards(reply), width);
+        shots(&mut app, &format!("side-chat-wide-{width}"));
+        let card = assert_clear_of_side_cards(&mut app);
+        let view = bounds(&mut app, "plan-side:side_w-msg-w1/0/view");
+        let content = bounds(&mut app, "plan-side:side_w-msg-w1/0/content");
+        let side = bounds(&mut app, "plan-split-side");
+        let plan = bounds(&mut app, "plan-split-main");
+        assert!(card.width >= resting.width, "{card:?} {resting:?}");
+        assert!(plan.width >= 477.0 || plan.y < side.y, "{plan:?} {side:?}");
+        if width >= 2560.0 {
+            assert!(content.width <= view.width, "{content:?} {view:?}");
+            assert!(card.width > resting.width, "{card:?} {resting:?}");
+        } else if content.width > view.width {
+            let dock = bounds(&mut app, "threads-sidebar");
+            assert!(dock.x - (card.x + card.width) <= 40.0, "{card:?} {dock:?}");
+        }
+        assert!(side.x + side.width <= card.x + card.width, "{side:?} {card:?}");
+    }
+}
+
+#[test]
+fn a_code_line_wider_than_all_the_room_scrolls_sideways_inside_the_side_chat() {
+    let mut app = open_side_chat(side_chat_between_side_cards(wireframe(240)), 1680.0);
+    let card = assert_clear_of_side_cards(&mut app);
+    let dock = bounds(&mut app, "threads-sidebar");
+    assert!(dock.x - (card.x + card.width) <= 40.0, "{card:?} {dock:?}");
+    let view = "plan-side:side_w-msg-w1/0/view";
+    let before = bounds(&mut app, "plan-side:side_w-msg-w1/0/content");
+    assert!(before.width > bounds(&mut app, view).width, "{before:?}");
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": view, "dx": 200.0, "dy": 0.0 }]),
+    );
+    let after = bounds(&mut app, "plan-side:side_w-msg-w1/0/content");
+    assert!(after.x < before.x, "{before:?} {after:?}");
+}
+
+#[test]
+fn a_table_word_too_long_for_the_side_chat_stays_inside_it() {
+    let token = "till".repeat(60);
+    let reply = format!("| Key | Value |\n| --- | --- |\n| {token} | 1 |");
+    let mut app = open_side_chat(side_chat_between_side_cards(reply), 1280.0);
+    assert_clear_of_side_cards(&mut app);
+    shots(&mut app, "side-chat-long-word");
+    let table = "plan-side-wide:side_w/table-0";
+    let area = bounds(&mut app, table);
+    let side = bounds(&mut app, "plan-split-side");
+    assert!(area.x + area.width <= side.x + side.width, "{area:?} {side:?}");
+    let before = cell_x(&mut app, "till");
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": table, "dx": 200.0, "dy": 0.0 }]),
+    );
+    let after = cell_x(&mut app, "till");
+    assert!(after < before, "{before} {after}");
+}
+
+fn cell_x(app: &mut TestHarness<impl ViewRenderer>, starts: &str) -> f32 {
+    let frame = app.render_frame().unwrap();
+    frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            PaintCommand::RichText { bounds, text, .. } => text
+                .spans
+                .iter()
+                .any(|span| span.text.starts_with(starts))
+                .then_some(bounds.x),
+            _ => None,
+        })
+        .unwrap()
+}

@@ -1,22 +1,24 @@
+use super::deck::SideChatFit;
+use super::head::measure_head_text;
 use super::note::box_composer;
 use super::shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
 use super::plan_replies::{edit_blocks, markdown};
 use crate::features::chats::{
     brand_logo, side_chat_effort_controls, side_chat_model_popover, thread_proposal_list,
-    transcript, Entry, Kind, Transcript,
+    transcript, Entry, Kind, Transcript, TRANSCRIPT_SIDE,
 };
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, CardsAction, Color, CursorKind, Edges, FontWeight, IconKind, Role,
+    AnchorTo, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Role,
     ScrollAxis, Shadow, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis,
     scroll_scope, spacer, ButtonVariant,
 };
-use roger_layout::{Align, Dim, Element, LayoutStyle};
+use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{
     OrchDecision, OrchPlanSideChat, PatchSideChatModelBody, PlanCommand, StreamTarget,
 };
@@ -26,9 +28,10 @@ use roger_state::logic::integrations::models::{
     resolve_side_chat_effort_picker, resolve_side_chat_model_display, strip_effort_label_suffix,
 };
 use roger_state::logic::plan::plan_side_chats::{
-    active_edit_count, resolve_effective_plan, side_chats_for_decision,
+    active_edit_count, resolve_effective_plan, side_chats_for_decision, EffectivePlan,
 };
 use roger_state::DeckCard;
+use roger_text::md::{self, Block, Inline, MdOptions};
 
 pub(crate) fn plan_side_chat_button(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<Element> {
     let decision_id = card.decision_id.as_deref()?;
@@ -551,7 +554,155 @@ fn action_button(
     }
 }
 
-const STACK_BELOW: f32 = 780.0;
+pub(super) const STACK_BELOW: f32 = 780.0;
+const CODE_CHROME: f32 = 26.0;
+const DRAFT_PADDING: f32 = 22.0;
+const CELL_PADDING: f32 = 16.0;
+
+pub(super) fn side_chat_content_width(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> f32 {
+    let shown = shown_view(ctx, chat);
+    let (texts, padding) = if shown == SidePlanView::Chat {
+        let target = StreamTarget::PlanSideChat {
+            chat_id: chat.id.clone(),
+        };
+        let live = ctx.state.shown_reply(&target);
+        let texts = chat
+            .messages
+            .iter()
+            .filter(|message| message.role != "user")
+            .map(|message| message.content.clone())
+            .chain(live.map(|reply| reply.text.clone()))
+            .collect();
+        (texts, TRANSCRIPT_SIDE)
+    } else {
+        let draft = effective_plan(ctx, chat, shown).markdown.to_string();
+        (vec![draft], DRAFT_PADDING)
+    };
+    let widest = texts
+        .iter()
+        .map(|text| widest_block(&md::parse_cached(text, &MdOptions::default())))
+        .fold(0.0, f32::max);
+    if widest > 0.0 {
+        (widest + padding * 2.0).ceil()
+    } else {
+        0.0
+    }
+}
+
+fn widest_block(blocks: &[Block]) -> f32 {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Code { code, .. } => code
+                .lines()
+                .max_by_key(|line| line.chars().count())
+                .map_or(0.0, |line| {
+                    measure_head_text(line, FontKind::Mono.normal(), 12.5, FontWeight::Regular)
+                        + CODE_CHROME
+                }),
+            Block::Table { head, rows, .. } => table_width(
+                head.len(),
+                std::iter::once(head)
+                    .chain(rows)
+                    .flatten()
+                    .map(|cell| plain_cell(cell)),
+            ),
+            Block::Quote(body) | Block::Alert { body, .. } => widest_block(body),
+            Block::List { items, .. } => items
+                .iter()
+                .map(|item| widest_block(&item.body))
+                .fold(0.0, f32::max),
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max)
+}
+
+fn table_width(columns: usize, cells: impl Iterator<Item = String>) -> f32 {
+    let longest_word = cells
+        .flat_map(|cell| {
+            cell.split_whitespace()
+                .map(|word| {
+                    measure_head_text(word, FontKind::Sans.normal(), 12.5, FontWeight::SemiBold)
+                })
+                .collect::<Vec<_>>()
+        })
+        .fold(0.0, f32::max);
+    columns as f32 * (longest_word + CELL_PADDING)
+}
+
+fn element_texts(element: &Element, texts: &mut Vec<String>) {
+    if let ElementKind::RichText { text, .. } = &element.kind {
+        texts.push(text.spans.iter().map(|span| span.text.as_str()).collect());
+    }
+    for child in &element.children {
+        element_texts(child, texts);
+    }
+}
+
+fn scroll_wide_blocks(ctx: &RenderCtx<'_>, element: &mut Element, scope: &str, tables: &mut usize) {
+    let sideways = |id: &str| {
+        scroll_axis(scroll_area(ctx.ui, id, ctx.tokens), ScrollAxis::Horizontal)
+    };
+    if element.style.grid_columns > 0 {
+        let mut texts = Vec::new();
+        element_texts(element, &mut texts);
+        let columns = usize::from(element.style.grid_columns);
+        element.style.min_width = Dim::Px(table_width(columns, texts.into_iter()));
+        let mut area = sideways(&format!("{scope}/table-{tables}"));
+        area.style.width = Dim::Percent(100.0);
+        area.style.flex_shrink = 0.0;
+        *tables += 1;
+        let table = std::mem::replace(element, area);
+        element.children.push(table);
+        return;
+    }
+    let code = element.test_id.as_deref().filter(|id| id.ends_with("/view"));
+    if let Some(id) = code.map(str::to_string) {
+        element.interact_mut().scroll = sideways(&id).interact_mut().scroll.take();
+    }
+    for child in &mut element.children {
+        scroll_wide_blocks(ctx, child, scope, tables);
+    }
+}
+
+fn plain_cell(nodes: &[Inline]) -> String {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Inline::Text(text) | Inline::Code(text) | Inline::Mention { text, .. } => text.clone(),
+            Inline::Strong(inner) | Inline::Emphasis(inner) | Inline::Strike(inner) => {
+                plain_cell(inner)
+            }
+            Inline::Link { content, .. } => plain_cell(content),
+            Inline::Break | Inline::Image { .. } => " ".into(),
+        })
+        .collect()
+}
+
+fn shown_view(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> SidePlanView {
+    let shown = ctx.state.features.cards.side_plan.get(&chat.id);
+    shown
+        .copied()
+        .filter(|_| has_draft(chat))
+        .unwrap_or_default()
+}
+
+fn effective_plan<'a>(
+    ctx: &RenderCtx<'a>,
+    chat: &'a OrchPlanSideChat,
+    shown: SidePlanView,
+) -> EffectivePlan<'a> {
+    let decision = ctx.state.decision_by_id(&chat.decision_id);
+    let questions = decision.map_or(&[][..], |decision| &decision.questions);
+    let base = ctx.state.features.cards.plan_view.as_ref();
+    resolve_effective_plan(
+        base.map_or("", |view| view.text()),
+        questions,
+        Some(chat),
+        true,
+        shown == SidePlanView::Base,
+    )
+}
 
 fn row(padding_y: f32) -> Element {
     Element::row(Role::Region).with_style(
@@ -1389,14 +1540,7 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
     let tokens = ctx.tokens;
     let decision = ctx.state.decision_by_id(&chat.decision_id);
     let questions = decision.map_or(&[][..], |decision| &decision.questions);
-    let base = ctx.state.features.cards.plan_view.as_ref();
-    let plan = resolve_effective_plan(
-        base.map_or("", |view| view.text()),
-        questions,
-        Some(chat),
-        true,
-        shown == SidePlanView::Base,
-    );
+    let plan = effective_plan(ctx, chat, shown);
     let note = if plan.is_branch_preview {
         "Branch preview, not merged yet"
     } else {
@@ -1446,15 +1590,12 @@ fn draft_plan(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, shown: SidePlanView)
 }
 
 fn side_chat_column(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
-    let shown = ctx.state.features.cards.side_plan.get(&chat.id);
-    let shown = shown
-        .copied()
-        .filter(|_| has_draft(chat))
-        .unwrap_or_default();
-    let body = match shown {
+    let shown = shown_view(ctx, chat);
+    let mut body = match shown {
         SidePlanView::Chat => conversation(ctx, chat),
         SidePlanView::Draft | SidePlanView::Base => draft_plan(ctx, chat, shown),
     };
+    scroll_wide_blocks(ctx, &mut body, &format!("plan-side-wide:{}", chat.id), &mut 0);
     let show_footer = chat.applied_live || active_edit_count(chat) > 0 || chat.status == "merged";
     let mut col = Element::column(Role::Region)
         .with_test_id("plan-split-side")
@@ -1477,9 +1618,9 @@ pub fn beside_side_chat(
     mut card: Element,
     above_plan: usize,
     chat: &OrchPlanSideChat,
-    width: f32,
+    fit: &SideChatFit,
 ) -> Element {
-    let stacked = width <= STACK_BELOW;
+    let stacked = fit.stacked;
     let plan = card.children.split_off(above_plan);
     let mut main = Element::column(Role::Region)
         .with_test_id("plan-split-main")
@@ -1501,7 +1642,7 @@ pub fn beside_side_chat(
         split.style.height = Dim::Px(ctx.viewport.height);
         (split, divider(ctx.tokens))
     } else {
-        side.style.width = Dim::Px((width * 0.38).clamp(350.0, 450.0));
+        side.style.width = Dim::Px(fit.side_w);
         side.style.flex_shrink = 0.0;
         let rule = Element::container(Role::Separator)
             .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
