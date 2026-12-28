@@ -1038,3 +1038,104 @@ fn queued_compute_resume_now_floats_on_hover() {
     };
     assert_eq!(requests(&mut app), [start.into()]);
 }
+
+#[test]
+fn launcher_device_picker_right_click_toggles_auto_exclusion() {
+    let mut state = live();
+    state.settings = Some(roger_protocol::AppSettings::default());
+    state.workers = vec![
+        WorkerNodeView {
+            id: "w1".into(),
+            name: "Mac Mini".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            ..Default::default()
+        },
+        WorkerNodeView {
+            id: "w2".into(),
+            name: "omarchy".into(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            ..Default::default()
+        },
+    ];
+
+    let mut app = harness(state);
+    requests(&mut app);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-auto", "label_contains": "Auto (balanced)" },
+            { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "This Mac" },
+            { "op": "assert_node", "test_id": "launcher-node-w1", "label_contains": "Mac Mini" },
+            { "op": "assert_absent", "test_id": "launcher-node-w1-badge" },
+            { "op": "right_click", "test_id": "launcher-node-w1" },
+            { "op": "assert_node", "test_id": "launcher-node-w1", "label_contains": "Mac Mini" }
+        ]),
+    );
+    assert_eq!(
+        requests(&mut app),
+        [roger_protocol::SettingsCommand::Patch {
+            patch: json!({ "node_routing_excluded_nodes": ["w1"] }),
+        }
+        .into()]
+    );
+
+    app.state_mut().settings = Some(roger_protocol::AppSettings {
+        node_routing_excluded_nodes: vec!["w1".into()],
+        ..Default::default()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "launcher-node-w1-badge", "label_contains": "Excluded" },
+            { "op": "assert_absent", "test_id": "launcher-node-w2-badge" },
+            { "op": "right_click", "test_id": "launcher-node-local" }
+        ]),
+    );
+    assert_eq!(
+        requests(&mut app),
+        [roger_protocol::SettingsCommand::Patch {
+            patch: json!({ "node_routing_excluded_nodes": ["w1", "local"] }),
+        }
+        .into()]
+    );
+
+    app.state_mut().settings = Some(roger_protocol::AppSettings {
+        node_routing_excluded_nodes: vec!["w1".into(), "local".into()],
+        ..Default::default()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "launcher-node-local-badge", "label_contains": "Excluded" },
+            { "op": "right_click", "test_id": "launcher-node-w1" }
+        ]),
+    );
+    assert_eq!(
+        requests(&mut app),
+        [roger_protocol::SettingsCommand::Patch {
+            patch: json!({ "node_routing_excluded_nodes": ["local"] }),
+        }
+        .into()]
+    );
+
+    app.state_mut().settings = Some(roger_protocol::AppSettings {
+        node_routing_excluded_nodes: vec!["local".into()],
+        ..Default::default()
+    });
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "launcher-node-w1-badge" },
+            { "op": "assert_node", "test_id": "launcher-node-local-badge", "label_contains": "Excluded" },
+            { "op": "click", "test_id": "launcher-node-local" }
+        ]),
+    );
+    assert_eq!(
+        app.state().features.composer.node_id.as_deref(),
+        Some("local")
+    );
+}

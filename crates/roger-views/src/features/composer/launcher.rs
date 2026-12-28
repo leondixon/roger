@@ -12,13 +12,12 @@ use roger_layout::{
     AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
 use roger_protocol::{
-    AutonomyMode, LoopMode, NodeRoutingMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID,
+    AutonomyMode, LoopMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER, LOOP_TIMEOUT_FIELD,
     LOOP_TOGGLE,
 };
-use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
 use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
@@ -780,43 +779,12 @@ fn node_chip(ctx: &RenderCtx<'_>) -> Element {
 }
 
 fn node_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let chosen = ctx.state.features.composer.node_id.as_deref();
-    let item = |id: &str, name: String, node: Option<&str>| {
-        let action = ComposerAction::SetNode(node.map(str::to_string));
-        MenuItem::new(id, name, action.into()).checked(chosen == node)
-    };
-    let auto_mode = ctx
-        .state
-        .settings
-        .as_ref()
-        .map(|s| s.node_routing_mode)
-        .unwrap_or_default();
-    let auto_label = match auto_mode {
-        NodeRoutingMode::Balanced => "Auto (balanced)",
-        NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
-        NodeRoutingMode::LocalFirst => "Auto (overflow)",
-    };
-    let mut items = vec![
-        item("launcher-node-auto", auto_label.to_string(), None),
-        item(
-            "launcher-node-local",
-            "This Mac".to_string(),
-            Some(LOCAL_NODE),
-        ),
-    ];
-    items.extend(ctx.state.workers.iter().enumerate().map(|(index, worker)| {
-        let id = format!("launcher-node-{}", worker.id);
-        let slots = format!(
-            "{}/{}",
-            worker.telemetry.active_slots,
-            effective_worker_max_slots(worker)
-        );
-        let mut entry = item(&id, worker.name.clone(), Some(&worker.id)).hint(slots);
-        entry.icon = Some(IconKind::Server);
-        entry.icon_color = Some(worker_status_color(worker.status, ctx.tokens));
-        entry.separator_before = index == 0;
-        entry
-    }));
+    let items = crate::features::cards::head::node_menu_items(
+        ctx,
+        "launcher-node",
+        ctx.state.features.composer.node_id.as_deref(),
+        |node| ComposerAction::SetNode(node).into(),
+    );
     let placement = Placement {
         side: Side::Top,
         align: Align::Center,
@@ -1357,7 +1325,7 @@ mod tests {
     use crate::render_view_with;
     use roger_core::{AccentName, Size, ThemeMode, ViewMode};
     use roger_kit::Interaction;
-    use roger_protocol::{AppSettings, WorkerNodeView};
+    use roger_protocol::{AppSettings, NodeRoutingMode, WorkerNodeView};
     use roger_state::{AppState, ConnectionStatus};
     use roger_text::FontEngine;
     use roger_tokens::TokenBundle;

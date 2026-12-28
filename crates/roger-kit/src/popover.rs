@@ -3,10 +3,10 @@
 use crate::primitives::label;
 use crate::{kbd_chip, Interaction};
 use roger_core::{
-    Anchor, Color, CursorKind, Ease, Edges, FontWeight, IconKind, LayerKind,
-    ResolvedTokens, Role, Shadow, UiAction, UiCommand,
+    Anchor, Border, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind, LayerKind,
+    ResolvedTokens, RichText, Role, Shadow, TextAlign, TextSpan, TextStyle, UiAction, UiCommand,
 };
-use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement};
+use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const TOOLTIP_DELAY: f64 = 0.5;
@@ -91,11 +91,16 @@ pub struct MenuItem {
     pub id: String,
     pub label: String,
     pub action: UiAction,
+    pub context_action: Option<UiAction>,
     pub icon: Option<IconKind>,
     pub icon_color: Option<Color>,
     pub hint: Option<String>,
     pub plain_hint: bool,
+    pub badge: Option<String>,
+    pub tooltip: Option<String>,
     pub checked: Option<bool>,
+    pub muted: bool,
+    pub strikethrough: bool,
     pub disabled: bool,
     pub danger: bool,
     pub separator_before: bool,
@@ -107,15 +112,25 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             action,
+            context_action: None,
             icon: None,
             icon_color: None,
             hint: None,
             plain_hint: false,
+            badge: None,
+            tooltip: None,
             checked: None,
+            muted: false,
+            strikethrough: false,
             disabled: false,
             danger: false,
             separator_before: false,
         }
+    }
+
+    pub fn on_context(mut self, action: UiAction) -> Self {
+        self.context_action = Some(action);
+        self
     }
 
     pub fn icon(mut self, icon: IconKind) -> Self {
@@ -139,6 +154,16 @@ impl MenuItem {
         self
     }
 
+    pub fn badge(mut self, badge: impl Into<String>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
     pub fn separator_before(mut self) -> Self {
         self.separator_before = true;
         self
@@ -146,6 +171,16 @@ impl MenuItem {
 
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
+        self
+    }
+
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
+    pub fn strikethrough(mut self, strikethrough: bool) -> Self {
+        self.strikethrough = strikethrough;
         self
     }
 
@@ -165,13 +200,14 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
         && (ui.is_focused(&item.id)
             || ui.is_hovered(&item.id)
             || ui.popovers.highlighted.as_deref() == Some(&item.id));
-    let ink = if item.disabled {
+    let ink = if item.disabled || item.muted {
         tokens.text_muted
     } else if item.danger {
         tokens.danger
     } else {
         tokens.text_primary
     };
+    let badge_id = format!("{}-badge", item.id);
     let mut row = Element::row(Role::MenuItem)
         .with_test_id(item.id)
         .with_label(item.label.clone())
@@ -188,6 +224,12 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
                 .align(Align::Center)
                 .shrink(0.0),
         );
+    if let Some(context_action) = item.context_action {
+        row = row.on_context(context_action);
+    }
+    if let Some(tooltip) = item.tooltip {
+        row = row.with_tooltip(tooltip);
+    }
     if active {
         row = row.with_background(tokens.bg_surface_hover);
     }
@@ -196,17 +238,50 @@ fn menu_row(ui: &Interaction, item: MenuItem, tokens: &ResolvedTokens) -> Elemen
         row = row.child(Element::icon(IconKind::Check, tick, 12.0));
     }
     if let Some(icon) = item.icon {
-        let icon_ink = if item.disabled {
+        let icon_ink = if item.disabled || item.muted {
             tokens.text_muted
         } else {
             item.icon_color.unwrap_or(ink)
         };
         row = row.child(Element::icon(icon, icon_ink, 13.0));
     }
-    row = row.child(
+    let text_el = if item.strikethrough {
+        let style = TextStyle {
+            font: FontKind::Sans,
+            size: 12.0,
+            weight: FontWeight::Regular,
+            line_height: 1.35,
+            color: ink,
+            align: TextAlign::Left,
+            wrap: false,
+        };
+        let mut span = TextSpan::new(item.label, &style);
+        span.strike = true;
+        Element::rich_text(RichText::new(&style, vec![span]))
+            .with_style(LayoutStyle::default().grow(1.0))
+    } else {
         label(item.label, 12.0, FontWeight::Regular, ink)
-            .with_style(LayoutStyle::default().grow(1.0)),
-    );
+            .with_style(LayoutStyle::default().grow(1.0))
+    };
+    row = row.child(text_el);
+    if let Some(badge_text) = item.badge {
+        row = row.child(
+            Element::row(Role::Badge)
+                .with_test_id(badge_id)
+                .with_label(badge_text.clone())
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::xy(5.0, 1.0))
+                        .align(Align::Center)
+                        .justify(Justify::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface_active)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(4.0)
+                .child(label(badge_text, 10.0, FontWeight::Medium, tokens.text_muted)),
+        );
+    }
     if let Some(hint) = item.hint {
         if item.plain_hint {
             row = row.child(crate::mono_line(hint, 10.0, tokens.text_muted));
