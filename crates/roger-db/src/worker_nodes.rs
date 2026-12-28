@@ -24,7 +24,11 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             last_seen_at TEXT,
             last_error TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            worker_build_id TEXT,
+            worker_commit TEXT,
+            protocol_version INTEGER,
+            can_self_update INTEGER
         );",
     )
     .map_err(|e| format!("init worker_nodes: {e}"))?;
@@ -35,6 +39,10 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             ("auto_sync_configs", "INTEGER NOT NULL DEFAULT 1"),
             ("synced_config_hash", "TEXT"),
             ("synced_config_at", "TEXT"),
+            ("worker_build_id", "TEXT"),
+            ("worker_commit", "TEXT"),
+            ("protocol_version", "INTEGER"),
+            ("can_self_update", "INTEGER"),
         ],
     )
 }
@@ -44,6 +52,24 @@ impl Database {
         let status_raw: String = r.get(8)?;
         let cap_raw: String = r.get::<_, Option<String>>(9)?.unwrap_or_default();
         let tel_raw: String = r.get::<_, Option<String>>(10)?.unwrap_or_default();
+        let mut capabilities: WorkerCapabilities =
+            serde_json::from_str(&cap_raw).unwrap_or_default();
+        let col_build_id: Option<String> = r.get(17)?;
+        let col_commit: Option<String> = r.get(18)?;
+        let col_protocol: Option<i64> = r.get(19)?;
+        let col_can_self_update: Option<i64> = r.get(20)?;
+        if col_build_id.is_some() {
+            capabilities.build_id = col_build_id;
+        }
+        if col_commit.is_some() {
+            capabilities.commit = col_commit;
+        }
+        if let Some(proto) = col_protocol.and_then(|v| u32::try_from(v).ok()) {
+            capabilities.protocol_version = Some(proto);
+        }
+        if let Some(flag) = col_can_self_update {
+            capabilities.can_self_update = Some(flag != 0);
+        }
         Ok(WorkerNodeRecord {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -54,7 +80,7 @@ impl Database {
             routing_priority: r.get::<_, i64>(6).unwrap_or(100) as i32,
             max_slots_override: r.get::<_, Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
             status: WorkerNodeStatus::parse(&status_raw),
-            capabilities: serde_json::from_str(&cap_raw).unwrap_or_default(),
+            capabilities,
             telemetry: serde_json::from_str(&tel_raw).unwrap_or_default(),
             synced_config_hash: r.get(11)?,
             synced_config_at: r.get(12)?,
@@ -65,7 +91,7 @@ impl Database {
         })
     }
 
-    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at";
+    const WORKER_NODE_COLS: &'static str = "id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update";
 
     pub fn list_worker_nodes(&self) -> Result<Vec<WorkerNodeRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -104,8 +130,8 @@ impl Database {
         let tel_json = serde_json::to_string(&rec.telemetry).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO worker_nodes (id, name, tailscale_url, token_secret_key, enabled, auto_sync_configs, routing_priority, max_slots_override, status, capabilities_json, telemetry_json, synced_config_hash, synced_config_at, last_seen_at, last_error, created_at, updated_at, worker_build_id, worker_commit, protocol_version, can_self_update)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 rec.id,
                 rec.name,
@@ -124,6 +150,10 @@ impl Database {
                 rec.last_error,
                 rec.created_at,
                 rec.updated_at,
+                rec.capabilities.build_id,
+                rec.capabilities.commit,
+                rec.capabilities.protocol_version.map(|v| v as i64),
+                rec.capabilities.can_self_update.map(|v| if v { 1i64 } else { 0i64 }),
             ],
         )
         .map_err(|e| {
@@ -216,7 +246,7 @@ impl Database {
         let tel_json = serde_json::to_string(&rec.telemetry).map_err(|e| e.to_string())?;
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE worker_nodes SET status = ?1, capabilities_json = ?2, telemetry_json = ?3, synced_config_hash = ?4, synced_config_at = ?5, last_seen_at = ?6, last_error = ?7, updated_at = ?8 WHERE id = ?9",
+            "UPDATE worker_nodes SET status = ?1, capabilities_json = ?2, telemetry_json = ?3, synced_config_hash = ?4, synced_config_at = ?5, last_seen_at = ?6, last_error = ?7, updated_at = ?8, worker_build_id = ?9, worker_commit = ?10, protocol_version = ?11, can_self_update = ?12 WHERE id = ?13",
             params![
                 rec.status.as_str(),
                 cap_json,
@@ -226,6 +256,10 @@ impl Database {
                 rec.last_seen_at,
                 rec.last_error,
                 rec.updated_at,
+                rec.capabilities.build_id,
+                rec.capabilities.commit,
+                rec.capabilities.protocol_version.map(|v| v as i64),
+                rec.capabilities.can_self_update.map(|v| if v { 1i64 } else { 0i64 }),
                 rec.id
             ],
         )
@@ -241,5 +275,82 @@ impl Database {
                 .map_err(|e| e.to_string())?;
         }
         Ok(existing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn worker_node_persists_build_commit_protocol_and_self_update_columns() {
+        let dir = std::env::temp_dir().join(format!("roger-db-worker-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+
+        let rec = WorkerNodeRecord {
+            id: "node_persist".into(),
+            name: "Mac Mini".into(),
+            tailscale_url: "http://100.64.0.2:47822".into(),
+            token_secret_key: "worker/node_persist/token".into(),
+            enabled: true,
+            auto_sync_configs: true,
+            routing_priority: 100,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                worker_version: Some("0.1.0".into()),
+                hostname: Some("mini".into()),
+                os: Some("macos".into()),
+                arch: Some("aarch64".into()),
+                build_id: Some("build_aaa111".into()),
+                commit: Some("abc1234def56".into()),
+                protocol_version: Some(2),
+                can_self_update: Some(true),
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry::default(),
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: Some("2026-12-28T00:00:00Z".into()),
+            last_error: None,
+            created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(),
+        };
+        db.insert_worker_node(&rec).unwrap();
+
+        let loaded = db.get_worker_node("node_persist").unwrap().unwrap();
+        assert_eq!(loaded.capabilities.build_id.as_deref(), Some("build_aaa111"));
+        assert_eq!(loaded.capabilities.commit.as_deref(), Some("abc1234def56"));
+        assert_eq!(loaded.capabilities.protocol_version, Some(2));
+        assert_eq!(loaded.capabilities.can_self_update, Some(true));
+
+        let next_caps = WorkerCapabilities {
+            build_id: Some("build_bbb222".into()),
+            commit: Some("fed9876cba54".into()),
+            protocol_version: Some(3),
+            can_self_update: Some(false),
+            ..loaded.capabilities
+        };
+        db.update_worker_node_runtime(
+            "node_persist",
+            WorkerNodeStatus::Online,
+            Some(&next_caps),
+            None,
+            None,
+            None,
+            Some("2026-12-28T00:05:00Z"),
+            None,
+        )
+        .unwrap();
+
+        let reloaded = db.get_worker_node("node_persist").unwrap().unwrap();
+        assert_eq!(reloaded.capabilities.build_id.as_deref(), Some("build_bbb222"));
+        assert_eq!(reloaded.capabilities.commit.as_deref(), Some("fed9876cba54"));
+        assert_eq!(reloaded.capabilities.protocol_version, Some(3));
+        assert_eq!(reloaded.capabilities.can_self_update, Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

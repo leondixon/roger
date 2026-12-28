@@ -34,10 +34,7 @@ impl HubIdentity {
 }
 
 pub fn build_commit() -> Option<String> {
-    option_env!("ROGER_GIT_COMMIT")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    crate::worker::self_update::build_commit()
 }
 
 /// why: macOS often calls every Mac just "Mac" on the network; this is the name its owner sees.

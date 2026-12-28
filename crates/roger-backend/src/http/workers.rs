@@ -66,13 +66,7 @@ async fn api_patch_worker(
         state.workers.disconnect_node(&updated.id).await;
     }
     state.workers.publish_views(&state);
-    let hub_hash =
-        crate::coordination::orchestrator::nodes::WorkerNodeManager::hub_config_hash(&state);
-    Json(crate::worker::protocol::WorkerNodeView::from_record(
-        updated,
-        (!hub_hash.is_empty()).then_some(hub_hash),
-    ))
-    .into_response()
+    Json(state.workers.view_for_record(&state, updated)).into_response()
 }
 
 async fn api_delete_worker(State(state): State<AppState>, Path(id): Path<String>) -> Response {

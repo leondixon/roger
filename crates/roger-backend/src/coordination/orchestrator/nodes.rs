@@ -8,10 +8,12 @@ use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, RemoteTurnDispatch,
-    StagedMediaFile, WorkerConfigSyncBundle, WorkerConfigSyncResult, WorkerHeartbeat,
-    WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
-    WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
-    WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
+    StagedMediaFile, WorkerCapabilities, WorkerConfigSyncBundle, WorkerConfigSyncResult,
+    WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus,
+    WorkerNodeView, WorkerPairReq, WorkerProbeResponse, WorkerPushBranchReq, WorkerPushBranchResp,
+    WorkerRefsResponse, WorkerRepoSyncReq, WorkerRepoSyncResp, WorkerSeedOriginReq,
+    WorkerSyncedSettings, WorkerToHubFrame, WorkerUpdateState, WorkerUpdateStatus,
+    WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -41,6 +43,10 @@ const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
+const UPDATE_RETRY_BASE_BACKOFF: Duration = Duration::from_secs(15);
+const UPDATE_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(300);
+const UPDATE_MAX_AUTO_ATTEMPTS: u32 = 5;
+const UPDATE_RESTART_CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
 const RECONNECT_MIN_BACKOFF: Duration = Duration::from_secs(2);
 const RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_TUNNELED_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -128,6 +134,64 @@ struct RemotePermissionEntry {
     task_id: String,
 }
 
+#[derive(Debug, Clone)]
+struct NodeUpdateTracker {
+    state: WorkerUpdateState,
+    target_build_id: Option<String>,
+    error: Option<String>,
+    attempts: u32,
+    next_retry_at: Option<Instant>,
+    next_retry_at_iso: Option<String>,
+    restarting_since: Option<Instant>,
+    saw_disconnect_while_restarting: bool,
+    permanent_unsupported: bool,
+    updated_at: String,
+}
+
+impl NodeUpdateTracker {
+    fn new(target_build_id: Option<String>) -> Self {
+        Self {
+            state: WorkerUpdateState::Idle,
+            target_build_id,
+            error: None,
+            attempts: 0,
+            next_retry_at: None,
+            next_retry_at_iso: None,
+            restarting_since: None,
+            saw_disconnect_while_restarting: false,
+            permanent_unsupported: false,
+            updated_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    fn reset_for_build(&mut self, target_build_id: Option<String>) {
+        self.state = WorkerUpdateState::Idle;
+        self.target_build_id = target_build_id;
+        self.error = None;
+        self.attempts = 0;
+        self.next_retry_at = None;
+        self.next_retry_at_iso = None;
+        self.restarting_since = None;
+        self.saw_disconnect_while_restarting = false;
+        self.permanent_unsupported = false;
+        self.updated_at = Utc::now().to_rfc3339();
+    }
+
+    fn to_status(&self) -> WorkerUpdateStatus {
+        WorkerUpdateStatus {
+            state: self.state,
+            target_build_id: self.target_build_id.clone(),
+            error: self.error.clone(),
+            attempts: self.attempts,
+            next_retry_at: self.next_retry_at_iso.clone(),
+            updated_at: Some(self.updated_at.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+type TestBuildReader = Arc<dyn Fn() -> Result<(Vec<u8>, String), String> + Send + Sync>;
+
 pub struct WorkerNodeManager {
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
@@ -136,8 +200,12 @@ pub struct WorkerNodeManager {
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
-    offered_builds: Arc<Mutex<HashMap<String, String>>>,
+    update_trackers: Arc<std::sync::Mutex<HashMap<String, NodeUpdateTracker>>>,
+    retry_base_backoff: Duration,
+    restart_confirm_timeout: Duration,
     origin_statuses: Arc<RwLock<HashMap<String, ProjectOriginStatus>>>,
+    #[cfg(test)]
+    test_build_reader: Arc<std::sync::Mutex<Option<TestBuildReader>>>,
 }
 
 impl Default for WorkerNodeManager {
@@ -160,9 +228,32 @@ impl WorkerNodeManager {
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
-            offered_builds: Arc::new(Mutex::new(HashMap::new())),
+            update_trackers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            retry_base_backoff: UPDATE_RETRY_BASE_BACKOFF,
+            restart_confirm_timeout: UPDATE_RESTART_CONFIRM_TIMEOUT,
             origin_statuses: Arc::new(RwLock::new(HashMap::new())),
+            #[cfg(test)]
+            test_build_reader: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    fn new_with_update_timings(
+        retry_base_backoff: Duration,
+        restart_confirm_timeout: Duration,
+    ) -> Self {
+        let mut mgr = Self::new();
+        mgr.retry_base_backoff = retry_base_backoff;
+        mgr.restart_confirm_timeout = restart_confirm_timeout;
+        mgr
+    }
+
+    #[cfg(test)]
+    fn set_test_build_reader(&self, reader: Option<TestBuildReader>) {
+        *self
+            .test_build_reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = reader;
     }
 
     pub async fn record_origin_status(&self, status: ProjectOriginStatus) {
@@ -264,6 +355,7 @@ impl WorkerNodeManager {
                 interval.tick().await;
                 manager.reconcile_connections(&state).await;
                 manager.check_stale_heartbeats(&state).await;
+                manager.check_restarting_timeouts(&state);
             }
         });
     }
@@ -472,6 +564,8 @@ impl WorkerNodeManager {
                 }
             };
 
+            self.on_worker_reconnected(&state, &node_id);
+
             let (mut ws_sink, mut ws_source) = ws_stream.split();
             let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
             {
@@ -600,6 +694,26 @@ impl WorkerNodeManager {
             None,
             Some(Some(reason)),
         );
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(tracker) = guard.get_mut(node_id) {
+                match tracker.state {
+                    WorkerUpdateState::Restarting => {
+                        tracker.saw_disconnect_while_restarting = true;
+                        tracker.updated_at = Utc::now().to_rfc3339();
+                    }
+                    WorkerUpdateState::WaitingForIdle => {
+                        tracker.state = WorkerUpdateState::Idle;
+                        tracker.error = None;
+                        tracker.updated_at = Utc::now().to_rfc3339();
+                    }
+                    _ => {}
+                }
+            }
+        }
         self.publish_views(state);
 
         let affected_runs: Vec<mpsc::Sender<RemoteTurnEvent>> = {
@@ -655,7 +769,7 @@ impl WorkerNodeManager {
     ) {
         match frame {
             WorkerToHubFrame::WorkerHeartbeat(hb) => {
-                self.handle_heartbeat(state, node_id, hb).await;
+                self.handle_heartbeat(state, node_id, *hb).await;
             }
             WorkerToHubFrame::TaskProgress {
                 task_id,
@@ -851,33 +965,60 @@ impl WorkerNodeManager {
 
         let prev = state.db.get_worker_node(node_id).ok().flatten();
         let prev_free_slots = prev.as_ref().map(available_slots).unwrap_or(0);
+        let prev_proto_mismatch = prev
+            .as_ref()
+            .is_some_and(|p| protocol_mismatch_version(p).is_some());
         let effective_status = match prev.as_ref().map(|n| n.status) {
             Some(WorkerNodeStatus::Draining) if hb.status != WorkerNodeStatus::Offline => {
                 WorkerNodeStatus::Draining
             }
             _ => hb.status,
         };
+        let normalized_caps = hb.normalized_capabilities();
         let now = Utc::now().to_rfc3339();
         let updated = state.db.update_worker_node_runtime(
             node_id,
             effective_status,
-            Some(&hb.capabilities),
+            Some(&normalized_caps),
             Some(&hb.telemetry),
             hb.synced_config_hash.as_deref().map(Some),
             hb.synced_config_at.as_deref().map(Some),
             Some(&now),
             Some(None),
         );
-        self.publish_views(state);
 
         if let Ok(Some(rec)) = updated {
-            self.update_when_idle(state, &rec).await;
+            let hub_build = self_update::hub_build_info();
+            let published = if let Some(mismatch) =
+                self_update::classify_mismatch(&rec.capabilities, &hub_build)
+            {
+                self.reconcile_auto_update(state, &rec, &hub_build, mismatch)
+                    .await
+            } else {
+                let removed = self
+                    .update_trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(node_id)
+                    .is_some();
+                if removed {
+                    self.publish_views(state);
+                    true
+                } else {
+                    false
+                }
+            };
+            if !published {
+                self.publish_views(state);
+            }
             let new_free_slots = available_slots(&rec);
             if rec.enabled
                 && rec.status == WorkerNodeStatus::Online
+                && protocol_mismatch_version(&rec).is_none()
                 && rec.telemetry.throttled_metrics.is_empty()
                 && new_free_slots > 0
                 && (prev_free_slots == 0
+                    || prev_proto_mismatch
                     || prev.as_ref().is_some_and(|p| p.status == WorkerNodeStatus::Offline))
             {
                 let st = state.clone();
@@ -886,6 +1027,8 @@ impl WorkerNodeManager {
                     ticket_manager::release_next_cap_queued(&st).await;
                 });
             }
+        } else {
+            self.publish_views(state);
         }
     }
 
@@ -1078,13 +1221,34 @@ impl WorkerNodeManager {
             .unwrap_or_default()
     }
 
+    pub fn view_for_record(&self, state: &AppState, rec: WorkerNodeRecord) -> WorkerNodeView {
+        let hub_hash = Self::hub_config_hash(state);
+        let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
+        self.view_for_record_with_hash(rec, hub_hash_opt)
+    }
+
+    fn view_for_record_with_hash(
+        &self,
+        rec: WorkerNodeRecord,
+        hub_hash_opt: Option<String>,
+    ) -> WorkerNodeView {
+        let update_status = self
+            .update_trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&rec.id)
+            .map(NodeUpdateTracker::to_status)
+            .unwrap_or_default();
+        WorkerNodeView::from_record_with_update(rec, hub_hash_opt, update_status)
+    }
+
     pub fn list_views(&self, state: &AppState) -> Result<Vec<WorkerNodeView>, String> {
         let hub_hash = Self::hub_config_hash(state);
         let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
         let records = state.db.list_worker_nodes()?;
         Ok(records
             .into_iter()
-            .map(|r| WorkerNodeView::from_record(r, hub_hash_opt.clone()))
+            .map(|r| self.view_for_record_with_hash(r, hub_hash_opt.clone()))
             .collect())
     }
 
@@ -1137,6 +1301,7 @@ impl WorkerNodeManager {
         let secret_key = worker_token_secret_key(&node_id);
         state.mcp.secrets().set(&secret_key, &token)?;
 
+        let normalized_caps = probe.normalized_capabilities();
         let now = Utc::now().to_rfc3339();
         let rec = WorkerNodeRecord {
             id: node_id.clone(),
@@ -1148,7 +1313,7 @@ impl WorkerNodeManager {
             routing_priority: req.routing_priority.unwrap_or(100),
             max_slots_override: req.max_slots_override.map(|v| v.clamp(1, 32)),
             status: WorkerNodeStatus::Online,
-            capabilities: probe.capabilities,
+            capabilities: normalized_caps,
             telemetry: probe.telemetry,
             synced_config_hash: probe.synced_config_hash,
             synced_config_at: probe.synced_config_at,
@@ -1172,11 +1337,7 @@ impl WorkerNodeManager {
             .db
             .get_worker_node(&node_id)?
             .unwrap_or(rec);
-        let hub_hash = Self::hub_config_hash(state);
-        Ok(WorkerNodeView::from_record(
-            updated,
-            (!hub_hash.is_empty()).then_some(hub_hash),
-        ))
+        Ok(self.view_for_record(state, updated))
     }
 
     pub async fn test_node(&self, state: &AppState, node_id: &str) -> Result<WorkerNodeView, String> {
@@ -1187,6 +1348,7 @@ impl WorkerNodeManager {
         let token = self.load_node_token(state, &node)?;
         match self.probe_node(&node.tailscale_url, &token).await {
             Ok(probe) => {
+                let normalized_caps = probe.normalized_capabilities();
                 let now = Utc::now().to_rfc3339();
                 let next_status = if node.status == WorkerNodeStatus::Draining {
                     WorkerNodeStatus::Draining
@@ -1198,7 +1360,7 @@ impl WorkerNodeManager {
                     .update_worker_node_runtime(
                         node_id,
                         next_status,
-                        Some(&probe.capabilities),
+                        Some(&normalized_caps),
                         Some(&probe.telemetry),
                         probe.synced_config_hash.as_deref().map(Some),
                         probe.synced_config_at.as_deref().map(Some),
@@ -1207,11 +1369,7 @@ impl WorkerNodeManager {
                     )?
                     .unwrap_or(node);
                 self.publish_views(state);
-                let hub_hash = Self::hub_config_hash(state);
-                Ok(WorkerNodeView::from_record(
-                    updated,
-                    (!hub_hash.is_empty()).then_some(hub_hash),
-                ))
+                Ok(self.view_for_record(state, updated))
             }
             Err(err) => {
                 let _ = state.db.update_worker_node_runtime(
@@ -1230,34 +1388,311 @@ impl WorkerNodeManager {
         }
     }
 
-    async fn update_when_idle(self: &Arc<Self>, state: &AppState, node: &WorkerNodeRecord) {
-        let caps = &node.capabilities;
-        let outdated = self_update::is_outdated(
-            caps.build_id.as_deref(),
-            caps.os.as_deref(),
-            caps.arch.as_deref(),
-        );
-        if !outdated || !node.auto_sync_configs || self.is_busy(node).await {
-            return;
-        }
-        let Some(build) = self_update::build_id() else {
-            return;
-        };
-        // why: a build that fails to install would otherwise be sent again on every heartbeat.
-        let offered = self
-            .offered_builds
-            .lock()
-            .await
-            .insert(node.id.clone(), build.to_string());
-        if offered.as_deref() == Some(build) {
-            return;
-        }
-        let (manager, state, node_id) = (self.clone(), state.clone(), node.id.clone());
-        tokio::spawn(async move {
-            if let Err(e) = manager.update_node(&state, &node_id).await {
-                eprintln!("[worker] could not update {node_id}: {e}");
+    fn retry_backoff_for_attempt(&self, attempts: u32) -> Duration {
+        let shift = attempts.saturating_sub(1).min(10);
+        let factor = 1u32 << shift;
+        self.retry_base_backoff
+            .saturating_mul(factor)
+            .min(UPDATE_RETRY_MAX_BACKOFF)
+    }
+
+    fn mark_tracker_failed(
+        &self,
+        tracker: &mut NodeUpdateTracker,
+        err: String,
+        schedule_retry: bool,
+    ) {
+        tracker.state = WorkerUpdateState::Failed;
+        tracker.error = Some(err);
+        tracker.restarting_since = None;
+        tracker.saw_disconnect_while_restarting = false;
+        tracker.updated_at = Utc::now().to_rfc3339();
+        if schedule_retry {
+            tracker.attempts = tracker.attempts.saturating_add(1);
+            if tracker.attempts < UPDATE_MAX_AUTO_ATTEMPTS {
+                let delay = self.retry_backoff_for_attempt(tracker.attempts);
+                tracker.next_retry_at = Some(Instant::now() + delay);
+                let chrono_delay = chrono::Duration::from_std(delay)
+                    .unwrap_or_else(|_| chrono::Duration::seconds(300));
+                tracker.next_retry_at_iso = Some((Utc::now() + chrono_delay).to_rfc3339());
+            } else {
+                tracker.next_retry_at = None;
+                tracker.next_retry_at_iso = None;
             }
-        });
+        } else {
+            tracker.attempts = UPDATE_MAX_AUTO_ATTEMPTS;
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+        }
+    }
+
+    fn record_update_failure(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        target_build: Option<&str>,
+        err: String,
+        schedule_retry: bool,
+    ) {
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            self.mark_tracker_failed(tracker, err, schedule_retry);
+        }
+        self.publish_views(state);
+    }
+
+    fn record_permanent_unsupported(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        target_build: Option<&str>,
+        err: String,
+    ) {
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            tracker.state = WorkerUpdateState::Unsupported;
+            tracker.permanent_unsupported = true;
+            tracker.error = Some(err);
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+            tracker.restarting_since = None;
+            tracker.saw_disconnect_while_restarting = false;
+            tracker.updated_at = Utc::now().to_rfc3339();
+        }
+        self.publish_views(state);
+    }
+
+    fn record_waiting_for_idle(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        target_build: Option<&str>,
+        auto_sync_configs: bool,
+    ) {
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+            tracker.state = if auto_sync_configs {
+                WorkerUpdateState::WaitingForIdle
+            } else {
+                WorkerUpdateState::Idle
+            };
+            tracker.error = None;
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+            tracker.restarting_since = None;
+            tracker.saw_disconnect_while_restarting = false;
+            tracker.updated_at = Utc::now().to_rfc3339();
+        }
+        self.publish_views(state);
+    }
+
+    fn on_worker_reconnected(&self, state: &AppState, node_id: &str) {
+        let changed = {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(tracker) = guard.get_mut(node_id) {
+                if matches!(
+                    tracker.state,
+                    WorkerUpdateState::Failed
+                        | WorkerUpdateState::WaitingForIdle
+                        | WorkerUpdateState::Unsupported
+                ) {
+                    let target = tracker.target_build_id.clone();
+                    tracker.reset_for_build(target);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish_views(state);
+        }
+    }
+
+    fn check_restarting_timeouts(&self, state: &AppState) {
+        let mut any_changed = false;
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for tracker in guard.values_mut() {
+                if tracker.state == WorkerUpdateState::Restarting
+                    && tracker
+                        .restarting_since
+                        .is_some_and(|t| t.elapsed() >= self.restart_confirm_timeout)
+                {
+                    let err = if tracker.saw_disconnect_while_restarting {
+                        "Worker disconnected to restart and did not reconnect with the new build."
+                            .to_string()
+                    } else {
+                        "Worker did not confirm the new build after restarting.".to_string()
+                    };
+                    self.mark_tracker_failed(tracker, err, true);
+                    any_changed = true;
+                }
+            }
+        }
+        if any_changed {
+            self.publish_views(state);
+        }
+    }
+
+    async fn reconcile_auto_update(
+        self: &Arc<Self>,
+        state: &AppState,
+        rec: &WorkerNodeRecord,
+        hub_build: &WorkerHubBuildInfo,
+        _mismatch: WorkerMismatchKind,
+    ) -> bool {
+        let target_build = hub_build.build_id.as_deref();
+        let can_push = self_update::can_push_binary(&rec.capabilities, hub_build);
+        let is_busy = self.is_busy(rec).await;
+
+        enum Action {
+            None { publish: bool },
+            SpawnUpdate,
+        }
+
+        let action = {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, mut changed) =
+                ensure_tracker_for_build(&mut guard, &rec.id, target_build);
+
+            if tracker.state == WorkerUpdateState::Restarting {
+                let timed_out = tracker
+                    .restarting_since
+                    .is_some_and(|t| t.elapsed() >= self.restart_confirm_timeout);
+                if tracker.saw_disconnect_while_restarting || timed_out {
+                    let err = if tracker.saw_disconnect_while_restarting {
+                        "Worker restarted but is still running the previous build.".to_string()
+                    } else {
+                        "Worker did not confirm the new build after restarting.".to_string()
+                    };
+                    self.mark_tracker_failed(tracker, err, true);
+                    changed = true;
+                }
+                Action::None { publish: changed }
+            } else if !can_push {
+                let reason = unsupported_reason(&rec.capabilities, hub_build);
+                if tracker.state != WorkerUpdateState::Unsupported
+                    || tracker.error.as_deref() != Some(reason.as_str())
+                {
+                    tracker.state = WorkerUpdateState::Unsupported;
+                    tracker.error = Some(reason);
+                    tracker.next_retry_at = None;
+                    tracker.next_retry_at_iso = None;
+                    tracker.restarting_since = None;
+                    tracker.saw_disconnect_while_restarting = false;
+                    tracker.updated_at = Utc::now().to_rfc3339();
+                    changed = true;
+                }
+                Action::None { publish: changed }
+            } else if tracker.permanent_unsupported {
+                if tracker.state != WorkerUpdateState::Unsupported {
+                    tracker.state = WorkerUpdateState::Unsupported;
+                    tracker.updated_at = Utc::now().to_rfc3339();
+                    changed = true;
+                }
+                Action::None { publish: changed }
+            } else if tracker.state == WorkerUpdateState::Uploading {
+                Action::None { publish: changed }
+            } else if !rec.auto_sync_configs {
+                if tracker.state == WorkerUpdateState::WaitingForIdle {
+                    tracker.state = WorkerUpdateState::Idle;
+                    tracker.error = None;
+                    tracker.updated_at = Utc::now().to_rfc3339();
+                    changed = true;
+                }
+                Action::None { publish: changed }
+            } else if is_busy {
+                let backoff_ready = tracker.state == WorkerUpdateState::Failed
+                    && tracker.attempts < UPDATE_MAX_AUTO_ATTEMPTS
+                    && tracker.next_retry_at.is_none_or(|t| Instant::now() >= t);
+                if tracker.state == WorkerUpdateState::Idle || backoff_ready {
+                    tracker.state = WorkerUpdateState::WaitingForIdle;
+                    tracker.error = None;
+                    tracker.next_retry_at = None;
+                    tracker.next_retry_at_iso = None;
+                    tracker.updated_at = Utc::now().to_rfc3339();
+                    changed = true;
+                }
+                Action::None { publish: changed }
+            } else if tracker.state == WorkerUpdateState::Failed
+                && (tracker.attempts >= UPDATE_MAX_AUTO_ATTEMPTS
+                    || tracker.next_retry_at.is_some_and(|t| Instant::now() < t))
+            {
+                Action::None { publish: changed }
+            } else {
+                tracker.state = WorkerUpdateState::Uploading;
+                tracker.error = None;
+                tracker.next_retry_at = None;
+                tracker.next_retry_at_iso = None;
+                tracker.target_build_id = hub_build.build_id.clone();
+                tracker.restarting_since = None;
+                tracker.saw_disconnect_while_restarting = false;
+                tracker.updated_at = Utc::now().to_rfc3339();
+                Action::SpawnUpdate
+            }
+        };
+
+        match action {
+            Action::None { publish } => {
+                if publish {
+                    self.publish_views(state);
+                }
+                publish
+            }
+            Action::SpawnUpdate => {
+                self.publish_views(state);
+                let manager = self.clone();
+                let st = state.clone();
+                let nid = rec.id.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = manager.perform_update(&st, &nid, false).await {
+                        eprintln!("[worker] could not update {nid}: {e}");
+                    }
+                });
+                true
+            }
+        }
+    }
+
+    async fn read_build_for_update(&self) -> Result<(Vec<u8>, String), String> {
+        #[cfg(test)]
+        {
+            if let Some(reader) = self
+                .test_build_reader
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                return reader();
+            }
+        }
+        tokio::task::spawn_blocking(self_update::read_own_build)
+            .await
+            .map_err(|e| format!("Reading this build failed: {e}"))?
     }
 
     async fn is_busy(&self, node: &WorkerNodeRecord) -> bool {
@@ -1275,9 +1710,112 @@ impl WorkerNodeManager {
         state: &AppState,
         node_id: &str,
     ) -> Result<WorkerNodeView, String> {
-        let (bytes, build) = tokio::task::spawn_blocking(self_update::read_own_build)
-            .await
-            .map_err(|e| format!("Reading this build failed: {e}"))??;
+        self.perform_update(state, node_id, true).await
+    }
+
+    async fn perform_update(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        manual: bool,
+    ) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        let hub_build = self_update::hub_build_info();
+
+        if manual {
+            {
+                let mut guard = self
+                    .update_trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let (tracker, _) =
+                    ensure_tracker_for_build(&mut guard, node_id, hub_build.build_id.as_deref());
+                if tracker.state == WorkerUpdateState::Uploading {
+                    return Err(format!("An update is already uploading to {}.", node.name));
+                }
+                tracker.attempts = 0;
+                tracker.next_retry_at = None;
+                tracker.next_retry_at_iso = None;
+                tracker.permanent_unsupported = false;
+                tracker.error = None;
+                tracker.updated_at = Utc::now().to_rfc3339();
+            }
+
+            if !self_update::can_push_binary(&node.capabilities, &hub_build) {
+                let reason = unsupported_reason(&node.capabilities, &hub_build);
+                {
+                    let mut guard = self
+                        .update_trackers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let (tracker, _) = ensure_tracker_for_build(
+                        &mut guard,
+                        node_id,
+                        hub_build.build_id.as_deref(),
+                    );
+                    tracker.state = WorkerUpdateState::Unsupported;
+                    tracker.error = Some(reason.clone());
+                    tracker.restarting_since = None;
+                    tracker.saw_disconnect_while_restarting = false;
+                    tracker.updated_at = Utc::now().to_rfc3339();
+                }
+                self.publish_views(state);
+                return Err(reason);
+            }
+
+            if self.is_busy(&node).await {
+                self.record_waiting_for_idle(
+                    state,
+                    node_id,
+                    hub_build.build_id.as_deref(),
+                    node.auto_sync_configs,
+                );
+                return Err(format!(
+                    "A thread is running on {}. Update it when the thread stops.",
+                    node.name
+                ));
+            }
+
+            {
+                let mut guard = self
+                    .update_trackers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let (tracker, _) =
+                    ensure_tracker_for_build(&mut guard, node_id, hub_build.build_id.as_deref());
+                if tracker.state == WorkerUpdateState::Uploading {
+                    return Err(format!("An update is already uploading to {}.", node.name));
+                }
+                tracker.state = WorkerUpdateState::Uploading;
+                tracker.error = None;
+                tracker.next_retry_at = None;
+                tracker.next_retry_at_iso = None;
+                tracker.target_build_id = hub_build.build_id.clone();
+                tracker.restarting_since = None;
+                tracker.saw_disconnect_while_restarting = false;
+                tracker.updated_at = Utc::now().to_rfc3339();
+            }
+            self.publish_views(state);
+        }
+
+        let (bytes, build) = match self.read_build_for_update().await {
+            Ok(pair) => pair,
+            Err(err) => {
+                let schedule_retry = err != self_update::HUB_REBUILT_ERR;
+                self.record_update_failure(
+                    state,
+                    node_id,
+                    hub_build.build_id.as_deref(),
+                    err.clone(),
+                    schedule_retry,
+                );
+                return Err(err);
+            }
+        };
+
         self.send_build(state, node_id, bytes, &build).await
     }
 
@@ -1293,14 +1831,21 @@ impl WorkerNodeManager {
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         if self.is_busy(&node).await {
+            self.record_waiting_for_idle(state, node_id, Some(build), node.auto_sync_configs);
             return Err(format!(
                 "A thread is running on {}. Update it when the thread stops.",
                 node.name
             ));
         }
-        let token = self.load_node_token(state, &node)?;
+        let token = match self.load_node_token(state, &node) {
+            Ok(t) => t,
+            Err(err) => {
+                self.record_update_failure(state, node_id, Some(build), err.clone(), true);
+                return Err(err);
+            }
+        };
         let url = format!("{}/worker/update", node.tailscale_url.trim_end_matches('/'));
-        let resp = self
+        let resp = match self
             .http
             .post(&url)
             .timeout(UPDATE_TIMEOUT)
@@ -1309,24 +1854,98 @@ impl WorkerNodeManager {
             .body(bytes)
             .send()
             .await
-            .map_err(|e| format!("Could not send the update to {}: {e}", node.name))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let err = format!("Could not send the update to {}: {e}", node.name);
+                self.record_update_failure(state, node_id, Some(build), err.clone(), true);
+                return Err(err);
+            }
+        };
         if !resp.status().is_success() {
+            let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
             let reason = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| v["error"].as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
                 .unwrap_or(body);
-            return Err(format!("{} did not update: {reason}", node.name));
+            match status {
+                reqwest::StatusCode::NOT_FOUND => {
+                    let err = format!(
+                        "{} does not support self-update (HTTP 404). Update this worker manually.",
+                        node.name
+                    );
+                    self.record_permanent_unsupported(state, node_id, Some(build), err.clone());
+                    return Err(err);
+                }
+                reqwest::StatusCode::NOT_IMPLEMENTED => {
+                    let detail = if reason.trim().is_empty() {
+                        "worker self-update is disabled".to_string()
+                    } else {
+                        reason
+                    };
+                    let err = format!(
+                        "{} has self-update disabled (HTTP 501): {detail}",
+                        node.name
+                    );
+                    self.record_permanent_unsupported(state, node_id, Some(build), err.clone());
+                    return Err(err);
+                }
+                reqwest::StatusCode::CONFLICT => {
+                    self.record_waiting_for_idle(
+                        state,
+                        node_id,
+                        Some(build),
+                        node.auto_sync_configs,
+                    );
+                    let detail = if reason.trim().is_empty() {
+                        "worker is busy".to_string()
+                    } else {
+                        reason
+                    };
+                    return Err(format!("{} is busy (HTTP 409): {detail}", node.name));
+                }
+                _ => {
+                    let err = if reason.trim().is_empty() {
+                        format!("{} did not update (HTTP {})", node.name, status.as_u16())
+                    } else {
+                        format!(
+                            "{} did not update (HTTP {}): {reason}",
+                            node.name,
+                            status.as_u16()
+                        )
+                    };
+                    self.record_update_failure(state, node_id, Some(build), err.clone(), true);
+                    return Err(err);
+                }
+            }
         }
-        let hub_hash = Self::hub_config_hash(state);
-        Ok(WorkerNodeView::from_record(
-            node,
-            (!hub_hash.is_empty()).then_some(hub_hash),
-        ))
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(build));
+            tracker.state = WorkerUpdateState::Restarting;
+            tracker.target_build_id = Some(build.to_string());
+            tracker.error = None;
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+            tracker.restarting_since = Some(Instant::now());
+            tracker.saw_disconnect_while_restarting = false;
+            tracker.updated_at = Utc::now().to_rfc3339();
+        }
+        self.publish_views(state);
+        Ok(self.view_for_record(state, node))
     }
 
     pub async fn delete_node(&self, state: &AppState, node_id: &str) -> Result<bool, String> {
         self.disconnect_node(node_id).await;
+        self.update_trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id);
         let removed = state.db.delete_worker_node(node_id)?;
         if let Some(rec) = removed {
             let _ = state.mcp.secrets().remove(&rec.token_secret_key);
@@ -1356,11 +1975,7 @@ impl WorkerNodeManager {
             .update_worker_node_runtime(node_id, next, None, None, None, None, None, None)?
             .unwrap_or(node);
         self.publish_views(state);
-        let hub_hash = Self::hub_config_hash(state);
-        Ok(WorkerNodeView::from_record(
-            updated,
-            (!hub_hash.is_empty()).then_some(hub_hash),
-        ))
+        Ok(self.view_for_record(state, updated))
     }
 
     pub async fn update_node_token(
@@ -1492,6 +2107,7 @@ impl WorkerNodeManager {
         nodes.iter().any(|n| {
             n.enabled
                 && n.status == WorkerNodeStatus::Online
+                && protocol_mismatch_version(n).is_none()
                 && n.telemetry.throttled_metrics.is_empty()
                 && n.telemetry.active_slots < effective_max_slots(n) as usize
         })
@@ -2461,6 +3077,52 @@ impl WorkerNodeManager {
     }
 }
 
+pub fn protocol_mismatch_version(node: &WorkerNodeRecord) -> Option<u32> {
+    node.capabilities
+        .protocol_version
+        .filter(|&v| v != WORKER_PROTOCOL_VERSION)
+}
+
+fn ensure_tracker_for_build<'a>(
+    trackers: &'a mut HashMap<String, NodeUpdateTracker>,
+    node_id: &str,
+    target_build: Option<&str>,
+) -> (&'a mut NodeUpdateTracker, bool) {
+    let mut changed = false;
+    let entry = trackers
+        .entry(node_id.to_string())
+        .or_insert_with(|| NodeUpdateTracker::new(target_build.map(str::to_string)));
+    if let Some(target) = target_build {
+        if entry.target_build_id.as_deref() != Some(target) {
+            entry.reset_for_build(Some(target.to_string()));
+            changed = true;
+        }
+    }
+    (entry, changed)
+}
+
+fn unsupported_reason(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> String {
+    let worker_os = caps.os.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let worker_arch = caps
+        .arch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (worker_os, worker_arch) {
+        (None, _) | (_, None) => {
+            "Worker did not report its OS and architecture; update it manually.".to_string()
+        }
+        (Some(os), Some(arch)) if os != hub.os || arch != hub.arch => format!(
+            "Cannot push binary across platforms (worker is {os}/{arch}, hub is {}/{}). Update the worker manually.",
+            hub.os, hub.arch
+        ),
+        _ if caps.can_self_update == Some(false) => {
+            "This worker has self-update disabled; update it manually on that machine.".to_string()
+        }
+        _ => "Hub build fingerprint is unavailable; restart Roger and retry.".to_string(),
+    }
+}
+
 pub fn effective_max_slots(node: &WorkerNodeRecord) -> u32 {
     if let Some(ov) = node.max_slots_override {
         return ov.max(1);
@@ -2588,6 +3250,9 @@ fn rank_overflow_candidates_with_caps(
         .iter()
         .filter(|n| {
             if !n.enabled || n.status != WorkerNodeStatus::Online {
+                return false;
+            }
+            if protocol_mismatch_version(n).is_some() {
                 return false;
             }
             if !n.telemetry.throttled_metrics.is_empty() {
@@ -2822,6 +3487,15 @@ pub fn select_node_from_list_with_policy(
         return NodePlacement::WaitForNode {
             node_id: node.id.clone(),
             reason: format!("Waiting for {}", node.name),
+        };
+    }
+    if let Some(worker_proto) = protocol_mismatch_version(node) {
+        return NodePlacement::WaitForNode {
+            node_id: node.id.clone(),
+            reason: format!(
+                "Waiting for {} (protocol v{worker_proto} != hub v{} — update required)",
+                node.name, WORKER_PROTOCOL_VERSION
+            ),
         };
     }
     if node.status == WorkerNodeStatus::Draining && task.node_id.as_deref() != Some(&node.id) {
@@ -3314,6 +3988,9 @@ mod tests {
             status,
             capabilities: WorkerCapabilities {
                 build_id: None,
+                commit: None,
+                protocol_version: None,
+                can_self_update: None,
                 agents: agents
                     .into_iter()
                     .map(|a| WorkerAgentCapability {
@@ -5013,5 +5690,886 @@ mod tests {
         state.workers.disconnect_node(&paired.id).await;
         worker_handle.abort();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn make_test_state_with_timings(
+        retry_base_backoff: Duration,
+        restart_confirm_timeout: Duration,
+    ) -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("roger-autopatch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+        let mut state = AppState::new_with_data_dir(db, agents, dir.clone(), 0);
+        state.workers = Arc::new(WorkerNodeManager::new_with_update_timings(
+            retry_base_backoff,
+            restart_confirm_timeout,
+        ));
+        (state, dir)
+    }
+
+    fn insert_worker_in_db(
+        state: &AppState,
+        id: &str,
+        name: &str,
+        url: &str,
+        token: &str,
+        auto_sync_configs: bool,
+    ) -> WorkerNodeRecord {
+        let secret_key = worker_token_secret_key(id);
+        state.mcp.secrets().set(&secret_key, token).unwrap();
+        let now = Utc::now().to_rfc3339();
+        let rec = WorkerNodeRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            tailscale_url: url.to_string(),
+            token_secret_key: secret_key,
+            enabled: true,
+            auto_sync_configs,
+            routing_priority: 100,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                os: Some(std::env::consts::OS.to_string()),
+                arch: Some(std::env::consts::ARCH.to_string()),
+                protocol_version: Some(WORKER_PROTOCOL_VERSION),
+                can_self_update: Some(true),
+                max_concurrent_tasks: 2,
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry {
+                max_slots: 2,
+                ..Default::default()
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: Some(now.clone()),
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        state.db.insert_worker_node(&rec).unwrap();
+        rec
+    }
+
+    fn make_test_heartbeat(
+        node_id: &str,
+        active_slots: usize,
+        build_id: Option<&str>,
+        protocol_version: u32,
+        can_self_update: Option<bool>,
+    ) -> WorkerHeartbeat {
+        WorkerHeartbeat {
+            node_id: node_id.to_string(),
+            worker_version: "0.9.1".to_string(),
+            protocol_version,
+            hostname: "mini-host".to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            build_id: build_id.map(str::to_string),
+            commit: Some("abc1234".to_string()),
+            can_self_update,
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                max_concurrent_tasks: 2,
+                ..Default::default()
+            },
+            telemetry: WorkerTelemetry {
+                active_slots,
+                max_slots: 2,
+                ..Default::default()
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            timestamp: Utc::now().to_rfc3339(),
+        }
+    }
+
+    async fn spawn_mock_update_endpoint(
+        status: Arc<std::sync::atomic::AtomicU16>,
+        body_error: Arc<std::sync::Mutex<Option<String>>>,
+        hits: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use axum::response::IntoResponse;
+        use axum::routing::post;
+        use axum::Router;
+
+        let router = Router::new().route(
+            "/worker/update",
+            post({
+                let status = status.clone();
+                let body_error = body_error.clone();
+                let hits = hits.clone();
+                move || {
+                    let status = status.clone();
+                    let body_error = body_error.clone();
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        let code = StatusCode::from_u16(status.load(Ordering::SeqCst))
+                            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                        if code.is_success() {
+                            (code, axum::Json(serde_json::json!({ "ok": true }))).into_response()
+                        } else {
+                            let err = body_error
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .unwrap_or_else(|| "mock error".to_string());
+                            (code, axum::Json(serde_json::json!({ "error": err }))).into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (addr, handle)
+    }
+
+    fn drain_worker_update_states(
+        rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>,
+        node_id: &str,
+    ) -> Vec<WorkerUpdateState> {
+        let mut states = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let ServerEvent::WorkersUpdated(views) = ev {
+                if let Some(view) = views.into_iter().find(|v| v.id == node_id) {
+                    states.push(view.update_status.state);
+                }
+            }
+        }
+        states
+    }
+
+    async fn wait_for_update_state(
+        state: &AppState,
+        node_id: &str,
+        expected: WorkerUpdateState,
+    ) -> WorkerNodeView {
+        for _ in 0..100 {
+            let rec = state.db.get_worker_node(node_id).unwrap().unwrap();
+            let view = state.workers.view_for_record(state, rec);
+            if view.update_status.state == expected {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let rec = state.db.get_worker_node(node_id).unwrap().unwrap();
+        let view = state.workers.view_for_record(state, rec);
+        panic!(
+            "timed out waiting for update state {:?}, got {:?}",
+            expected, view.update_status
+        );
+    }
+
+    #[tokio::test]
+    async fn heartbeat_normalizes_identity_and_detects_missing_build_id() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
+        insert_worker_in_db(
+            &state,
+            "node_legacy",
+            "Legacy Mini",
+            "http://127.0.0.1:9",
+            "tok",
+            false,
+        );
+
+        let hb = make_test_heartbeat(
+            "node_legacy",
+            0,
+            None,
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        state
+            .workers
+            .handle_heartbeat(&state, "node_legacy", hb)
+            .await;
+
+        let rec = state.db.get_worker_node("node_legacy").unwrap().unwrap();
+        assert_eq!(rec.capabilities.worker_version.as_deref(), Some("0.9.1"));
+        assert_eq!(rec.capabilities.protocol_version, Some(WORKER_PROTOCOL_VERSION));
+        assert_eq!(rec.capabilities.hostname.as_deref(), Some("mini-host"));
+        assert_eq!(rec.capabilities.os.as_deref(), Some(std::env::consts::OS));
+        assert_eq!(rec.capabilities.arch.as_deref(), Some(std::env::consts::ARCH));
+        assert_eq!(rec.capabilities.commit.as_deref(), Some("abc1234"));
+        assert_eq!(rec.capabilities.can_self_update, Some(true));
+        assert_eq!(rec.capabilities.build_id, None);
+
+        let view = state.workers.view_for_record(&state, rec);
+        assert!(view.update_available);
+        assert_eq!(view.mismatch, Some(WorkerMismatchKind::MissingBuildId));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn auto_patch_lifecycle_publishes_views_and_detects_old_build_after_restart() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(25), Duration::from_millis(80));
+        let hub_build_id = self_update::build_id().unwrap().to_string();
+        let build_for_reader = hub_build_id.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            Ok((b"fake-binary".to_vec(), build_for_reader.clone()))
+        })));
+
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+        let body_err = Arc::new(std::sync::Mutex::new(None));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (addr, server) =
+            spawn_mock_update_endpoint(status.clone(), body_err.clone(), hits.clone()).await;
+
+        insert_worker_in_db(
+            &state,
+            "node_life",
+            "Mini Life",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+        let mut events_rx = state.events.subscribe();
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    1,
+                    Some("old_build"),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            drain_worker_update_states(&mut events_rx, "node_life"),
+            vec![WorkerUpdateState::WaitingForIdle]
+        );
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    0,
+                    Some("old_build"),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        let restarting =
+            wait_for_update_state(&state, "node_life", WorkerUpdateState::Restarting).await;
+        assert_eq!(restarting.update_status.state, WorkerUpdateState::Restarting);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let emitted = drain_worker_update_states(&mut events_rx, "node_life");
+        assert!(
+            emitted.contains(&WorkerUpdateState::Uploading)
+                && emitted.contains(&WorkerUpdateState::Restarting),
+            "expected Uploading and Restarting events, got {emitted:?}"
+        );
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    0,
+                    Some("old_build"),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        state
+            .workers
+            .mark_node_offline(&state, "node_life", "restarting")
+            .await;
+        let during_offline = state
+            .workers
+            .view_for_record(&state, state.db.get_worker_node("node_life").unwrap().unwrap());
+        assert_eq!(
+            during_offline.update_status.state,
+            WorkerUpdateState::Restarting
+        );
+
+        state.workers.on_worker_reconnected(&state, "node_life");
+        let after_reconnect = state
+            .workers
+            .view_for_record(&state, state.db.get_worker_node("node_life").unwrap().unwrap());
+        assert_eq!(
+            after_reconnect.update_status.state,
+            WorkerUpdateState::Restarting
+        );
+        let _ = drain_worker_update_states(&mut events_rx, "node_life");
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    0,
+                    Some(&hub_build_id),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        let idle = state
+            .workers
+            .view_for_record(&state, state.db.get_worker_node("node_life").unwrap().unwrap());
+        assert_eq!(idle.update_status.state, WorkerUpdateState::Idle);
+        assert!(!idle.update_available);
+        assert_eq!(idle.mismatch, None);
+        assert_eq!(
+            drain_worker_update_states(&mut events_rx, "node_life"),
+            vec![WorkerUpdateState::Idle]
+        );
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    0,
+                    Some("old_build_2"),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        wait_for_update_state(&state, "node_life", WorkerUpdateState::Restarting).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        state
+            .workers
+            .mark_node_offline(&state, "node_life", "restarting")
+            .await;
+        state.workers.on_worker_reconnected(&state, "node_life");
+        let _ = drain_worker_update_states(&mut events_rx, "node_life");
+
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_life",
+                make_test_heartbeat(
+                    "node_life",
+                    0,
+                    Some("old_build_2"),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        let failed = state
+            .workers
+            .view_for_record(&state, state.db.get_worker_node("node_life").unwrap().unwrap());
+        assert_eq!(failed.update_status.state, WorkerUpdateState::Failed);
+        assert_eq!(failed.update_status.attempts, 1);
+        assert!(failed
+            .update_status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("still running the previous build"));
+        assert!(failed.update_status.next_retry_at.is_some());
+        assert_eq!(
+            drain_worker_update_states(&mut events_rx, "node_life"),
+            vec![WorkerUpdateState::Failed]
+        );
+
+        {
+            let mut guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get_mut("node_life").unwrap();
+            tracker.state = WorkerUpdateState::Restarting;
+            tracker.restarting_since = Some(Instant::now() - Duration::from_millis(200));
+            tracker.saw_disconnect_while_restarting = false;
+        }
+        state.workers.check_restarting_timeouts(&state);
+        let timed_out = state
+            .workers
+            .view_for_record(&state, state.db.get_worker_node("node_life").unwrap().unwrap());
+        assert_eq!(timed_out.update_status.state, WorkerUpdateState::Failed);
+        assert!(timed_out
+            .update_status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("did not confirm the new build"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn auto_patch_backoff_cap_and_resets_on_reconnect_build_change_and_manual_update() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(15), Duration::from_millis(100));
+        let hub_build_id = self_update::build_id().unwrap().to_string();
+        let build_for_reader = hub_build_id.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            Ok((b"fake-binary".to_vec(), build_for_reader.clone()))
+        })));
+
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(500));
+        let body_err = Arc::new(std::sync::Mutex::new(Some("disk full".to_string())));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (addr, server) =
+            spawn_mock_update_endpoint(status.clone(), body_err.clone(), hits.clone()).await;
+
+        insert_worker_in_db(
+            &state,
+            "node_retry",
+            "Mini Retry",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+
+        let stale_hb = || {
+            make_test_heartbeat(
+                "node_retry",
+                0,
+                Some("old_build"),
+                WORKER_PROTOCOL_VERSION,
+                Some(true),
+            )
+        };
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_retry", stale_hb())
+            .await;
+        let first_fail =
+            wait_for_update_state(&state, "node_retry", WorkerUpdateState::Failed).await;
+        assert_eq!(first_fail.update_status.attempts, 1);
+        assert!(first_fail.update_status.next_retry_at.is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_retry", stale_hb())
+            .await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        for expected_attempt in 2..=UPDATE_MAX_AUTO_ATTEMPTS {
+            {
+                let mut guard = state.workers.update_trackers.lock().unwrap();
+                let tracker = guard.get_mut("node_retry").unwrap();
+                tracker.next_retry_at = Some(Instant::now() - Duration::from_millis(1));
+            }
+            state
+                .workers
+                .handle_heartbeat(&state, "node_retry", stale_hb())
+                .await;
+            for _ in 0..100 {
+                let rec = state.db.get_worker_node("node_retry").unwrap().unwrap();
+                let view = state.workers.view_for_record(&state, rec);
+                if view.update_status.state == WorkerUpdateState::Failed
+                    && view.update_status.attempts == expected_attempt
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let view = state.workers.view_for_record(
+                &state,
+                state.db.get_worker_node("node_retry").unwrap().unwrap(),
+            );
+            assert_eq!(view.update_status.attempts, expected_attempt);
+            if expected_attempt < UPDATE_MAX_AUTO_ATTEMPTS {
+                assert!(view.update_status.next_retry_at.is_some());
+            } else {
+                assert!(view.update_status.next_retry_at.is_none());
+            }
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), UPDATE_MAX_AUTO_ATTEMPTS as usize);
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_retry", stale_hb())
+            .await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), UPDATE_MAX_AUTO_ATTEMPTS as usize);
+
+        state.workers.on_worker_reconnected(&state, "node_retry");
+        let after_reconnect = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_retry").unwrap().unwrap(),
+        );
+        assert_eq!(after_reconnect.update_status.state, WorkerUpdateState::Idle);
+        assert_eq!(after_reconnect.update_status.attempts, 0);
+        assert_eq!(after_reconnect.update_status.next_retry_at, None);
+
+        {
+            let mut guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get_mut("node_retry").unwrap();
+            tracker.state = WorkerUpdateState::Failed;
+            tracker.attempts = UPDATE_MAX_AUTO_ATTEMPTS;
+            tracker.target_build_id = Some("previous_hub_build".to_string());
+        }
+        let rec = state.db.get_worker_node("node_retry").unwrap().unwrap();
+        let next_hub = WorkerHubBuildInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            commit: None,
+            build_id: Some(hub_build_id.clone()),
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+        };
+        state
+            .workers
+            .reconcile_auto_update(&state, &rec, &next_hub, WorkerMismatchKind::BuildMismatch)
+            .await;
+        let after_hub_change =
+            wait_for_update_state(&state, "node_retry", WorkerUpdateState::Failed).await;
+        assert_eq!(after_hub_change.update_status.attempts, 1);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            UPDATE_MAX_AUTO_ATTEMPTS as usize + 1
+        );
+
+        {
+            let mut guard = state.workers.update_trackers.lock().unwrap();
+            let tracker = guard.get_mut("node_retry").unwrap();
+            tracker.state = WorkerUpdateState::Failed;
+            tracker.attempts = UPDATE_MAX_AUTO_ATTEMPTS;
+            tracker.next_retry_at = Some(Instant::now() + Duration::from_secs(60));
+        }
+        status.store(200, Ordering::SeqCst);
+        let manual_view = state
+            .workers
+            .update_node(&state, "node_retry")
+            .await
+            .unwrap();
+        assert_eq!(
+            manual_view.update_status.state,
+            WorkerUpdateState::Restarting
+        );
+        assert_eq!(manual_view.update_status.attempts, 0);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            UPDATE_MAX_AUTO_ATTEMPTS as usize + 2
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn http_404_and_501_mark_unsupported_without_retry_loops() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(10), Duration::from_millis(100));
+        let hub_build_id = self_update::build_id().unwrap().to_string();
+        let build_for_reader = hub_build_id.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            Ok((b"fake-binary".to_vec(), build_for_reader.clone()))
+        })));
+
+        let status = Arc::new(std::sync::atomic::AtomicU16::new(404));
+        let body_err = Arc::new(std::sync::Mutex::new(Some("not found".to_string())));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (addr, server) =
+            spawn_mock_update_endpoint(status.clone(), body_err.clone(), hits.clone()).await;
+
+        insert_worker_in_db(
+            &state,
+            "node_unsup",
+            "Old Worker",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+
+        let stale_hb = || {
+            make_test_heartbeat(
+                "node_unsup",
+                0,
+                Some("old_build"),
+                WORKER_PROTOCOL_VERSION,
+                Some(true),
+            )
+        };
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_unsup", stale_hb())
+            .await;
+        let view_404 =
+            wait_for_update_state(&state, "node_unsup", WorkerUpdateState::Unsupported).await;
+        assert!(view_404
+            .update_status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("404"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        for _ in 0..3 {
+            state
+                .workers
+                .handle_heartbeat(&state, "node_unsup", stale_hb())
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        status.store(501, Ordering::SeqCst);
+        *body_err.lock().unwrap() = Some("self-update disabled".to_string());
+        let err_501 = state
+            .workers
+            .update_node(&state, "node_unsup")
+            .await
+            .unwrap_err();
+        assert!(err_501.contains("501"));
+        let view_501 = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_unsup").unwrap().unwrap(),
+        );
+        assert_eq!(view_501.update_status.state, WorkerUpdateState::Unsupported);
+        assert!(view_501
+            .update_status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("501"));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        for _ in 0..3 {
+            state
+                .workers
+                .handle_heartbeat(&state, "node_unsup", stale_hb())
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        status.store(409, Ordering::SeqCst);
+        *body_err.lock().unwrap() = Some("running task".to_string());
+        let err_409 = state
+            .workers
+            .update_node(&state, "node_unsup")
+            .await
+            .unwrap_err();
+        assert!(err_409.contains("409"));
+        let view_409 = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_unsup").unwrap().unwrap(),
+        );
+        assert_eq!(
+            view_409.update_status.state,
+            WorkerUpdateState::WaitingForIdle
+        );
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn hub_rebuilt_error_sets_failed_publishes_views_and_does_not_retry() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(10), Duration::from_millis(100));
+        let read_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = read_calls.clone();
+        state.workers.set_test_build_reader(Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Err(self_update::HUB_REBUILT_ERR.to_string())
+        })));
+
+        insert_worker_in_db(
+            &state,
+            "node_rebuilt",
+            "Mini Rebuilt",
+            "http://127.0.0.1:9",
+            "tok",
+            true,
+        );
+        let mut events_rx = state.events.subscribe();
+
+        let err = state
+            .workers
+            .update_node(&state, "node_rebuilt")
+            .await
+            .unwrap_err();
+        assert_eq!(err, self_update::HUB_REBUILT_ERR);
+        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
+
+        let view = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_rebuilt").unwrap().unwrap(),
+        );
+        assert_eq!(view.update_status.state, WorkerUpdateState::Failed);
+        assert_eq!(
+            view.update_status.error.as_deref(),
+            Some(self_update::HUB_REBUILT_ERR)
+        );
+        assert_eq!(view.update_status.next_retry_at, None);
+
+        let emitted = drain_worker_update_states(&mut events_rx, "node_rebuilt");
+        assert_eq!(
+            emitted,
+            vec![WorkerUpdateState::Uploading, WorkerUpdateState::Failed]
+        );
+
+        for _ in 0..3 {
+            state
+                .workers
+                .handle_heartbeat(
+                    &state,
+                    "node_rebuilt",
+                    make_test_heartbeat(
+                        "node_rebuilt",
+                        0,
+                        Some("old_build"),
+                        WORKER_PROTOCOL_VERSION,
+                        Some(true),
+                    ),
+                )
+                .await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn protocol_mismatch_refuses_auto_and_explicit_scheduling_until_updated() {
+        let project = make_project("proj_1", true, "/tmp/repo");
+        let local = make_local(0, 4, 0.0, 0.0);
+
+        let mut old_node = make_node(
+            "n_old",
+            "OldMini",
+            WorkerNodeStatus::Online,
+            0,
+            4,
+            0.0,
+            0.0,
+            10,
+            vec!["proj_1"],
+            vec!["claude"],
+        );
+        old_node.capabilities.protocol_version = Some(WORKER_PROTOCOL_VERSION - 1);
+
+        let mut ok_node = make_node(
+            "n_ok",
+            "FreshMini",
+            WorkerNodeStatus::Online,
+            0,
+            4,
+            0.0,
+            0.0,
+            100,
+            vec![],
+            vec!["claude"],
+        );
+        ok_node.capabilities.protocol_version = Some(WORKER_PROTOCOL_VERSION);
+
+        assert!(rank_overflow_candidates(&[old_node.clone()], "claude", Some("proj_1")).is_empty());
+        let ranked = rank_overflow_candidates(
+            &[old_node.clone(), ok_node.clone()],
+            "claude",
+            Some("proj_1"),
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, "n_ok");
+
+        let auto_task = make_task(Some("proj_1"));
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &[old_node.clone()],
+                &auto_task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Local
+        );
+
+        let mut explicit_task = make_task(Some("proj_1"));
+        explicit_task.requested_node_id = Some("n_old".into());
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &[old_node.clone(), ok_node.clone()],
+                &explicit_task,
+                Some(&project),
+                &local,
+                NodeRoutingMode::Balanced,
+                false,
+            ),
+            NodePlacement::WaitForNode {
+                node_id: "n_old".to_string(),
+                reason: format!(
+                    "Waiting for OldMini (protocol v{} != hub v{} — update required)",
+                    WORKER_PROTOCOL_VERSION - 1,
+                    WORKER_PROTOCOL_VERSION
+                ),
+            }
+        );
+
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
+        insert_worker_in_db(
+            &state,
+            "node_proto",
+            "Proto Mini",
+            "http://127.0.0.1:9",
+            "tok",
+            false,
+        );
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_proto",
+                make_test_heartbeat(
+                    "node_proto",
+                    0,
+                    Some("old_build"),
+                    WORKER_PROTOCOL_VERSION - 1,
+                    Some(true),
+                ),
+            )
+            .await;
+        assert!(!state.workers.has_eligible_capacity(&state));
+
+        let hub_build_id = self_update::build_id().unwrap().to_string();
+        state
+            .workers
+            .handle_heartbeat(
+                &state,
+                "node_proto",
+                make_test_heartbeat(
+                    "node_proto",
+                    0,
+                    Some(&hub_build_id),
+                    WORKER_PROTOCOL_VERSION,
+                    Some(true),
+                ),
+            )
+            .await;
+        assert!(state.workers.has_eligible_capacity(&state));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

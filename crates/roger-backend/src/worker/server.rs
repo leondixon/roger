@@ -226,6 +226,9 @@ impl WorkerServerState {
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
             build_id: self_update::build_id().map(str::to_string),
+            commit: self_update::build_commit(),
+            protocol_version: Some(WORKER_PROTOCOL_VERSION),
+            can_self_update: Some(self.update_target.is_some()),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -273,6 +276,9 @@ impl WorkerServerState {
             hostname: Self::hostname(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
+            build_id: self_update::build_id().map(str::to_string),
+            commit: self_update::build_commit(),
+            can_self_update: Some(self.update_target.is_some()),
             status,
             capabilities,
             telemetry,
@@ -371,6 +377,9 @@ async fn health_handler(State(state): State<WorkerServerState>) -> impl IntoResp
         "node_id": state.node_id,
         "protocol_version": WORKER_PROTOCOL_VERSION,
         "worker_version": env!("CARGO_PKG_VERSION"),
+        "build_id": self_update::build_id(),
+        "commit": self_update::build_commit(),
+        "can_self_update": state.update_target.is_some(),
     }))
 }
 
@@ -385,6 +394,9 @@ async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoRespo
         hostname: WorkerServerState::hostname(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
+        build_id: self_update::build_id().map(str::to_string),
+        commit: self_update::build_commit(),
+        can_self_update: Some(state.update_target.is_some()),
         capabilities,
         telemetry,
         synced_config_hash,
@@ -698,7 +710,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     let heartbeat = tokio::spawn(async move {
         loop {
             let hb = hb_state.build_heartbeat().await;
-            if hb_tx.send(WorkerToHubFrame::WorkerHeartbeat(hb)).is_err() {
+            if hb_tx.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(hb))).is_err() {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(HEARTBEAT_INTERVAL_SECS)).await;
