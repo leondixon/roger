@@ -25,6 +25,12 @@ pub enum MdEvent {
         block: String,
         code: String,
     },
+    RunCode {
+        block: String,
+        lang: String,
+        code: String,
+        target: roger_protocol::TerminalTarget,
+    },
     ToggleBlock(String),
     ShowSlide {
         block: String,

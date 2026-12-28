@@ -345,6 +345,7 @@ impl WorkerTerminalManager {
             account: current_account_name(),
             cols,
             rows,
+            folder: None,
         })
     }
 
@@ -740,6 +741,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -907,6 +910,8 @@ mod tests {
                     rows: 24,
                     key_files: Default::default(),
                     idle_timeout_secs: None,
+                    block: None,
+                    folder: None,
                 })
                 .send()
                 .await
@@ -925,6 +930,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -997,6 +1004,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .await
             .unwrap();
@@ -1032,6 +1041,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .await
             .unwrap();
@@ -1204,6 +1215,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .send()
             .await
@@ -1275,6 +1288,8 @@ mod tests {
                 rows: 24,
                 key_files: Default::default(),
                 idle_timeout_secs: None,
+                block: None,
+                folder: None,
             })
             .send()
             .await

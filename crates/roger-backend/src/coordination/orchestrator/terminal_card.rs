@@ -637,6 +637,8 @@ impl TerminalCards {
                 updated_at: now,
                 title,
                 origin,
+                block: None,
+                folder: None,
             };
             cards.push(card.clone());
             self.persist(&cards)?;
@@ -863,6 +865,8 @@ impl TerminalCards {
                     key_files,
                     idle_timeout_secs: (origin == TerminalCardOrigin::User)
                         .then_some(USER_TERMINAL_IDLE_SECS),
+                    block: None,
+                    folder: None,
                 };
                 let resp = match self
                     .http
@@ -1853,6 +1857,8 @@ mod tests {
             origin: Default::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
+            block: None,
+            folder: None,
         };
         let mk_worker = |id: &str, state: TerminalCardStatus| TerminalCard {
             target: worker_target(),

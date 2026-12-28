@@ -238,6 +238,7 @@ impl AppState {
                 target,
                 reason: None,
                 command: None,
+                block: None,
                 start_immediately: true,
                 cols: Some(80),
                 rows: Some(24),

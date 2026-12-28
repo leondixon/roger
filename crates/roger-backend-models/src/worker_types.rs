@@ -63,6 +63,8 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub supports_terminal: bool,
     #[serde(default)]
+    pub supports_block_run: bool,
+    #[serde(default)]
     pub worker_version: Option<String>,
     #[serde(default)]
     pub hostname: Option<String>,
