@@ -565,6 +565,11 @@ impl AppState {
     }
 
     fn receive_task_placed(&mut self, task: OrchTask, prepend: bool) {
+        if self.thread_card_task_id.as_deref() == Some(task.id.as_str())
+            && crate::deck::is_actively_working(&task)
+        {
+            self.thread_card_task_id = None;
+        }
         let home = task_home(&task);
         self.note_orbit_change(&task, home);
         if self.connection.is_demo() {

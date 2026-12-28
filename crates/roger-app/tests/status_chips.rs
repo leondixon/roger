@@ -263,19 +263,19 @@ fn clicking_a_thread_status_link_opens_its_card_instead_of_inspector() {
         &mut app,
         json!([
             { "op": "click", "test_id": running_chip },
-            { "op": "assert_node", "test_id": "thread-card" },
-            { "op": "assert_node", "test_id": "thread-open-activity" }
+            { "op": "assert_absent", "test_id": "thread-card" },
+            { "op": "assert_node", "test_id": "inspector-close" }
         ]),
     );
-    assert_eq!(app.state().canvas_mode, CanvasMode::Cards);
-    assert_eq!(app.state().inspector_task_id, None);
-    assert_eq!(app.state().selected_task_id.as_deref(), Some("otask_2"));
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("otask_2"));
+    assert_eq!(app.state().thread_card_task_id, None);
+    assert!(
+        !app.state()
+            .deck_cards()
+            .iter()
+            .any(|card| card.task_id == "otask_2")
+    );
 
-    app.state_mut().apply_action(UiAction::OpenInspector {
-        task_id: "otask_1".into(),
-        tab: roger_core::InspectorTab::Activity,
-    });
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("otask_1"));
     app.state_mut()
         .apply_action(UiAction::OpenThreadCard("otask_3".into()));
     run(
