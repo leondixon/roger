@@ -1321,8 +1321,8 @@ impl<'a, 'c> Card<'a, 'c> {
         }
 
         if show_node {
-            let selected_node = ctx.state.review_target_node(self.task);
-            let node_name = super::head::node_label(ctx, selected_node);
+            let effective_node = ctx.state.review_effective_node(self.task);
+            let node_name = super::head::node_label(ctx, Some(&effective_node));
             let chip = "audit-target-node-chip";
             let menu_id = "review-node-menu";
             let toggle = UiAction::Ui(UiCommand::TogglePopover {
@@ -1346,7 +1346,7 @@ impl<'a, 'c> Card<'a, 'c> {
             let items = super::head::node_menu_items(
                 ctx,
                 "audit-target-node-opt",
-                selected_node,
+                Some(effective_node.as_str()),
                 move |node_id| {
                     ReviewAction::SetTargetNode {
                         task_id: task_id.clone(),

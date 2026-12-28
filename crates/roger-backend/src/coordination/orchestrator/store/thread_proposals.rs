@@ -71,6 +71,7 @@ pub struct CreateThreadProposalParams<'a> {
     pub project_id: Option<&'a str>,
     pub work_type: &'a str,
     pub work_key: Option<&'a str>,
+    pub requested_node_id: Option<&'a str>,
     pub target_task_id: Option<&'a str>,
     pub position: Option<i64>,
 }
@@ -87,12 +88,13 @@ pub fn create_thread_proposal(
     let project_id = opt_trimmed(p.project_id);
     let work_type = opt_trimmed(Some(p.work_type)).unwrap_or_else(|| "bounded_feature".to_string());
     let work_key = opt_trimmed(p.work_key);
+    let requested_node_id = opt_trimmed(p.requested_node_id);
     let target_task_id = opt_trimmed(p.target_task_id);
     db.with_conn(|conn| {
         if let Some(pos) = p.position {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 'pending', NULL, ?12, ?13, ?13)",
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, 'pending', NULL, ?13, ?14, ?14)",
                 params![
                     id,
                     p.chat_kind,
@@ -104,6 +106,7 @@ pub fn create_thread_proposal(
                     project_id,
                     work_type,
                     work_key,
+                    requested_node_id,
                     target_task_id,
                     pos,
                     now
@@ -112,10 +115,10 @@ pub fn create_thread_proposal(
             .map_err(|e| format!("insert thread proposal: {e}"))?;
         } else {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 'pending', NULL,
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, 'pending', NULL,
                          (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_thread_proposals WHERE chat_kind = ?2 AND chat_id = ?3 AND message_id = ?4),
-                         ?12, ?12)",
+                         ?13, ?13)",
                 params![
                     id,
                     p.chat_kind,
@@ -127,6 +130,7 @@ pub fn create_thread_proposal(
                     project_id,
                     work_type,
                     work_key,
+                    requested_node_id,
                     target_task_id,
                     now
                 ],

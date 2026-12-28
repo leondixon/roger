@@ -165,11 +165,11 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     if !ctx.state.workers.is_empty() || proposal.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-node-menu-{}", proposal.id);
-        let selected = proposal.requested_node_id.as_deref();
-        let display = node_label(ctx, selected);
+        let resolved = ctx.state.resolved_proposal_node(proposal);
+        let display = node_label(ctx, Some(&resolved));
         let open = ctx.ui.popovers.anchor(&node_menu_id).is_some();
         let hovered = ctx.is_hovered(&node_btn_id);
-        let icon_color = node_status_color(ctx, selected).unwrap_or(tokens.text_muted);
+        let icon_color = node_status_color(ctx, Some(&resolved)).unwrap_or(tokens.text_muted);
         let mut node_btn = selector_trigger(
             ctx,
             &node_btn_id,
@@ -205,7 +205,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
             let items = node_menu_items(
                 ctx,
                 &format!("proposal-node-opt-{}", proposal.id),
-                selected,
+                Some(resolved.as_str()),
                 move |node_id| {
                     ChatsAction::SetThreadProposalNode {
                         proposal_id: proposal_id.clone(),
@@ -649,11 +649,17 @@ fn edit_row(
     if !ctx.state.workers.is_empty() || draft.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-edit-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-edit-node-menu-{}", proposal.id);
-        let selected = draft.requested_node_id.as_deref();
-        let display = node_label(ctx, selected);
+        let resolved = draft
+            .requested_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+            .map(str::to_string)
+            .unwrap_or_else(|| ctx.state.preview_target_node(draft.project_id.as_deref()));
+        let display = node_label(ctx, Some(&resolved));
         let open = ctx.ui.popovers.anchor(&node_menu_id).is_some();
         let hovered = ctx.is_hovered(&node_btn_id);
-        let icon_color = node_status_color(ctx, selected).unwrap_or(tokens.text_muted);
+        let icon_color = node_status_color(ctx, Some(&resolved)).unwrap_or(tokens.text_muted);
         let node_btn = selector_trigger(
             ctx,
             &node_btn_id,
@@ -681,7 +687,7 @@ fn edit_row(
             let items = node_menu_items(
                 ctx,
                 &format!("proposal-edit-node-opt-{}", proposal.id),
-                selected,
+                Some(resolved.as_str()),
                 move |node_id| {
                     ChatsAction::SetThreadProposalNode {
                         proposal_id: proposal_id.clone(),

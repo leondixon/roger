@@ -138,6 +138,122 @@ impl AppState {
         }
     }
 
+    pub fn preview_target_node(&self, project_id: Option<&str>) -> String {
+        const LOCAL_HEADROOM_BIAS: f32 = 0.08;
+        if let Some(default_node) = project_id
+            .and_then(|id| self.projects.iter().find(|p| p.id == id))
+            .and_then(|p| p.default_node_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        {
+            if default_node.eq_ignore_ascii_case("local") {
+                return "local".to_string();
+            }
+            return default_node.to_string();
+        }
+
+        let settings = self.settings.as_ref();
+        let cpu_cap = settings
+            .map(|s| s.compute_max_cpu_pct)
+            .filter(|&v| v > 0)
+            .unwrap_or(85) as f32;
+        let ram_cap = settings
+            .map(|s| s.compute_max_ram_pct)
+            .filter(|&v| v > 0)
+            .unwrap_or(85) as f32;
+        let gpu_cap = settings
+            .map(|s| s.compute_max_gpu_pct)
+            .filter(|&v| v > 0)
+            .unwrap_or(90) as f32;
+
+        let mut eligible: Vec<(&WorkerNodeView, f32, usize)> = self
+            .workers
+            .iter()
+            .filter(|w| w.enabled && w.status == WorkerNodeStatus::Online)
+            .filter_map(|w| {
+                let max_slots =
+                    crate::features::settings::effective_worker_max_slots(w).max(1) as usize;
+                let active = w.telemetry.active_slots;
+                if active >= max_slots {
+                    return None;
+                }
+                let free = max_slots.saturating_sub(active);
+                let cpu_h = ((cpu_cap - w.telemetry.cpu_pct) / cpu_cap).clamp(0.0, 1.0);
+                let ram_h = ((ram_cap - w.telemetry.ram_pct) / ram_cap).clamp(0.0, 1.0);
+                let slot_h = (free as f32 / max_slots as f32).clamp(0.0, 1.0);
+                let mut headroom = cpu_h.min(ram_h).min(slot_h);
+                if let Some(gpu) = w.telemetry.gpu_pct {
+                    headroom = headroom.min(((gpu_cap - gpu) / gpu_cap).clamp(0.0, 1.0));
+                }
+                Some((w, headroom, free))
+            })
+            .collect();
+
+        eligible.sort_by(|(wa, ha, fa), (wb, hb, fb)| {
+            wb.routing_priority
+                .cmp(&wa.routing_priority)
+                .then_with(|| hb.total_cmp(ha))
+                .then_with(|| fb.cmp(fa))
+                .then_with(|| wa.name.cmp(&wb.name))
+        });
+
+        let Some(&(best_worker, best_headroom, _)) = eligible.first() else {
+            return "local".to_string();
+        };
+
+        let routing_mode = settings
+            .map(|s| s.node_routing_mode)
+            .unwrap_or_default();
+        let local_max = settings
+            .map(|s| s.compute_max_concurrent_tasks)
+            .filter(|&v| v > 0)
+            .unwrap_or(3) as usize;
+        let local_active = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == OrchTaskStatus::Running && t.node_id.is_none())
+            .count();
+
+        match routing_mode {
+            NodeRoutingMode::PreferWorkers => best_worker.id.clone(),
+            NodeRoutingMode::LocalFirst => {
+                if local_active < local_max {
+                    "local".to_string()
+                } else {
+                    best_worker.id.clone()
+                }
+            }
+            NodeRoutingMode::Balanced => {
+                if local_active >= local_max {
+                    return best_worker.id.clone();
+                }
+                let local_slot_h =
+                    (local_max.saturating_sub(local_active) as f32 / local_max as f32).clamp(0.0, 1.0);
+                let local_score = local_slot_h - LOCAL_HEADROOM_BIAS;
+                if best_worker.routing_priority > 0 || best_headroom >= local_score {
+                    best_worker.id.clone()
+                } else {
+                    "local".to_string()
+                }
+            }
+        }
+    }
+
+    pub fn resolved_proposal_node(&self, proposal: &OrchThreadProposal) -> String {
+        if let Some(explicit) = proposal
+            .requested_node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case("auto"))
+        {
+            if explicit.eq_ignore_ascii_case("local") {
+                return "local".to_string();
+            }
+            return explicit.to_string();
+        }
+        self.preview_target_node(proposal.project_id.as_deref())
+    }
+
     pub(crate) fn toggle_autonomy(&mut self, task_id: String) -> Option<BackendEffect> {
         let autonomous = !self.is_autonomous(&task_id);
         let mode = if autonomous {

@@ -1,3 +1,4 @@
+use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{self, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING};
 use super::side_chat_common::{deserialize_optional_nullable, err_resp, strip_tagged_edits};
 use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
@@ -6,6 +7,7 @@ use super::types::{
     compact_single_line, OrchEvent, OrchThreadProposal, ThreadProposalDeliveryOutcome,
     ThreadProposalKind, ThreadProposalStatus,
 };
+use super::work_types;
 use crate::app::AppState;
 use crate::db::Database;
 use axum::{
@@ -152,6 +154,8 @@ pub(super) struct ParsedThreadProposal {
     pub work_type: Option<String>,
     #[serde(default)]
     pub work_key: Option<String>,
+    #[serde(default, alias = "node_id")]
+    pub requested_node_id: Option<String>,
 }
 
 fn unwrap_code_fence(raw: &str) -> &str {
@@ -338,6 +342,51 @@ pub(super) fn resolve_target_task_id(
     None
 }
 
+fn route_proposal_node(
+    state: &AppState,
+    project_id: Option<&str>,
+    work_type: &str,
+    explicit_node: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = explicit_node.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("auto") {
+            return None;
+        }
+        if raw.eq_ignore_ascii_case("local") {
+            return Some("local".to_string());
+        }
+        return Some(raw.to_string());
+    }
+    let has_workers = !state.db.list_worker_nodes().unwrap_or_default().is_empty();
+    let project = project_id.and_then(|id| state.db.get_project(id).ok().flatten());
+    if !has_workers && project.as_ref().and_then(|p| p.default_node_id.as_deref()).is_none() {
+        return None;
+    }
+    let agent_id = work_types::resolve_work_type_routing(
+        &state.db,
+        Some(work_type),
+        false,
+        None,
+        None,
+        None,
+        None,
+        work_type,
+    )
+    .map(|r| r.agent_id)
+    .unwrap_or_default();
+    match WorkerNodeManager::select_node_for_preview(state, project.as_ref(), &agent_id, work_type) {
+        NodePlacement::Remote(node_id) => Some(node_id),
+        NodePlacement::Local => Some("local".to_string()),
+        NodePlacement::WaitForNode { node_id, .. } => {
+            if node_id.eq_ignore_ascii_case("auto") {
+                Some("local".to_string())
+            } else {
+                Some(node_id)
+            }
+        }
+    }
+}
+
 pub(super) fn persist_parsed_proposals(
     state: &AppState,
     chat_kind: &str,
@@ -370,6 +419,12 @@ pub(super) fn persist_parsed_proposals(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .and_then(|k| store::normalize_work_key(k).ok());
+                let requested_node_id = route_proposal_node(
+                    state,
+                    project_id.as_deref(),
+                    &work_type,
+                    item.requested_node_id.as_deref(),
+                );
                 store::create_thread_proposal(
                     &state.db,
                     CreateThreadProposalParams {
@@ -382,6 +437,7 @@ pub(super) fn persist_parsed_proposals(
                         project_id: project_id.as_deref(),
                         work_type: &work_type,
                         work_key: work_key.as_deref(),
+                        requested_node_id: requested_node_id.as_deref(),
                         target_task_id: None,
                         position,
                     },
@@ -412,6 +468,7 @@ pub(super) fn persist_parsed_proposals(
                         project_id: None,
                         work_type: "bounded_feature",
                         work_key: None,
+                        requested_node_id: None,
                         target_task_id: Some(&target_task_id),
                         position,
                     },
@@ -1101,6 +1158,7 @@ mod tests {
                 project_id: None,
                 work_type: "codebase_research",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: None,
                 position: Some(0),
             },
@@ -1118,6 +1176,7 @@ mod tests {
                 project_id: Some(&project.id),
                 work_type: "bounded_feature",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: None,
                 position: Some(1),
             },
@@ -1147,6 +1206,27 @@ mod tests {
         assert_eq!(patched["proposal"]["work_type"], "bounded_feature");
         assert_eq!(patched["proposal"]["work_key"], "ENG-99");
         assert_eq!(patched["proposal"]["requested_node_id"], "worker_omarchy");
+
+        let routed_from_parser = persist_parsed_proposals(
+            &state,
+            "standalone",
+            &chat.id,
+            &msg.id,
+            Some(&project.id),
+            vec![ParsedProposal::NewThread(ParsedThreadProposal {
+                title: "Routed proposal".to_string(),
+                prompt: "Check routed target".to_string(),
+                project_id: None,
+                work_type: Some("security_or_auth".to_string()),
+                work_key: None,
+                requested_node_id: Some("local".to_string()),
+            })],
+        );
+        assert_eq!(routed_from_parser.len(), 1);
+        assert_eq!(
+            routed_from_parser[0].requested_node_id.as_deref(),
+            Some("local")
+        );
 
         let started_resp = client
             .post(format!(
@@ -1513,6 +1593,7 @@ mod tests {
                     project_id: None,
                     work_type: None,
                     work_key: None,
+                    requested_node_id: None,
                 }),
                 ParsedProposal::SendMessage(ParsedSendMessageProposal {
                     task_id: Some("eng-101".to_string()),
@@ -1667,6 +1748,7 @@ mod tests {
                 project_id: None,
                 work_type: "bounded_feature",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: Some(&busy_task.id),
                 position: Some(0),
             },
@@ -1684,6 +1766,7 @@ mod tests {
                 project_id: None,
                 work_type: "bounded_feature",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: Some(&blocked_task.id),
                 position: Some(1),
             },
@@ -1701,6 +1784,7 @@ mod tests {
                 project_id: None,
                 work_type: "bounded_feature",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: Some(&deleted_task.id),
                 position: Some(2),
             },
@@ -1718,6 +1802,7 @@ mod tests {
                 project_id: None,
                 work_type: "bounded_feature",
                 work_key: None,
+                requested_node_id: None,
                 target_task_id: Some(&completed_task.id),
                 position: Some(3),
             },
