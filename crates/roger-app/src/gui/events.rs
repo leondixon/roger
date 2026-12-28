@@ -1,5 +1,9 @@
+use super::effects::EventReplay;
 use super::native::NativeRequest;
-use super::{AppUserEvent, RogerAppHandler, PULSE_INTERVAL, STREAM_COALESCE_INTERVAL};
+use super::{
+    AppUserEvent, LayoutCause, RogerAppHandler, LIVE_LAYOUT_INTERVAL, PULSE_INTERVAL,
+    STREAM_COALESCE_INTERVAL,
+};
 use roger_core::{
     CanvasMode, FrameOutput, HitRegion, InputEvent, KeyCode, LayerKind, Modifiers, Point,
     PointerButton, Role, ShellAction, UiAction, ViewMode,
@@ -46,7 +50,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         }
                     }
                 }
-                self.mark_dirty();
+                self.mark_dirty(LayoutCause::Input);
             }
             AppUserEvent::Native(_) => {}
         }
@@ -83,7 +87,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
                 if !occluded {
-                    self.mark_dirty();
+                    self.mark_dirty(LayoutCause::Window);
                 }
             }
             WindowEvent::Moved(_) => {
@@ -94,7 +98,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 if let Some(ws) = &self.window_state {
                     layout_macos_traffic_lights(&ws.window);
                     if new_size.width > 0 && new_size.height > 0 {
-                        self.layout_dirty = true;
+                        self.layout_due.mark(LayoutCause::Window);
                         self.redraw_needed = true;
                         ws.window.request_redraw();
                     }
@@ -102,7 +106,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.refresh_frame_interval();
-                self.mark_dirty();
+                self.mark_dirty(LayoutCause::Window);
             }
             WindowEvent::CursorMoved { .. } => {
                 let at = self.input.pointer();
@@ -111,7 +115,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         self.titlebar_drag_origin = None;
                         self.last_titlebar_click = None;
                         if self.input.ui.pressed_test_id.is_some() {
-                            self.mark_dirty();
+                            self.mark_dirty(LayoutCause::Input);
                         }
                         self.input.ui.cancel_pointer();
                         if let Some(ws) = &self.window_state {
@@ -131,7 +135,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 if let Some(action) = button_navigation(button) {
                     self.dispatch_action(action.into());
                 }
-                self.mark_dirty();
+                self.mark_dirty(LayoutCause::Input);
             }
             WindowEvent::MouseInput { .. } => {
                 self.titlebar_drag_origin = None;
@@ -153,7 +157,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                     }
                 );
                 let at = self.input.pointer();
-                if pressed && self.layout_dirty && self.last_viewport.width > 0.0 {
+                if pressed && self.layout_due.is_due() && self.last_viewport.width > 0.0 {
                     self.layout_now(self.view_time());
                 }
                 let in_empty_titlebar = pressed
@@ -164,14 +168,14 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 let handled = self.send_input(input);
                 if opens_menu && !handled {
                     self.native_requests.push(NativeRequest::ContextMenu);
-                    self.mark_dirty();
+                    self.mark_dirty(LayoutCause::Input);
                 }
                 if !pressed {
                     return;
                 }
                 if !in_empty_titlebar {
                     self.last_titlebar_click = None;
-                    self.mark_dirty();
+                    self.mark_dirty(LayoutCause::Input);
                     return;
                 }
                 let now = Instant::now();
@@ -179,7 +183,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 if is_titlebar_double_click(self.last_titlebar_click, now, at, threshold) {
                     self.last_titlebar_click = None;
                     if self.input.ui.pressed_test_id.is_some() {
-                        self.mark_dirty();
+                        self.mark_dirty(LayoutCause::Input);
                     }
                     self.input.ui.cancel_pointer();
                     if let Some(ws) = &self.window_state {
@@ -193,7 +197,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             WindowEvent::KeyboardInput { event: ref press, .. } if press.state.is_pressed() => {
                 if let Some(action) = self.shortcut_action(press) {
                     self.dispatch_action(action);
-                    self.mark_dirty();
+                    self.mark_dirty(LayoutCause::Input);
                     return;
                 }
                 let (key, mods) = match input {
@@ -274,7 +278,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         }
                     }
                 }
-                self.mark_dirty();
+                self.mark_dirty(LayoutCause::Input);
             }
             WindowEvent::RedrawRequested => {
                 self.drain_live_events();
@@ -304,7 +308,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         let pulsing = self.pulse_is_animating();
         if (self.is_animating() || gliding) && now >= self.next_anim_frame {
             self.redraw_needed = true;
-            self.layout_dirty |= gliding;
+            self.layout_due.mark_if(gliding, LayoutCause::Glide);
             let next = self.next_anim_frame + self.frame_interval;
             self.next_anim_frame = if next <= now {
                 now + self.frame_interval
@@ -314,19 +318,20 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
         }
         if self.stream_dirty && now >= self.next_stream_draw {
             self.stream_dirty = false;
-            self.layout_dirty = true;
+            self.layout_due.mark(LayoutCause::Stream);
             self.redraw_needed = true;
             self.next_stream_draw = now + STREAM_COALESCE_INTERVAL;
         }
         if pulsing && now >= self.next_pulse_frame {
             self.redraw_needed = true;
-            self.layout_dirty = true;
+            let stale = now.duration_since(self.last_layout_at) >= LIVE_LAYOUT_INTERVAL;
+            self.layout_due.mark_if(stale, LayoutCause::Pulse);
             self.next_pulse_frame = now + PULSE_INTERVAL;
         }
         let tooltip = self.input.ui.next_tooltip(&self.last_frame);
         let blink = self.input.ui.next_blink(&self.last_frame);
         let due = |at: Option<f64>| at.is_some_and(|at| at <= self.input.now());
-        self.layout_dirty |= due(tooltip);
+        self.layout_due.mark_if(due(tooltip), LayoutCause::Tooltip);
         self.redraw_needed |= due(tooltip) || due(blink);
         if dirty || self.redraw_needed {
             if let Some(ws) = &self.window_state {
@@ -352,6 +357,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             .chain(animation)
             .chain(pulse)
             .chain(stream)
+            .chain(self.replay.as_ref().and_then(EventReplay::wakes_at))
             .chain(hot_reload)
             .chain(file_poll)
             .chain(self.next_tick_in().map(|wait| now + wait))
