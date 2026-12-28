@@ -2398,3 +2398,64 @@ fn the_plan_section_pager_stays_above_the_note_bar_while_the_plan_scrolls() {
     assert!(short.y + short.height <= bounds(&mut app, "plan-section-next").y);
     assert!(bounds(&mut app, "plan-section-next").y >= note.y);
 }
+
+fn note_bar_paint(app: &mut TestHarness<impl ViewRenderer>, dock: &str) -> Vec<String> {
+    let area = bounds(app, dock);
+    let frame = app.render_frame().unwrap();
+    frame
+        .paint_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::Rect {
+                bounds,
+                radii,
+                fill,
+                border,
+                shadow,
+            } if bounds.y >= area.y - 0.5
+                && bounds.y + bounds.height <= area.y + area.height + 0.5
+                && bounds.x >= area.x - 0.5
+                && bounds.x + bounds.width <= area.x + area.width + 0.5 =>
+            {
+                Some(format!(
+                    "{:.0},{:.0} {:.0}x{:.0} {radii:?} {fill:?} {border:?} {shadow:?}",
+                    bounds.x - area.x,
+                    bounds.y - area.y,
+                    bounds.width,
+                    bounds.height,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_plan_card_note_bar_is_painted_like_the_decision_card_note_bar() {
+    let mut plan = live();
+    three_question_plan(&mut plan);
+    let mut decision = plan.clone();
+    decision.decisions[0].kind = "decision".into();
+    decision.decisions[0].questions.clear();
+
+    let styles = |state: AppState, dock: &str, step: usize| {
+        let mut app = harness(state);
+        app.state_mut().apply_action(UiAction::SetPlanStep(step));
+        let idle = note_bar_paint(&mut app, dock);
+        run(&mut app, json!([{ "op": "click", "test_id": "note:odec_3" }]));
+        shots(&mut app, &format!("note-bar-{dock}-{step}"));
+        let focused = note_bar_paint(&mut app, dock);
+        assert_ne!(idle, focused, "{dock} shows no focus state");
+        (idle, focused)
+    };
+
+    let expected = styles(decision, "decision-note-dock", 0);
+    for step in [0, 4] {
+        assert_eq!(
+            styles(plan.clone(), "plan-note-dock", step),
+            expected,
+            "plan step {step}"
+        );
+    }
+}
