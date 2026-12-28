@@ -8658,4 +8658,327 @@ mod tests {
         state.orchestrator.stop_active_task(&paused_task.id).await;
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn e2e_worker_load_pause_and_resume_preserves_files_session_and_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("roger-e2e-load-pause-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+
+        let script_path = base.join("pause-resume-agent.py");
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+SID = "e2e-saved-session-1"
+sid = SID
+reopened = False
+cwd = os.getcwd()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}), flush=True)
+    elif method == "session/new":
+        cwd = params.get("cwd") or cwd
+        sid = SID
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+    elif method == "session/load":
+        cwd = params.get("cwd") or cwd
+        if params.get("sessionId") == SID:
+            reopened = True
+            sid = SID
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": "not found"}}), flush=True)
+    elif method == "session/prompt":
+        prompt_parts = params.get("prompt") or []
+        text = " ".join(p.get("text", "") for p in prompt_parts if isinstance(p, dict))
+        marker = os.path.join(cwd, "uncommitted_work.txt")
+        if not reopened:
+            with open(marker, "w") as f:
+                f.write("draft-in-progress")
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-build-1",
+                        "title": "cargo nextest run",
+                        "kind": "execute",
+                        "status": "in_progress"
+                    }
+                }
+            }), flush=True)
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Partial work before pause."}
+                    }
+                }
+            }), flush=True)
+            time.sleep(30)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}}), flush=True)
+        else:
+            file_ok = os.path.exists(marker) and open(marker).read() == "draft-in-progress"
+            reply = f"RESUMED|file_ok={file_ok}|reopened={reopened}|prompt={text}"
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": reply}
+                    }
+                }
+            }), flush=True)
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+    elif mid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let token = "rgw_e2e_load_pause_token".to_string();
+        let (worker_addr, worker_state, worker_handle) =
+            crate::worker::server::spawn_worker_with_state_for_test(
+                worker_dir.clone(),
+                token.clone(),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut worker_settings = worker_state.db.get_settings().unwrap();
+        worker_settings.compute_caps_enabled = true;
+        worker_settings.compute_auto_pause_enabled = true;
+        worker_settings.compute_max_ram_pct = 85;
+        worker_state.db.save_settings(&worker_settings).unwrap();
+
+        worker_state
+            .agents
+            .upsert(crate::models::UpsertAgentReq {
+                id: "pause-e2e".to_string(),
+                name: "Pause E2E".to_string(),
+                description: String::new(),
+                transport: "acp".to_string(),
+                command: script_path.to_string_lossy().to_string(),
+                args: vec![],
+                env: HashMap::new(),
+                default_model: "default".to_string(),
+                enabled: true,
+            })
+            .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Studio E2E".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut connected = false;
+        for _ in 0..60 {
+            if state
+                .workers
+                .send_frame(
+                    &paired.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "worker WS session did not connect");
+
+        let t0 = Instant::now();
+        let make_raw = |ram_pct: f32| crate::runtime::compute_monitor::RawComputeSample {
+            cpu_pct: 20.0,
+            gpu_pct: None,
+            gpu_memory_used_mb: None,
+            gpu_memory_total_mb: None,
+            ram_pct,
+            ram_used_gb: 32.0 * (ram_pct / 100.0),
+            ram_total_gb: 32.0,
+        };
+        let _ = worker_state.process_load_sample(make_raw(30.0), t0).await;
+        worker_state.push_heartbeat_now().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "E2E load pause".to_string(),
+                goal: "Run build and survive load pause".to_string(),
+                project_id: None,
+                agent_id: "pause-e2e".to_string(),
+                model: "default".to_string(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                node_id: Some(Some(paired.id.clone())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        super::super::runner::spawn_task_turn(
+            state.clone(),
+            task.id.clone(),
+            "Start the build".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let scratch_file = worker_dir
+            .join("research-scratch")
+            .join(&task.id)
+            .join("uncommitted_work.txt");
+        let start_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if worker_state.has_active_task(&task.id).await && scratch_file.exists() {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                break;
+            }
+            assert!(
+                Instant::now() < start_deadline,
+                "worker turn did not reach running tool_call state"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(3))
+            .await;
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(6))
+            .await;
+        let _ = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(9))
+            .await;
+        let paused_snap = worker_state
+            .process_load_sample(make_raw(93.0), t0 + Duration::from_secs(24))
+            .await;
+        assert_eq!(paused_snap.load.stage, LoadStage::Pausing);
+        worker_state.push_heartbeat_now().await;
+
+        let pause_deadline = Instant::now() + Duration::from_secs(10);
+        let paused_task = loop {
+            let t = store::get_task(&state.db, &task.id).unwrap().unwrap();
+            if t.status == OrchTaskStatus::Queued
+                && t.compute_paused_at.is_some()
+                && !state.orchestrator.is_task_active(&task.id).await
+            {
+                break t;
+            }
+            assert!(
+                Instant::now() < pause_deadline,
+                "task never paused for load: {t:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(
+            paused_task.node_id.as_deref(),
+            Some(paired.id.as_str())
+        );
+        let pause_err = paused_task.queue_reason.as_deref().unwrap_or("");
+        assert!(
+            pause_err.contains("Paused on Studio E2E") && pause_err.contains("RAM"),
+            "pause_err={pause_err}"
+        );
+        assert!(scratch_file.exists());
+
+        let _ = worker_state
+            .process_load_sample(make_raw(45.0), t0 + Duration::from_secs(30))
+            .await;
+        let recovered = worker_state
+            .process_load_sample(make_raw(45.0), t0 + Duration::from_secs(33))
+            .await;
+        assert_eq!(recovered.load.stage, LoadStage::Open);
+        worker_state.push_heartbeat_now().await;
+
+        let resume_deadline = Instant::now() + Duration::from_secs(10);
+        let resumed_reply = loop {
+            let msgs = store::list_task_messages(&state.db, &task.id).unwrap();
+            if let Some(m) = msgs
+                .iter()
+                .rev()
+                .find(|m| m.role == "assistant" && m.content.contains("RESUMED|"))
+            {
+                break m.content.clone();
+            }
+            assert!(
+                Instant::now() < resume_deadline,
+                "resumed turn never produced reply; msgs={msgs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+
+        assert!(
+            resumed_reply.contains("file_ok=True"),
+            "uncommitted file missing on resume: {resumed_reply}"
+        );
+        assert!(
+            resumed_reply.contains("reopened=True"),
+            "saved ACP session was not reopened: {resumed_reply}"
+        );
+        assert!(
+            resumed_reply.contains("Paused while running `cargo nextest run`"),
+            "resume prompt missing interrupted command: {resumed_reply}"
+        );
+        let final_task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+        assert_eq!(
+            final_task.node_id.as_deref(),
+            Some(paired.id.as_str())
+        );
+
+        let _ = worker_state.acp_manager.evict_chat_sessions(&task.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

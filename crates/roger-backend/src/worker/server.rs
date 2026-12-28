@@ -485,6 +485,21 @@ impl WorkerServerState {
         (capabilities, telemetry, synced_hash, synced_at)
     }
 
+    #[cfg(test)]
+    pub async fn has_active_task(&self, task_id: &str) -> bool {
+        self.active_tasks.lock().await.contains_key(task_id)
+    }
+
+    #[cfg(test)]
+    pub async fn push_heartbeat_now(&self) {
+        let hb = self.build_heartbeat().await;
+        if let Ok(guard) = self.ws_outbound.read() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(hb)));
+            }
+        }
+    }
+
     async fn build_heartbeat(&self) -> WorkerHeartbeat {
         let (capabilities, telemetry, synced_config_hash, synced_config_at) =
             self.collect_capabilities_and_telemetry(false).await;
@@ -1825,6 +1840,39 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     load_handle.abort();
     proxy_handle.abort();
     res
+}
+
+#[cfg(test)]
+pub async fn spawn_worker_with_state_for_test(
+    data_dir: PathBuf,
+    token: String,
+    register_mock_agent: bool,
+) -> Result<(SocketAddr, WorkerServerState, tokio::task::JoinHandle<()>), String> {
+    let cfg = WorkerServerConfig {
+        node_id: "wkr_test".to_string(),
+        worker_name: "Test Worker".to_string(),
+        bind_ip: IpAddr::from([127, 0, 0, 1]),
+        port: 0,
+        data_dir,
+        token,
+        max_concurrent_tasks: 2,
+        max_heavy_commands: 2,
+        register_mock_agent,
+        update_target: None,
+    };
+    let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
+    let app = build_worker_router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("bind test worker: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("test worker addr: {e}"))?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+        proxy_handle.abort();
+    });
+    Ok((addr, state, handle))
 }
 
 #[cfg(test)]
