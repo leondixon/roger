@@ -230,3 +230,39 @@ pub struct SyncAllWorkersResponse {
     #[serde(default)]
     pub workers: Vec<WorkerNodeView>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OriginSync {
+    UpToDate { sha: String },
+    FastForwarded { from: String, to: String },
+    Diverged { local_ahead: u32, remote_ahead: u32 },
+    Unreachable { error: String },
+    AuthFailed { error: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BaseSyncOutcome {
+    UpToDate,
+    FastForwarded { from: String, to: String },
+    SkippedDirty { behind: u32 },
+    SkippedDiverged { ahead: u32, behind: u32 },
+    NoOrigin,
+    FetchFailed { error: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectOriginStatus {
+    pub project_id: String,
+    #[serde(default)]
+    pub origin_url: Option<String>,
+    pub hub: BaseSyncOutcome,
+    #[serde(default)]
+    pub workers: Vec<(String, OriginSync)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SetProjectOriginReq {
+    pub origin_url: String,
+}

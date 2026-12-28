@@ -726,6 +726,9 @@ impl AppState {
             ProjectReply::RepoIndex(index)
             | ProjectReply::Reindex(index)
             | ProjectReply::Refine(index) => self.receive_repo_index(*index),
+            ProjectReply::OriginStatuses(_)
+            | ProjectReply::SyncOrigin(_)
+            | ProjectReply::SetOrigin(_) => {}
         }
     }
 

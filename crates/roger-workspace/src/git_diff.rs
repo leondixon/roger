@@ -70,10 +70,35 @@ async fn run_git_network(dir: &Path, args: &[&str], timeout_secs: u64) -> Result
     }
 }
 
+pub use roger_protocol::BaseSyncOutcome;
+
 pub async fn has_git_remote(repo_root: &Path, remote: &str) -> bool {
     run_git(repo_root, &["remote", "get-url", remote])
         .await
         .is_ok()
+}
+
+pub async fn get_origin_url(repo: &Path) -> Option<String> {
+    run_git(repo, &["remote", "get-url", "origin"])
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub async fn sync_primary_base_with_origin(repo: &Path, base: &str) -> BaseSyncOutcome {
+    let _ = (repo, base);
+    BaseSyncOutcome::NoOrigin
+}
+
+pub async fn add_and_verify_origin(repo: &Path, origin_url: &str) -> Result<String, String> {
+    let _ = (repo, origin_url);
+    Err("not implemented yet".to_string())
+}
+
+pub async fn delete_remote_branch(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
+    let _ = (repo, remote, branch);
+    Err("not implemented yet".to_string())
 }
 
 fn parse_rev_list_ahead_behind(out: &str) -> Option<(usize, usize)> {

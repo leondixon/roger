@@ -11,4 +11,7 @@ api_commands! { ProjectCommand, ProjectReply;
     write Reindex { project_id: String } Post route!("/api/projects/{}/repo-index", project_id) => ProjectRepoIndex, "re-index the repository";
     write Refine { project_id: String } Post route!("/api/projects/{}/repo-index/refine", project_id) => ProjectRepoIndex, "refine the repo map";
     write ReindexAll {} Post "/api/projects/repo-indexes/reindex" => RepoIndexesResponse, "re-index the repositories";
+    read OriginStatuses {} Get "/api/projects/origin-status" => Vec<ProjectOriginStatus>, "load origin sync status";
+    write SyncOrigin { project_id: String } Post route!("/api/projects/{}/sync-origin", project_id) => ProjectOriginStatus, "sync with origin";
+    write SetOrigin { project_id: String, body: SetProjectOriginReq } Post route!("/api/projects/{}/origin", project_id), json_body(body) => ProjectOriginStatus, "set origin remote";
 }

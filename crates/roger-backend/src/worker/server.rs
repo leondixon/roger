@@ -841,6 +841,7 @@ async fn handle_hub_frame(
                 )
                 .await;
         }
+        HubToWorkerFrame::RepoSync { .. } => {}
     }
 }
 

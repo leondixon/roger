@@ -325,7 +325,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
-            | OrchEvent::TaskTestRunUpdated { .. } => None,
+            | OrchEvent::TaskTestRunUpdated { .. }
+            | OrchEvent::ProjectOriginStatus { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state

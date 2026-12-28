@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
-pub const WORKER_PROTOCOL_VERSION: u32 = 1;
+pub const WORKER_PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 
 pub use roger_backend_models::worker_types::{
     PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus,
     WorkerTelemetry,
 };
+pub use roger_protocol::OriginSync;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerHeartbeat {
@@ -265,6 +266,12 @@ pub enum HubToWorkerFrame {
         headers: HashMap<String, String>,
         body: String,
     },
+    #[serde(rename = "repo:sync")]
+    RepoSync {
+        project_id: String,
+        origin_url: String,
+        base_branch: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -401,6 +408,29 @@ pub struct WorkerSeedOriginReq {
     pub origin_url: String,
     #[serde(default)]
     pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerRepoSyncReq {
+    pub origin_url: String,
+    pub base_branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRepoSyncResp {
+    pub refs: WorkerRefsResponse,
+    pub origin: OriginSync,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerPushBranchReq {
+    pub project_id: String,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerPushBranchResp {
+    pub pushed_sha: String,
 }
 
 pub fn is_tailscale_ip(ip: IpAddr) -> bool {

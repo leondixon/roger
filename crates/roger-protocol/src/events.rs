@@ -192,6 +192,14 @@ pub enum OrchEvent {
         #[serde(default)]
         run: Option<TaskTestRun>,
     },
+    ProjectOriginStatus {
+        project_id: String,
+        #[serde(default)]
+        origin_url: Option<String>,
+        hub: BaseSyncOutcome,
+        #[serde(default)]
+        workers: Vec<(String, OriginSync)>,
+    },
     #[serde(other)]
     Unknown,
 }

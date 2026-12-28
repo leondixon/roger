@@ -511,6 +511,7 @@ impl AppState {
                     self.set_info_toast(line);
                 }
             }
+            OrchEvent::ProjectOriginStatus { .. } => {}
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

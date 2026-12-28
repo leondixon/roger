@@ -908,6 +908,12 @@ pub enum OrchEvent {
         task_id: String,
         run: Option<TaskTestRun>,
     },
+    ProjectOriginStatus {
+        project_id: String,
+        origin_url: Option<String>,
+        hub: roger_protocol::BaseSyncOutcome,
+        workers: Vec<(String, roger_protocol::OriginSync)>,
+    },
 }
 
 impl OrchEvent {
@@ -944,6 +950,7 @@ impl OrchEvent {
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
             Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
+            Self::ProjectOriginStatus { .. } => "project_origin_status",
         }
     }
 
@@ -978,7 +985,8 @@ impl OrchEvent {
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
             | Self::WakeupStatus { .. }
-            | Self::StandaloneChatUpdated { .. } => None,
+            | Self::StandaloneChatUpdated { .. }
+            | Self::ProjectOriginStatus { .. } => None,
         }
     }
 
@@ -998,6 +1006,7 @@ impl OrchEvent {
                 | Self::McpSetupUpdated { .. }
                 | Self::WakeupStatus { .. }
                 | Self::TaskTestRunUpdated { .. }
+                | Self::ProjectOriginStatus { .. }
         )
     }
 
