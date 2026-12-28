@@ -385,3 +385,111 @@ pub struct ProjectOriginStatus {
 pub struct SetProjectOriginReq {
     pub origin_url: String,
 }
+
+fn default_pair_auto_sync() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExistingWorkerRef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub status: WorkerNodeStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkerPairProbePreview {
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id_matches: Option<bool>,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub capabilities: WorkerCapabilities,
+    #[serde(default)]
+    pub telemetry: WorkerTelemetry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatch: Option<WorkerMismatchKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WorkerPairProbeState {
+    Passed(Box<WorkerPairProbePreview>),
+    Failed { error: String },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WorkerPairCardStatus {
+    #[default]
+    Pending,
+    Pairing,
+    Paired {
+        worker_id: String,
+        #[serde(default)]
+        updated_existing: bool,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct WorkerPairCard {
+    pub id: String,
+    pub name: String,
+    pub worker_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub has_token: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_preview: Option<String>,
+    #[serde(default = "default_pair_auto_sync")]
+    pub auto_sync_configs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_worker: Option<ExistingWorkerRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<WorkerPairProbeState>,
+    #[serde(default)]
+    pub state: WorkerPairCardStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkerPairCardUpdate {
+    pub card_id: String,
+    #[serde(default)]
+    pub card: Option<Box<WorkerPairCard>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerPairProbeReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerPairSubmitReq {
+    pub name: String,
+    pub worker_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_token: Option<String>,
+    #[serde(default = "default_pair_auto_sync")]
+    pub auto_sync_configs: bool,
+}

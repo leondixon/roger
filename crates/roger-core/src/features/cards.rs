@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 mod hold;
 mod mcp;
 mod results;
+mod worker_pair;
 pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
+pub use worker_pair::WorkerPairCardAction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SidePlanView {
@@ -146,6 +148,10 @@ pub enum CardsAction {
     Mcp {
         setup_id: String,
         action: McpCardAction,
+    },
+    WorkerPair {
+        card_id: String,
+        action: WorkerPairCardAction,
     },
     UpdatePlan(String),
     SetBuildModel {
