@@ -264,7 +264,6 @@ pub(crate) fn require_task_repo_folder(proj: &Project, repo_id: Option<&str>) ->
 
 /// A saved folder that has gone missing must not look like "not a git repo", or the thread runs
 /// in the default working folder, which may be another project.
-#[allow(dead_code)]
 pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
     require_task_repo_folder(proj, None)
 }
