@@ -29,4 +29,12 @@ impl WebHost {
     pub fn post_message(&self, _surface_id: &str, _json: &str) -> Result<()> {
         Err(ShellError::Unsupported("embedded web content").into())
     }
+
+    pub fn capture_png(
+        &self,
+        _surface_id: &str,
+        _on_done: impl Fn(Result<Vec<u8>>) + 'static,
+    ) -> Result<()> {
+        Err(ShellError::Unsupported("embedded web content").into())
+    }
 }
