@@ -981,16 +981,30 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                                 }
                                 .into(),
                             )
-                            .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
+                            .with_style(
+                                LayoutStyle::column()
+                                    .w_full()
+                                    .min_w(0.0)
+                                    .align(Align::Start)
+                                    .shrink(0.0),
+                            )
                             .child(
                                 Element::column(Role::Region)
-                                    .with_style(LayoutStyle::column().shrink(0.0))
-                                    .child(label(
-                                        format!("“{}”", chat.highlight_text),
-                                        12.0,
-                                        FontWeight::Regular,
-                                        tokens.text_primary,
-                                    ))
+                                    .with_style(
+                                        LayoutStyle::column()
+                                            .max_w_full()
+                                            .min_w(0.0)
+                                            .shrink(0.0),
+                                    )
+                                    .child(
+                                        roger_kit::paragraph(
+                                            format!("“{}”", chat.highlight_text),
+                                            12.0,
+                                            tokens.text_primary,
+                                            1.45,
+                                        )
+                                        .max_lines(4),
+                                    )
                                     .child(
                                         Element::container(Role::Region)
                                             .with_style(
