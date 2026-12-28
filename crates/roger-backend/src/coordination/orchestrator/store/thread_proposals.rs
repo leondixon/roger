@@ -1,5 +1,8 @@
 use super::{now_rfc3339, opt_trimmed, THREAD_PROPOSAL_ID_PREFIX};
-use super::super::types::{cap_text, OrchThreadProposal, ThreadProposalStatus};
+use super::super::types::{
+    cap_text, OrchThreadProposal, ThreadProposalDeliveryOutcome, ThreadProposalKind,
+    ThreadProposalStatus,
+};
 use crate::db::Database;
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
@@ -7,7 +10,22 @@ use uuid::Uuid;
 const MAX_PROPOSAL_TITLE_CHARS: usize = 120;
 const MAX_PROPOSAL_PROMPT_CHARS: usize = 8_000;
 
-const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at";
+const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at";
+
+fn parse_kind(raw: &str) -> ThreadProposalKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "send_message" => ThreadProposalKind::SendMessage,
+        _ => ThreadProposalKind::NewThread,
+    }
+}
+
+fn parse_delivery_outcome(raw: &str) -> Option<ThreadProposalDeliveryOutcome> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "started" => Some(ThreadProposalDeliveryOutcome::Started),
+        "queued" => Some(ThreadProposalDeliveryOutcome::Queued),
+        _ => None,
+    }
+}
 
 fn parse_status(raw: &str) -> ThreadProposalStatus {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -18,22 +36,27 @@ fn parse_status(raw: &str) -> ThreadProposalStatus {
 }
 
 fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
-    let status_raw: String = r.get(9)?;
+    let kind_raw: String = r.get(4)?;
+    let delivery_raw: Option<String> = r.get(11)?;
+    let status_raw: String = r.get(12)?;
     Ok(OrchThreadProposal {
         id: r.get(0)?,
         chat_kind: r.get(1)?,
         chat_id: r.get(2)?,
         message_id: r.get(3)?,
-        title: r.get(4)?,
-        prompt: r.get(5)?,
-        project_id: r.get(6)?,
-        work_type: r.get(7)?,
-        work_key: r.get(8)?,
+        kind: parse_kind(&kind_raw),
+        title: r.get(5)?,
+        prompt: r.get(6)?,
+        project_id: r.get(7)?,
+        work_type: r.get(8)?,
+        work_key: r.get(9)?,
+        target_task_id: r.get(10)?,
+        delivery_outcome: delivery_raw.as_deref().and_then(parse_delivery_outcome),
         status: parse_status(&status_raw),
-        spawned_task_id: r.get(10)?,
-        position: r.get(11)?,
-        created_at: r.get(12)?,
-        updated_at: r.get(13)?,
+        spawned_task_id: r.get(13)?,
+        position: r.get(14)?,
+        created_at: r.get(15)?,
+        updated_at: r.get(16)?,
     })
 }
 
@@ -41,11 +64,13 @@ pub struct CreateThreadProposalParams<'a> {
     pub chat_kind: &'a str,
     pub chat_id: &'a str,
     pub message_id: &'a str,
+    pub kind: ThreadProposalKind,
     pub title: &'a str,
     pub prompt: &'a str,
     pub project_id: Option<&'a str>,
     pub work_type: &'a str,
     pub work_key: Option<&'a str>,
+    pub target_task_id: Option<&'a str>,
     pub position: Option<i64>,
 }
 
@@ -55,26 +80,30 @@ pub fn create_thread_proposal(
 ) -> Result<OrchThreadProposal, String> {
     let id = format!("{THREAD_PROPOSAL_ID_PREFIX}{}", Uuid::new_v4());
     let now = now_rfc3339();
+    let kind = p.kind.as_str();
     let title = cap_text(p.title, MAX_PROPOSAL_TITLE_CHARS);
     let prompt = cap_text(p.prompt, MAX_PROPOSAL_PROMPT_CHARS);
     let project_id = opt_trimmed(p.project_id);
     let work_type = opt_trimmed(Some(p.work_type)).unwrap_or_else(|| "bounded_feature".to_string());
     let work_key = opt_trimmed(p.work_key);
+    let target_task_id = opt_trimmed(p.target_task_id);
     db.with_conn(|conn| {
         if let Some(pos) = p.position {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL, ?10, ?11, ?11)",
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 'pending', NULL, ?12, ?13, ?13)",
                 params![
                     id,
                     p.chat_kind,
                     p.chat_id,
                     p.message_id,
+                    kind,
                     title,
                     prompt,
                     project_id,
                     work_type,
                     work_key,
+                    target_task_id,
                     pos,
                     now
                 ],
@@ -82,20 +111,22 @@ pub fn create_thread_proposal(
             .map_err(|e| format!("insert thread proposal: {e}"))?;
         } else {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, title, prompt, project_id, work_type, work_key, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', NULL,
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, 'pending', NULL,
                          (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_thread_proposals WHERE chat_kind = ?2 AND chat_id = ?3 AND message_id = ?4),
-                         ?10, ?10)",
+                         ?12, ?12)",
                 params![
                     id,
                     p.chat_kind,
                     p.chat_id,
                     p.message_id,
+                    kind,
                     title,
                     prompt,
                     project_id,
                     work_type,
                     work_key,
+                    target_task_id,
                     now
                 ],
             )
@@ -234,12 +265,32 @@ pub fn complete_thread_proposal_start(
     get_thread_proposal(db, id)
 }
 
+pub fn complete_thread_proposal_send(
+    db: &Database,
+    id: &str,
+    delivery_outcome: ThreadProposalDeliveryOutcome,
+) -> Result<Option<OrchThreadProposal>, String> {
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_thread_proposals
+             SET status = 'started', delivery_outcome = ?2, updated_at = ?3
+             WHERE id = ?1",
+            params![id, delivery_outcome.as_str(), now_rfc3339()],
+        )
+        .map_err(|e| format!("complete thread proposal send: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_thread_proposal(db, id)
+}
+
 pub fn release_thread_proposal_start_claim(db: &Database, id: &str) -> Result<(), String> {
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_thread_proposals
-             SET status = 'pending', spawned_task_id = NULL, updated_at = ?2
-             WHERE id = ?1 AND status = 'started' AND spawned_task_id IS NULL",
+             SET status = 'pending', spawned_task_id = NULL, delivery_outcome = NULL, updated_at = ?2
+             WHERE id = ?1 AND status = 'started' AND spawned_task_id IS NULL AND delivery_outcome IS NULL",
             params![id, now_rfc3339()],
         )
         .map(|_| ())

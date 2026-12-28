@@ -4,6 +4,43 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ThreadProposalKind {
+    #[default]
+    NewThread,
+    SendMessage,
+}
+
+impl ThreadProposalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NewThread => "new_thread",
+            Self::SendMessage => "send_message",
+        }
+    }
+
+    pub fn is_send_message(self) -> bool {
+        matches!(self, Self::SendMessage)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadProposalDeliveryOutcome {
+    Started,
+    Queued,
+}
+
+impl ThreadProposalDeliveryOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Queued => "queued",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum ThreadProposalStatus {
     #[default]
     Pending,
@@ -31,6 +68,8 @@ pub struct OrchThreadProposal {
     #[serde(default)]
     pub message_id: String,
     #[serde(default)]
+    pub kind: ThreadProposalKind,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub prompt: String,
@@ -40,6 +79,10 @@ pub struct OrchThreadProposal {
     pub work_type: String,
     #[serde(default)]
     pub work_key: Option<String>,
+    #[serde(default)]
+    pub target_task_id: Option<String>,
+    #[serde(default)]
+    pub delivery_outcome: Option<ThreadProposalDeliveryOutcome>,
     #[serde(default)]
     pub status: ThreadProposalStatus,
     #[serde(default)]
