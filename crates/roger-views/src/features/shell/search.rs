@@ -628,7 +628,7 @@ fn thread_preview(
     let project = thread
         .project
         .as_ref()
-        .map_or("No project", |(name, _)| name.as_str());
+        .map_or("No workspace", |(name, _)| name.as_str());
     let color = thread
         .project
         .as_ref()
@@ -675,7 +675,7 @@ fn thread_preview(
         .child(meta_row(
             ctx,
             IconKind::Folder,
-            &format!("Project: {project}"),
+            &format!("Workspace: {project}"),
             project_val,
         ));
 

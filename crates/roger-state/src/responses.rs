@@ -794,20 +794,23 @@ impl AppState {
         match reply {
             ProjectReply::List(projects) => self.projects = *projects,
             ProjectReply::Create(project) => {
-                self.set_success_toast(format!("Added repo \"{}\"", project.name));
+                self.set_success_toast(format!("Added workspace \"{}\"", project.name));
                 self.selected_project = Some(project.id.clone());
+                self.repo_popover_open = false;
                 self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
-            ProjectReply::Update(project)
-            | ProjectReply::AddRepo(project)
-            | ProjectReply::UpdateRepo(project)
-            | ProjectReply::DeleteRepo(project) => {
+            ProjectReply::Update(project) => {
                 self.set_success_toast(format!("Updated workspace \"{}\"", project.name));
                 self.close_project_form_for(Some(project.id.clone()));
                 upsert_by_id(&mut self.projects, *project, |project| &project.id);
             }
-            ProjectReply::GithubRepos(_) => {}
+            ProjectReply::AddRepo(project)
+            | ProjectReply::UpdateRepo(project)
+            | ProjectReply::DeleteRepo(project) => {
+                self.workspace_repos_updated(*project);
+            }
+            ProjectReply::GithubRepos(repos) => self.receive_github_repos(*repos),
             ProjectReply::Delete(_) => {
                 if let ProjectCommand::Delete { project_id } = command {
                     self.projects.retain(|project| project.id != *project_id);
@@ -817,7 +820,7 @@ impl AppState {
                     if self.selected_project.as_deref() == Some(project_id) {
                         self.selected_project = None;
                     }
-                    self.set_success_toast("Repo removed");
+                    self.set_success_toast("Workspace removed");
                     self.close_project_form();
                 }
             }

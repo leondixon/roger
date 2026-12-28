@@ -645,7 +645,7 @@ fn trusted(view: &View<'_>) -> Element {
     let workspaces = &state.features.settings.trusted_folders;
     if workspaces.is_empty() {
         return block.child(view.muted(
-            "No decisions yet. You'll be asked when you open a workspace that declares MCP servers.",
+            "No decisions yet. You'll be asked when you open a folder that declares MCP servers.",
         ));
     }
     block.child(
