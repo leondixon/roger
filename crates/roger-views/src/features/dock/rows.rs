@@ -334,7 +334,38 @@ fn tag(text: &str, color: Color, tooltip: Option<&str>) -> Element {
     tag
 }
 
-fn badges(dock: &Dock<'_, '_>, task: &OrchTask) -> Vec<Element> {
+fn compute_resume_badge(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
+    let tokens = ctx.tokens;
+    let id = format!("task-start-{}", task.id);
+    let active = ctx.is_hovered(&id) || ctx.is_focused(&id);
+    let tooltip = "Resume now (override compute pause for this turn)";
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(tooltip)
+        .with_tooltip(tooltip)
+        .with_action(DockAction::StartNow(task.id.clone()).into())
+        .with_disabled(busy)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .h(16.0)
+                .px(5.0)
+                .gap(3.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.warning.with_alpha(if active { 0.28 } else { 0.20 }))
+        .with_border(Border::new(
+            1.0,
+            tokens.warning.with_alpha(if active { 0.72 } else { 0.48 }),
+        ))
+        .with_radius(4.0)
+        .child(Element::icon(IconKind::Play, tokens.warning, 8.0))
+        .child(label("Resume now", 10.0, FontWeight::SemiBold, tokens.warning))
+}
+
+fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> {
     let tokens = dock.ctx.tokens;
     let open = task.merged_at.as_deref().is_none_or(str::is_empty)
         && task.acknowledged_at.as_deref().is_none_or(str::is_empty);
@@ -368,7 +399,15 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask) -> Vec<Element> {
         badges.push(tag(&badge.label, color, Some(&badge.detail)));
     }
     if is_compute_paused_task(task) {
-        badges.push(tag("Paused · Compute", tokens.warning, None));
+        if open_row {
+            badges.push(compute_resume_badge(
+                dock.ctx,
+                task,
+                dock.ctx.state.is_thread_busy(&task.id),
+            ));
+        } else {
+            badges.push(tag("Paused · Compute", tokens.warning, None));
+        }
     }
     if let Some(node) = task.node_name.as_deref().filter(|name| !name.is_empty()) {
         badges.push(tag(
@@ -671,7 +710,7 @@ fn hover_actions(
             },
             busy,
         ));
-    } else if queued {
+    } else if queued && !is_compute_paused_task(task) {
         shown.push(start_now(ctx, task, busy, 2.0));
     } else if can_cancel_merge(task) {
         shown.push(pill(
@@ -1171,7 +1210,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
     let (ticket, title) = title_parts(dock, task);
     let line = Line {
         task,
-        badges: badges(dock, task),
+        badges: badges(dock, task, open_row),
         ticket,
         title,
         detail: meta(dock, section, task, &open_subs)
@@ -1218,7 +1257,9 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             } else {
                 blend(base_bg, tokens.text_primary, 0.045)
             };
-    let mut overlay = if section == ThreadDockSection::Queued {
+            let mut overlay = if section == ThreadDockSection::Queued
+                && !is_compute_paused_task(task)
+            {
                 let mut actions = row_actions;
                 let pill_shadow = Shadow {
                     offset_x: 0.0,
