@@ -81,10 +81,20 @@ mod tests {
                 )
                 .width
         };
-        assert!((w(11.0, FontWeight::Medium, "Autonomous") - 67.37).abs() <= 3.0);
-        assert!((w(11.0, FontWeight::Medium, "Settings") - 44.62).abs() <= 2.5);
-        assert!((w(13.5, FontWeight::Regular, "Ask for something to be done…") - 195.1).abs() <= 5.0);
-        assert!((w(16.0, FontWeight::SemiBold, "Try two receipt layouts") - 172.5).abs() <= 5.0);
+        for (size, weight, text, expected, tolerance) in [
+            (11.0, FontWeight::Medium, "Autonomous", 67.37, 3.0),
+            (11.0, FontWeight::Medium, "Settings", 44.62, 2.5),
+            (13.5, FontWeight::Regular, "Ask for something to be done…", 195.1, 5.0),
+            (16.0, FontWeight::SemiBold, "Try two receipt layouts", 172.5, 5.0),
+        ] {
+            // why: the widths are San Francisco's, and layouts are tuned to them.
+            let tolerance = if cfg!(target_os = "macos") { tolerance } else { expected * 0.1 };
+            let width = w(size, weight, text);
+            assert!(
+                (width - expected).abs() <= tolerance,
+                "{text:?} is {width} wide, expected {expected} within {tolerance}"
+            );
+        }
 
         let mono = engine
             .rasterize_glyph('A', FontKind::Mono, FontWeight::Regular, 24)
