@@ -231,6 +231,7 @@ pub(crate) async fn serve(config: ServeConfig) {
     state.auto_fix = coordination::auto_fix::AutoFix::from_env();
     let startup_recovery = state.orchestrator.begin_startup_recovery();
     state.mcp_setups.start(&state);
+    state.terminal_cards.reattach_on_startup(&state);
     let _orchestrator_dispatcher = coordination::orchestrator::spawn_dispatcher(state.clone());
     let _limit_coordinator =
         coordination::orchestrator::fallback::spawn_limit_coordinator(state.clone());

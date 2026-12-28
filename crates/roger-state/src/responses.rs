@@ -681,7 +681,7 @@ impl AppState {
                     .map(|item| (item.snippet.clone(), item.ref_id.clone()));
                 self.active_standalone_chat_id = Some(chat_id.clone());
                 self.upsert_standalone_chat(reply.side_chat);
-                self.show_chat_card();
+                self.show_chat_conversation();
                 if is_empty {
                     if let Some((snippet, ref_id)) = quote_item {
                         let id =
@@ -778,6 +778,17 @@ impl AppState {
                             .map(str::to_string)
                     })
                     .collect();
+                let closed: Vec<String> = self
+                    .features
+                    .settings
+                    .terminal_cards
+                    .iter()
+                    .filter(|old| cards.iter().all(|card| card.id != old.id))
+                    .map(|old| old.id.clone())
+                    .collect();
+                for card_id in closed {
+                    self.forget_terminal_card(&card_id);
+                }
                 self.features.settings.terminal_cards = *cards;
                 self.prune_terminal_card_drafts();
                 for terminal_id in open_ids {
@@ -786,9 +797,14 @@ impl AppState {
             }
             RunReply::CreateTerminalCard(card) => {
                 let card_id = card.id.clone();
+                let origin = card.origin;
                 self.receive_terminal_card(*card);
-                self.select_terminal_card(&card_id);
+                match origin {
+                    TerminalCardOrigin::User => self.reveal_terminal_tab(&card_id),
+                    TerminalCardOrigin::Agent => self.select_terminal_card(&card_id),
+                }
             }
+            RunReply::RenameTerminalCard(card) => self.receive_terminal_card(*card),
             RunReply::StartTerminalCard(card) | RunReply::EndTerminalCard(card) => {
                 self.terminal_card_replied(*card);
             }
