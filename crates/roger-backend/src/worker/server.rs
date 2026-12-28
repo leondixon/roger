@@ -31,6 +31,7 @@ use axum::{
     Json, Router,
 };
 use crate::worker::self_update::{self, UpdateTarget};
+use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -156,6 +157,19 @@ impl WorkerServerState {
         *self.cached_agent_caps.lock().await = None;
     }
 
+    async fn resolve_task_workspace_root(&self, task_id: &str) -> Option<PathBuf> {
+        if let Some(path) = self
+            .task_worktrees
+            .lock()
+            .await
+            .get(task_id)
+            .map(|(_, _, _, p)| p.clone())
+        {
+            return Some(path);
+        }
+        git_sync::task_scratch_dir_if_exists(&self.data_dir, task_id)
+    }
+
     async fn resolve_agent_capabilities(
         &self,
         settings: &crate::models::AppSettings,
@@ -226,6 +240,7 @@ impl WorkerServerState {
             max_heavy_commands: self.max_heavy_commands,
             cached_project_ids,
             supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
+            supports_projectless_tasks: true,
             worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname),
             os: Some(std::env::consts::OS.to_string()),
@@ -1014,12 +1029,7 @@ async fn handle_hub_frame(
             task_id,
             rel_path,
         } => {
-            let wt = state
-                .task_worktrees
-                .lock()
-                .await
-                .get(&task_id)
-                .map(|(_, _, _, p)| p.clone());
+            let wt = state.resolve_task_workspace_root(&task_id).await;
             let frame = match wt {
                 Some(path) => match git_sync::read_worktree_file(&path, &rel_path) {
                     Ok(content) => WorkerToHubFrame::TaskFileResponse {
@@ -1040,6 +1050,64 @@ async fn handle_hub_frame(
                 },
             };
             let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::TaskImageRequest {
+            req_id,
+            task_id,
+            rel_path,
+        } => {
+            let wt = state.resolve_task_workspace_root(&task_id).await;
+            let frame = match wt {
+                Some(path) => match git_sync::read_worktree_image(&path, &rel_path) {
+                    Ok((mime, bytes)) => {
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        WorkerToHubFrame::TaskImageResponse {
+                            req_id,
+                            mime: Some(mime),
+                            content_b64: Some(encoded),
+                            error: None,
+                        }
+                    }
+                    Err(e) => WorkerToHubFrame::TaskImageResponse {
+                        req_id,
+                        mime: None,
+                        content_b64: None,
+                        error: Some(e),
+                    },
+                },
+                None => WorkerToHubFrame::TaskImageResponse {
+                    req_id,
+                    mime: None,
+                    content_b64: None,
+                    error: Some(format!("No worktree found for task '{task_id}'")),
+                },
+            };
+            let _ = tx.send(frame);
+        }
+        HubToWorkerFrame::TaskCleanup { req_id, task_id } => {
+            tokio::spawn(async move {
+                if let Some(cancel) = state.active_tasks.lock().await.remove(&task_id) {
+                    let _ = cancel.send(());
+                }
+                let _ = state.acp_manager.evict_chat_sessions(&task_id).await;
+                state.task_worktrees.lock().await.remove(&task_id);
+                state.turn_locks.lock().await.remove(&task_id);
+                state.mcp_proxy.clear_task_token(&task_id);
+                state.session_tokens.revoke_for_chat(&task_id);
+                let frame = match git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id) {
+                    Ok(()) => WorkerToHubFrame::TaskCleanupResponse {
+                        req_id,
+                        ok: true,
+                        error: None,
+                    },
+                    Err(e) => WorkerToHubFrame::TaskCleanupResponse {
+                        req_id,
+                        ok: false,
+                        error: Some(e),
+                    },
+                };
+                let _ = tx.send(frame);
+            });
         }
         HubToWorkerFrame::WorktreeCleanup {
             req_id,

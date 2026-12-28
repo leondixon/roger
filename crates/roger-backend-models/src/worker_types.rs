@@ -57,6 +57,8 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub supports_browser_capture: bool,
     #[serde(default)]
+    pub supports_projectless_tasks: bool,
+    #[serde(default)]
     pub worker_version: Option<String>,
     #[serde(default)]
     pub hostname: Option<String>,

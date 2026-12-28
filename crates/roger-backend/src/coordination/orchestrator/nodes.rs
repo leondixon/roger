@@ -137,6 +137,8 @@ pub enum RemoteTurnEvent {
 enum PendingRpc {
     Diff(oneshot::Sender<Result<GitDiffResponse, String>>),
     File(oneshot::Sender<Result<String, String>>),
+    Image(oneshot::Sender<Result<(String, Vec<u8>), String>>),
+    TaskCleanup(oneshot::Sender<Result<(), String>>),
     Cleanup(oneshot::Sender<Result<(), String>>),
     ConfigSync(oneshot::Sender<Result<WorkerConfigSyncResult, String>>),
 }
@@ -952,6 +954,36 @@ impl WorkerNodeManager {
                         (Some(c), _) => Ok(c),
                         (None, Some(e)) => Err(e),
                         (None, None) => Err("Empty file response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::TaskImageResponse {
+                req_id,
+                mime,
+                content_b64,
+                error,
+            } => {
+                if let Some(PendingRpc::Image(tx)) = self.pending_rpcs.lock().await.remove(&req_id) {
+                    let res = match (mime, content_b64, error) {
+                        (Some(m), Some(b64), _) => B64_STANDARD
+                            .decode(b64.trim())
+                            .map(|bytes| (m, bytes))
+                            .map_err(|e| format!("Invalid base64 image payload from worker: {e}")),
+                        (_, _, Some(e)) => Err(e),
+                        _ => Err("Empty image response from worker".to_string()),
+                    };
+                    let _ = tx.send(res);
+                }
+            }
+            WorkerToHubFrame::TaskCleanupResponse { req_id, ok, error } => {
+                if let Some(PendingRpc::TaskCleanup(tx)) =
+                    self.pending_rpcs.lock().await.remove(&req_id)
+                {
+                    let res = if ok {
+                        Ok(())
+                    } else {
+                        Err(error.unwrap_or_else(|| "Remote task cleanup failed".to_string()))
                     };
                     let _ = tx.send(res);
                 }
@@ -2882,6 +2914,92 @@ impl WorkerNodeManager {
         }
     }
 
+    pub async fn fetch_remote_image(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+        rel_path: String,
+    ) -> Result<(String, Vec<u8>), String> {
+        if let Some(node) = state.db.get_worker_node(node_id)? {
+            if !node.capabilities.supports_projectless_tasks {
+                return Err(
+                    "This paired worker needs to be updated before it can serve remote workspace images."
+                        .to_string(),
+                );
+            }
+        }
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::Image(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::TaskImageRequest {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                    rel_path,
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote image RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote image RPC timed out".to_string())
+            }
+        }
+    }
+
+    pub async fn cleanup_remote_task(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+    ) -> Result<(), String> {
+        let Some(node) = state.db.get_worker_node(node_id)? else {
+            return Ok(());
+        };
+        if !node.capabilities.supports_projectless_tasks {
+            return Ok(());
+        }
+        let req_id = Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs
+            .lock()
+            .await
+            .insert(req_id.clone(), PendingRpc::TaskCleanup(tx));
+        if let Err(err) = self
+            .send_frame(
+                node_id,
+                HubToWorkerFrame::TaskCleanup {
+                    req_id: req_id.clone(),
+                    task_id: task_id.to_string(),
+                },
+            )
+            .await
+        {
+            self.pending_rpcs.lock().await.remove(&req_id);
+            return Err(err);
+        }
+        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("Remote task cleanup RPC channel dropped".to_string()),
+            Err(_) => {
+                self.pending_rpcs.lock().await.remove(&req_id);
+                Err("Remote task cleanup RPC timed out".to_string())
+            }
+        }
+    }
+
     pub async fn cleanup_remote_worktree(
         &self,
         node_id: &str,
@@ -3064,6 +3182,14 @@ impl WorkerNodeManager {
                 project.path.clone(),
             )
         } else {
+            if let Some(node) = state.db.get_worker_node(&node_id)? {
+                if !node.capabilities.supports_projectless_tasks {
+                    return Err(format!(
+                        "{} needs to be updated before it can run tasks without a project.",
+                        node.name
+                    ));
+                }
+            }
             let _ = store::update_task(
                 &state.db,
                 &task.id,
@@ -3072,10 +3198,7 @@ impl WorkerNodeManager {
                     ..Default::default()
                 },
             );
-            let settings = state.db.get_settings().unwrap_or_default();
-            let scratch_cwd = super::runner::resolve_task_workspace(&state, &task, &settings)
-                .to_string_lossy()
-                .to_string();
+            let scratch_cwd = format!("remote-scratch:{}", task.id);
             (
                 None,
                 String::new(),
@@ -3466,15 +3589,12 @@ fn is_remote_eligible(task: &OrchTask, project: Option<&Project>) -> bool {
     if task.is_turbo_lead() {
         return false;
     }
-    if task
+    let has_project = task
         .project_id
         .as_deref()
         .map(str::trim)
-        .is_none_or(str::is_empty)
-    {
-        return false;
-    }
-    if project.is_none_or(|p| !p.default_use_worktree || p.path.trim().is_empty()) {
+        .is_some_and(|s| !s.is_empty());
+    if has_project && project.is_none_or(|p| !p.default_use_worktree || p.path.trim().is_empty()) {
         return false;
     }
     if task.node_id.is_none() && task.compute_paused_at.is_some() {
@@ -3498,6 +3618,10 @@ fn rank_overflow_candidates_with_caps(
     project_id: Option<&str>,
     caps: LoadCaps,
 ) -> Vec<WorkerNodeRecord> {
+    let is_projectless = project_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none();
     let mut remaining: Vec<(f32, usize, WorkerNodeRecord)> = nodes
         .iter()
         .filter(|n| {
@@ -3505,6 +3629,9 @@ fn rank_overflow_candidates_with_caps(
                 return false;
             }
             if protocol_mismatch_version(n).is_some() {
+                return false;
+            }
+            if is_projectless && !n.capabilities.supports_projectless_tasks {
                 return false;
             }
             if !n.telemetry.throttled_metrics.is_empty() {
@@ -4350,6 +4477,7 @@ mod tests {
                 max_heavy_commands: 2,
                 cached_project_ids: cached_projects.into_iter().map(str::to_string).collect(),
                 supports_browser_capture: false,
+                supports_projectless_tasks: true,
                 worker_version: Some("0.1.0".to_string()),
                 hostname: Some(name.to_string()),
                 os: Some("macos".to_string()),
@@ -4769,6 +4897,20 @@ mod tests {
         assert_eq!(
             select_node_from_list_with_policy(
                 &nodes,
+                &repoless,
+                None,
+                &local,
+                NodeRoutingMode::PreferWorkers,
+                false,
+            ),
+            NodePlacement::Remote("n_mini".into())
+        );
+
+        let mut legacy_nodes = nodes.clone();
+        legacy_nodes[0].capabilities.supports_projectless_tasks = false;
+        assert_eq!(
+            select_node_from_list_with_policy(
+                &legacy_nodes,
                 &repoless,
                 None,
                 &local,
@@ -5744,7 +5886,7 @@ mod tests {
             &state.db,
             store::CreateOrchTaskParams {
                 title: "Auto repoless check".to_string(),
-                goal: "Verify auto stays local".to_string(),
+                goal: "Verify auto routes project-less task to capable worker".to_string(),
                 project_id: None,
                 branch: None,
                 base_branch: None,
@@ -5761,8 +5903,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
+            WorkerNodeManager::select_node_for_task(&state, &auto_task, None, Some("local full")),
+            NodePlacement::Remote(paired.id.clone())
+        );
+        let mut settings = state.db.get_settings().unwrap_or_default();
+        settings.node_routing_mode = NodeRoutingMode::PreferWorkers;
+        state.db.save_settings(&settings).unwrap();
+        assert_eq!(
             WorkerNodeManager::select_node_for_task(&state, &auto_task, None, None),
-            NodePlacement::Local
+            NodePlacement::Remote(paired.id.clone())
         );
 
         let task = store::create_task(
@@ -5817,6 +5966,10 @@ mod tests {
 
         let scratch_dir = worker_dir.join("research-scratch").join(&task.id);
         assert!(scratch_dir.is_dir(), "expected scratch dir at {}", scratch_dir.display());
+        assert!(
+            !hub_dir.join("research-scratch").join(&task.id).exists(),
+            "hub must not create local scratch dir for remote project-less task"
+        );
         assert!(!worker_dir.join("repos").exists());
         assert!(
             std::fs::read_dir(worker_dir.join("worktrees"))
@@ -5853,8 +6006,131 @@ mod tests {
             .unwrap();
         assert_eq!(fetched, "disk report\n");
 
+        let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        std::fs::write(scratch_dir.join("shot.png"), &png_bytes).unwrap();
+        let (mime, fetched_img) = state
+            .workers
+            .fetch_remote_image(&state, &paired.id, &task.id, "shot.png".to_string())
+            .await
+            .unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(fetched_img, png_bytes);
+        assert!(
+            state
+                .workers
+                .fetch_remote_image(&state, &paired.id, &task.id, "../escape.png".to_string())
+                .await
+                .is_err()
+        );
+
         state.workers.disconnect_node(&paired.id).await;
         worker_handle.abort();
+
+        let token2 = "rgw_test_repoless_token_restart_456".to_string();
+        let (worker_addr2, worker_handle2) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token2.clone(), false)
+                .await
+                .unwrap();
+        let restarted = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Repoless Restarted".to_string(),
+                    tailscale_url: format!("http://{worker_addr2}"),
+                    pairing_token: token2,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+        let mut reconnected = false;
+        for _ in 0..50 {
+            if state
+                .workers
+                .send_frame(
+                    &restarted.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                reconnected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(reconnected, "restarted worker WS session did not connect");
+
+        let fetched_after_restart = state
+            .workers
+            .fetch_remote_file(&restarted.id, &task.id, "report.txt".to_string())
+            .await
+            .unwrap();
+        assert_eq!(fetched_after_restart, "disk report\n");
+
+        let (mime_after_restart, img_after_restart) = state
+            .workers
+            .fetch_remote_image(&state, &restarted.id, &task.id, "shot.png".to_string())
+            .await
+            .unwrap();
+        assert_eq!(mime_after_restart, "image/png");
+        assert_eq!(img_after_restart, png_bytes);
+
+        state
+            .workers
+            .cleanup_remote_task(&state, &restarted.id, &task.id)
+            .await
+            .unwrap();
+        assert!(
+            !scratch_dir.exists(),
+            "expected worker scratch dir to be deleted by TaskCleanup"
+        );
+
+        let mut legacy = state.db.get_worker_node(&restarted.id).unwrap().unwrap();
+        legacy.capabilities.supports_projectless_tasks = false;
+        state
+            .db
+            .update_worker_node_runtime(
+                &restarted.id,
+                legacy.status,
+                Some(&legacy.capabilities),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let (acp_tx2, _acp_rx2) = mpsc::channel(8);
+        let (_cancel_tx2, cancel_rx2) = oneshot::channel();
+        let fail_fast_err = state
+            .workers
+            .execute_remote_turn(
+                state.clone(),
+                task.clone(),
+                "run_repoless_legacy".to_string(),
+                restarted.id.clone(),
+                "Should fail fast".to_string(),
+                String::new(),
+                acp_tx2,
+                cancel_rx2,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            fail_fast_err.contains("needs to be updated before it can run tasks without a project"),
+            "unexpected fail-fast error: {fail_fast_err}"
+        );
+
+        state.workers.disconnect_node(&restarted.id).await;
+        worker_handle2.abort();
         let _ = std::fs::remove_dir_all(&base);
     }
 

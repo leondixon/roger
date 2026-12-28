@@ -62,6 +62,7 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
             max_heavy_commands: 2,
             cached_project_ids: Vec::new(),
             supports_browser_capture: false,
+            supports_projectless_tasks: true,
             worker_version: Some("0.1.0".to_string()),
             hostname: Some("mock-worker".to_string()),
             os: Some("macos".to_string()),

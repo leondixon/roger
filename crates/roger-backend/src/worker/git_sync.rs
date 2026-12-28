@@ -15,6 +15,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_IMAGE_READ_BYTES: u64 = 25 * 1024 * 1024;
 const GIT_LOCAL_TIMEOUT_SECS: u64 = 30;
 const GIT_TRANSFER_TIMEOUT_SECS: u64 = 120;
 const ORIGIN_FETCH_REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
@@ -69,6 +70,30 @@ pub fn ensure_task_scratch_dir(data_dir: &Path, task_id: &str) -> Result<PathBuf
     let dir = data_dir.join("research-scratch").join(id);
     fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+pub fn task_scratch_dir_if_exists(data_dir: &Path, task_id: &str) -> Option<PathBuf> {
+    let id = validate_project_id(task_id).ok()?;
+    let dir = data_dir.join("research-scratch").join(id);
+    dir.is_dir().then_some(dir)
+}
+
+pub fn cleanup_task_scratch_dir(data_dir: &Path, task_id: &str) -> Result<(), String> {
+    let id = validate_project_id(task_id).map_err(|_| format!("Invalid task id '{task_id}'"))?;
+    let scratch_root = data_dir.join("research-scratch");
+    let dir = scratch_root.join(id);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let canon_root = fs::canonicalize(&scratch_root)
+        .map_err(|e| format!("resolve {}: {e}", scratch_root.display()))?;
+    let canon_dir =
+        fs::canonicalize(&dir).map_err(|e| format!("resolve {}: {e}", dir.display()))?;
+    if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
+        return Err("Scratch directory escapes research-scratch root".to_string());
+    }
+    fs::remove_dir_all(&canon_dir).map_err(|e| format!("remove {}: {e}", canon_dir.display()))?;
+    Ok(())
 }
 
 async fn run_git_bytes(
@@ -1005,6 +1030,60 @@ pub fn read_worktree_file(worktree_dir: &Path, rel_path: &str) -> Result<String,
         return Err(format!("File exceeds max size of {MAX_READ_FILE_BYTES} bytes"));
     }
     fs::read_to_string(&canon_target).map_err(|e| format!("read {}: {e}", rel.display()))
+}
+
+pub fn read_worktree_image(worktree_dir: &Path, rel_path: &str) -> Result<(String, Vec<u8>), String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is required".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("File path contains null byte".to_string());
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err("File path must be relative".to_string());
+    }
+    for comp in rel.components() {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err("File path traversal is not allowed".to_string());
+        }
+    }
+    let canon_root = fs::canonicalize(worktree_dir)
+        .map_err(|e| format!("resolve worktree {}: {e}", worktree_dir.display()))?;
+    let target = canon_root.join(rel);
+    let canon_target = fs::canonicalize(&target)
+        .map_err(|e| format!("resolve {}: {e}", rel.display()))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("File path escapes worktree root".to_string());
+    }
+    let meta = fs::metadata(&canon_target).map_err(|e| format!("stat {}: {e}", rel.display()))?;
+    if !meta.is_file() {
+        return Err("Target path is not a file".to_string());
+    }
+    let mime = match canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        _ => return Err("Unsupported image extension".to_string()),
+    };
+    if meta.len() > MAX_IMAGE_READ_BYTES {
+        return Err(format!(
+            "Image exceeds max size of {MAX_IMAGE_READ_BYTES} bytes"
+        ));
+    }
+    let bytes = fs::read(&canon_target).map_err(|e| format!("read {}: {e}", rel.display()))?;
+    Ok((mime.to_string(), bytes))
 }
 
 #[cfg(test)]
