@@ -46,6 +46,7 @@ pub enum ElementKind {
     Web {
         id: String,
         content: WebContent,
+        zoom: f32,
     },
     RichText {
         text: Arc<RichText>,
@@ -337,8 +338,19 @@ impl Element {
             .with_action(UiAction::Native(NativeAction::EnterPage {
                 surface_id: id.clone(),
             }));
-        el.kind = ElementKind::Web { id, content };
+        el.kind = ElementKind::Web {
+            id,
+            content,
+            zoom: 1.0,
+        };
         el
+    }
+
+    pub fn with_web_zoom(mut self, zoom: f32) -> Self {
+        if let ElementKind::Web { zoom: target, .. } = &mut self.kind {
+            *target = zoom;
+        }
+        self
     }
 
     pub fn with_test_id(mut self, test_id: impl Into<String>) -> Self {

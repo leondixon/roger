@@ -473,7 +473,7 @@ fn walk_and_emit<'a>(
             commands: (first_command, ctx.paint_list.commands.len()),
         });
     }
-    if let ElementKind::Web { id, content } = &element.kind {
+    if let ElementKind::Web { id, content, zoom } = &element.kind {
         ctx.web_surfaces.push((
             ctx.paint_list.commands.len(),
             WebSurface {
@@ -483,6 +483,7 @@ fn walk_and_emit<'a>(
                 clip: child_clip,
                 occluders: Vec::new(),
                 corner_radius: element.radii.tl,
+                zoom: *zoom,
             },
         ));
     }

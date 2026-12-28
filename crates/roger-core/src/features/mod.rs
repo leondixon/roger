@@ -23,8 +23,8 @@ mod terminal;
 
 pub use artifact_stage::ArtifactStageAction;
 pub use artifacts::{
-    ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, ImageCompareAction,
-    ImageCompareMode, SandboxStep, TestResultsAction, TestResultsFilter,
+    ArtifactZoom, ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction,
+    ImageCompareAction, ImageCompareMode, SandboxStep, TestResultsAction, TestResultsFilter,
 };
 pub use canvas::CanvasAction;
 pub use cards::{

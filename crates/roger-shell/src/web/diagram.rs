@@ -120,6 +120,7 @@ const SCRIPT: &str = r##"
     out.disabled = scale <= MIN_ZOOM + 0.01;
     into.disabled = scale >= MAX_ZOOM - 0.01;
     hint.hidden = !(ready && clipped && !touched);
+    if (ready) report('zoom', { zoom: shown });
   }
 
   function fitScale() {
@@ -251,6 +252,15 @@ const SCRIPT: &str = r##"
   into.addEventListener('click', () => zoomTo(scale * 1.22));
   percent.addEventListener('click', () => actual());
   document.getElementById('zoom-fit').addEventListener('click', fit);
+  window.addEventListener('message', (e) => {
+    const data = e.data;
+    if (!data || typeof data !== 'object' || data.type !== 'roger:diagram-zoom') return;
+    if (data.action === 'in') zoomTo(scale * 1.22);
+    else if (data.action === 'out') zoomTo(scale / 1.22);
+    else if (data.action === 'reset') actual();
+    else if (data.action === 'fit') fit();
+    else if (data.action === 'set' && typeof data.scale === 'number') zoomTo(data.scale);
+  });
   new ResizeObserver(() => {
     if (ready && !touched) initialView();
   }).observe(canvas);

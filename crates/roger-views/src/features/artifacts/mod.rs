@@ -618,7 +618,7 @@ pub fn markdown(
     let markdown = MarkdownView {
         events: Some(&events),
         state: Some(&view),
-        size: ctx.tokens.size_md,
+        size: ctx.tokens.size_md * ctx.state.artifact_zoom_scale(),
         ..MarkdownView::new(&key)
     };
     let mut root = markdown.view(source, ctx.tokens);
@@ -650,7 +650,7 @@ pub fn markdown_virtual(
     let md = MarkdownView {
         events: Some(&events),
         state: Some(&view),
-        size: ctx.tokens.size_md,
+        size: ctx.tokens.size_md * ctx.state.artifact_zoom_scale(),
         ..MarkdownView::new(&key)
     };
     let blocks = md.parse_blocks(source);

@@ -1,14 +1,15 @@
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    ArtifactsAction, Border, Color, CursorKind, DocMode, DocumentAction, Edges, FontKind,
-    FontWeight, IconKind, Role, TextAlign, TextStyle, UiAction,
+    ArtifactZoom, ArtifactsAction, Border, Color, CursorKind, DocMode, DocumentAction, Edges,
+    FontKind, FontWeight, IconKind, Role, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::editor::{text_field, FieldProps};
 use roger_kit::{label, ButtonVariant, Tone};
 use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::OrchArtifact;
 use roger_state::features::artifacts::documents::Conflict;
+use roger_state::features::artifacts::{ARTIFACT_ZOOM_MAX, ARTIFACT_ZOOM_MIN};
 use roger_state::fields::artifact_field;
 
 const EDITOR_LINES: usize = 100_000;
@@ -114,6 +115,148 @@ pub(crate) fn bar_button(
         el = el.with_effects(0.48, 0.0, 0.0);
     }
     el
+}
+
+pub(crate) fn zoom_controls(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let zoom = ctx.state.artifact_zoom();
+    let at_min = zoom <= ARTIFACT_ZOOM_MIN;
+    let at_max = zoom >= ARTIFACT_ZOOM_MAX;
+
+    let step_btn = |id: &str, name: &str, tip: &str, icon: IconKind, disabled: bool, step: ArtifactZoom| {
+        let hovered = !disabled && ctx.is_hovered(id);
+        let focused = !disabled && ctx.is_focused(id);
+        let fg = if disabled {
+            tokens.text_muted
+        } else if hovered {
+            tokens.text_strong
+        } else {
+            tokens.text_secondary
+        };
+        let mut btn = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name)
+            .with_tooltip(tip)
+            .with_style(
+                LayoutStyle::row()
+                    .h(24.0)
+                    .px(6.0)
+                    .shrink(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .with_border(Border::new(
+                1.0,
+                if focused {
+                    tokens.focus_ring
+                } else {
+                    Color::TRANSPARENT
+                },
+            ))
+            .with_radius(4.0)
+            .with_action(ArtifactsAction::Zoom(step).into())
+            .with_disabled(disabled)
+            .with_focusable(true)
+            .with_focused(focused)
+            .with_cursor(if disabled {
+                CursorKind::Default
+            } else {
+                CursorKind::Pointer
+            })
+            .child(Element::icon(icon, fg, 12.0));
+        if disabled {
+            btn = btn.with_effects(0.45, 0.0, 0.0);
+        }
+        btn
+    };
+
+    let reset_id = "artifact-zoom-reset";
+    let reset_hovered = ctx.is_hovered(reset_id);
+    let reset_focused = ctx.is_focused(reset_id);
+    let reset_fg = if zoom != 100 || reset_hovered {
+        tokens.text_strong
+    } else {
+        tokens.text_secondary
+    };
+    let reset_btn = Element::row(Role::Button)
+        .with_test_id(reset_id)
+        .with_label(format!("{zoom}%"))
+        .with_tooltip("Reset zoom to 100% (0)")
+        .with_style(
+            LayoutStyle::row()
+                .h(24.0)
+                .min_w(40.0)
+                .px(6.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(if reset_hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(
+            1.0,
+            if reset_focused {
+                tokens.focus_ring
+            } else {
+                Color::TRANSPARENT
+            },
+        ))
+        .with_radius(4.0)
+        .with_action(ArtifactsAction::Zoom(ArtifactZoom::Reset).into())
+        .with_focusable(true)
+        .with_focused(reset_focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(Element::text(
+            format!("{zoom}%"),
+            TextStyle {
+                font: FontKind::Mono,
+                size: tokens.size_2xs,
+                weight: FontWeight::Medium,
+                line_height: 1.0,
+                color: reset_fg,
+                align: TextAlign::Center,
+                wrap: false,
+            },
+        ));
+
+    Element::row(Role::Region)
+        .with_test_id("artifact-zoom-controls")
+        .with_label("Artifact zoom")
+        .with_style(
+            LayoutStyle::row()
+                .gap(2.0)
+                .padding(Edges::all(2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_chat)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(tokens.radius_sm)
+        .child(step_btn(
+            "artifact-zoom-out",
+            "Zoom out",
+            "Zoom out (-)",
+            IconKind::ZoomOut,
+            at_min,
+            ArtifactZoom::Out,
+        ))
+        .child(reset_btn)
+        .child(step_btn(
+            "artifact-zoom-in",
+            "Zoom in",
+            "Zoom in (+)",
+            IconKind::ZoomIn,
+            at_max,
+            ArtifactZoom::In,
+        ))
 }
 
 pub fn toolbar(

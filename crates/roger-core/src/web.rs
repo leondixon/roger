@@ -39,6 +39,10 @@ pub struct DiagramColors {
     pub danger: String,
 }
 
+fn default_web_zoom() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WebSurface {
     /// why: page state survives only while consecutive frames declare this id with equal content.
@@ -51,6 +55,8 @@ pub struct WebSurface {
     pub occluders: Vec<Rect>,
     #[serde(default)]
     pub corner_radius: f32,
+    #[serde(default = "default_web_zoom")]
+    pub zoom: f32,
 }
 
 impl WebSurface {
