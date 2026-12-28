@@ -16,6 +16,7 @@ use roger_protocol::{
 use roger_state::features::shell::{
     run_field, ProjectForm, RunCommandDraft, RunPart, MAX_RUN_COMMANDS, PROJECT_DESCRIPTION,
     PROJECT_NAME, PROJECT_ORIGIN_URL, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
+    PROJECT_VAULT_KEYS, PROJECT_VAULT_PROJECT_ID,
 };
 use roger_state::logic::integrations::colors::{swatch, BOT_SWATCHES};
 use roger_state::AppState;
@@ -288,6 +289,20 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
             "Linear team keys (optional)",
             &values.linear_team_keys,
             "ENG, AOE",
+        )))
+        .child(group(ctx, "Vault secret keys (comma-separated)").child(input_mono(
+            ctx,
+            PROJECT_VAULT_KEYS,
+            "Vault secret keys (comma-separated)",
+            &values.vault_secret_keys,
+            "GEMINI_API_KEY, OPENAI_API_KEY",
+        )))
+        .child(group(ctx, "Bitwarden project ID (optional)").child(input_mono(
+            ctx,
+            PROJECT_VAULT_PROJECT_ID,
+            "Bitwarden project ID (optional)",
+            &values.vault_project_id,
+            "00000000-0000-0000-0000-000000000000",
         )))
         .child(run_commands(ctx))
         .child(switch_row(

@@ -547,6 +547,7 @@ impl Harness {
             context_block: String::new(),
             settings: self.state.db.get_settings().unwrap(),
             attachments_dir: self.state.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
         }
     }
 }

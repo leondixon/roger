@@ -32,7 +32,8 @@ use roger_protocol::{
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
     ProviderLimitsStatus, RunCommand, SettingsCommand, TaskCommand, TerminalCard,
-    TerminalCardStatus, WorkerCommand, WorkerGithubTokenView, WorkerPairCard, WorkerSyncOutcome,
+    TerminalCardStatus, VaultCard, VaultCardStatus, VaultCommand, VaultProjectSummary, VaultStatus,
+    VaultTestResponse, WorkerCommand, WorkerGithubTokenView, WorkerPairCard, WorkerSyncOutcome,
     WorkspaceTrust,
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,12 @@ pub struct SettingsState {
     pub mcp_setups: Vec<McpSetup>,
     pub worker_pair_cards: Vec<WorkerPairCard>,
     pub terminal_cards: Vec<TerminalCard>,
+    pub vault_cards: Vec<VaultCard>,
+    pub vault_status: VaultStatus,
+    pub vault_projects: Vec<VaultProjectSummary>,
+    pub vault_test: Option<VaultTestResponse>,
+    pub vault_busy: bool,
+    pub vault_error: Option<String>,
     pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
@@ -164,6 +171,7 @@ impl AppState {
             SettingsAction::SetUpWithCard => return self.set_up_with_card(),
             SettingsAction::RefreshIntegrations => {
                 self.features.settings.refreshing_external = true;
+                self.enqueue(VaultCommand::Status {});
                 return self.request(SettingsCommand::ExternalStatus {});
             }
             SettingsAction::RefreshProviders => {
@@ -213,6 +221,9 @@ impl AppState {
                 crate::features::toggle(&mut self.features.settings.draft.revealed, id);
             }
             SettingsAction::SaveCredentials => return self.save_credentials(),
+            SettingsAction::SaveVaultConfig => return self.save_vault_config(),
+            SettingsAction::ClearVaultConfig => return self.clear_vault_config(),
+            SettingsAction::TestVaultConnection => return self.test_vault_connection(),
             SettingsAction::RefreshMcp => {
                 self.load_settings_section(SettingsSection::McpServers);
             }
@@ -343,7 +354,10 @@ impl AppState {
                 self.enqueue(WorkerCommand::List {});
                 self.enqueue(WorkerCommand::ListGithubTokens {});
             }
-            SettingsSection::Integrations => self.enqueue(SettingsCommand::ExternalStatus {}),
+            SettingsSection::Integrations => {
+                self.enqueue(SettingsCommand::ExternalStatus {});
+                self.enqueue(VaultCommand::Status {});
+            }
         }
     }
 
@@ -522,6 +536,20 @@ impl AppState {
         if let Some(terminal_id) = old_terminal {
             self.forget_terminal(&terminal_id);
         }
+    }
+
+    pub(crate) fn receive_vault_card(&mut self, card: VaultCard) {
+        if card.status == VaultCardStatus::Pending {
+            upsert_by_id(&mut self.features.settings.vault_cards, card, |c| &c.id);
+        } else {
+            self.forget_vault_card(&card.id);
+        }
+    }
+
+    pub(crate) fn forget_vault_card(&mut self, id: &str) {
+        let cards = &mut self.features.settings.vault_cards;
+        cards.retain(|card| card.id != id);
+        self.forget_vault_card_draft(id);
     }
 
     pub(crate) fn poll_settings(&mut self) {

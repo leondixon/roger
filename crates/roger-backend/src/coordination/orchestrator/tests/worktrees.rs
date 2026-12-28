@@ -34,6 +34,7 @@ async fn worktree_diff_isolation_merge_conflict_guard_and_discard_cleanup() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -248,6 +249,7 @@ async fn no_diff_worktree_accept_cleans_worktree_even_with_dirty_main_and_reject
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -482,6 +484,7 @@ async fn promote_task_worktree_in_place_is_idempotent_emits_event_and_errors_cle
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -648,6 +651,7 @@ async fn promote_task_worktree_in_place_is_idempotent_emits_event_and_errors_cle
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let non_git_task = store::create_task(
@@ -759,6 +763,7 @@ async fn task_spawn_defaults_to_worktree_unless_repo_disabled_and_plan_approval_
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(proj.default_use_worktree);
@@ -959,6 +964,7 @@ fn create_folder_project(state: &AppState, name: &str, path: &str) -> crate::mod
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap()
 }
@@ -1221,6 +1227,7 @@ async fn branch_without_worktree_path_diffs_blocks_accept_and_merges_cleanly() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 

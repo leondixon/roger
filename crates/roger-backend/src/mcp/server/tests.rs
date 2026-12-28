@@ -871,6 +871,9 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "mcp_setup_open",
             "worker_pair_open",
             "terminal_open",
+            "vault_request_secret",
+            "vault_prepare_drop",
+            "vault_capture_drop",
             "models_get",
             "models_update",
             "models_preset_manage",
@@ -912,7 +915,10 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_get_source",
             "task_send_subthread",
             "worker_pair_open",
-            "terminal_open"
+            "terminal_open",
+            "vault_request_secret",
+            "vault_prepare_drop",
+            "vault_capture_drop"
         ]
         .into_iter()
         .map(String::from)
@@ -974,6 +980,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1493,6 +1500,7 @@ async fn test_acp_auto_injection_for_side_question_orchestrator_and_task_worker(
                         context_block: String::new(),
                         settings,
                         attachments_dir: state.db.attachments_dir.clone(),
+                        env_overrides: Default::default(),
                     },
                     tx,
                     cancel_rx,

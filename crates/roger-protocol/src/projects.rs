@@ -50,6 +50,10 @@ pub struct Project {
     #[serde(default)]
     pub repos: Vec<WorkspaceRepo>,
     #[serde(default)]
+    pub vault_secret_keys: Vec<String>,
+    #[serde(default)]
+    pub vault_project_id: Option<String>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -116,6 +120,10 @@ pub struct CreateProjectReq {
     pub run_commands: Option<Vec<RunCommandSpec>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_secret_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -144,6 +152,10 @@ pub struct UpdateProjectReq {
     pub run_commands: Option<Vec<RunCommandSpec>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_secret_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

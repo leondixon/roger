@@ -252,6 +252,61 @@ fn terminal_open_tool() -> ToolDef {
     )
 }
 
+fn vault_request_secret_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_request_secret",
+        "Pause the task and open a blind Secret Request card in the user's Card Deck so the user can enter a secret value directly into the vault without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." },
+                "key": { "type": "string", "description": "Uppercase environment variable name (e.g. 'GEMINI_API_KEY')." },
+                "reason": { "type": "string", "description": "Short explanation of why this secret is needed." },
+                "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
+                "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
+            },
+            "required": ["key"],
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn vault_prepare_drop_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_prepare_drop",
+        "Allocate a private 0600 drop-file path for capturing a generated or CLI-issued secret directly into the vault without reading its value into the model context. Write the secret to the returned path (as KEY=value, JSON, or raw value), then call vault_capture_drop.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." }
+            },
+            "additionalProperties": false
+        }),
+    )
+}
+
+fn vault_capture_drop_tool() -> ToolDef {
+    ToolDef::new(
+        "vault_capture_drop",
+        "Inspect a populated drop-file server-side (never echoing its contents) and open an Add to Vault approval card so the user can save it to the vault and shred the drop-file.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task_id": { "type": "string", "description": "Optional task ID (defaults to the caller's task)." },
+                "drop_id": { "type": "string", "description": "Drop ID returned by vault_prepare_drop." },
+                "key": { "type": "string", "description": "Optional uppercase env var key name (required when drop-file contains a raw value)." },
+                "reason": { "type": "string", "description": "Short explanation of what secret was captured." },
+                "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
+                "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
+            },
+            "required": ["drop_id"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 fn worker_slot_enum_json() -> Value {
     json!(["easy", "medium", "hard", "hardest", "3d_build", "3d_design"])
 }
@@ -714,6 +769,9 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        vault_request_secret_tool(),
+        vault_prepare_drop_tool(),
+        vault_capture_drop_tool(),
     ]
 }
 
@@ -898,6 +956,9 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         status_get_tool(),
         worker_pair_open_tool(),
         terminal_open_tool(),
+        vault_request_secret_tool(),
+        vault_prepare_drop_tool(),
+        vault_capture_drop_tool(),
     ]
 }
 
@@ -989,7 +1050,7 @@ pub async fn handle_orchestrator_mcp(
                     Err(e) => ToolOutput::err(e),
                 };
             }
-            execute_tool(&state, &auth, role, &name, args).await
+            Box::pin(execute_tool(&state, &auth, role, &name, args)).await
         })
     })
     .await
@@ -2470,6 +2531,15 @@ async fn execute_tool(
         "status_get" => execute_status_get(state, &args).await,
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
         "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
+        "vault_request_secret" => {
+            Box::pin(state.vault_cards.tool_request_secret(state, auth, &args)).await
+        }
+        "vault_prepare_drop" => {
+            Box::pin(state.vault_cards.tool_prepare_drop(state, auth, &args)).await
+        }
+        "vault_capture_drop" => {
+            Box::pin(state.vault_cards.tool_capture_drop(state, auth, &args)).await
+        }
         "projects_list" => match state.db.list_projects() {
             Ok(projects) => ToolOutput::ok_json(&json!({ "projects": projects })),
             Err(e) => ToolOutput::err(e),

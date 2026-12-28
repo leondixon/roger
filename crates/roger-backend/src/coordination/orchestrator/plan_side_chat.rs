@@ -1458,6 +1458,7 @@ async fn stream_detached_side_chat_turn(
         context_block,
         settings,
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
     let acp_mgr = state.acp_manager.clone();
@@ -1971,6 +1972,7 @@ pub(super) async fn api_stream_side_chat(
             context_block,
             settings,
             attachments_dir: state_clone.db.attachments_dir.clone(),
+            env_overrides: Default::default(),
         };
 
         let acp_mgr = state_clone.acp_manager.clone();
@@ -3366,6 +3368,7 @@ mod tests {
             requested_node_id: None,
             remote_branch_sha: None,
             node_name: None,
+            vault_secret_keys: Vec::new(),
         };
         let decision = OrchDecision {
             id: "odec_sc".into(),

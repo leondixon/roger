@@ -4,7 +4,8 @@ use crate::{AppState, BackendEffect};
 use roger_core::UiCommand;
 use roger_protocol::{
     CreateMcpSetupBody, McpCommand, McpServerConfig, PatchWorkerReq, SettingsCommand,
-    UpsertAgentReq, UpsertMcpServerReq, WorkerCommand, WorkerNodeView, WorkerPairReq,
+    UpsertAgentReq, UpsertMcpServerReq, VaultCommand, VaultConfigUpdateReq, WorkerCommand,
+    WorkerNodeView, WorkerPairReq,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -68,6 +69,8 @@ pub mod field {
     pub const HUB_TOKEN: &str = "settings-field-hub-token";
     pub const LINEAR_KEY: &str = "settings-field-linear-key";
     pub const SLACK_TOKEN: &str = "settings-field-slack-token";
+    pub const BWS_ACCESS_TOKEN: &str = "settings-field-bws-access-token";
+    pub const BWS_DEFAULT_PROJECT_ID: &str = "settings-field-bws-default-project-id";
     pub const ANTIGRAVITY_PATH: &str = "settings-field-antigravity-path";
     pub const CLAUDE_PATH: &str = "settings-field-claude-path";
     pub const CPU_CAP: &str = "settings-field-cpu-cap";
@@ -173,6 +176,15 @@ impl AppState {
             if let Some(picked) = self.native.picked_directory.as_deref() {
                 return picked;
             }
+        }
+        if id == field::BWS_DEFAULT_PROJECT_ID {
+            return self
+                .features
+                .settings
+                .vault_status
+                .default_project_id
+                .as_deref()
+                .unwrap_or("");
         }
         let Some(settings) = &self.settings else {
             return "";
@@ -455,6 +467,73 @@ impl AppState {
         let effect = self.request_batch(patches);
         self.features.settings.draft.saving_credentials = effect.is_some();
         effect
+    }
+
+    pub(super) fn save_vault_config(&mut self) -> Option<BackendEffect> {
+        if self.features.settings.vault_busy {
+            return None;
+        }
+        let token = self.form_text(field::BWS_ACCESS_TOKEN);
+        let bws_access_token = (!token.is_empty()).then_some(token);
+        let default_project_id = if self
+            .features
+            .shell
+            .fields
+            .contains_key(field::BWS_DEFAULT_PROJECT_ID)
+        {
+            Some(self.form_text(field::BWS_DEFAULT_PROJECT_ID))
+        } else {
+            self.features.settings.vault_status.default_project_id.clone()
+        };
+        // why: wipe the typed Bitwarden access token immediately on submit so it is never kept in UI state.
+        self.features.shell.fields.remove(field::BWS_ACCESS_TOKEN);
+        self.features
+            .settings
+            .draft
+            .revealed
+            .retain(|id| id != field::BWS_ACCESS_TOKEN);
+        let effect = self.request(VaultCommand::SaveConfig {
+            body: VaultConfigUpdateReq {
+                bws_access_token,
+                default_project_id,
+            },
+        })?;
+        self.features.settings.vault_busy = true;
+        self.features.settings.vault_error = None;
+        self.features.settings.vault_test = None;
+        Some(effect)
+    }
+
+    pub(super) fn clear_vault_config(&mut self) -> Option<BackendEffect> {
+        if self.features.settings.vault_busy {
+            return None;
+        }
+        self.features.shell.fields.remove(field::BWS_ACCESS_TOKEN);
+        self.features
+            .shell
+            .fields
+            .remove(field::BWS_DEFAULT_PROJECT_ID);
+        self.features
+            .settings
+            .draft
+            .revealed
+            .retain(|id| id != field::BWS_ACCESS_TOKEN);
+        let effect = self.request(VaultCommand::ClearConfig {})?;
+        self.features.settings.vault_busy = true;
+        self.features.settings.vault_error = None;
+        self.features.settings.vault_test = None;
+        Some(effect)
+    }
+
+    pub(super) fn test_vault_connection(&mut self) -> Option<BackendEffect> {
+        if self.features.settings.vault_busy {
+            return None;
+        }
+        let effect = self.request(VaultCommand::Test {})?;
+        self.features.settings.vault_busy = true;
+        self.features.settings.vault_error = None;
+        self.features.settings.vault_test = None;
+        Some(effect)
     }
 
     pub fn saved_number(&self, setting: &NumberSetting) -> u32 {

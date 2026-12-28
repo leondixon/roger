@@ -167,6 +167,7 @@ async fn test_acp_lifecycle_thoughts_tools_permissions_reuse_and_env_stripping()
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     let turn1_handle = tokio::spawn(async move { mgr1.stream_turn(req1, tx1, cancel_rx1).await });
 
@@ -263,6 +264,7 @@ async fn test_acp_lifecycle_thoughts_tools_permissions_reuse_and_env_stripping()
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     let turn2_handle = tokio::spawn(async move { mgr2.stream_turn(req2, tx2, cancel_rx2).await });
 
@@ -1455,6 +1457,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     state
         .acp_manager
@@ -1512,6 +1515,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     restarted_mgr
         .stream_turn(req2, tx2, cancel_rx2)
@@ -1577,6 +1581,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     restarted_mgr2
         .stream_turn(req3, tx3, cancel_rx3)
@@ -1648,6 +1653,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     state
         .acp_manager
@@ -1681,6 +1687,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     let turn2_handle = tokio::spawn(async move { mgr2.stream_turn(req2, tx2, cancel_rx2).await });
 
@@ -1732,6 +1739,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         context_block: String::new(),
         settings: settings.clone(),
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     state
         .acp_manager
@@ -1811,6 +1819,7 @@ async fn test_acp_keeps_session_after_transient_error() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1850,6 +1859,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 context_block: String::new(),
                 settings: settings.clone(),
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides: Default::default(),
             },
             tx1,
             cancel_rx1,
@@ -1885,6 +1895,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 context_block: String::new(),
                 settings: settings.clone(),
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides: Default::default(),
             },
             tx_err,
             cancel_rx_err,
@@ -1922,6 +1933,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 context_block: String::new(),
                 settings: settings.clone(),
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides: Default::default(),
             },
             tx3,
             cancel_rx3,
@@ -2489,6 +2501,7 @@ async fn test_universal_file_viewer_endpoints_e2e() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let chat = state
@@ -2718,6 +2731,7 @@ async fn test_standalone_chat_file_viewer_endpoints_e2e() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     state
@@ -2735,6 +2749,7 @@ async fn test_standalone_chat_file_viewer_endpoints_e2e() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 
@@ -2933,6 +2948,7 @@ async fn test_mcp_crud_and_acp_passthrough_reloads_on_change_e2e() {
                 context_block: String::new(),
                 settings: settings.clone(),
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides: Default::default(),
             },
             tx1,
             cancel_rx1,
@@ -2981,6 +2997,7 @@ async fn test_mcp_crud_and_acp_passthrough_reloads_on_change_e2e() {
                 context_block: String::new(),
                 settings,
                 attachments_dir: state.db.attachments_dir.clone(),
+                env_overrides: Default::default(),
             },
             tx2,
             cancel_rx2,
@@ -3113,6 +3130,7 @@ async fn test_update_project_validates_only_a_changed_folder_path() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let url = format!("{base}/api/projects/{}", proj.id);
