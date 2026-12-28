@@ -1,0 +1,3 @@
+# why: debug builds of the orchestrator tests overflow the 2 MiB default thread stack on Linux.
+[env]
+RUST_MIN_STACK = "8388608"
