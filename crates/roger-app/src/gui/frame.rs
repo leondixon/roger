@@ -521,6 +521,7 @@ impl RogerAppHandler {
 fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
     let id = node.test_id.as_deref().unwrap_or_default();
     if id.starts_with("toast")
+        || id.starts_with("worker-update-error-")
         || id.ends_with(":discard")
         || id.contains("-confirm-")
         || matches!(
@@ -530,6 +531,7 @@ fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
                 | "appr-unconfirmed"
                 | "review-warning"
                 | "linear-notice"
+                | "version-mismatch-banner"
         )
     {
         return true;
@@ -1252,5 +1254,115 @@ mod tests {
             .find_by_test_id("failed-card-autofix-link")
             .expect("failed card autofix link row");
         assert_ne!(card_link.role, Role::Alert);
+    }
+
+    #[test]
+    fn worker_update_alerts_are_not_reported_for_autofix() {
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+        let drain_reports =
+            |state: &mut roger_state::AppState| -> Vec<roger_protocol::ErrorReport> {
+                state.now_ms += 2_000;
+                state.send_error_reports(Vec::new);
+                state
+                    .take_effects()
+                    .into_iter()
+                    .filter_map(|effect| match effect {
+                        roger_state::BackendEffect::Api(cmd) => match *cmd {
+                            roger_protocol::ApiCommand::Settings(
+                                roger_protocol::SettingsCommand::ReportError { report },
+                            ) => Some(report),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.dev_backend_status.enabled = true;
+        state.now_ms = 1_000_000;
+        state.workers = vec![
+            roger_protocol::WorkerNodeView {
+                id: "mini".into(),
+                name: "Mac Mini".into(),
+                mismatch: Some(roger_protocol::WorkerMismatchKind::BuildMismatch),
+                update_available: true,
+                update_status: roger_protocol::WorkerUpdateStatus {
+                    state: roger_protocol::WorkerUpdateState::Failed,
+                    error: Some("Could not send the update to Mac Mini: connection refused".into()),
+                    attempts: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            roger_protocol::WorkerNodeView {
+                id: "omarchy".into(),
+                name: "omarchy".into(),
+                mismatch: Some(roger_protocol::WorkerMismatchKind::PlatformMismatch),
+                update_available: true,
+                ..Default::default()
+            },
+        ];
+
+        let main_frame = render(&state);
+        let main_banner = main_frame
+            .ui_tree
+            .find_by_test_id("version-mismatch-banner")
+            .expect("version mismatch banner");
+        assert_eq!(main_banner.role, Role::Alert);
+        assert_eq!(
+            main_banner.label,
+            "2 workers need updates (1 failed): Affected: Mac Mini, omarchy. Open Workers to inspect or retry."
+        );
+        let main_alerts = inline_errors(&main_frame.ui_tree, None);
+        assert!(
+            main_alerts.is_empty(),
+            "expected worker mismatch banner not to be reported, got {main_alerts:?}"
+        );
+        state.report_alerts(main_alerts);
+        assert!(drain_reports(&mut state).is_empty());
+
+        state.apply_action(roger_core::UiAction::OpenSettings(
+            roger_core::SettingsSection::Workers,
+        ));
+        let workers_frame = render(&state);
+        let worker_err = workers_frame
+            .ui_tree
+            .find_by_test_id("worker-update-error-mini")
+            .expect("worker update error banner");
+        assert_eq!(worker_err.role, Role::Alert);
+        let settings_alerts = inline_errors(&workers_frame.ui_tree, None);
+        assert!(
+            settings_alerts.is_empty(),
+            "expected worker update error banner not to be reported, got {settings_alerts:?}"
+        );
+        state.report_alerts(settings_alerts);
+        assert!(drain_reports(&mut state).is_empty());
+
+        state.connection = roger_state::ConnectionStatus::Offline("Backend unreachable".into());
+        let offline_frame = render(&state);
+        let offline_alerts = inline_errors(&offline_frame.ui_tree, None);
+        assert!(
+            offline_alerts
+                .iter()
+                .any(|alert| alert.message.contains("Backend unreachable")),
+            "expected connection error banner to remain reportable, got {offline_alerts:?}"
+        );
     }
 }
