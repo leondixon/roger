@@ -2,9 +2,7 @@ use super::artifacts::build_decision_artifact_stage;
 use super::catch_up::catch_up_block_padded;
 use super::deck::{build_card_head, card_relations};
 use super::hold::hold_buttons;
-use super::note::{
-    floating_note_dock, floating_note_layer, make_selectable, FLOATING_NOTE_CLEARANCE,
-};
+use super::note::{flat_decision_note_dock, flat_note_dock_layer, make_selectable};
 use crate::features::chats::{decision_chat, discuss_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -175,7 +173,14 @@ pub(super) fn build_decision_card(
 
     let radio_list = decision.map_or_else(
         || Element::column(Role::List).with_label("Decision options"),
-        |dec| decision_option_list(ctx, dec, "Decision options").child(divider(tokens)),
+        |dec| {
+            let list = decision_option_list(ctx, dec, "Decision options");
+            if picks_version {
+                list.child(divider(tokens))
+            } else {
+                list
+            }
+        },
     );
 
     let later_questions =
@@ -199,16 +204,6 @@ pub(super) fn build_decision_card(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(
-                    0.0,
-                    0.0,
-                    if picks_version {
-                        0.0
-                    } else {
-                        FLOATING_NOTE_CLEARANCE
-                    },
-                    0.0,
-                ))
                 .grow(1.0)
                 .shrink(1.0)
                 .min_h(0.0)
@@ -221,8 +216,8 @@ pub(super) fn build_decision_card(
     let dec_stage = if picks_version {
         dec_body
     } else {
-        let dec_note = floating_note_dock(ctx, note_id, note_placeholder, "Send decision");
-        floating_note_layer("decision-note-dock", dec_body, dec_note)
+        let dec_note = flat_decision_note_dock(ctx, note_id, note_placeholder, "Send decision");
+        flat_note_dock_layer("decision-note-dock", dec_body, None, dec_note)
     };
 
     let artifact_count = ctx

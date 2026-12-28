@@ -32,7 +32,7 @@ use roger_protocol::{
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot,
     OrchRoutingFeedback, ProviderLimitsStatus, SettingsCommand, TaskCommand, WorkerCommand,
-    WorkerSyncOutcome, WorkspaceTrust,
+    WorkerPairCard, WorkerSyncOutcome, WorkspaceTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,6 +58,7 @@ pub struct SettingsState {
     pub trusted_folders: Vec<WorkspaceTrust>,
     pub mcp_sign_ins: McpSignInSnapshot,
     pub mcp_setups: Vec<McpSetup>,
+    pub worker_pair_cards: Vec<WorkerPairCard>,
     pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
@@ -217,6 +218,7 @@ impl AppState {
             }
             SettingsAction::SaveTypedFields => {
                 self.save_cli_paths();
+                self.save_text_fields();
                 self.save_numbers();
             }
             SettingsAction::FocusSetting(id) => {
@@ -238,7 +240,9 @@ impl AppState {
             ..Default::default()
         };
         let fields = &mut self.features.shell.fields;
-        fields.retain(|id, _| !id.starts_with(field::PREFIX));
+        fields.retain(|id, _| {
+            !id.starts_with(field::PREFIX) && id != field::NODE_ROUTING_INSTRUCTIONS
+        });
     }
 
     pub(crate) fn settle_update_check(&mut self) {
@@ -304,6 +308,7 @@ impl AppState {
     pub(crate) fn save_cli_paths_before_closing(&mut self) {
         if self.settings_open {
             self.save_cli_paths();
+            self.save_text_fields();
             self.save_numbers();
         }
     }
@@ -412,6 +417,7 @@ impl AppState {
         }
         if self.poll_due("cli-paths", CLI_PATH_SETTLE_MS) {
             self.save_settled_cli_paths();
+            self.save_settled_text_fields();
             self.save_settled_numbers();
         }
     }
@@ -424,6 +430,20 @@ impl AppState {
         let setups = &mut self.features.settings.mcp_setups;
         setups.retain(|setup| setup.id != id);
         self.forget_mcp_card(id);
+    }
+
+    pub(crate) fn receive_worker_pair_card(&mut self, card: WorkerPairCard) {
+        upsert_by_id(
+            &mut self.features.settings.worker_pair_cards,
+            card,
+            |c| &c.id,
+        );
+    }
+
+    pub(crate) fn forget_worker_pair_card(&mut self, id: &str) {
+        let cards = &mut self.features.settings.worker_pair_cards;
+        cards.retain(|card| card.id != id);
+        self.forget_worker_pair_draft(id);
     }
 
     pub(crate) fn poll_settings(&mut self) {
@@ -615,6 +635,68 @@ mod tests {
                     ..Default::default()
                 },
             )]
+        );
+    }
+
+    fn settings_patches(state: &mut AppState) -> Vec<Value> {
+        state
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                BackendEffect::Api(api) => match *api {
+                    ApiCommand::Settings(SettingsCommand::Patch { patch }) => Some(patch),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn node_routing_instructions_persists_on_settle_and_close() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.settings = Some(roger_protocol::AppSettings {
+            node_routing_instructions: "Initial rule".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            state.settings_field(field::NODE_ROUTING_INSTRUCTIONS),
+            "Initial rule"
+        );
+        assert!(!state.settings_field_changed(field::NODE_ROUTING_INSTRUCTIONS));
+
+        state.features.shell.fields.insert(
+            field::NODE_ROUTING_INSTRUCTIONS.to_string(),
+            "Route GPU work to Omarchy".to_string(),
+        );
+        assert_eq!(
+            state.settings_field(field::NODE_ROUTING_INSTRUCTIONS),
+            "Route GPU work to Omarchy"
+        );
+        assert!(state.settings_field_changed(field::NODE_ROUTING_INSTRUCTIONS));
+
+        state.save_settled_text_fields();
+        assert!(settings_patches(&mut state).is_empty());
+
+        state.save_settled_text_fields();
+        assert_eq!(
+            settings_patches(&mut state),
+            vec![serde_json::json!({
+                "node_routing_instructions": "Route GPU work to Omarchy"
+            })]
+        );
+
+        state.features.shell.fields.insert(
+            field::NODE_ROUTING_INSTRUCTIONS.to_string(),
+            "Prefer Linux for 3D builds".to_string(),
+        );
+        state.settings_open = true;
+        state.save_cli_paths_before_closing();
+        assert_eq!(
+            settings_patches(&mut state),
+            vec![serde_json::json!({
+                "node_routing_instructions": "Prefer Linux for 3D builds"
+            })]
         );
     }
 }

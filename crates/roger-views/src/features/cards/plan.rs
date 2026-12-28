@@ -6,8 +6,8 @@ use super::deck::{
 };
 use super::hold::hold_buttons;
 use super::note::{
-    floating_note_dock, floating_note_layer_with_pills, floating_step_note, make_selectable,
-    FLOATING_NOTE_CLEARANCE, FLOATING_PILLS_CLEARANCE,
+    flat_note_dock_layer, flat_step_note, floating_note_dock, floating_note_layer_with_pills,
+    make_selectable, FLOATING_NOTE_CLEARANCE, FLOATING_PILLS_CLEARANCE,
 };
 use super::plan_document::plan_sections;
 use super::plan_editor::{plan_edit_button, plan_editor};
@@ -161,8 +161,12 @@ pub(super) fn build_plan_card(
     });
 
     let pills = floating_refinement_pills(ctx, &decision_id);
-    let bottom_clearance =
-        FLOATING_NOTE_CLEARANCE + if pills.is_some() { FLOATING_PILLS_CLEARANCE } else { 0.0 };
+    let is_question_stage = matches!(stage, PlanStage::Question { .. });
+    let bottom_clearance = if is_question_stage {
+        0.0
+    } else {
+        FLOATING_NOTE_CLEARANCE + if pills.is_some() { FLOATING_PILLS_CLEARANCE } else { 0.0 }
+    };
 
     let body = match stage {
         PlanStage::Document => build_plan_step_doc(ctx, card, decision, bottom_clearance),
@@ -174,13 +178,13 @@ pub(super) fn build_plan_card(
 
     let note_placeholder = if has_stepper && stage == PlanStage::Approve {
         "Add build guidance, or send changes to revise the plan…"
-    } else if matches!(stage, PlanStage::Question { .. }) {
+    } else if is_question_stage {
         "Add a note or nuance for this decision… (optional)"
     } else {
         "Add a note or nuance for this plan… (optional)"
     };
     let note_id = card.decision_id.as_deref().unwrap_or(&card.id);
-    let floating_note = match stage {
+    let note_stage = match stage {
         PlanStage::Question { question, .. } => {
             let is_other = ctx
                 .state
@@ -199,16 +203,20 @@ pub(super) fn build_plan_card(
                 }
                 .into()
             };
-            floating_step_note(
+            let note = flat_step_note(
                 ctx,
                 note_id,
                 &question.id,
                 step_placeholder,
                 !is_other,
                 submit,
-            )
+            );
+            flat_note_dock_layer("plan-note-dock", body, pills, note)
         }
-        _ => floating_note_dock(ctx, note_id, note_placeholder, "Send note"),
+        _ => {
+            let note = floating_note_dock(ctx, note_id, note_placeholder, "Send note");
+            floating_note_layer_with_pills("plan-note-dock", body, pills, note)
+        }
     };
 
     let artifact_count = ctx.state.artifacts_for_task(&card.task_id).len();
@@ -362,12 +370,7 @@ pub(super) fn build_plan_card(
         base = base.child(divider(tokens));
     }
 
-    let base = base.child(floating_note_layer_with_pills(
-        "plan-note-dock",
-        body,
-        pills,
-        floating_note,
-    ));
+    let base = base.child(note_stage);
     let base = base.child(divider(tokens));
     let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
         Some(bar) => base.child(bar),

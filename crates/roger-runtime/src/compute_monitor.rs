@@ -2,7 +2,7 @@ use roger_backend_models::models::{AppSettings, ComputeSnapshot};
 use roger_protocol::{LoadCaps, LoadStage, WorkerLoad};
 use chrono::Utc;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sysinfo::System;
 use tokio::sync::Notify;
@@ -1135,6 +1135,149 @@ fn extract_numeric_field(block: &str, key: &str) -> Option<f64> {
     val_str[..end].parse::<f64>().ok()
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalHardwareProfile {
+    pub os: String,
+    pub arch: String,
+    pub cpu_model: Option<String>,
+    pub cpu_cores: usize,
+    pub ram_total_gb: f32,
+    pub gpu_model: Option<String>,
+    pub gpu_vram_mb: Option<u64>,
+}
+
+pub fn local_hardware_profile() -> &'static LocalHardwareProfile {
+    static PROFILE: OnceLock<LocalHardwareProfile> = OnceLock::new();
+    PROFILE.get_or_init(detect_local_hardware_profile)
+}
+
+pub fn format_vram_mb(vram_mb: u64) -> String {
+    if vram_mb >= 1024 {
+        let gb = (vram_mb as f64) / 1024.0;
+        if (gb - gb.round()).abs() < 0.05 {
+            format!("{}GB", gb.round() as u64)
+        } else {
+            format!("{gb:.1}GB")
+        }
+    } else {
+        format!("{vram_mb}MB")
+    }
+}
+
+fn detect_local_hardware_profile() -> LocalHardwareProfile {
+    let mut sys = System::new();
+    sys.refresh_cpu_all();
+    sys.refresh_memory();
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or_else(|_| sys.cpus().len().max(1));
+    let ram_total_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)) as f32;
+    let cpu_model = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(detect_cpu_model_fallback);
+    let (gpu_model, gpu_vram_mb) = detect_gpu_identity(cpu_model.as_deref());
+    LocalHardwareProfile {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        cpu_model,
+        cpu_cores,
+        ram_total_gb,
+        gpu_model,
+        gpu_vram_mb,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_cpu_model_fallback() -> Option<String> {
+    if roger_backend_models::sandbox_env::sandbox_enabled() {
+        return None;
+    }
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn detect_cpu_model_fallback() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_gpu_identity(_cpu_model: Option<&str>) -> (Option<String>, Option<u64>) {
+    if roger_backend_models::sandbox_env::sandbox_enabled() {
+        return (None, None);
+    }
+    if let Ok(output) = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(found) = parse_nvidia_smi_gpu_info(&text) {
+                return found;
+            }
+        }
+    }
+    (None, None)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_gpu_identity(cpu_model: Option<&str>) -> (Option<String>, Option<u64>) {
+    if let Some(cpu) = cpu_model {
+        if cpu.contains("Apple") {
+            return (Some(format!("{cpu} GPU")), None);
+        }
+    }
+    (None, None)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn detect_gpu_identity(_cpu_model: Option<&str>) -> (Option<String>, Option<u64>) {
+    (None, None)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_nvidia_smi_gpu_info(text: &str) -> Option<(Option<String>, Option<u64>)> {
+    let mut best: Option<(String, Option<u64>)> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, ',');
+        let name = parts.next().map(str::trim).unwrap_or("");
+        if name.is_empty() || name.eq_ignore_ascii_case("[N/A]") {
+            continue;
+        }
+        let vram_mb = parts
+            .next()
+            .map(str::trim)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v.round() as u64);
+        let replace = match &best {
+            None => true,
+            Some((_, prev_vram)) => vram_mb.unwrap_or(0) > prev_vram.unwrap_or(0),
+        };
+        if replace {
+            best = Some((name.to_string(), vram_mb));
+        }
+    }
+    best.map(|(name, vram)| (Some(name), vram))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,6 +1303,18 @@ mod tests {
             ram_used_gb: ram * 0.32,
             ram_total_gb: 32.0,
         }
+    }
+
+    #[test]
+    fn parse_nvidia_smi_gpu_info_picks_highest_vram() {
+        let out = "NVIDIA GeForce RTX 3060, 12288\nNVIDIA GeForce RTX 4090, 24576\n";
+        assert_eq!(
+            parse_nvidia_smi_gpu_info(out),
+            Some((Some("NVIDIA GeForce RTX 4090".to_string()), Some(24576)))
+        );
+        assert_eq!(format_vram_mb(24576), "24GB");
+        assert_eq!(format_vram_mb(512), "512MB");
+        assert_eq!(parse_nvidia_smi_gpu_info(""), None);
     }
 
     #[test]

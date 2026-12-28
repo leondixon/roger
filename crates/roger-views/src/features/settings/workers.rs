@@ -199,6 +199,36 @@ fn ram(telemetry: &WorkerTelemetry) -> String {
     }
 }
 
+fn format_hardware_summary(cap: &WorkerCapabilities) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(gpu) = cap
+        .gpu_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let gpu_label = match cap.gpu_vram_mb.filter(|&mb| mb > 0) {
+            Some(mb) if mb >= 1024 => format!("{gpu} ({}GB)", (mb + 512) / 1024),
+            Some(mb) => format!("{gpu} ({mb}MB)"),
+            None => gpu.to_string(),
+        };
+        parts.push(gpu_label);
+    }
+    if let Some(cpu) = cap
+        .cpu_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(cpu.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 fn heading(view: &View<'_>, id: &str, icon: IconKind, actions: Vec<Element>) -> Element {
     let entry = super::search::entry(id);
     view.card(id).child(view.card_header_desc(
@@ -237,14 +267,61 @@ fn routing(view: &View<'_>) -> Element {
             "Runs Auto threads on this Mac first and overflows to paired workers only when local caps or load are reached."
         }
     };
-    heading(view, "workers-routing", IconKind::Layers, Vec::new()).child(
-        view.setting_custom(
+    let evaluating = view.state.is_loading(WorkerCommand::EvaluateRouting {});
+    let suggest_btn = if evaluating {
+        view.disabled_button_sized(
+            "workers-suggest-routing",
+            "Evaluating…",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else if view.state.workers.is_empty() {
+        view.disabled_button_sized(
+            "workers-suggest-routing",
+            "Suggest defaults",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "workers-suggest-routing",
+            "Suggest defaults",
+            ButtonVariant::Secondary,
+            None,
+            run(WorkerCommand::EvaluateRouting {}),
+        )
+    };
+    let instructions = column(6.0)
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+        .child(view.setting_custom(
+            "Routing instructions",
+            "Tell Roger which tasks belong on which machine (e.g. GPU or OS rules). Used by the dispatcher alongside live worker status.",
+            suggest_btn,
+            true,
+        ))
+        .child(
+            row(0.0)
+                .with_style(LayoutStyle::row().w_full().shrink(0.0))
+                .child(view.field(
+                    Field::new(
+                        field::NODE_ROUTING_INSTRUCTIONS,
+                        "Routing instructions",
+                        "e.g. Whenever my Linux/Omarchy machine is online, route GPU rendering and 3D asset work there because it has the fastest GPU.",
+                    )
+                    .rows(4),
+                )),
+        );
+    heading(view, "workers-routing", IconKind::Layers, Vec::new())
+        .child(view.setting_custom(
             "Auto routing mode",
             description,
             view.segmented_xs("workers-routing-mode", "Node routing", options.into(), &active),
             true,
-        ),
-    )
+        ))
+        .child(divider(view.tokens))
+        .child(instructions)
 }
 
 fn hub(view: &View<'_>) -> Element {
@@ -779,6 +856,10 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
             Tone::Accent,
             format!("Uploading this hub's Roger build{target_suffix} to the worker…"),
         ),
+        WorkerUpdateState::Building => (
+            Tone::Accent,
+            format!("Worker is pulling origin/main and rebuilding Roger{target_suffix}…"),
+        ),
         WorkerUpdateState::Restarting => (
             Tone::Accent,
             format!("Worker is restarting onto the new Roger build{target_suffix}…"),
@@ -998,6 +1079,9 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         WorkerUpdateState::Uploading => {
             badges.push(view.status_badge(Tone::Accent, "Updating…"));
         }
+        WorkerUpdateState::Building => {
+            badges.push(view.status_badge(Tone::Accent, "Building…"));
+        }
         WorkerUpdateState::Restarting => {
             badges.push(view.status_badge(Tone::Accent, "Restarting…"));
         }
@@ -1083,6 +1167,15 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             actions = actions.child(view.disabled_button_sized(
                 &format!("worker-upgrade-{id}"),
                 "Updating…",
+                ButtonVariant::Secondary,
+                BtnSize::Sm,
+                true,
+            ));
+        }
+        WorkerUpdateState::Building => {
+            actions = actions.child(view.disabled_button_sized(
+                &format!("worker-upgrade-{id}"),
+                "Building…",
                 ButtonVariant::Secondary,
                 BtnSize::Sm,
                 true,
@@ -1209,6 +1302,21 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             tokens.text_muted,
         ));
     }
+    card = card.child(address);
+    if let Some(hardware) = format_hardware_summary(&worker.capabilities) {
+        card = card.child(
+            row(6.0)
+                .with_test_id(format!("worker-hardware-{id}"))
+                .with_label(hardware.clone())
+                .child(Element::icon(IconKind::Cpu, tokens.text_muted, 12.0))
+                .child(label(
+                    hardware,
+                    11.5,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                )),
+        );
+    }
 
     if let Some(load) = worker.telemetry.load.as_ref() {
         if matches!(load.stage, LoadStage::Holding | LoadStage::Pausing) {
@@ -1227,7 +1335,6 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             }
         }
     }
-
     let telemetry = &worker.telemetry;
     let running_value = match worker.max_slots_override {
         Some(limit) => format!("{}/{limit}", telemetry.active_slots),
@@ -1263,7 +1370,7 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     metrics = metrics.child(
         metric(view, "RAM", ram(telemetry)).with_test_id(format!("worker-metric-ram-{id}")),
     );
-    card = card.child(address).child(metrics);
+    card = card.child(metrics);
 
     if !worker.capabilities.agents.is_empty() {
         let pills = worker.capabilities.agents.iter().map(|agent| {
@@ -2031,5 +2138,86 @@ mod tests {
                 .expect("main window mismatch banner");
             assert_eq!(main_banner.role, Role::Alert);
         }
+    }
+
+    #[test]
+    fn routing_instructions_field_suggest_button_and_hardware_summary_render() {
+        use roger_protocol::WorkerCapabilities;
+        use roger_state::features::settings::field;
+
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.settings = Some(AppSettings {
+            node_routing_instructions: "Send GPU rendering to Omarchy.".to_string(),
+            ..Default::default()
+        });
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 1200.0);
+
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let field_node = frame
+            .ui_tree
+            .find_by_test_id(field::NODE_ROUTING_INSTRUCTIONS)
+            .expect("routing instructions field");
+        assert_eq!(
+            field_node.value.as_deref(),
+            Some("Send GPU rendering to Omarchy.")
+        );
+        let suggest_disabled = frame
+            .ui_tree
+            .find_by_test_id("workers-suggest-routing")
+            .expect("suggest defaults button");
+        assert!(suggest_disabled.disabled);
+        assert_eq!(suggest_disabled.label, "Suggest defaults");
+
+        state.workers = vec![WorkerNodeView {
+            id: "omarchy".to_string(),
+            name: "Omarchy Box".to_string(),
+            enabled: true,
+            status: WorkerNodeStatus::Online,
+            capabilities: WorkerCapabilities {
+                gpu_model: Some("RTX 4090".to_string()),
+                gpu_vram_mb: Some(24576),
+                cpu_model: Some("AMD Ryzen 9 7950X".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        let frame = render_view(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+        let suggest_enabled = frame
+            .ui_tree
+            .find_by_test_id("workers-suggest-routing")
+            .expect("suggest defaults button");
+        assert!(!suggest_enabled.disabled);
+        let hardware = frame
+            .ui_tree
+            .find_by_test_id("worker-hardware-omarchy")
+            .expect("worker hardware summary");
+        assert_eq!(hardware.label, "RTX 4090 (24GB) · AMD Ryzen 9 7950X");
     }
 }

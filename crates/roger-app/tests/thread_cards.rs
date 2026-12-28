@@ -1015,3 +1015,99 @@ fn command_scrolling_over_a_picture_zooms_it() {
     );
     assert!((zoom(&app) - 1.0).abs() < 0.01);
 }
+
+fn sent_worker(app: &mut TestHarness<impl ViewRenderer>) -> Vec<WorkerCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Worker(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn worker_pair_card_renders_and_dispatches_probe_and_pair() {
+    let mut state = live();
+    state.features.settings.worker_pair_cards = vec![WorkerPairCard {
+        id: "wp1".into(),
+        name: "GCP Spot 1".into(),
+        worker_url: "http://100.76.192.2:47822".into(),
+        node_id: Some("wkr_d2a049540593".into()),
+        has_token: true,
+        token_preview: Some("rgw_••••••••7f3c".into()),
+        auto_sync_configs: true,
+        source_task_id: Some("otask_1".into()),
+        source_title: Some("Set up GCP Spot 1".into()),
+        ..Default::default()
+    }];
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-pair-name" },
+            { "op": "assert_node", "test_id": "worker-pair-url" },
+            { "op": "assert_node", "test_id": "worker-pair-check", "label_contains": "Check connection" },
+            { "op": "assert_node", "test_id": "worker-pair-submit", "label_contains": "Pair worker" }
+        ]),
+    );
+    sent_worker(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "worker-pair-check" }]),
+    );
+    assert_eq!(
+        sent_worker(&mut app),
+        [WorkerCommand::ProbePairCard {
+            id: "wp1".into(),
+            body: WorkerPairProbeReq {
+                worker_url: Some("http://100.76.192.2:47822".into()),
+                pairing_token: None,
+            },
+        }]
+    );
+
+    let mut existing_state = live();
+    existing_state.features.settings.worker_pair_cards = vec![WorkerPairCard {
+        id: "wp2".into(),
+        name: "GCP Spot 1".into(),
+        worker_url: "http://100.76.192.2:47822".into(),
+        has_token: true,
+        token_preview: Some("rgw_••••••••7f3c".into()),
+        auto_sync_configs: true,
+        existing_worker: Some(ExistingWorkerRef {
+            id: "node_1".into(),
+            name: "GCP Spot 1".into(),
+            status: WorkerNodeStatus::Offline,
+        }),
+        ..Default::default()
+    }];
+    let mut existing_app = harness(existing_state);
+    run(
+        &mut existing_app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-pair-existing", "label_contains": "Already paired" },
+            { "op": "assert_node", "test_id": "worker-pair-submit", "label_contains": "Update & reconnect" }
+        ]),
+    );
+    sent_worker(&mut existing_app);
+    run(
+        &mut existing_app,
+        json!([{ "op": "click", "test_id": "worker-pair-submit" }]),
+    );
+    assert_eq!(
+        sent_worker(&mut existing_app),
+        [WorkerCommand::SubmitPairCard {
+            id: "wp2".into(),
+            body: WorkerPairSubmitReq {
+                name: "GCP Spot 1".into(),
+                worker_url: "http://100.76.192.2:47822".into(),
+                pairing_token: None,
+                auto_sync_configs: true,
+            },
+        }]
+    );
+}

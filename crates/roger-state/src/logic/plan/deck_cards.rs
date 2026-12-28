@@ -1,6 +1,6 @@
 use super::text::{is_space, non_empty, trim, trim_start};
 use crate::logic::threads::assignments::internal_ticket_id;
-use roger_protocol::{McpSetup, OrchDecision, OrchStandaloneChat, OrchTask};
+use roger_protocol::{McpSetup, OrchDecision, OrchStandaloneChat, OrchTask, WorkerPairCard};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +29,7 @@ pub enum DeckItemKind<'a> {
     Review,
     Blocked,
     McpSetup(&'a McpSetup),
+    WorkerPair(&'a WorkerPairCard),
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +111,7 @@ impl<'a> DeckItem<'a> {
             DeckItemKind::Review => "Review",
             DeckItemKind::Blocked => "Blocked",
             DeckItemKind::McpSetup(_) => "MCP setup",
+            DeckItemKind::WorkerPair(_) => "Pair worker",
         }
     }
 
@@ -123,6 +125,10 @@ impl<'a> DeckItem<'a> {
             }
             DeckItemKind::McpSetup(setup) => {
                 return format!("MCP setup: {}", mcp_setup_name(setup));
+            }
+            DeckItemKind::WorkerPair(card) => {
+                let name = non_empty(Some(trim(&card.name))).unwrap_or("worker");
+                return format!("Pair worker: {name}");
             }
             _ => self.task.map_or(self.label(), |task| task.title.as_str()),
         }
@@ -138,6 +144,7 @@ impl<'a> DeckItem<'a> {
             DeckItemKind::Review
             | DeckItemKind::Results
             | DeckItemKind::McpSetup(_)
+            | DeckItemKind::WorkerPair(_)
             | DeckItemKind::Chat { .. } => DeckCardTone::Accent,
             DeckItemKind::Blocked => DeckCardTone::Muted,
         }
@@ -208,6 +215,12 @@ impl<'a> DeckItem<'a> {
             },
             DeckItemKind::McpSetup(setup) => DeckCardPopup {
                 title: mcp_setup_name(setup).to_string(),
+                meta: step,
+            },
+            DeckItemKind::WorkerPair(card) => DeckCardPopup {
+                title: non_empty(Some(trim(&card.name)))
+                    .unwrap_or("Pair worker")
+                    .to_string(),
                 meta: step,
             },
             _ => DeckCardPopup {

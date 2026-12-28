@@ -68,6 +68,7 @@ pub mod field {
     pub const MAX_THREADS: &str = "settings-field-max-threads";
     pub const MAX_BUILDS: &str = "settings-field-max-builds";
     pub const SLEEP_IDLE: &str = "settings-field-sleep-idle";
+    pub const NODE_ROUTING_INSTRUCTIONS: &str = "settings-node-routing-instructions";
 }
 
 pub struct NumberSetting {
@@ -165,6 +166,7 @@ impl AppState {
             field::CLAUDE_PATH => &settings.claude_cli_path,
             field::LINEAR_KEY => &settings.linear_api_key,
             field::SLACK_TOKEN => &settings.slack_user_token,
+            field::NODE_ROUTING_INSTRUCTIONS => &settings.node_routing_instructions,
             _ => "",
         }
     }
@@ -186,6 +188,7 @@ impl AppState {
             field::CLAUDE_PATH => &settings.claude_cli_path,
             field::LINEAR_KEY => &settings.linear_api_key,
             field::SLACK_TOKEN => &settings.slack_user_token,
+            field::NODE_ROUTING_INSTRUCTIONS => &settings.node_routing_instructions,
             _ => "",
         }
     }
@@ -599,6 +602,28 @@ impl AppState {
                 let effect = self.patch_settings(Value::Object(patch));
                 self.pending_effects.extend(effect);
             }
+        }
+    }
+
+    pub(super) fn save_text_fields(&mut self) {
+        if self.settings_field_changed(field::NODE_ROUTING_INSTRUCTIONS) {
+            let text = self.form_text(field::NODE_ROUTING_INSTRUCTIONS);
+            let effect = self.patch_settings(json!({ "node_routing_instructions": text }));
+            self.pending_effects.extend(effect);
+        }
+    }
+
+    pub(super) fn save_settled_text_fields(&mut self) {
+        let id = field::NODE_ROUTING_INSTRUCTIONS;
+        if !self.settings_field_changed(id) {
+            return;
+        }
+        let text = self.form_text(id);
+        let settling = &mut self.features.settings.draft.settling_paths;
+        if settling.insert(id.to_string(), text.clone()) == Some(text.clone()) {
+            settling.remove(id);
+            let effect = self.patch_settings(json!({ "node_routing_instructions": text }));
+            self.pending_effects.extend(effect);
         }
     }
 }

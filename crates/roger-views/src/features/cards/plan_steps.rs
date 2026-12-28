@@ -447,8 +447,11 @@ pub(super) fn build_plan_step_decision(
             .filter(|status| status.step_updated && inline_diff_open)
             .map(|status| build_question_inline_diff_drawer(ctx, &dec.id, question_id, status));
 
-        let list = decision_option_list_with(ctx, dec, "Plan decision options", true)
-            .child(divider(tokens));
+        let artifacts = build_plan_artifact_stage(ctx, dec, &card.task_id, false);
+        let mut list = decision_option_list_with(ctx, dec, "Plan decision options", true);
+        if artifacts.is_some() {
+            list = list.child(divider(tokens));
+        }
 
         container = container
             .children(catch_up_block_padded(ctx, card))
@@ -461,7 +464,7 @@ pub(super) fn build_plan_step_decision(
             container = container.child(anchored_context).child(divider(tokens));
         }
         container = container.child(list);
-        if let Some(artifacts) = build_plan_artifact_stage(ctx, dec, &card.task_id, false) {
+        if let Some(artifacts) = artifacts {
             container = container.child(artifacts);
         }
     }

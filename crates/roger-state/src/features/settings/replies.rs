@@ -225,6 +225,9 @@ impl AppState {
                     ));
                 }
             }
+            (WorkerCommand::EvaluateRouting {}, _) => {
+                self.drop_fields(&[field::NODE_ROUTING_INSTRUCTIONS]);
+            }
             _ => {}
         }
     }

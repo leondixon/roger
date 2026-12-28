@@ -994,3 +994,47 @@ fn compute_popover_shows_worker_load_stages_bars_and_omits_gpu_when_absent() {
         ]),
     );
 }
+
+#[test]
+fn queued_compute_resume_now_floats_on_hover() {
+    let mut state = live();
+    let mut paused = thread(
+        "t-compute",
+        "Fix flaky worker reconnect",
+        OrchTaskStatus::Queued,
+    );
+    paused.work_key = Some("autofix/worker-reconnect".into());
+    paused.compute_paused_at = Some(RECENT.into());
+    paused.queue_reason = Some("Paused for compute: Cooling down (CPU 94%)".into());
+    state.tasks = vec![paused];
+
+    let mut app = harness(state);
+    requests(&mut app);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "task-row-t-compute", "label_contains": "Fix flaky worker reconnect" },
+            { "op": "assert_absent", "test_id": "task-start-t-compute" }
+        ]),
+    );
+    shots(&mut app, "dock-compute-rest");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "hover", "test_id": "task-row-t-compute" },
+            { "op": "assert_node", "test_id": "task-start-t-compute", "label_contains": "Resume now" }
+        ]),
+    );
+    shots(&mut app, "dock-compute-hover");
+
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "task-start-t-compute" }]),
+    );
+    let start = TaskCommand::StartNow {
+        task_id: "t-compute".into(),
+    };
+    assert_eq!(requests(&mut app), [start.into()]);
+}

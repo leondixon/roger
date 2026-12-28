@@ -326,6 +326,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::ThreadProposalUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
+            | OrchEvent::WorkerPairCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. } => None,
@@ -1257,9 +1258,10 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
     let mut lines = vec![
         "## Roger Orchestrator Context".to_string(),
         format!(
-            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatch_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup) in the user's Card Deck. There is NO normal multi-chat flow here."
+            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatch_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup, Pair worker) in the user's Card Deck. There is NO normal multi-chat flow here."
         ),
         "- **MCP servers & integrations:** When the user asks to add, connect, set up, change or remove an MCP server or integration, call `mcp_setup_open` and reply in 1 sentence. Do not spawn a thread or research it, and never ask for keys: the card handles all of that.".to_string(),
+        "- **Remote workers & pairing:** When pairing or updating a remote worker node (or when given a worker URL / pairing token), call `worker_pair_open` to open a one-click Pair Worker card in the Card Deck and reply in 1 sentence. Never echo raw `rgw_...` pairing tokens back into replies.".to_string(),
         "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a slot, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
         "- **Reply in 1 short sentence max** for routine task dispatches, echoing the resolved route returned by `task_spawn` (e.g., `Started medium · bounded_feature -> sonnet-medium: Add discount codes.`). Avoid multi-paragraph narration for routine launches.".to_string(),
@@ -1349,6 +1351,146 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         }
     }
 
+    let settings = state.db.get_settings().unwrap_or_default();
+    let workers = state.db.list_worker_nodes().unwrap_or_default();
+    let routing_instructions = settings.node_routing_instructions.trim();
+    if !workers.is_empty() || !routing_instructions.is_empty() {
+        let hw = crate::runtime::compute_monitor::local_hardware_profile();
+        let mut local_specs = vec![format!("{}/{}", hw.os, hw.arch)];
+        if let Some(gpu) = hw
+            .gpu_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(vram) = hw.gpu_vram_mb.filter(|&v| v > 0) {
+                local_specs.push(format!(
+                    "GPU: {gpu} ({})",
+                    crate::runtime::compute_monitor::format_vram_mb(vram)
+                ));
+            } else {
+                local_specs.push(format!("GPU: {gpu}"));
+            }
+        }
+        if let Some(cpu) = hw
+            .cpu_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            local_specs.push(format!("CPU: {cpu}"));
+        }
+        if hw.ram_total_gb > 0.0 {
+            local_specs.push(format!("{:.0}GB RAM", hw.ram_total_gb));
+        }
+        if hw.cpu_cores > 0 {
+            local_specs.push(format!("{} cores", hw.cpu_cores));
+        }
+
+        lines.push(String::new());
+        lines.push("### Remote Machines & Node Routing".to_string());
+        lines.push(format!(
+            "- Auto routing mode: `{}`",
+            settings.node_routing_mode.as_str()
+        ));
+        lines.push(
+            "- Available execution nodes (pass `requested_node_id` on `task_spawn` / `task_spawn_subthreads`):"
+                .to_string(),
+        );
+        lines.push(format!(
+            "  - `local` — This machine ({})",
+            local_specs.join(", ")
+        ));
+
+        for w in &workers {
+            let status = if !w.enabled {
+                "disabled"
+            } else {
+                w.status.as_str()
+            };
+            let mut parts = vec![status.to_string()];
+            match (
+                w.capabilities
+                    .os
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                w.capabilities
+                    .arch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                (Some(os), Some(arch)) => parts.push(format!("{os}/{arch}")),
+                (Some(os), None) => parts.push(os.to_string()),
+                (None, Some(arch)) => parts.push(arch.to_string()),
+                (None, None) => {}
+            }
+            if let Some(gpu) = w
+                .capabilities
+                .gpu_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(vram) = w.capabilities.gpu_vram_mb.filter(|&v| v > 0) {
+                    parts.push(format!(
+                        "GPU: {gpu} ({})",
+                        crate::runtime::compute_monitor::format_vram_mb(vram)
+                    ));
+                } else {
+                    parts.push(format!("GPU: {gpu}"));
+                }
+            }
+            if let Some(cpu) = w
+                .capabilities
+                .cpu_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(format!("CPU: {cpu}"));
+            }
+            if w.telemetry.ram_total_gb > 0.0 {
+                parts.push(format!("{:.0}GB RAM", w.telemetry.ram_total_gb));
+            }
+            let max_slots = super::nodes::effective_max_slots(w);
+            parts.push(format!("slots: {}/{max_slots}", w.telemetry.active_slots));
+            if let Some(gpu_pct) = w.telemetry.gpu_pct {
+                parts.push(format!("gpu: {gpu_pct:.0}%"));
+            }
+            let avail_agents: Vec<&str> = w
+                .capabilities
+                .agents
+                .iter()
+                .filter(|a| a.available)
+                .map(|a| a.id.as_str())
+                .collect();
+            if !avail_agents.is_empty() {
+                parts.push(format!("agents: {}", avail_agents.join(", ")));
+            }
+            lines.push(format!(
+                "  - `{}` — {} ({})",
+                w.id,
+                w.name,
+                parts.join(", ")
+            ));
+        }
+
+        if !routing_instructions.is_empty() {
+            lines.push(
+                "- User machine routing instructions (pass the best-matching node's exact ID — e.g. `node_...` or `\"local\"` — even if it is currently offline; Roger will automatically evaluate the 2nd-best online machine and ask the user for approval before running elsewhere. Omit `requested_node_id` or pass `\"auto\"` when no rule prefers a specific machine):"
+                    .to_string(),
+            );
+            lines.push(format!("\"\"\"\n{routing_instructions}\n\"\"\""));
+        } else {
+            lines.push(
+                "- Pass `requested_node_id` (`\"local\"`, `\"auto\"`, or a `node_...` ID) when the user explicitly requests a specific machine; otherwise omit it or pass `\"auto\"`."
+                    .to_string(),
+            );
+        }
+    }
+
     lines.extend([
         String::new(),
         "### Orchestrator MCP Tools (`roger-orchestrator`)".to_string(),
@@ -1356,6 +1498,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_block`, `task_unblock`".to_string(),
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
+        "- Remote workers: `worker_pair_open`".to_string(),
         "- Models & presets: `models_get`, `models_update`, `models_preset_manage`".to_string(),
         "- Status: `status_get` reads what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions a thread or a Linear issue, write it as `[Name](status:<id>)` (`[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Not in Slack or Linear posts, where it shows as a raw link.".to_string(),
         "- Artifact links: when your reply, a card or a document mentions a thread's artifact, link the words the first time they appear, using natural words, not the artifact's title, with the artifact's id, which `task_get` returns: `[the events board](artifact:oart_…)`. A `ref` set on an artifact (`[the events board](artifact:events-board)`) only works in that thread's own cards and documents; reuse it when you publish a newer version. For something not attached to a thread, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string(),
@@ -1850,6 +1993,109 @@ mod tests {
         assert!(attached.contains("### Repository Domain Map: Repo2"));
         assert!(attached.contains("### Repository Domain Map: Repo3"));
         assert!(!attached.contains("### Repository Domain Map: Repo4"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn orchestrator_context_renders_remote_machines_and_routing_instructions() {
+        use crate::models::{NodeRoutingMode, PatchSettingsReq};
+        use crate::worker::protocol::{
+            WorkerAgentCapability, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus,
+            WorkerTelemetry,
+        };
+
+        let tmp = std::env::temp_dir().join(format!("roger-bus-nodes-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp).unwrap();
+        let agents = AgentRegistry::open(&tmp).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+
+        let empty_ctx = build_orchestrator_context_block(&state).await;
+        assert!(!empty_ctx.contains("### Remote Machines & Node Routing"));
+
+        state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: "node_gpu_box".to_string(),
+                name: "Omarchy GPU".to_string(),
+                tailscale_url: "https://omarchy.ts.net".to_string(),
+                token_secret_key: "worker/node_gpu_box/token".to_string(),
+                enabled: true,
+                auto_sync_configs: true,
+                routing_priority: 10,
+                max_slots_override: Some(4),
+                status: WorkerNodeStatus::Online,
+                capabilities: WorkerCapabilities {
+                    agents: vec![
+                        WorkerAgentCapability {
+                            id: "claude".to_string(),
+                            available: true,
+                            version: None,
+                            logged_in: true,
+                        },
+                        WorkerAgentCapability {
+                            id: "codex".to_string(),
+                            available: false,
+                            version: None,
+                            logged_in: false,
+                        },
+                    ],
+                    max_concurrent_tasks: 2,
+                    os: Some("linux".to_string()),
+                    arch: Some("x86_64".to_string()),
+                    cpu_model: Some("Ryzen 9 7950X".to_string()),
+                    gpu_model: Some("RTX 4090".to_string()),
+                    gpu_vram_mb: Some(24576),
+                    ..Default::default()
+                },
+                telemetry: WorkerTelemetry {
+                    gpu_pct: Some(37.4),
+                    ram_total_gb: 64.0,
+                    active_slots: 1,
+                    ..Default::default()
+                },
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: None,
+                last_error: None,
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+            })
+            .unwrap();
+
+        let workers_only_ctx = build_orchestrator_context_block(&state).await;
+        let routing_idx = workers_only_ctx
+            .find("### Remote Machines & Node Routing")
+            .expect("routing section should be present");
+        let tools_idx = workers_only_ctx
+            .find("### Orchestrator MCP Tools (`roger-orchestrator`)")
+            .expect("tools section should be present");
+        assert!(routing_idx < tools_idx);
+        assert!(workers_only_ctx.contains("- Auto routing mode: `balanced`"));
+        assert!(workers_only_ctx.contains("- `local` — This machine ("));
+        assert!(workers_only_ctx.contains(
+            "- `node_gpu_box` — Omarchy GPU (online, linux/x86_64, GPU: RTX 4090 (24GB), CPU: Ryzen 9 7950X, 64GB RAM, slots: 1/4, gpu: 37%, agents: claude)"
+        ));
+        assert!(workers_only_ctx.contains(
+            "- Pass `requested_node_id` (`\"local\"`, `\"auto\"`, or a `node_...` ID) when the user explicitly requests a specific machine"
+        ));
+
+        state
+            .db
+            .patch_settings(PatchSettingsReq {
+                node_routing_mode: Some(NodeRoutingMode::PreferWorkers),
+                node_routing_instructions: Some(
+                    "  Send 3D and Blender work to Omarchy GPU.  ".to_string(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let with_instructions_ctx = build_orchestrator_context_block(&state).await;
+        assert!(with_instructions_ctx.contains("- Auto routing mode: `prefer_workers`"));
+        assert!(with_instructions_ctx.contains("- User machine routing instructions (pass the best-matching node's exact ID"));
+        assert!(with_instructions_ctx.contains("\"\"\"\nSend 3D and Blender work to Omarchy GPU.\n\"\"\""));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

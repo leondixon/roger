@@ -12,6 +12,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/workers", get(api_list_workers))
         .route("/api/workers/pair", post(api_pair_worker))
+        .route("/api/workers/evaluate-routing", post(api_evaluate_worker_routing))
         .route("/api/workers/sync-all", post(api_sync_all_workers))
         .route(
             "/api/workers/{id}",
@@ -123,6 +124,18 @@ async fn api_sync_worker_config(
         Err(e) if e.contains("not found") => err_resp(StatusCode::NOT_FOUND, e),
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+async fn api_evaluate_worker_routing(State(state): State<AppState>) -> Response {
+    crate::coordination::orchestrator::node_routing::spawn_stack_routing_evaluation(
+        state,
+        "manual".to_string(),
+    );
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "ok": true, "started": true })),
+    )
+        .into_response()
 }
 
 async fn api_sync_all_workers(

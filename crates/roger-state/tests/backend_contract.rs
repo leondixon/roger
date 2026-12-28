@@ -275,6 +275,7 @@ fn reads(project_id: &str, chat_id: &str) -> Vec<ApiCommand> {
         RunCommand::ListSandboxes {}.into(),
         WorkerCommand::Compute {}.into(),
         WorkerCommand::List {}.into(),
+        WorkerCommand::ListPairCards {}.into(),
     ]
 }
 

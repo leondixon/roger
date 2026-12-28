@@ -75,6 +75,8 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
             git_dirty: None,
             protocol_version: None,
             can_self_update: None,
+            can_git_update: None,
+            ..Default::default()
         },
         telemetry: WorkerTelemetry {
             cpu_pct: 5.0,

@@ -919,6 +919,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: McpSetupUpdate,
     },
+    WorkerPairCardUpdated {
+        #[serde(flatten)]
+        update: roger_protocol::WorkerPairCardUpdate,
+    },
     WakeupStatus {
         text: String,
     },
@@ -966,6 +970,7 @@ impl OrchEvent {
             Self::ThreadProposalUpdated { .. } => "thread_proposal_updated",
             Self::PlanExplainerStatus { .. } => "plan_explainer_status",
             Self::McpSetupUpdated { .. } => "mcp_setup_updated",
+            Self::WorkerPairCardUpdated { .. } => "worker_pair_card_updated",
             Self::WakeupStatus { .. } => "wakeup_status",
             Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
             Self::ProjectOriginStatus { .. } => "project_origin_status",
@@ -1002,6 +1007,7 @@ impl OrchEvent {
             Self::TaskActivitySummaryUpdated { summary } => Some(summary.task_id.as_str()),
             Self::ThreadProposalUpdated { proposal } => proposal.spawned_task_id.as_deref(),
             Self::McpSetupUpdated { .. }
+            | Self::WorkerPairCardUpdated { .. }
             | Self::WakeupStatus { .. }
             | Self::StandaloneChatUpdated { .. }
             | Self::ProjectOriginStatus { .. } => None,
@@ -1022,6 +1028,7 @@ impl OrchEvent {
                 | Self::ThreadProposalUpdated { .. }
                 | Self::PlanExplainerStatus { .. }
                 | Self::McpSetupUpdated { .. }
+                | Self::WorkerPairCardUpdated { .. }
                 | Self::WakeupStatus { .. }
                 | Self::TaskTestRunUpdated { .. }
                 | Self::ProjectOriginStatus { .. }

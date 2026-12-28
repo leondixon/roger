@@ -334,7 +334,38 @@ fn tag(text: &str, color: Color, tooltip: Option<&str>) -> Element {
     tag
 }
 
-fn badges(dock: &Dock<'_, '_>, task: &OrchTask) -> Vec<Element> {
+fn compute_resume_badge(ctx: &RenderCtx<'_>, task: &OrchTask, busy: bool) -> Element {
+    let tokens = ctx.tokens;
+    let id = format!("task-start-{}", task.id);
+    let active = ctx.is_hovered(&id) || ctx.is_focused(&id);
+    let tooltip = "Resume now (override compute pause for this turn)";
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(tooltip)
+        .with_tooltip(tooltip)
+        .with_action(DockAction::StartNow(task.id.clone()).into())
+        .with_disabled(busy)
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .h(16.0)
+                .px(5.0)
+                .gap(3.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.warning.with_alpha(if active { 0.28 } else { 0.20 }))
+        .with_border(Border::new(
+            1.0,
+            tokens.warning.with_alpha(if active { 0.72 } else { 0.48 }),
+        ))
+        .with_radius(4.0)
+        .child(Element::icon(IconKind::Play, tokens.warning, 8.0))
+        .child(label("Resume now", 10.0, FontWeight::SemiBold, tokens.warning))
+}
+
+fn badges(dock: &Dock<'_, '_>, task: &OrchTask, open_row: bool) -> Vec<Element> {
     let tokens = dock.ctx.tokens;
     let open = task.merged_at.as_deref().is_none_or(str::is_empty)
         && task.acknowledged_at.as_deref().is_none_or(str::is_empty);
@@ -368,7 +399,15 @@ fn badges(dock: &Dock<'_, '_>, task: &OrchTask) -> Vec<Element> {
         badges.push(tag(&badge.label, color, Some(&badge.detail)));
     }
     if is_compute_paused_task(task) {
-        badges.push(tag("Paused · Compute", tokens.warning, None));
+        if open_row {
+            badges.push(compute_resume_badge(
+                dock.ctx,
+                task,
+                dock.ctx.state.is_thread_busy(&task.id),
+            ));
+        } else {
+            badges.push(tag("Paused · Compute", tokens.warning, None));
+        }
     }
     if let Some(node) = task.node_name.as_deref().filter(|name| !name.is_empty()) {
         badges.push(tag(
@@ -615,7 +654,6 @@ fn resting_pill(
     let busy = ctx.state.is_thread_busy(&task.id);
     let has_card = dock.threads.card_index(&task.id).is_some();
     let blocked = section == ThreadDockSection::Blocked;
-    let queued = section == ThreadDockSection::Queued;
     let resumable = can_resume(task, has_card);
     if blocked {
         let id = &task.id;
@@ -633,9 +671,6 @@ fn resting_pill(
             },
             false,
         ));
-    }
-    if queued {
-        return Some(start_now(ctx, task, busy, 4.0));
     }
     if let Some(merge) = merge_pill(ctx, task) {
         return Some(merge);
@@ -675,7 +710,7 @@ fn hover_actions(
             },
             busy,
         ));
-    } else if queued {
+    } else if queued && !is_compute_paused_task(task) {
         shown.push(start_now(ctx, task, busy, 2.0));
     } else if can_cancel_merge(task) {
         shown.push(pill(
@@ -1175,7 +1210,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
     let (ticket, title) = title_parts(dock, task);
     let line = Line {
         task,
-        badges: badges(dock, task),
+        badges: badges(dock, task, open_row),
         ticket,
         title,
         detail: meta(dock, section, task, &open_subs)
@@ -1222,47 +1257,101 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             } else {
                 blend(base_bg, tokens.text_primary, 0.045)
             };
-            let fade_strip = |alpha: f32, w: f32| {
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
-                    .with_background(fade_bg.with_alpha(alpha))
+            let mut overlay = if section == ThreadDockSection::Queued
+                && !is_compute_paused_task(task)
+            {
+                let mut actions = row_actions;
+                let pill_shadow = Shadow {
+                    offset_x: 0.0,
+                    offset_y: 2.0,
+                    blur: 10.0,
+                    spread: 2.0,
+                    color: tokens.shadow_pop,
+                };
+                let pill_surface = blend(base_bg, tokens.text_primary, 0.06);
+                if let Some(first) = actions.first_mut() {
+                    let active = ctx.is_hovered(&format!("task-start-{}", task.id))
+                        || ctx.is_focused(&format!("task-start-{}", task.id));
+                    first.background = Some(blend(
+                        base_bg,
+                        tokens.warning,
+                        if active { 0.26 } else { 0.18 },
+                    ));
+                    first.shadow = Some(pill_shadow);
+                }
+                if let Some(second) = actions.get_mut(1) {
+                    let active = ctx.is_hovered(&format!("task-end-{}", task.id))
+                        || ctx.is_focused(&format!("task-end-{}", task.id));
+                    second.background = Some(if active {
+                        tokens.bg_surface_hover
+                    } else {
+                        pill_surface
+                    });
+                    second.border = Some(Border::new(1.0, tokens.border_subtle));
+                    second.shadow = Some(Shadow {
+                        offset_x: 0.0,
+                        offset_y: 2.0,
+                        blur: 8.0,
+                        spread: 1.0,
+                        color: tokens.shadow_pop,
+                    });
+                }
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(0.0),
+                                Some(4.0),
+                                Some(0.0),
+                                None,
+                            ))
+                            .gap(2.0)
+                            .align(Align::Center),
+                    )
+                    .children(actions)
+            } else {
+                let fade_strip = |alpha: f32, w: f32| {
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
+                        .with_background(fade_bg.with_alpha(alpha))
+                };
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(0.0),
+                                Some(3.0),
+                                Some(0.0),
+                                None,
+                            ))
+                            .align(Align::Center),
+                    )
+                    .child(fade_strip(0.08, 2.0))
+                    .child(fade_strip(0.23, 2.0))
+                    .child(fade_strip(0.38, 2.0))
+                    .child(fade_strip(0.54, 2.0))
+                    .child(fade_strip(0.69, 2.0))
+                    .child(fade_strip(0.85, 2.0))
+                    .child(fade_strip(0.96, 1.0))
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .h(22.0)
+                                    .padding(Edges::new(0.0, 0.0, 0.0, 3.0))
+                                    .gap(1.0)
+                                    .align(Align::Center),
+                            )
+                            .with_background(fade_bg)
+                            .with_radii(roger_core::CornerRadii {
+                                tl: 0.0,
+                                tr: tokens.radius_sm,
+                                br: tokens.radius_sm,
+                                bl: 0.0,
+                            })
+                            .children(row_actions),
+                    )
             };
-            let mut overlay = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .pos_absolute(AbsoluteInset::new(
-                            Some(0.0),
-                            Some(3.0),
-                            Some(0.0),
-                            None,
-                        ))
-                        .align(Align::Center),
-                )
-                .child(fade_strip(0.08, 2.0))
-                .child(fade_strip(0.23, 2.0))
-                .child(fade_strip(0.38, 2.0))
-                .child(fade_strip(0.54, 2.0))
-                .child(fade_strip(0.69, 2.0))
-                .child(fade_strip(0.85, 2.0))
-                .child(fade_strip(0.96, 1.0))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(
-                            LayoutStyle::row()
-                                .h(22.0)
-                                .padding(Edges::new(0.0, 0.0, 0.0, 3.0))
-                                .gap(1.0)
-                                .align(Align::Center),
-                        )
-                        .with_background(fade_bg)
-                        .with_radii(roger_core::CornerRadii {
-                            tl: 0.0,
-                            tr: tokens.radius_sm,
-                            br: tokens.radius_sm,
-                            bl: 0.0,
-                        })
-                        .children(row_actions),
-                );
             if hover_t < 0.999 {
                 overlay = overlay.with_effects(hover_t, 0.0, 0.0);
             }

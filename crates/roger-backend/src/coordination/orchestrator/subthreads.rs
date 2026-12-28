@@ -234,12 +234,7 @@ async fn create_subthread(
     parent: &OrchTask,
     spec: SubthreadSpec,
 ) -> Result<OrchTask, String> {
-    let parent_is_projectless = parent
-        .project_id
-        .as_deref()
-        .map(str::trim)
-        .is_none_or(str::is_empty);
-    let inherited_requested_node = if !parent.is_turbo_lead() && parent_is_projectless {
+    let inherited_requested_node = if !parent.is_turbo_lead() {
         parent
             .node_id
             .as_deref()

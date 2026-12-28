@@ -962,7 +962,8 @@ fn a_passage_of_an_artifact_can_also_be_quoted_to_the_thread() {
     frame(&mut harness);
     pick_words(&mut harness, "Add a flush");
     shoot(&mut harness, "selection-artifact");
-    assert!(shown(&mut harness, "artifact-quote"));
+    assert!(shown(&mut harness, "artifact-annotate"));
+    assert!(shown(&mut harness, "selection-quote"));
     click(&mut harness, "selection-quote");
     frame(&mut harness);
     assert!(harness.state().inspector_input_text.contains('“'));
@@ -1017,7 +1018,7 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
             "- Stopped GitHub-style markdown callouts (`[!TIP]`) from triggering false errors.",
             "- Preserved accessible callout labels while keeping real error banners reported.",
             "",
-            "### Domains & Subdomains",
+            "### Data Contracts",
             "- **Shared Packages / Roger Kit** — Callout blocks now use `Role::Region`.",
             "",
             "> [!TIP]",
@@ -1537,4 +1538,169 @@ fn card_eyebrows_and_unblocked_strip_are_selectable() {
         .expect("unblocked note selection")
         .text
         .contains("Resume once metrics land."));
+}
+
+#[test]
+fn decision_note_input_matches_flat_option_rows() {
+    let shot_dir = std::env::var_os("ROGER_TEST_SHOT_DIR").map(std::path::PathBuf::from);
+    let maybe_shot = |h: &mut Harness, name: &str| {
+        if let Some(dir) = &shot_dir {
+            std::fs::create_dir_all(dir).unwrap();
+            h.shot_png(dir.join(format!("{name}.png"))).unwrap();
+        }
+    };
+
+    let mut state = live();
+    state.tasks = vec![OrchTask {
+        id: "task-d".into(),
+        title: "Basket storage".into(),
+        ..Default::default()
+    }];
+    state.decisions = vec![OrchDecision {
+        id: "dec-1".into(),
+        task_id: "task-d".into(),
+        kind: "decision".into(),
+        status: "pending".into(),
+        title: "Keep the basket".into(),
+        question: "Where should the basket live?".into(),
+        options: vec![
+            OrchDecisionOption {
+                id: "o1".into(),
+                label: "localStorage".into(),
+                description: Some("Survives closing the tab.".into()),
+                recommended: true,
+            },
+            OrchDecisionOption {
+                id: "o2".into(),
+                label: "sessionStorage".into(),
+                description: Some("Clears when the tab closes.".into()),
+                recommended: false,
+            },
+        ],
+        ..Default::default()
+    }];
+
+    let mut h = harness(state);
+    dispatch(&mut h, UiAction::SetCanvasMode(CanvasMode::Cards));
+    let f = frame(&mut h);
+    let option = f
+        .ui_tree
+        .find_by_test_id("option-dec-1-o1")
+        .expect("decision option row");
+    let other = f
+        .ui_tree
+        .find_by_test_id("option-dec-1-other")
+        .expect("something else option row");
+    let dock = f
+        .ui_tree
+        .find_by_test_id("decision-note-dock")
+        .expect("decision note dock");
+    let send = f
+        .ui_tree
+        .find_by_test_id("note:dec-1-send")
+        .expect("decision note send button");
+    let attach = f
+        .ui_tree
+        .find_by_test_id("note:dec-1-attach")
+        .expect("decision note attach button");
+
+    assert!((dock.bounds.x - option.bounds.x).abs() < 1.0);
+    assert!((dock.bounds.width - option.bounds.width).abs() < 1.0);
+    assert!(other.bounds.bottom() <= dock.bounds.y + 1.0);
+    assert!(send.disabled);
+    assert!(!attach.disabled);
+    maybe_shot(&mut h, "decision-idle-dark");
+
+    h.hover_test_id("note:dec-1").unwrap();
+    frame(&mut h);
+    maybe_shot(&mut h, "decision-hover-dark");
+
+    click(&mut h, "note:dec-1");
+    frame(&mut h);
+    maybe_shot(&mut h, "decision-focus-dark");
+
+    h.type_text("Prefer localStorage with a 7-day expiry.").unwrap();
+    let f = frame(&mut h);
+    let send = f
+        .ui_tree
+        .find_by_test_id("note:dec-1-send")
+        .expect("decision note send button");
+    assert!(!send.disabled);
+    maybe_shot(&mut h, "decision-typed-dark");
+
+    dispatch(&mut h, UiAction::SetTheme(ThemeMode::Light));
+    frame(&mut h);
+    maybe_shot(&mut h, "decision-typed-light");
+
+    let mut plan_state = live();
+    plan_state.tasks = vec![OrchTask {
+        id: "task-q".into(),
+        title: "Gift wrap".into(),
+        ..Default::default()
+    }];
+    plan_state.decisions = vec![OrchDecision {
+        id: "plan-q".into(),
+        task_id: "task-q".into(),
+        kind: "plan".into(),
+        status: "pending".into(),
+        title: "Gift wrap plan".into(),
+        summary: "Add wrapping fee after discount.".into(),
+        questions: vec![OrchDecisionQuestion {
+            id: "q1".into(),
+            prompt: "What should wrapping cost?".into(),
+            section_heading: Some("Price".into()),
+            options: vec![
+                OrchDecisionOption {
+                    id: "o1".into(),
+                    label: "Two pounds".into(),
+                    description: Some("Flat fee added at checkout.".into()),
+                    recommended: true,
+                },
+                OrchDecisionOption {
+                    id: "o2".into(),
+                    label: "Free".into(),
+                    description: None,
+                    recommended: false,
+                },
+            ],
+            allow_custom: true,
+        }],
+        ..Default::default()
+    }];
+
+    let mut ph = harness(plan_state);
+    dispatch(&mut ph, UiAction::SetCanvasMode(CanvasMode::Cards));
+    dispatch(&mut ph, UiAction::SetPlanStep(1));
+    let f = frame(&mut ph);
+    let option = f
+        .ui_tree
+        .find_by_test_id("option-plan-q-o1")
+        .expect("plan decision option row");
+    let other = f
+        .ui_tree
+        .find_by_test_id("option-plan-q-other")
+        .expect("plan something else option row");
+    let dock = f
+        .ui_tree
+        .find_by_test_id("plan-note-dock")
+        .expect("plan note dock");
+    let send = f
+        .ui_tree
+        .find_by_test_id("step-note:plan-q:q1-send")
+        .expect("plan step note send button");
+
+    assert!((dock.bounds.x - option.bounds.x).abs() < 1.0);
+    assert!((dock.bounds.width - option.bounds.width).abs() < 1.0);
+    assert!(other.bounds.bottom() <= dock.bounds.y + 1.0);
+    assert!(send.disabled);
+    maybe_shot(&mut ph, "plan-decision-idle-dark");
+
+    click(&mut ph, "step-note:plan-q:q1");
+    ph.type_text("Include gift receipt too.").unwrap();
+    let f = frame(&mut ph);
+    let send = f
+        .ui_tree
+        .find_by_test_id("step-note:plan-q:q1-send")
+        .expect("plan step note send button");
+    assert!(!send.disabled);
 }

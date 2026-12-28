@@ -29,6 +29,8 @@ pub struct WorkerConfigFile {
     pub max_concurrent_tasks: u32,
     #[serde(default = "default_max_heavy")]
     pub max_heavy_commands: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_dir: Option<PathBuf>,
 }
 
 fn default_max_tasks() -> u32 {
@@ -237,6 +239,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         token_path: token_path.clone(),
         max_concurrent_tasks: default_max_tasks(),
         max_heavy_commands: default_max_heavy(),
+        source_dir: None,
     };
     save_config(&config_path, &cfg)?;
 
@@ -526,6 +529,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         max_heavy_commands,
         register_mock_agent: false,
         update_target: Some(crate::worker::self_update::UpdateTarget::this_program()?),
+        source_dir: file_cfg.and_then(|c| c.source_dir),
     };
 
     tokio::runtime::Builder::new_multi_thread()

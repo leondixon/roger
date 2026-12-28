@@ -8,7 +8,7 @@ use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
-use roger_core::{McpCardAction, ResultsAction};
+use roger_core::{McpCardAction, ResultsAction, WorkerPairCardAction};
 use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +26,7 @@ pub enum DeckCardKind {
     Chat,
     Reply,
     McpSetup,
+    WorkerPair,
     Results,
     Plan,
     Decision,
@@ -44,6 +45,7 @@ impl DeckCardKind {
             Self::Chat => "Chat",
             Self::Reply => "Reply",
             Self::McpSetup => "MCP setup",
+            Self::WorkerPair => "Pair worker",
             Self::Results => "Results",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
@@ -61,7 +63,7 @@ impl DeckCardKind {
         match self {
             Self::Chat => 0,
             Self::Reply => 1,
-            Self::McpSetup => 2,
+            Self::McpSetup | Self::WorkerPair => 2,
             Self::Results | Self::Plan | Self::Decision => 3,
             Self::Permission => 4,
             Self::Approval => 5,
@@ -502,6 +504,33 @@ impl AppState {
             ));
         }
 
+        for (at, pair_card) in (0_i64..).zip(&self.features.settings.worker_pair_cards) {
+            let card_id = format!("worker_pair:{}", pair_card.id);
+            let title = if pair_card.name.trim().is_empty() {
+                DeckCardKind::WorkerPair.label().to_string()
+            } else {
+                pair_card.name.clone()
+            };
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::WorkerPair,
+                task_id: String::new(),
+                ticket_number: 0,
+                decision_id: None,
+                title,
+                subtitle: DeckCardKind::WorkerPair.label().to_string(),
+                summary: String::new(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::WorkerPair.sort_rank(),
+                at,
+                String::new(),
+                card_id,
+                card,
+            ));
+        }
+
         entries.sort_by_key(|a| a.0);
 
         entries.into_iter().map(|(_, _, _, _, card)| card).collect()
@@ -654,6 +683,12 @@ impl AppState {
             (DeckCardKind::McpSetup, _) => {
                 return self
                     .apply_mcp_card(card.id.strip_prefix("mcp_setup:")?, McpCardAction::Dismiss);
+            }
+            (DeckCardKind::WorkerPair, _) => {
+                return self.apply_worker_pair_card(
+                    card.id.strip_prefix("worker_pair:")?,
+                    WorkerPairCardAction::Dismiss,
+                );
             }
             (DeckCardKind::Chat, _) => {
                 self.close_chat_card();

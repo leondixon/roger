@@ -406,6 +406,7 @@ pub(super) async fn start_or_hold(
         Ok(()) => None,
     };
 
+    let mut wait_offline_node: Option<(String, String)> = None;
     let wait = match WorkerNodeManager::select_node_for_task(
         state,
         &task,
@@ -426,7 +427,10 @@ pub(super) async fn start_or_hold(
             state.workers.record_dispatch(&node_id, task_id);
             None
         }
-        NodePlacement::WaitForNode { reason, .. } => Some(reason),
+        NodePlacement::WaitForNode { node_id, reason } => {
+            wait_offline_node = Some((node_id, reason.clone()));
+            Some(reason)
+        }
         NodePlacement::Local => local_err,
     };
 
@@ -448,7 +452,11 @@ pub(super) async fn start_or_hold(
     };
     store::hold_prompt(&state.db, task_id, &prompt)?;
     store::set_queued_start(&state.db, task_id, &start)?;
-    wait_in_line(state, task_id, &reason)
+    let queued_task = wait_in_line(state, task_id, &reason)?;
+    if let Some((node_id, wait_reason)) = wait_offline_node {
+        maybe_spawn_offline_fallback(state, task_id, &node_id, &wait_reason);
+    }
+    Ok(queued_task)
 }
 
 fn wait_in_line(state: &AppState, task_id: &str, reason: &str) -> Result<OrchTask, String> {
@@ -623,6 +631,7 @@ pub async fn admit_or_queue_task(
         )
         .err();
 
+    let mut wait_offline_node: Option<(String, String)> = None;
     let wait_reason = if let Some(ref task) = task {
         match WorkerNodeManager::select_node_for_task(
             state,
@@ -644,7 +653,10 @@ pub async fn admit_or_queue_task(
                 state.workers.record_dispatch(&node_id, task_id);
                 None
             }
-            NodePlacement::WaitForNode { reason, .. } => Some(reason),
+            NodePlacement::WaitForNode { node_id, reason } => {
+                wait_offline_node = Some((node_id, reason.clone()));
+                Some(reason)
+            }
             NodePlacement::Local => local_err,
         }
     } else {
@@ -658,6 +670,9 @@ pub async fn admit_or_queue_task(
             state
                 .orchestrator
                 .publish_event(state, OrchEvent::TaskUpdated { task });
+        }
+        if let Some((node_id, wait_reason)) = wait_offline_node {
+            maybe_spawn_offline_fallback(state, task_id, &node_id, &wait_reason);
         }
         return Ok(true);
     }
@@ -952,6 +967,99 @@ pub async fn release_next_compute_queued(state: &AppState) -> bool {
 
     state.compute.notify_change();
     true
+}
+
+pub async fn start_retargeted_queued_task(state: &AppState, task_id: &str) -> Result<bool, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let Some(task) = store::get_task(&state.db, task_id)? else {
+        return Ok(false);
+    };
+    if task.is_blocked() || state.orchestrator.is_task_busy(task_id).await {
+        return Ok(false);
+    }
+    if let Some(start) = store::queued_start(&state.db, task_id)? {
+        let started = start_held_or_wait(state, &task, &start).await?;
+        if started {
+            state.compute.notify_change();
+        }
+        return Ok(started);
+    }
+
+    let settings = state.db.get_settings().unwrap_or_default();
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let local_err = state
+        .compute
+        .evaluate_admission(&settings, turbo::running_here(state), false)
+        .err();
+    match WorkerNodeManager::select_node_for_task(
+        state,
+        &task,
+        project.as_ref(),
+        local_err.as_deref(),
+    ) {
+        NodePlacement::Remote(node_id) => {
+            if task.node_id.as_deref() != Some(node_id.as_str()) {
+                let _ = store::update_task(
+                    &state.db,
+                    &task.id,
+                    UpdateOrchTaskParams {
+                        node_id: Some(Some(node_id)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        NodePlacement::WaitForNode { reason, .. } => {
+            wait_in_line(state, &task.id, &reason)?;
+            return Ok(false);
+        }
+        NodePlacement::Local => {
+            if let Some(reason) = local_err {
+                wait_in_line(state, &task.id, &reason)?;
+                return Ok(false);
+            }
+        }
+    }
+    start_held(state, &task, false).await?;
+    state.compute.notify_change();
+    Ok(true)
+}
+
+fn maybe_spawn_offline_fallback(state: &AppState, task_id: &str, node_id: &str, _reason: &str) {
+    if node_id.eq_ignore_ascii_case("auto") || node_id.eq_ignore_ascii_case("local") {
+        return;
+    }
+    match state.db.get_worker_node(node_id) {
+        Ok(None) => {
+            super::node_routing::spawn_offline_fallback_evaluation(
+                state.clone(),
+                task_id.to_string(),
+                node_id.to_string(),
+                node_id.to_string(),
+            );
+        }
+        Ok(Some(node)) => {
+            let unavailable = !node.enabled
+                || matches!(
+                    node.status,
+                    crate::worker::protocol::WorkerNodeStatus::Offline
+                        | crate::worker::protocol::WorkerNodeStatus::Draining
+                )
+                || super::nodes::protocol_mismatch_version(&node).is_some();
+            if unavailable {
+                super::node_routing::spawn_offline_fallback_evaluation(
+                    state.clone(),
+                    task_id.to_string(),
+                    node.id,
+                    node.name,
+                );
+            }
+        }
+        Err(_) => {}
+    }
 }
 
 pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<OrchTask, String> {

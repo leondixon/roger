@@ -13,9 +13,36 @@ use std::time::Duration;
 
 pub const BUILD_HEADER: &str = "x-roger-build";
 pub const MAX_BUILD_BYTES: usize = 1024 * 1024 * 1024;
+pub const DEFAULT_ROGER_REPO_URL: &str = "https://github.com/leondixon/roger.git";
 pub const HUB_REBUILT_ERR: &str =
     "This Mac's Roger binary was rebuilt without restarting. Restart Roger here first, then retry.";
 const TRIAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerUpdatePlan {
+    PushBinary {
+        build_id: String,
+    },
+    RebuildFromGit {
+        target_commit: Option<String>,
+        target_key: String,
+    },
+}
+
+impl WorkerUpdatePlan {
+    pub fn target_id(&self) -> &str {
+        match self {
+            Self::PushBinary { build_id } => build_id.as_str(),
+            Self::RebuildFromGit { target_key, .. } => target_key.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitUpdateResult {
+    pub build_id: String,
+    pub commit: String,
+}
 
 #[derive(Clone)]
 pub struct UpdateTarget {
@@ -123,6 +150,21 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
+pub fn commits_match(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (non_empty(a), non_empty(b)) else {
+        return false;
+    };
+    if a.len() < 7 || b.len() < 7 {
+        return a.eq_ignore_ascii_case(b);
+    }
+    if !a.bytes().all(|c| c.is_ascii_hexdigit()) || !b.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return a.eq_ignore_ascii_case(b);
+    }
+    let a_lower = a.to_ascii_lowercase();
+    let b_lower = b.to_ascii_lowercase();
+    a_lower.starts_with(&b_lower) || b_lower.starts_with(&a_lower)
+}
+
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<&str>)> {
     let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
     let without_build = trimmed.split('+').next()?;
@@ -207,12 +249,6 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-pub fn wanted_build_id(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> Option<String> {
-    wanted_build_id_with(caps, hub, |target| {
-        builds::find_target_build(target).map(|b| b.sha256)
-    })
-}
-
 fn wanted_build_id_with(
     caps: &WorkerCapabilities,
     hub: &WorkerHubBuildInfo,
@@ -282,10 +318,14 @@ pub(crate) fn classify_mismatch_with(
     } else {
         let same_release_commit = worker_version.is_some()
             && worker_version == hub_version
-            && hub_commit.is_some()
-            && worker_commit == hub_commit
-            && neither_dirty;
-        return (!same_release_commit).then_some(WorkerMismatchKind::PlatformMismatch);
+            && commits_match(worker_commit, hub_commit)
+            && caps.git_dirty != Some(true);
+        if same_release_commit {
+            return None;
+        }
+        if caps.can_git_update != Some(true) {
+            return Some(WorkerMismatchKind::PlatformMismatch);
+        }
     }
 
     let worker_profile = non_empty(caps.build_profile.as_deref());
@@ -309,7 +349,7 @@ pub(crate) fn classify_mismatch_with(
         }
     }
 
-    let same_commit = worker_commit.is_some() && worker_commit == hub_commit;
+    let same_commit = commits_match(worker_commit, hub_commit);
     let different_profile =
         worker_profile.is_some() && hub_profile.is_some() && worker_profile != hub_profile;
     if same_commit && neither_dirty && different_profile {
@@ -339,8 +379,40 @@ pub(crate) fn classify_mismatch_with(
     Some(WorkerMismatchKind::DifferentBuild)
 }
 
-pub fn can_push_binary(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> bool {
-    caps.can_self_update != Some(false) && wanted_build_id(caps, hub).is_some()
+pub fn plan_worker_update(
+    caps: &WorkerCapabilities,
+    hub: &WorkerHubBuildInfo,
+) -> Option<WorkerUpdatePlan> {
+    plan_worker_update_with(caps, hub, |target| {
+        builds::find_target_build(target).map(|b| b.sha256)
+    })
+}
+
+pub(crate) fn plan_worker_update_with(
+    caps: &WorkerCapabilities,
+    hub: &WorkerHubBuildInfo,
+    find_build: impl Fn(&str) -> Option<String>,
+) -> Option<WorkerUpdatePlan> {
+    if caps.can_self_update == Some(false) {
+        return None;
+    }
+    if let Some(build_id) = wanted_build_id_with(caps, hub, find_build) {
+        return Some(WorkerUpdatePlan::PushBinary { build_id });
+    }
+    if caps.can_git_update == Some(true) {
+        let target_commit = non_empty(hub.commit.as_deref()).map(str::to_string);
+        let commit_part = target_commit.as_deref().unwrap_or("main");
+        let target_key = format!("git:{}:{commit_part}", hub.version.trim());
+        return Some(WorkerUpdatePlan::RebuildFromGit {
+            target_commit,
+            target_key,
+        });
+    }
+    None
+}
+
+pub fn can_update_worker(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> bool {
+    plan_worker_update(caps, hub).is_some()
 }
 
 pub fn missing_build_message(
@@ -363,6 +435,9 @@ fn missing_build_message_with(
         return None;
     }
     if find_build(&worker_target).is_some() {
+        return None;
+    }
+    if caps.can_git_update == Some(true) {
         return None;
     }
     let is_linux = caps
@@ -426,6 +501,231 @@ async fn try_and_swap(exe: &Path, next: &Path, bytes: &[u8]) -> Result<(), Strin
         fs::copy(exe, &previous).map_err(|e| at(&previous, e))?;
     }
     fs::rename(next, exe).map_err(|e| at(exe, e))
+}
+
+fn augmented_path_env() -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let cargo_bin = home.join(".cargo").join("bin");
+        if cargo_bin.is_dir() {
+            parts.push(cargo_bin.to_string_lossy().to_string());
+        }
+    }
+    if let Ok(existing) = std::env::var("PATH") {
+        if !existing.trim().is_empty() {
+            parts.push(existing);
+        }
+    }
+    parts.join(":")
+}
+
+pub fn is_valid_roger_repo(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        && dir
+            .join("crates")
+            .join("roger-backend")
+            .join("Cargo.toml")
+            .is_file()
+}
+
+pub fn detect_source_dir(
+    data_dir: &Path,
+    exe: &Path,
+    configured: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = configured.filter(|d| is_valid_roger_repo(d)) {
+        return Some(dir.to_path_buf());
+    }
+    if let Ok(env_dir) = std::env::var("ROGER_SOURCE_DIR") {
+        let path = PathBuf::from(env_dir.trim());
+        if !env_dir.trim().is_empty() && is_valid_roger_repo(&path) {
+            return Some(path);
+        }
+    }
+    for ancestor in exe.ancestors().skip(1) {
+        if is_valid_roger_repo(ancestor) {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    let managed = data_dir.join("roger-src");
+    if is_valid_roger_repo(&managed) {
+        return Some(managed);
+    }
+    if let Some(home) = dirs::home_dir() {
+        for candidate in [
+            home.join("roger"),
+            home.join("code").join("roger"),
+            home.join("src").join("roger"),
+        ] {
+            if is_valid_roger_repo(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn has_git_and_cargo() -> bool {
+    let path_env = augmented_path_env();
+    let has_tool = |bin: &str| {
+        std::process::Command::new(bin)
+            .arg("--version")
+            .env("PATH", &path_env)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    has_tool("git") && has_tool("cargo")
+}
+
+fn summarize_cmd_stderr(stdout: &[u8], stderr: &[u8]) -> String {
+    let err_text = String::from_utf8_lossy(stderr);
+    let out_text = String::from_utf8_lossy(stdout);
+    let source = if !err_text.trim().is_empty() {
+        err_text
+    } else {
+        out_text
+    };
+    let lines: Vec<&str> = source
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(12);
+    lines[start..].join("\n")
+}
+
+async fn run_cmd(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    path_env: &str,
+) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .env("PATH", path_env)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run `{program} {}`: {e}", args.join(" ")))?;
+    if !output.status.success() {
+        let summary = summarize_cmd_stderr(&output.stdout, &output.stderr);
+        return Err(format!(
+            "`{program} {}` failed ({}): {summary}",
+            args.join(" "),
+            output.status
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+pub async fn rebuild_from_git(
+    exe: &Path,
+    data_dir: &Path,
+    configured_source_dir: Option<&Path>,
+    branch: Option<&str>,
+    repo_url: Option<&str>,
+    running_commit: Option<&str>,
+    running_dirty: Option<bool>,
+) -> Result<GitUpdateResult, String> {
+    let path_env = augmented_path_env();
+    let branch = branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let managed_dir = data_dir.join("roger-src");
+    let source_dir = match detect_source_dir(data_dir, exe, configured_source_dir) {
+        Some(dir) => dir,
+        None => {
+            let url = repo_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_ROGER_REPO_URL);
+            if let Some(parent) = managed_dir.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            let dest = managed_dir.to_string_lossy().to_string();
+            run_cmd(
+                "git",
+                &["clone", "--branch", branch, "--single-branch", url, &dest],
+                None,
+                &path_env,
+            )
+            .await?;
+            managed_dir.clone()
+        }
+    };
+    let is_managed = source_dir == managed_dir;
+
+    run_cmd("git", &["fetch", "origin", branch], Some(&source_dir), &path_env).await?;
+    let remote_ref = format!("origin/{branch}");
+    let remote_sha = run_cmd(
+        "git",
+        &["rev-parse", "--short=12", &remote_ref],
+        Some(&source_dir),
+        &path_env,
+    )
+    .await?;
+
+    if commits_match(Some(&remote_sha), running_commit) && running_dirty != Some(true) {
+        return Err(format!(
+            "origin/{branch} ({remote_sha}) is already running on this worker."
+        ));
+    }
+
+    if !is_managed {
+        let dirty = run_cmd(
+            "git",
+            &["status", "--porcelain", "--untracked-files=no"],
+            Some(&source_dir),
+            &path_env,
+        )
+        .await?;
+        if !dirty.is_empty() {
+            return Err(format!(
+                "Source checkout at {} has uncommitted changes; commit or stash them before auto-updating.",
+                source_dir.display()
+            ));
+        }
+    }
+
+    run_cmd(
+        "git",
+        &["checkout", "-B", branch, &remote_ref],
+        Some(&source_dir),
+        &path_env,
+    )
+    .await?;
+
+    run_cmd(
+        "cargo",
+        &["build", "--release", "-p", "roger-backend", "--bin", "roger-backend"],
+        Some(&source_dir),
+        &path_env,
+    )
+    .await?;
+
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| source_dir.join("target"));
+    let built_bin = target_dir.join("release").join("roger-backend");
+    let bytes = fs::read(&built_bin)
+        .map_err(|e| format!("Cannot read rebuilt binary at {}: {e}", built_bin.display()))?;
+    let sha = fingerprint(&bytes);
+    install(exe, &bytes, &sha).await?;
+    Ok(GitUpdateResult {
+        build_id: sha,
+        commit: remote_sha,
+    })
 }
 
 #[cfg(test)]
@@ -515,5 +815,55 @@ mod tests {
             missing_build_message_with(&intel_mac, &hub, |_| None).as_deref(),
             Some("This Roger has no build for x86_64-apple-darwin.")
         );
+    }
+
+    #[test]
+    fn cross_platform_git_self_update_planning_and_classification() {
+        let mut hub = mac_hub();
+        hub.commit = Some("a52243219876".to_string());
+        hub.commit_epoch = Some(1_700_000_200);
+        hub.git_dirty = Some(true);
+
+        let mut linux_caps = WorkerCapabilities {
+            os: Some("linux".to_string()),
+            arch: Some("x86_64".to_string()),
+            target: Some("x86_64-unknown-linux-gnu".to_string()),
+            worker_version: Some("0.9.1".to_string()),
+            commit: Some("11112222".to_string()),
+            commit_epoch: Some(1_700_000_100),
+            build_id: Some("linux-sha-old".to_string()),
+            protocol_version: Some(WORKER_PROTOCOL_VERSION),
+            can_self_update: Some(true),
+            can_git_update: Some(true),
+            ..Default::default()
+        };
+
+        let no_builds = |_: &str| None;
+        assert_eq!(
+            classify_mismatch_with(&linux_caps, &hub, no_builds),
+            Some(WorkerMismatchKind::BuildMismatch)
+        );
+        assert_eq!(missing_build_message_with(&linux_caps, &hub, no_builds), None);
+        assert_eq!(
+            plan_worker_update_with(&linux_caps, &hub, no_builds),
+            Some(WorkerUpdatePlan::RebuildFromGit {
+                target_commit: Some("a52243219876".to_string()),
+                target_key: "git:0.9.1:a52243219876".to_string(),
+            })
+        );
+
+        let with_linux_build = |target: &str| {
+            (target == "x86_64-unknown-linux-gnu").then(|| "linux-sha-new".to_string())
+        };
+        assert_eq!(
+            plan_worker_update_with(&linux_caps, &hub, with_linux_build),
+            Some(WorkerUpdatePlan::PushBinary {
+                build_id: "linux-sha-new".to_string(),
+            })
+        );
+
+        linux_caps.commit = Some("a5224321".to_string());
+        linux_caps.commit_epoch = Some(1_700_000_200);
+        assert_eq!(classify_mismatch_with(&linux_caps, &hub, no_builds), None);
     }
 }

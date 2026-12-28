@@ -292,17 +292,22 @@ pub async fn spawn_orchestrator_task(
     )
     .map_err(SpawnTaskError::BadRequest)?;
 
-    let requested_node_id = req
+    let pending_launcher_node = req
+        .consume_pending_launcher_node
+        .then(|| state.workers.take_pending_launcher_node())
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let req_node = req
         .requested_node_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            req.consume_pending_launcher_node
-                .then(|| state.workers.take_pending_launcher_node())
-                .flatten()
-        });
+        .map(str::to_string);
+    let requested_node_id = match pending_launcher_node {
+        Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
+        pending => req_node.or(pending),
+    };
 
     let effective_node_target = requested_node_id
         .as_deref()
@@ -565,5 +570,103 @@ pub async fn spawn_orchestrator_task(
             blocked: false,
             linear_blockers: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use uuid::Uuid;
+
+    fn test_state(tag: &str) -> (AppState, PathBuf) {
+        let tmp = std::env::temp_dir().join(format!("roger-spawn-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = Database::open(&tmp).unwrap();
+        let agents = AgentRegistry::open(&tmp).unwrap();
+        let state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
+        (state, tmp)
+    }
+
+    #[tokio::test]
+    async fn explicit_launcher_pin_beats_dispatcher_requested_node_id() {
+        let (state, tmp) = test_state("pin-beats-req");
+        state
+            .workers
+            .set_pending_launcher_node(Some("node_pinned".to_string()));
+
+        let outcome = spawn_orchestrator_task(
+            &state,
+            SpawnTaskRequest {
+                title: "Pinned remote run".to_string(),
+                requested_node_id: Some("local".to_string()),
+                consume_pending_launcher_node: true,
+                start: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.task.requested_node_id.as_deref(), Some("node_pinned"));
+        assert!(state.workers.take_pending_launcher_node().is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn auto_or_unset_launcher_node_lets_dispatcher_requested_node_id_win() {
+        let (state, tmp) = test_state("auto-lets-req-win");
+
+        state
+            .workers
+            .set_pending_launcher_node(Some("auto".to_string()));
+        let from_auto = spawn_orchestrator_task(
+            &state,
+            SpawnTaskRequest {
+                title: "Dispatcher chosen over auto".to_string(),
+                requested_node_id: Some("node_gpu".to_string()),
+                consume_pending_launcher_node: true,
+                start: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(from_auto.task.requested_node_id.as_deref(), Some("node_gpu"));
+
+        let from_unset = spawn_orchestrator_task(
+            &state,
+            SpawnTaskRequest {
+                title: "Dispatcher chosen when unset".to_string(),
+                requested_node_id: Some("local".to_string()),
+                consume_pending_launcher_node: true,
+                start: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(from_unset.task.requested_node_id.as_deref(), Some("local"));
+
+        state
+            .workers
+            .set_pending_launcher_node(Some("auto".to_string()));
+        let fallback_auto = spawn_orchestrator_task(
+            &state,
+            SpawnTaskRequest {
+                title: "Fallback to pending auto".to_string(),
+                requested_node_id: None,
+                consume_pending_launcher_node: true,
+                start: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback_auto.task.requested_node_id.as_deref(), Some("auto"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

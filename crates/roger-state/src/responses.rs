@@ -1100,6 +1100,24 @@ impl AppState {
                 self.features.settings.worker_sync_results = reply.results;
                 self.workers = reply.workers;
             }
+            WorkerReply::EvaluateRouting(_) => {
+                self.set_success_toast("Evaluating machine stack…".to_string());
+            }
+            WorkerReply::ListPairCards(cards) => {
+                self.features.settings.worker_pair_cards = *cards;
+                self.prune_worker_pair_drafts();
+            }
+            WorkerReply::ProbePairCard(card) => {
+                self.worker_pair_replied(*card, false);
+            }
+            WorkerReply::SubmitPairCard(card) => {
+                self.worker_pair_replied(*card, true);
+            }
+            WorkerReply::DismissPairCard(_) => {
+                if let WorkerCommand::DismissPairCard { id } = command {
+                    self.forget_worker_pair_card(id);
+                }
+            }
         }
     }
 
@@ -1107,6 +1125,11 @@ impl AppState {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Mcp(command) = command {
             if self.mcp_failed(command, error.status) {
+                return true;
+            }
+        }
+        if let ApiCommand::Worker(command) = command {
+            if self.worker_pair_failed(command, &error.message) {
                 return true;
             }
         }
