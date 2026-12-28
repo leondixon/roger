@@ -1,0 +1,2332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Option B: Margin Markers + Bottom Chat Drawer</title>
+  <style>
+    :root {
+      --bg-sidebar: #08090a;
+      --bg-chat: #101012;
+      --bg-surface: #16171b;
+      --bg-surface-hover: #1e2026;
+      --bg-surface-active: #252730;
+      --bg-composer: #1c1d22;
+      --bg-elevated: #22242c;
+      --bg-selected: rgba(255, 255, 255, 0.065);
+      --border-subtle: rgba(255, 255, 255, 0.068);
+      --border-medium: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.20);
+      --text-primary: #eef0f2;
+      --text-strong: #f7f8f8;
+      --text-secondary: #9aa0a9;
+      --text-muted: #8b9099;
+      --amber: #d99b52;
+      --amber-soft: rgba(217, 155, 82, 0.13);
+      --amber-tint: rgba(217, 155, 82, 0.09);
+      --amber-tint-hover: rgba(217, 155, 82, 0.17);
+      --amber-tint-active: rgba(217, 155, 82, 0.22);
+      --amber-border: rgba(217, 155, 82, 0.38);
+      --indigo: #5e6ad2;
+      --indigo-hover: #4f5bc4;
+      --indigo-soft: rgba(94, 106, 210, 0.16);
+      --indigo-tint: rgba(94, 106, 210, 0.10);
+      --indigo-tint-hover: rgba(94, 106, 210, 0.18);
+      --indigo-tint-active: rgba(94, 106, 210, 0.24);
+      --indigo-border: rgba(94, 106, 210, 0.38);
+      --indigo-text: #8c95ee;
+      --focus-ring: #7b84e8;
+      --success: #3fb950;
+      --success-soft: rgba(63, 185, 80, 0.13);
+      --success-tint: rgba(63, 185, 80, 0.08);
+      --success-border: rgba(63, 185, 80, 0.34);
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --radius-pill: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+      --dur-fast: 100ms;
+      --dur-base: 180ms;
+      --dur-slow: 240ms;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: var(--bg-chat);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      background: var(--bg-chat);
+      position: relative;
+    }
+
+    .inspector-bar {
+      height: 40px;
+      flex-shrink: 0;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 10px;
+      user-select: none;
+    }
+
+    .inspector-left,
+    .inspector-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .kind-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 5px;
+      background: var(--bg-selected);
+      color: var(--text-secondary);
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      flex-shrink: 0;
+    }
+
+    .artifact-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-strong);
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .version-chip {
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 5px;
+      background: var(--bg-chat);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-subtle);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+      white-space: nowrap;
+    }
+
+    .pill-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-medium);
+      color: var(--text-primary);
+    }
+
+    .pill-btn.active {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
+    .pill-btn .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--amber);
+      flex-shrink: 0;
+    }
+
+    .doc-toolbar {
+      height: 38px;
+      flex-shrink: 0;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 10px;
+      user-select: none;
+    }
+
+    .toolbar-left,
+    .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .seg-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-chat);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .seg-tab:hover {
+      color: var(--text-primary);
+    }
+
+    .seg-tab.active {
+      background: var(--bg-surface-active);
+      color: var(--text-strong);
+    }
+
+    .file-path {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .toolbar-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-chat);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .toolbar-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-medium);
+      color: var(--text-primary);
+    }
+
+    .toolbar-btn.toggle-on {
+      color: var(--text-primary);
+      border-color: var(--border-medium);
+      background: var(--bg-surface-active);
+    }
+
+    .reading-stage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .doc-scroll {
+      flex: 1;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scroll-behavior: smooth;
+      padding: 16px 24px 80px;
+      transition: padding-bottom var(--dur-slow) cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .reading-stage.drawer-open .doc-scroll {
+      padding-bottom: 320px;
+    }
+
+    .doc-scroll::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    .doc-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .doc-scroll::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 4px;
+    }
+
+    .doc-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.16);
+    }
+
+    .doc-container {
+      width: 100%;
+      max-width: 752px;
+      margin: 0 auto;
+    }
+
+    .doc-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 58px;
+      column-gap: 14px;
+      align-items: stretch;
+      position: relative;
+    }
+
+    .doc-col {
+      min-width: 0;
+    }
+
+    .gutter-col {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      padding-left: 12px;
+      user-select: none;
+    }
+
+    .doc-header {
+      margin-bottom: 14px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .doc-eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .doc-eyebrow .mono-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .doc-h1 {
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.25;
+      color: var(--text-strong);
+      margin-bottom: 6px;
+    }
+
+    .doc-subtitle {
+      font-size: 13px;
+      line-height: 1.52;
+      color: var(--text-secondary);
+    }
+
+    .doc-callout {
+      margin-bottom: 16px;
+      padding: 9px 13px;
+      border-radius: var(--radius-md);
+      background: rgba(94, 106, 210, 0.07);
+      border: 1px solid rgba(94, 106, 210, 0.20);
+      border-left: 2.5px solid var(--indigo-text);
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--text-primary);
+    }
+
+    .doc-callout-label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--indigo-text);
+      margin-bottom: 3px;
+    }
+
+    .doc-h2 {
+      font-size: 14.5px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--text-strong);
+      margin-top: 16px;
+      margin-bottom: 7px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .doc-h2 .sec-num {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .doc-p {
+      font-size: 13px;
+      line-height: 1.62;
+      color: var(--text-primary);
+      margin-bottom: 12px;
+      border-radius: 5px;
+      transition: background var(--dur-fast) ease;
+    }
+
+    .doc-p code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      color: #d6dae4;
+    }
+
+    .doc-list {
+      margin: 4px 0 16px 18px;
+      font-size: 13.5px;
+      line-height: 1.66;
+      color: var(--text-primary);
+    }
+
+    .doc-list li {
+      margin-bottom: 6px;
+      padding-left: 3px;
+    }
+
+    .doc-list li strong {
+      color: var(--text-strong);
+      font-weight: 600;
+    }
+
+    .doc-code {
+      margin: 8px 0 18px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+    }
+
+    .doc-code-head {
+      height: 28px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    .doc-code pre {
+      padding: 12px 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--text-primary);
+      overflow-x: auto;
+    }
+
+    .tok-kw { color: #b392f0; }
+    .tok-ty { color: #7ab3fa; }
+    .tok-fn { color: #e6b57a; }
+    .tok-num { color: #79c0ff; }
+    .tok-str { color: #7ee787; }
+
+    .annotated-row {
+      margin-bottom: 14px;
+    }
+
+    .annotated-row .doc-p {
+      margin-bottom: 0;
+    }
+
+    .annotated-span {
+      border-radius: 3px;
+      padding: 1px 2px;
+      margin: -1px -2px;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .annotated-row[data-status="open"] .annotated-span {
+      background: var(--amber-tint);
+      border-bottom: 1.5px solid rgba(217, 155, 82, 0.34);
+    }
+
+    .annotated-row[data-status="sent"] .annotated-span {
+      background: var(--indigo-tint);
+      border-bottom: 1.5px solid rgba(140, 149, 238, 0.34);
+    }
+
+    .annotated-row[data-status="resolved"] .annotated-span {
+      background: transparent;
+      border-bottom: 1px dashed rgba(63, 185, 80, 0.32);
+    }
+
+    .annotated-row.is-hovered[data-status="open"] .annotated-span {
+      background: var(--amber-tint-hover);
+      border-bottom-color: rgba(217, 155, 82, 0.72);
+    }
+
+    .annotated-row.is-hovered[data-status="sent"] .annotated-span {
+      background: var(--indigo-tint-hover);
+      border-bottom-color: rgba(140, 149, 238, 0.72);
+    }
+
+    .annotated-row.is-hovered[data-status="resolved"] .annotated-span {
+      background: var(--success-tint);
+      border-bottom-color: rgba(63, 185, 80, 0.65);
+    }
+
+    .annotated-row.is-active[data-status="open"] .annotated-span {
+      background: var(--amber-tint-active);
+      border-bottom: 1.5px solid var(--amber);
+      color: var(--text-strong);
+    }
+
+    .annotated-row.is-active[data-status="sent"] .annotated-span {
+      background: var(--indigo-tint-active);
+      border-bottom: 1.5px solid var(--indigo-text);
+      color: var(--text-strong);
+    }
+
+    .annotated-row.is-active[data-status="resolved"] .annotated-span {
+      background: var(--success-soft);
+      border-bottom: 1.5px solid var(--success);
+      color: var(--text-strong);
+    }
+
+    .annotated-row.is-pulsing .annotated-span {
+      animation: quotePulse 720ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes quotePulse {
+      0% { box-shadow: 0 0 0 0 rgba(217, 155, 82, 0.45); }
+      45% { box-shadow: 0 0 0 5px rgba(217, 155, 82, 0.12); }
+      100% { box-shadow: 0 0 0 0 rgba(217, 155, 82, 0); }
+    }
+
+    .margin-bar {
+      position: absolute;
+      left: 0;
+      top: 3px;
+      bottom: 3px;
+      width: 2px;
+      border-radius: 2px;
+      transition: background var(--dur-fast) ease, width var(--dur-fast) ease, opacity var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+    }
+
+    .annotated-row[data-status="open"] .margin-bar {
+      background: rgba(217, 155, 82, 0.24);
+    }
+
+    .annotated-row[data-status="sent"] .margin-bar {
+      background: rgba(140, 149, 238, 0.24);
+    }
+
+    .annotated-row[data-status="resolved"] .margin-bar {
+      background: rgba(63, 185, 80, 0.18);
+    }
+
+    .annotated-row.is-hovered[data-status="open"] .margin-bar {
+      background: rgba(217, 155, 82, 0.78);
+    }
+
+    .annotated-row.is-hovered[data-status="sent"] .margin-bar {
+      background: rgba(140, 149, 238, 0.78);
+    }
+
+    .annotated-row.is-hovered[data-status="resolved"] .margin-bar {
+      background: rgba(63, 185, 80, 0.65);
+    }
+
+    .annotated-row.is-active[data-status="open"] .margin-bar {
+      width: 2.5px;
+      background: var(--amber);
+      box-shadow: 0 0 10px rgba(217, 155, 82, 0.35);
+    }
+
+    .annotated-row.is-active[data-status="sent"] .margin-bar {
+      width: 2.5px;
+      background: var(--indigo-text);
+      box-shadow: 0 0 10px rgba(140, 149, 238, 0.35);
+    }
+
+    .annotated-row.is-active[data-status="resolved"] .margin-bar {
+      width: 2.5px;
+      background: var(--success);
+      box-shadow: 0 0 10px rgba(63, 185, 80, 0.30);
+    }
+
+    .margin-badge {
+      margin-top: 2px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 22px;
+      min-width: 34px;
+      padding: 0 7px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) ease, opacity var(--dur-fast) ease;
+    }
+
+    .margin-badge svg {
+      width: 11px;
+      height: 11px;
+      flex-shrink: 0;
+    }
+
+    .annotated-row[data-status="open"] .margin-badge {
+      color: #c8985d;
+      border-color: rgba(217, 155, 82, 0.18);
+    }
+
+    .annotated-row[data-status="sent"] .margin-badge {
+      color: #8c95ee;
+      border-color: rgba(94, 106, 210, 0.22);
+    }
+
+    .annotated-row[data-status="resolved"] .margin-badge {
+      color: rgba(63, 185, 80, 0.72);
+      border-color: rgba(63, 185, 80, 0.16);
+      opacity: 0.72;
+    }
+
+    .annotated-row.is-hovered .margin-badge {
+      background: var(--bg-surface-hover);
+      transform: translateX(1px);
+      opacity: 1;
+    }
+
+    .annotated-row.is-hovered[data-status="open"] .margin-badge {
+      color: var(--amber);
+      border-color: rgba(217, 155, 82, 0.44);
+    }
+
+    .annotated-row.is-hovered[data-status="sent"] .margin-badge {
+      color: #a5adff;
+      border-color: rgba(140, 149, 238, 0.48);
+    }
+
+    .annotated-row.is-hovered[data-status="resolved"] .margin-badge {
+      color: var(--success);
+      border-color: rgba(63, 185, 80, 0.42);
+    }
+
+    .annotated-row.is-active[data-status="open"] .margin-badge {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+      opacity: 1;
+    }
+
+    .annotated-row.is-active[data-status="sent"] .margin-badge {
+      background: var(--indigo-soft);
+      border-color: var(--indigo-border);
+      color: #b4bbf9;
+      opacity: 1;
+    }
+
+    .annotated-row.is-active[data-status="resolved"] .margin-badge {
+      background: var(--success-soft);
+      border-color: var(--success-border);
+      color: var(--success);
+      opacity: 1;
+    }
+
+    .hide-resolved .annotated-row[data-status="resolved"]:not(.is-active) .margin-bar,
+    .hide-resolved .annotated-row[data-status="resolved"]:not(.is-active) .margin-badge {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .hide-resolved .annotated-row[data-status="resolved"]:not(.is-active) .annotated-span {
+      border-bottom-color: transparent;
+      background: transparent;
+      cursor: text;
+    }
+
+    .plain-row {
+      margin-bottom: 14px;
+    }
+
+    .plain-row .doc-p {
+      margin-bottom: 0;
+    }
+
+    .gutter-add-btn {
+      margin-top: 2px;
+      width: 22px;
+      height: 22px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .plain-row:hover .gutter-add-btn,
+    .gutter-add-btn:focus-visible {
+      opacity: 0.72;
+    }
+
+    .gutter-add-btn:hover {
+      opacity: 1;
+      background: var(--bg-surface);
+      border-color: var(--border-medium);
+      color: var(--text-primary);
+    }
+
+    .selection-popover {
+      position: fixed;
+      z-index: 40;
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-medium);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+    }
+
+    .selection-popover.visible {
+      display: inline-flex;
+    }
+
+    .sel-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 5px;
+      background: var(--amber-soft);
+      color: var(--amber);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease;
+    }
+
+    .sel-btn:hover {
+      background: rgba(217, 155, 82, 0.24);
+    }
+
+    .drawer-anchor {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      pointer-events: none;
+      display: flex;
+      justify-content: center;
+      padding: 0 18px 14px;
+      z-index: 30;
+    }
+
+    .drawer-scrim {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 170px;
+      background: linear-gradient(to top, rgba(16, 16, 18, 0.98) 0%, rgba(16, 16, 18, 0.82) 58%, rgba(16, 16, 18, 0) 100%);
+      opacity: 0;
+      transition: opacity var(--dur-base) ease;
+      pointer-events: none;
+    }
+
+    .reading-stage.drawer-open .drawer-scrim {
+      opacity: 1;
+    }
+
+    .chat-drawer {
+      position: relative;
+      width: 100%;
+      max-width: 752px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-medium);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 16px 44px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(22px) scale(0.992);
+      transition: transform var(--dur-slow) cubic-bezier(0.16, 1, 0.3, 1), opacity var(--dur-base) ease;
+    }
+
+    .reading-stage.drawer-open .chat-drawer {
+      pointer-events: auto;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .drawer-head {
+      height: 36px;
+      padding: 0 9px 0 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.014);
+      flex-shrink: 0;
+      user-select: none;
+    }
+
+    .drawer-head-left,
+    .drawer-head-right {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 20px;
+      padding: 0 7px;
+      border-radius: var(--radius-pill);
+      font-size: 10.5px;
+      font-weight: 500;
+      flex-shrink: 0;
+    }
+
+    .status-chip .status-dot {
+      width: 5.5px;
+      height: 5.5px;
+      border-radius: 50%;
+    }
+
+    .status-chip.open {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .status-chip.open .status-dot {
+      background: var(--amber);
+    }
+
+    .status-chip.sent {
+      background: var(--indigo-soft);
+      color: var(--indigo-text);
+    }
+
+    .status-chip.sent .status-dot {
+      background: var(--indigo-text);
+    }
+
+    .status-chip.resolved {
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    .status-chip.resolved .status-dot {
+      background: var(--success);
+    }
+
+    .status-chip.draft {
+      background: var(--bg-surface-active);
+      color: var(--text-primary);
+    }
+
+    .status-chip.draft .status-dot {
+      background: var(--amber);
+    }
+
+    .anchor-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .anchor-link:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .thread-stepper {
+      display: inline-flex;
+      align-items: center;
+      gap: 1px;
+      background: var(--bg-chat);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 1px;
+    }
+
+    .stepper-btn {
+      width: 20px;
+      height: 20px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .stepper-btn:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+
+    .stepper-count {
+      padding: 0 5px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+
+    .head-action-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 23px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .head-action-btn:hover {
+      background: var(--bg-surface-hover);
+      border-color: var(--border-medium);
+      color: var(--text-primary);
+    }
+
+    .head-action-btn.send-thread {
+      color: var(--indigo-text);
+      border-color: rgba(94, 106, 210, 0.28);
+      background: rgba(94, 106, 210, 0.08);
+    }
+
+    .head-action-btn.send-thread:hover {
+      background: rgba(94, 106, 210, 0.18);
+      border-color: rgba(94, 106, 210, 0.45);
+      color: #b4bbf9;
+    }
+
+    .close-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+    }
+
+    .close-btn:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-strong);
+    }
+
+    .drawer-body {
+      display: flex;
+      flex-direction: column;
+      transition: opacity 110ms ease;
+    }
+
+    .drawer-body.switching {
+      opacity: 0.45;
+    }
+
+    .quote-strip {
+      padding: 6px 11px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(16, 16, 18, 0.42);
+    }
+
+    .quote-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 5px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-chat);
+      border: 1px solid var(--border-subtle);
+      border-left: 2.5px solid var(--amber);
+      cursor: pointer;
+      transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
+    }
+
+    .quote-box:hover {
+      border-color: var(--border-medium);
+      border-left-color: var(--amber);
+      background: #131418;
+    }
+
+    .quote-box.sent {
+      border-left-color: var(--indigo-text);
+    }
+
+    .quote-box.sent:hover {
+      border-left-color: var(--indigo-text);
+    }
+
+    .quote-box.resolved {
+      border-left-color: var(--success);
+    }
+
+    .quote-box.resolved:hover {
+      border-left-color: var(--success);
+    }
+
+    .quote-text {
+      font-size: 11.5px;
+      line-height: 1.48;
+      color: var(--text-secondary);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .quote-text strong {
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+
+    .chat-log {
+      max-height: 154px;
+      overflow-y: auto;
+      padding: 8px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .chat-log::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .chat-log::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.09);
+      border-radius: 3px;
+    }
+
+    .msg-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+    }
+
+    .msg-avatar {
+      width: 17px;
+      height: 17px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .msg-avatar.user {
+      background: var(--bg-surface-active);
+      color: var(--text-strong);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .msg-avatar.roger {
+      background: rgba(217, 155, 82, 0.14);
+      color: var(--amber);
+      border: 1px solid rgba(217, 155, 82, 0.28);
+    }
+
+    .msg-author {
+      font-weight: 600;
+      color: var(--text-strong);
+      font-size: 11.5px;
+    }
+
+    .msg-role-tag {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--text-muted);
+      padding: 0 5px;
+      height: 15px;
+      display: inline-flex;
+      align-items: center;
+      border-radius: 4px;
+      background: var(--bg-chat);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .msg-time {
+      color: var(--text-muted);
+      font-size: 10.5px;
+      margin-left: auto;
+    }
+
+    .msg-body {
+      padding-left: 23px;
+      font-size: 12px;
+      line-height: 1.46;
+      color: var(--text-primary);
+    }
+
+    .msg-body code {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: #dce0ec;
+    }
+
+    .empty-thread-note {
+      padding: 10px 4px;
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .typing-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding-left: 23px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    .typing-dots {
+      display: inline-flex;
+      gap: 3px;
+    }
+
+    .typing-dots span {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--amber);
+      opacity: 0.35;
+      animation: dotPulse 1.1s infinite ease-in-out;
+    }
+
+    .typing-dots span:nth-child(2) { animation-delay: 160ms; }
+    .typing-dots span:nth-child(3) { animation-delay: 320ms; }
+
+    @keyframes dotPulse {
+      0%, 80%, 100% { opacity: 0.25; transform: scale(0.9); }
+      40% { opacity: 0.95; transform: scale(1.1); }
+    }
+
+    .drawer-composer {
+      padding: 7px 9px 8px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+    }
+
+    .composer-box {
+      display: flex;
+      align-items: flex-end;
+      gap: 8px;
+      padding: 6px 6px 6px 10px;
+      border-radius: var(--radius-md);
+      background: var(--bg-composer);
+      border: 1px solid var(--border-subtle);
+      transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+    }
+
+    .composer-box:focus-within {
+      border-color: var(--indigo-border);
+      box-shadow: 0 0 0 1px rgba(123, 132, 232, 0.22);
+    }
+
+    .composer-input {
+      flex: 1;
+      min-height: 22px;
+      max-height: 84px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 2px 0;
+    }
+
+    .composer-input::placeholder {
+      color: var(--text-muted);
+    }
+
+    .composer-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .kbd-hint {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-subtle);
+      user-select: none;
+    }
+
+    .send-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 10px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: var(--indigo);
+      color: #ffffff;
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background var(--dur-fast) ease, opacity var(--dur-fast) ease;
+    }
+
+    .send-btn:hover:not(:disabled) {
+      background: var(--indigo-hover);
+    }
+
+    .send-btn:disabled {
+      opacity: 0.36;
+      cursor: default;
+    }
+
+    .toast-pill {
+      position: fixed;
+      top: 86px;
+      right: 18px;
+      z-index: 50;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-medium);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+      opacity: 0;
+      transform: translateY(-6px);
+      pointer-events: none;
+      transition: opacity var(--dur-base) ease, transform var(--dur-base) ease;
+    }
+
+    .toast-pill.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 700px) {
+      .doc-scroll {
+        padding: 22px 14px 80px;
+      }
+      .doc-row {
+        grid-template-columns: minmax(0, 1fr) 44px;
+        column-gap: 8px;
+      }
+      .file-path,
+      .kbd-hint {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="inspector-bar">
+      <div class="inspector-left">
+        <span class="kind-badge">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m10 13-2 2 2 2"/><path d="m14 17 2-2-2-2"/></svg>
+          Spec
+        </span>
+        <span class="artifact-title">Sync Hub Handshake &amp; Lease Rotation</span>
+        <span class="version-chip">v3</span>
+      </div>
+      <div class="inspector-right">
+        <button id="summaryPill" class="pill-btn" type="button" title="Jump to next open annotation">
+          <span class="dot"></span>
+          <span id="summaryPillText">2 open · 1 sent</span>
+        </button>
+        <button id="copyBtn" class="pill-btn" type="button">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          Copy
+        </button>
+      </div>
+    </header>
+
+    <div class="doc-toolbar">
+      <div class="toolbar-left">
+        <div class="seg-control" role="tablist" aria-label="Document view mode">
+          <button class="seg-tab active" type="button" role="tab" aria-selected="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            Read
+          </button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode-hint="Source view">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            Source
+          </button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode-hint="Split view">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>
+            Split
+          </button>
+        </div>
+        <span class="file-path">docs/specs/sync-hub-lease.md</span>
+      </div>
+      <div class="toolbar-right">
+        <button id="toggleResolvedBtn" class="toolbar-btn toggle-on" type="button" aria-pressed="true">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+          <span>Resolved (1)</span>
+        </button>
+      </div>
+    </div>
+
+    <main id="readingStage" class="reading-stage">
+      <div id="docScroll" class="doc-scroll">
+        <article id="docContainer" class="doc-container">
+          <div class="doc-row">
+            <div class="doc-col">
+              <header class="doc-header">
+                <div class="doc-eyebrow">
+                  <span class="mono-tag">Roger Protocol</span>
+                  <span class="mono-tag">Roger Sync</span>
+                  <span>Updated 14m ago</span>
+                </div>
+                <h1 class="doc-h1">Sync Hub Handshake &amp; Lease Rotation</h1>
+                <p class="doc-subtitle">
+                  Replaces static device session tokens with short-lived renewable leases and monotonic fencing epochs so laptops waking from sleep never replay stale mutations over a newer leader.
+                </p>
+              </header>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <div class="doc-callout">
+                <div class="doc-callout-label">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                  Mental model
+                </div>
+                Every connected workspace holds a single time-bounded lease stamped with a strictly increasing <code>epoch</code>. Writes carry both the lease token and epoch; the hub rejects any frame whose epoch trails the active writer.
+              </div>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <h2 class="doc-h2"><span class="sec-num">01</span> Lease Acquisition &amp; Renewal</h2>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row annotated-row" data-thread-id="t-lease" data-status="open">
+            <div class="doc-col">
+              <p class="doc-p">
+                On WebSocket open, the client sends a signed <code>Hello</code> frame containing its persistent <code>device_id</code> and last committed cursor. The hub issues a renewable lease with a
+                <span class="annotated-span" data-thread-id="t-lease">45-second TTL and requires clients to renew at 15-second intervals with ±2s randomized jitter</span>
+                so reconnect storms after a network flap do not synchronize against the hub write lock.
+              </p>
+            </div>
+            <div class="gutter-col">
+              <div class="margin-bar"></div>
+              <button class="margin-badge" type="button" data-thread-id="t-lease" aria-label="Open annotation thread: Lease TTL and jitter">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <span class="badge-count">3</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <h2 class="doc-h2"><span class="sec-num">02</span> Failover &amp; Split-Brain Guard</h2>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row annotated-row" data-thread-id="t-epoch" data-status="open">
+            <div class="doc-col">
+              <p class="doc-p">
+                When a secondary device promotes itself after the primary's lease expires, the hub increments <code>epoch</code> inside the same SQLite transaction that records the new owner.
+                <span class="annotated-span" data-thread-id="t-epoch">In-flight batches from the previous epoch are silently dropped on the hub without returning a hard disconnect error</span>
+                until the stale client's next renewal heartbeat surfaces the <code>LeaseSuperseded</code> code.
+              </p>
+            </div>
+            <div class="gutter-col">
+              <div class="margin-bar"></div>
+              <button class="margin-badge" type="button" data-thread-id="t-epoch" aria-label="Open annotation thread: Epoch rejection handling">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <span class="badge-count">2</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <div class="doc-code">
+                <div class="doc-code-head">
+                  <span>rust · crates/roger-protocol/src/sync.rs</span>
+                  <span>Contract</span>
+                </div>
+                <pre><span class="tok-kw">pub struct</span> <span class="tok-ty">SyncLease</span> {
+    <span class="tok-kw">pub</span> lease_id: <span class="tok-ty">String</span>,
+    <span class="tok-kw">pub</span> epoch: <span class="tok-ty">u64</span>,
+    <span class="tok-kw">pub</span> expires_at_ms: <span class="tok-ty">i64</span>,
+    <span class="tok-kw">pub</span> grace_window_ms: <span class="tok-ty">u32</span>,
+}</pre>
+              </div>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row plain-row" data-plain-id="p-audit" data-heading="§ 2. Failover & Split-Brain Guard · L31">
+            <div class="doc-col">
+              <p class="doc-p">
+                Every lease transition appends a lightweight row to <code>sync_lease_audit</code> containing the prior epoch, reason code, and observed clock skew so field diagnostics can distinguish laptop sleep from genuine packet loss.
+              </p>
+            </div>
+            <div class="gutter-col">
+              <button class="gutter-add-btn" type="button" title="Annotate this paragraph" aria-label="Annotate this paragraph">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <h2 class="doc-h2"><span class="sec-num">03</span> Reconnect Backoff &amp; Replay Buffer</h2>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row annotated-row" data-thread-id="t-replay" data-status="sent">
+            <div class="doc-col">
+              <p class="doc-p">
+                While disconnected, local edits accumulate in the client's bounded outbox. Upon acquiring a fresh lease,
+                <span class="annotated-span" data-thread-id="t-replay">the client replays up to 256 queued frames in a single pipelined burst before resuming live streaming</span>
+                and falls back to a full snapshot pull if the hub cursor has compacted past the oldest queued event.
+              </p>
+            </div>
+            <div class="gutter-col">
+              <div class="margin-bar"></div>
+              <button class="margin-badge" type="button" data-thread-id="t-replay" aria-label="Open annotation thread: Replay burst cap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                <span class="badge-count">2</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="doc-row plain-row" data-plain-id="p-backoff" data-heading="§ 3. Reconnect Backoff · L44">
+            <div class="doc-col">
+              <ul class="doc-list">
+                <li><strong>Fast path:</strong> First reconnect attempt fires after <code>250ms</code> when macOS reports network reachability restored.</li>
+                <li><strong>Capped backoff:</strong> Subsequent retries double up to <code>15s</code> with decorrelated jitter to protect battery life offline.</li>
+              </ul>
+            </div>
+            <div class="gutter-col">
+              <button class="gutter-add-btn" type="button" title="Annotate this list" aria-label="Annotate this list">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="doc-row">
+            <div class="doc-col">
+              <h2 class="doc-h2"><span class="sec-num">04</span> Verification &amp; Rollout</h2>
+            </div>
+            <div class="gutter-col"></div>
+          </div>
+
+          <div class="doc-row annotated-row" data-thread-id="t-rollout" data-status="resolved">
+            <div class="doc-col">
+              <p class="doc-p">
+                Protocol compatibility is negotiated in the initial <code>Hello</code> capability bitmask.
+                <span class="annotated-span" data-thread-id="t-rollout">Legacy v1 clients continue on the stateless token path during the two-release migration window</span>
+                while emitting a structured telemetry counter so we can confirm zero active v1 sessions before removal.
+              </p>
+            </div>
+            <div class="gutter-col">
+              <div class="margin-bar"></div>
+              <button class="margin-badge" type="button" data-thread-id="t-rollout" aria-label="Open resolved annotation thread: Migration window">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span class="badge-count">2</span>
+              </button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="drawer-scrim" aria-hidden="true"></div>
+
+      <div class="drawer-anchor">
+        <section id="chatDrawer" class="chat-drawer" role="dialog" aria-label="Annotation thread">
+          <div class="drawer-head">
+            <div class="drawer-head-left">
+              <span id="drawerStatusChip" class="status-chip open">
+                <span class="status-dot"></span>
+                <span id="drawerStatusLabel">Open</span>
+              </span>
+              <button id="drawerAnchorBtn" class="anchor-link" type="button" title="Scroll to annotated passage">
+                <span id="drawerAnchorText">§ 1. Lease Acquisition · L14</span>
+              </button>
+            </div>
+            <div class="drawer-head-right">
+              <div id="threadStepper" class="thread-stepper">
+                <button id="prevThreadBtn" class="stepper-btn" type="button" title="Previous annotation ([)" aria-label="Previous annotation">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                </button>
+                <span id="stepperCount" class="stepper-count">1 / 4</span>
+                <button id="nextThreadBtn" class="stepper-btn" type="button" title="Next annotation (])" aria-label="Next annotation">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+              </div>
+              <button id="sendToThreadBtn" class="head-action-btn send-thread" type="button">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                <span>Send to thread</span>
+              </button>
+              <button id="resolveBtn" class="head-action-btn" type="button">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                <span id="resolveBtnLabel">Resolve</span>
+              </button>
+              <button id="closeDrawerBtn" class="close-btn" type="button" title="Close drawer (Esc)" aria-label="Close drawer">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="drawerBody" class="drawer-body">
+            <div class="quote-strip">
+              <div id="drawerQuoteBox" class="quote-box" title="Click to highlight passage in document">
+                <div id="drawerQuoteText" class="quote-text"></div>
+              </div>
+            </div>
+
+            <div id="chatLog" class="chat-log"></div>
+
+            <div class="drawer-composer">
+              <div class="composer-box">
+                <textarea id="replyInput" class="composer-input" rows="1" placeholder="Reply to this annotation…"></textarea>
+                <div class="composer-controls">
+                  <span class="kbd-hint">⌘↵</span>
+                  <button id="sendReplyBtn" class="send-btn" type="button" disabled>
+                    <span>Send</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <div id="selectionPopover" class="selection-popover" role="menu">
+      <button id="annotateSelectionBtn" class="sel-btn" type="button">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 8v4"/><path d="M10 10h4"/></svg>
+        Annotate selection
+      </button>
+    </div>
+
+    <div id="toastPill" class="toast-pill" role="status" aria-live="polite"></div>
+  </div>
+
+  <script>
+    (function () {
+      const threads = [
+        {
+          id: "t-lease",
+          status: "open",
+          anchor: "§ 1. Lease Acquisition · L14",
+          quote: "45-second TTL and requires clients to renew at 15-second intervals with ±2s randomized jitter",
+          messages: [
+            {
+              role: "user",
+              author: "You",
+              time: "9m ago",
+              html: "Is <code>45s</code> enough headroom when a MacBook lid closes briefly? Could cause failover churn."
+            },
+            {
+              role: "roger",
+              author: "Roger",
+              time: "7m ago",
+              html: "With <code>15s</code> heartbeats, a client misses two renewals before expiry. Raising to <code>60s</code> delays real crash failover by 15s."
+            },
+            {
+              role: "user",
+              author: "You",
+              time: "4m ago",
+              html: "Keep <code>45s</code> and expose <code>grace_window_ms: 5_000</code> so wake-from-sleep can reclaim if no other writer took over."
+            }
+          ],
+          autoReplies: [
+            "Makes sense. I'll update <code>SyncLease</code> in section 01 so wake reconnects check whether <code>epoch</code> is still unchanged during the <code>5_000ms</code> grace window.",
+            "Captured. Want me to send this decision into the implementation thread now?"
+          ]
+        },
+        {
+          id: "t-epoch",
+          status: "open",
+          anchor: "§ 2. Failover & Split-Brain · L24",
+          quote: "In-flight batches from the previous epoch are silently dropped on the hub without returning a hard disconnect error",
+          messages: [
+            {
+              role: "user",
+              author: "You",
+              time: "6m ago",
+              html: "Silently dropping writes feels risky — shouldn't the hub reply with a lightweight <code>EpochStale</code> NACK right away so the stale client stops queuing?"
+            },
+            {
+              role: "roger",
+              author: "Roger",
+              time: "5m ago",
+              html: "Agreed. Returning an immediate <code>EpochStale { active_epoch }</code> frame avoids up to 15 seconds of wasted outbound diffs and lets the client switch straight into read-only catch-up."
+            }
+          ],
+          autoReplies: [
+            "I'll revise section 02 to specify an explicit <code>EpochStale</code> NACK frame instead of silent drops, and add a test case for concurrent writers.",
+            "Noted — keeping the NACK non-fatal lets the socket stay alive while resyncing from the latest hub cursor."
+          ]
+        },
+        {
+          id: "t-replay",
+          status: "sent",
+          anchor: "§ 3. Reconnect Backoff · L38",
+          quote: "the client replays up to 256 queued frames in a single pipelined burst before resuming live streaming",
+          messages: [
+            {
+              role: "user",
+              author: "You",
+              time: "18m ago",
+              html: "Cap the burst by byte size too (say <code>1 MiB</code>), not just frame count, in case a few frames carry large artifact diffs."
+            },
+            {
+              role: "roger",
+              author: "Roger",
+              time: "16m ago",
+              html: "Queued for the active thread: we'll enforce <code>min(256 frames, 1 MiB)</code> per replay batch and chunk larger outboxes cleanly."
+            }
+          ],
+          autoReplies: [
+            "Added to the queued thread context so the implementation worker picks up the byte-budget guard alongside the frame cap."
+          ]
+        },
+        {
+          id: "t-rollout",
+          status: "resolved",
+          anchor: "§ 4. Verification & Rollout · L52",
+          quote: "Legacy v1 clients continue on the stateless token path during the two-release migration window",
+          messages: [
+            {
+              role: "user",
+              author: "You",
+              time: "32m ago",
+              html: "Confirming: do we gate v1 fallback behind a server flag so we can turn it off immediately once telemetry hits zero?"
+            },
+            {
+              role: "roger",
+              author: "Roger",
+              time: "29m ago",
+              html: "Yes — controlled by <code>ROGER_SYNC_ALLOW_V1=1</code> on the hub, defaulting to enabled for two minor releases and logged on startup."
+            }
+          ],
+          autoReplies: [
+            "Reopened and logged your follow-up on the v1 fallback flag."
+          ]
+        }
+      ];
+
+      let activeThreadId = "t-lease";
+      let draftContext = null;
+      let showResolved = true;
+      let pendingReplyTimer = null;
+      let pendingSelection = null;
+
+      const readingStage = document.getElementById("readingStage");
+      const docScroll = document.getElementById("docScroll");
+      const docContainer = document.getElementById("docContainer");
+      const chatDrawer = document.getElementById("chatDrawer");
+      const drawerBody = document.getElementById("drawerBody");
+      const drawerStatusChip = document.getElementById("drawerStatusChip");
+      const drawerStatusLabel = document.getElementById("drawerStatusLabel");
+      const drawerAnchorBtn = document.getElementById("drawerAnchorBtn");
+      const drawerAnchorText = document.getElementById("drawerAnchorText");
+      const drawerQuoteBox = document.getElementById("drawerQuoteBox");
+      const drawerQuoteText = document.getElementById("drawerQuoteText");
+      const chatLog = document.getElementById("chatLog");
+      const replyInput = document.getElementById("replyInput");
+      const sendReplyBtn = document.getElementById("sendReplyBtn");
+      const closeDrawerBtn = document.getElementById("closeDrawerBtn");
+      const prevThreadBtn = document.getElementById("prevThreadBtn");
+      const nextThreadBtn = document.getElementById("nextThreadBtn");
+      const threadStepper = document.getElementById("threadStepper");
+      const stepperCount = document.getElementById("stepperCount");
+      const sendToThreadBtn = document.getElementById("sendToThreadBtn");
+      const resolveBtn = document.getElementById("resolveBtn");
+      const resolveBtnLabel = document.getElementById("resolveBtnLabel");
+      const summaryPill = document.getElementById("summaryPill");
+      const summaryPillText = document.getElementById("summaryPillText");
+      const toggleResolvedBtn = document.getElementById("toggleResolvedBtn");
+      const copyBtn = document.getElementById("copyBtn");
+      const selectionPopover = document.getElementById("selectionPopover");
+      const annotateSelectionBtn = document.getElementById("annotateSelectionBtn");
+      const toastPill = document.getElementById("toastPill");
+
+      let toastTimer = null;
+      function showToast(message) {
+        toastPill.textContent = message;
+        toastPill.classList.add("visible");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastPill.classList.remove("visible");
+        }, 2100);
+      }
+
+      function escapeHtml(str) {
+        return str
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function formatMessageHtml(text) {
+        return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>");
+      }
+
+      function getVisibleThreads() {
+        return threads.filter((t) => showResolved || t.status !== "resolved" || t.id === activeThreadId);
+      }
+
+      function findThread(id) {
+        return threads.find((t) => t.id === id);
+      }
+
+      function iconForStatus(status) {
+        if (status === "resolved") {
+          return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+        }
+        if (status === "sent") {
+          return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>';
+        }
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+      }
+
+      function syncDocumentMarkers() {
+        const openCount = threads.filter((t) => t.status === "open").length;
+        const sentCount = threads.filter((t) => t.status === "sent").length;
+        const resolvedCount = threads.filter((t) => t.status === "resolved").length;
+
+        const parts = [];
+        if (openCount > 0) parts.push(`${openCount} open`);
+        if (sentCount > 0) parts.push(`${sentCount} sent`);
+        if (parts.length === 0) parts.push("All resolved");
+        summaryPillText.textContent = parts.join(" · ");
+        summaryPill.classList.toggle("active", Boolean(activeThreadId || draftContext));
+
+        const resolvedSpan = toggleResolvedBtn.querySelector("span");
+        if (resolvedSpan) {
+          resolvedSpan.textContent = `Resolved (${resolvedCount})`;
+        }
+        toggleResolvedBtn.classList.toggle("toggle-on", showResolved);
+        toggleResolvedBtn.setAttribute("aria-pressed", String(showResolved));
+        docContainer.classList.toggle("hide-resolved", !showResolved);
+
+        threads.forEach((thread) => {
+          const row = docContainer.querySelector(`.annotated-row[data-thread-id="${thread.id}"]`);
+          if (!row) return;
+          row.dataset.status = thread.status;
+          row.classList.toggle("is-active", thread.id === activeThreadId && !draftContext);
+          const badge = row.querySelector(".margin-badge");
+          if (badge) {
+            badge.innerHTML = `${iconForStatus(thread.status)}<span class="badge-count">${thread.messages.length}</span>`;
+          }
+        });
+      }
+
+      function scrollRowIntoView(threadId, pulse) {
+        const row = docContainer.querySelector(`.annotated-row[data-thread-id="${threadId}"]`);
+        if (!row) return;
+        const stageRect = docScroll.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const visibleBottom = stageRect.bottom - 310;
+        if (rowRect.top < stageRect.top + 48 || rowRect.bottom > visibleBottom) {
+          const targetTop = docScroll.scrollTop + (rowRect.top - stageRect.top) - 96;
+          docScroll.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+        }
+        if (pulse) {
+          row.classList.remove("is-pulsing");
+          void row.offsetWidth;
+          row.classList.add("is-pulsing");
+          setTimeout(() => row.classList.remove("is-pulsing"), 760);
+        }
+      }
+
+      function renderDrawer(animateSwitch) {
+        const isOpen = Boolean(activeThreadId || draftContext);
+        readingStage.classList.toggle("drawer-open", isOpen);
+        syncDocumentMarkers();
+
+        if (!isOpen) return;
+
+        const applyContent = () => {
+          if (draftContext) {
+            drawerStatusChip.className = "status-chip draft";
+            drawerStatusLabel.textContent = "New note";
+            drawerAnchorText.textContent = draftContext.anchor;
+            threadStepper.style.display = "none";
+            sendToThreadBtn.style.display = "none";
+            resolveBtn.style.display = "none";
+            drawerQuoteBox.className = "quote-box";
+            drawerQuoteText.innerHTML = `“${escapeHtml(draftContext.quote)}”`;
+            chatLog.innerHTML = `
+              <div class="empty-thread-note">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <span>Write a comment below to pin a new margin marker onto this passage.</span>
+              </div>
+            `;
+            replyInput.placeholder = "Write your annotation on this passage…";
+            sendReplyBtn.querySelector("span").textContent = "Add note";
+            updateSendState();
+            return;
+          }
+
+          const thread = findThread(activeThreadId);
+          if (!thread) return;
+
+          const visible = getVisibleThreads();
+          const idx = Math.max(0, visible.findIndex((t) => t.id === thread.id));
+          threadStepper.style.display = "inline-flex";
+          stepperCount.textContent = `${idx + 1} / ${visible.length}`;
+
+          const statusMap = {
+            open: "Open",
+            sent: "Sent",
+            resolved: "Resolved"
+          };
+          drawerStatusChip.className = `status-chip ${thread.status}`;
+          drawerStatusLabel.textContent = statusMap[thread.status] || "Open";
+          drawerAnchorText.textContent = thread.anchor;
+
+          sendToThreadBtn.style.display = thread.status === "open" ? "inline-flex" : "none";
+          resolveBtn.style.display = "inline-flex";
+          resolveBtnLabel.textContent = thread.status === "resolved" ? "Reopen" : "Resolve";
+
+          drawerQuoteBox.className = `quote-box ${thread.status}`;
+          drawerQuoteText.innerHTML = `“${escapeHtml(thread.quote)}”`;
+
+          chatLog.innerHTML = thread.messages
+            .map((msg) => {
+              const isRoger = msg.role === "roger";
+              const avatar = isRoger
+                ? '<span class="msg-avatar roger" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z"/></svg></span>'
+                : '<span class="msg-avatar user" aria-hidden="true">Y</span>';
+              const roleTag = isRoger ? '<span class="msg-role-tag">agent</span>' : "";
+              return `
+                <div class="msg-item">
+                  <div class="msg-meta">
+                    ${avatar}
+                    <span class="msg-author">${escapeHtml(msg.author)}</span>
+                    ${roleTag}
+                    <span class="msg-time">${escapeHtml(msg.time)}</span>
+                  </div>
+                  <div class="msg-body">${msg.html}</div>
+                </div>
+              `;
+            })
+            .join("");
+
+          if (thread.isTyping) {
+            chatLog.innerHTML += `
+              <div class="typing-row">
+                <span class="typing-dots"><span></span><span></span><span></span></span>
+                <span>Roger is replying…</span>
+              </div>
+            `;
+          }
+
+          replyInput.placeholder =
+            thread.status === "resolved"
+              ? "Reply to reopen this annotation…"
+              : "Reply to this annotation…";
+          sendReplyBtn.querySelector("span").textContent = "Send";
+          updateSendState();
+
+          requestAnimationFrame(() => {
+            chatLog.scrollTop = chatLog.scrollHeight;
+          });
+        };
+
+        if (animateSwitch) {
+          drawerBody.classList.add("switching");
+          setTimeout(() => {
+            applyContent();
+            drawerBody.classList.remove("switching");
+          }, 80);
+        } else {
+          applyContent();
+        }
+      }
+
+      function openThread(threadId, options) {
+        const opts = options || {};
+        const wasOpen = Boolean(activeThreadId || draftContext);
+        const switching = wasOpen && (activeThreadId !== threadId || Boolean(draftContext));
+        draftContext = null;
+        activeThreadId = threadId;
+        renderDrawer(switching);
+        if (opts.scroll !== false) {
+          scrollRowIntoView(threadId, Boolean(opts.pulse));
+        }
+      }
+
+      function closeDrawer() {
+        activeThreadId = null;
+        draftContext = null;
+        readingStage.classList.remove("drawer-open");
+        syncDocumentMarkers();
+      }
+
+      function stepThread(delta) {
+        const visible = getVisibleThreads();
+        if (visible.length === 0) return;
+        const currentIdx = visible.findIndex((t) => t.id === activeThreadId);
+        const nextIdx = currentIdx === -1
+          ? 0
+          : (currentIdx + delta + visible.length) % visible.length;
+        openThread(visible[nextIdx].id, { scroll: true, pulse: true });
+      }
+
+      function updateSendState() {
+        const hasText = replyInput.value.trim().length > 0;
+        sendReplyBtn.disabled = !hasText;
+      }
+
+      function autoResizeInput() {
+        replyInput.style.height = "auto";
+        replyInput.style.height = `${Math.min(84, Math.max(22, replyInput.scrollHeight))}px`;
+      }
+
+      function promoteDraftToThread(text) {
+        const ctx = draftContext;
+        const newId = `t-custom-${Date.now()}`;
+        const newThread = {
+          id: newId,
+          status: "open",
+          anchor: ctx.anchor,
+          quote: ctx.quote,
+          messages: [
+            {
+              role: "user",
+              author: "You",
+              time: "just now",
+              html: formatMessageHtml(text)
+            }
+          ],
+          autoReplies: [
+            "Pinned this note to the spec. I can fold this change into the next revision or queue it when you send annotations to the thread."
+          ]
+        };
+        threads.push(newThread);
+
+        if (ctx.rowElement && ctx.rowElement.classList.contains("plain-row")) {
+          const row = ctx.rowElement;
+          row.classList.remove("plain-row");
+          row.classList.add("annotated-row");
+          row.dataset.threadId = newId;
+          row.dataset.status = "open";
+
+          const p = row.querySelector(".doc-p, .doc-list");
+          if (p && !p.querySelector(".annotated-span")) {
+            const innerText = p.innerHTML;
+            p.innerHTML = `<span class="annotated-span" data-thread-id="${newId}">${innerText}</span>`;
+          }
+
+          const gutter = row.querySelector(".gutter-col");
+          if (gutter) {
+            gutter.innerHTML = `
+              <div class="margin-bar"></div>
+              <button class="margin-badge" type="button" data-thread-id="${newId}" aria-label="Open annotation thread">
+                ${iconForStatus("open")}
+                <span class="badge-count">1</span>
+              </button>
+            `;
+          }
+          bindAnnotatedRow(row);
+        }
+
+        draftContext = null;
+        activeThreadId = newId;
+        renderDrawer(false);
+        triggerRogerReply(newThread);
+      }
+
+      function triggerRogerReply(thread) {
+        clearTimeout(pendingReplyTimer);
+        thread.isTyping = true;
+        if (activeThreadId === thread.id) {
+          renderDrawer(false);
+        }
+        pendingReplyTimer = setTimeout(() => {
+          thread.isTyping = false;
+          const replyText =
+            (thread.autoReplies && thread.autoReplies.shift()) ||
+            "Logged on this passage — I'll keep the spec aligned when we apply the next revision.";
+          thread.messages.push({
+            role: "roger",
+            author: "Roger",
+            time: "just now",
+            html: replyText
+          });
+          if (activeThreadId === thread.id) {
+            renderDrawer(false);
+          } else {
+            syncDocumentMarkers();
+          }
+        }, 680);
+      }
+
+      function submitReply() {
+        const text = replyInput.value.trim();
+        if (!text) return;
+        replyInput.value = "";
+        autoResizeInput();
+        updateSendState();
+
+        if (draftContext) {
+          promoteDraftToThread(text);
+          return;
+        }
+
+        const thread = findThread(activeThreadId);
+        if (!thread) return;
+
+        if (thread.status === "resolved") {
+          thread.status = "open";
+        }
+        thread.messages.push({
+          role: "user",
+          author: "You",
+          time: "just now",
+          html: formatMessageHtml(text)
+        });
+        renderDrawer(false);
+        triggerRogerReply(thread);
+      }
+
+      function bindAnnotatedRow(row) {
+        const threadId = row.dataset.threadId;
+        const badge = row.querySelector(".margin-badge");
+        const span = row.querySelector(".annotated-span");
+
+        const setHover = (on) => {
+          row.classList.toggle("is-hovered", on);
+        };
+
+        [badge, span].forEach((el) => {
+          if (!el) return;
+          el.addEventListener("mouseenter", () => setHover(true));
+          el.addEventListener("mouseleave", () => setHover(false));
+          el.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (!showResolved && row.dataset.status === "resolved") return;
+            const sel = window.getSelection();
+            if (sel && sel.toString().trim().length >= 3 && el === span) return;
+            if (activeThreadId === threadId && !draftContext) {
+              closeDrawer();
+            } else {
+              openThread(threadId, { scroll: true, pulse: false });
+            }
+          });
+        });
+      }
+
+      docContainer.querySelectorAll(".annotated-row").forEach(bindAnnotatedRow);
+
+      docContainer.querySelectorAll(".plain-row").forEach((row) => {
+        const addBtn = row.querySelector(".gutter-add-btn");
+        if (!addBtn) return;
+        addBtn.addEventListener("click", () => {
+          const textEl = row.querySelector(".doc-p, .doc-list");
+          const rawText = (textEl ? textEl.textContent : "").replace(/\s+/g, " ").trim();
+          const quote = rawText.length > 150 ? `${rawText.slice(0, 147)}…` : rawText;
+          draftContext = {
+            anchor: row.dataset.heading || "§ Document note",
+            quote,
+            rowElement: row
+          };
+          activeThreadId = null;
+          renderDrawer(false);
+          replyInput.focus();
+        });
+      });
+
+      closeDrawerBtn.addEventListener("click", closeDrawer);
+
+      drawerAnchorBtn.addEventListener("click", () => {
+        if (activeThreadId) scrollRowIntoView(activeThreadId, true);
+      });
+
+      drawerQuoteBox.addEventListener("click", () => {
+        if (activeThreadId) scrollRowIntoView(activeThreadId, true);
+      });
+
+      prevThreadBtn.addEventListener("click", () => stepThread(-1));
+      nextThreadBtn.addEventListener("click", () => stepThread(1));
+
+      resolveBtn.addEventListener("click", () => {
+        const thread = findThread(activeThreadId);
+        if (!thread) return;
+        const wasResolved = thread.status === "resolved";
+        thread.status = wasResolved ? "open" : "resolved";
+        renderDrawer(false);
+        showToast(wasResolved ? "Annotation reopened" : "Annotation marked resolved");
+      });
+
+      sendToThreadBtn.addEventListener("click", () => {
+        const thread = findThread(activeThreadId);
+        if (!thread) return;
+        thread.status = "sent";
+        renderDrawer(false);
+        showToast("Sent annotation to active coding thread");
+      });
+
+      summaryPill.addEventListener("click", () => {
+        if (activeThreadId || draftContext) {
+          closeDrawer();
+          return;
+        }
+        const firstOpen = threads.find((t) => t.status === "open") || threads[0];
+        if (firstOpen) {
+          openThread(firstOpen.id, { scroll: true, pulse: true });
+        }
+      });
+
+      toggleResolvedBtn.addEventListener("click", () => {
+        showResolved = !showResolved;
+        syncDocumentMarkers();
+      });
+
+      copyBtn.addEventListener("click", () => {
+        showToast("Copied spec markdown");
+      });
+
+      document.querySelectorAll(".seg-tab[data-mode-hint]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          showToast(`${btn.dataset.modeHint} is read-only in this mockup`);
+        });
+      });
+
+      replyInput.addEventListener("input", () => {
+        autoResizeInput();
+        updateSendState();
+      });
+
+      replyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+          e.preventDefault();
+          submitReply();
+        }
+      });
+
+      sendReplyBtn.addEventListener("click", submitReply);
+
+      document.addEventListener("keydown", (e) => {
+        const inInput = document.activeElement === replyInput;
+        if (e.key === "Escape") {
+          selectionPopover.classList.remove("visible");
+          if (activeThreadId || draftContext) {
+            closeDrawer();
+          }
+          return;
+        }
+        if (!inInput && activeThreadId) {
+          if (e.key === "[") {
+            e.preventDefault();
+            stepThread(-1);
+          } else if (e.key === "]") {
+            e.preventDefault();
+            stepThread(1);
+          }
+        }
+      });
+
+      document.addEventListener("mouseup", () => {
+        setTimeout(() => {
+          const sel = window.getSelection();
+          if (!sel || sel.isCollapsed) {
+            selectionPopover.classList.remove("visible");
+            pendingSelection = null;
+            return;
+          }
+          const text = sel.toString().replace(/\s+/g, " ").trim();
+          if (text.length < 4 || !docContainer.contains(sel.anchorNode)) {
+            selectionPopover.classList.remove("visible");
+            pendingSelection = null;
+            return;
+          }
+          const range = sel.getRangeAt(0);
+          const rect = range.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) return;
+
+          const row = (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement).closest(".doc-row");
+          pendingSelection = {
+            quote: text.length > 180 ? `${text.slice(0, 177)}…` : text,
+            anchor: (row && row.dataset.heading) || "§ Selected passage",
+            rowElement: row && row.classList.contains("plain-row") ? row : null
+          };
+
+          selectionPopover.style.left = `${Math.max(16, Math.min(window.innerWidth - 180, rect.left + rect.width / 2 - 72))}px`;
+          selectionPopover.style.top = `${Math.max(84, rect.top - 40)}px`;
+          selectionPopover.classList.add("visible");
+        }, 10);
+      });
+
+      annotateSelectionBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+      });
+
+      annotateSelectionBtn.addEventListener("click", () => {
+        if (!pendingSelection) return;
+        draftContext = pendingSelection;
+        pendingSelection = null;
+        activeThreadId = null;
+        selectionPopover.classList.remove("visible");
+        window.getSelection().removeAllRanges();
+        renderDrawer(false);
+        replyInput.focus();
+      });
+
+      docScroll.addEventListener("scroll", () => {
+        selectionPopover.classList.remove("visible");
+      });
+
+      renderDrawer(false);
+    })();
+  </script>
+</body>
+</html>
