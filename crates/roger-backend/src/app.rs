@@ -1,4 +1,5 @@
 use crate::coordination::auto_fix::AutoFix;
+use crate::coordination::orchestrator::pair_card::WorkerPairCards;
 use crate::coordination::orchestrator::test_runner::TaskTestRunner;
 use crate::coordination::orchestrator::OrchestratorCoordinator;
 use crate::coordination::sandbox::SandboxManager;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub sandboxes: SandboxManager,
     pub compute: Arc<crate::runtime::compute_monitor::ComputeMonitor>,
     pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
+    pub worker_pair_cards: WorkerPairCards,
     pub data_dir: PathBuf,
     pub port: u16,
     pub hub_identity: HubIdentity,
@@ -87,6 +89,7 @@ impl AppState {
         let mcp_sign_ins = McpSignIns::new(agents.clone(), mcp.clone());
         let mcp_oauth = McpOAuth::new(mcp.secrets().clone(), port);
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
+        let worker_pair_cards = WorkerPairCards::open(&data_dir, mcp.secrets().clone());
         let external = ExternalIntegrations::with_data_dir_and_urls(
             data_dir.clone(),
             crate::sandbox_mode::integration_urls(),
@@ -121,6 +124,7 @@ impl AppState {
             sandboxes: SandboxManager::new(),
             compute: Arc::new(crate::runtime::compute_monitor::ComputeMonitor::new()),
             workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
+            worker_pair_cards,
             data_dir,
             port,
             sync: Arc::new(SyncService::new(&hub_identity.machine_id)),

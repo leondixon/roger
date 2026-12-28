@@ -7,13 +7,13 @@ use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
 use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
-    compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, RemoteTurnDispatch,
-    StagedMediaFile, WorkerCapabilities, WorkerConfigSyncBundle, WorkerConfigSyncResult,
-    WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus,
-    WorkerNodeView, WorkerPairReq, WorkerProbeResponse, WorkerPushBranchReq, WorkerPushBranchResp,
-    WorkerRefsResponse, WorkerRepoSyncReq, WorkerRepoSyncResp, WorkerSeedOriginReq,
-    WorkerSyncedSettings, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateState,
-    WorkerUpdateStatus, WORKER_PROTOCOL_VERSION,
+    compute_config_hash, normalize_tailscale_url, HubToWorkerFrame, PatchWorkerReq,
+    RemoteTurnDispatch, StagedMediaFile, WorkerCapabilities, WorkerConfigSyncBundle,
+    WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
+    WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
+    WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
+    WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
+    WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus, WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -1515,6 +1515,14 @@ impl WorkerNodeManager {
         }
     }
 
+    pub(crate) fn classify_capabilities_mismatch(
+        &self,
+        capabilities: &WorkerCapabilities,
+    ) -> Option<WorkerMismatchKind> {
+        let hub_build = self_update::hub_build_info();
+        self_update::classify_mismatch(capabilities, &hub_build)
+    }
+
     pub async fn probe_node(
         &self,
         base_url: &str,
@@ -1599,6 +1607,64 @@ impl WorkerNodeManager {
             format!("pair:{}", updated.name),
         );
         Ok(self.view_for_record(state, updated))
+    }
+
+    pub(crate) async fn update_existing_node_verified(
+        self: &Arc<Self>,
+        state: &AppState,
+        node_id: &str,
+        name: &str,
+        url: &str,
+        token: &str,
+        auto_sync_configs: bool,
+    ) -> Result<WorkerNodeView, String> {
+        let probe = self.probe_node(url, token).await?;
+        self.update_node_token(state, node_id, token).await?;
+        let updated = state
+            .db
+            .update_worker_node(
+                node_id,
+                &PatchWorkerReq {
+                    name: Some(name.to_string()),
+                    enabled: Some(true),
+                    auto_sync_configs: Some(auto_sync_configs),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+
+        let normalized_caps = probe.normalized_capabilities();
+        let now = Utc::now().to_rfc3339();
+        let next_status = if updated.status == WorkerNodeStatus::Draining {
+            WorkerNodeStatus::Draining
+        } else {
+            WorkerNodeStatus::Online
+        };
+        let _ = state.db.update_worker_node_runtime(
+            node_id,
+            next_status,
+            Some(&normalized_caps),
+            Some(&probe.telemetry),
+            probe.synced_config_hash.as_deref().map(Some),
+            probe.synced_config_at.as_deref().map(Some),
+            Some(&now),
+            Some(None),
+        );
+
+        self.disconnect_node(node_id).await;
+        if auto_sync_configs {
+            let _ = self.sync_config_to_node(state, node_id, true).await;
+        }
+        self.ensure_connection(state.clone(), node_id.to_string())
+            .await;
+        self.publish_views(state);
+
+        let refreshed = state.db.get_worker_node(node_id)?.unwrap_or(updated);
+        super::node_routing::spawn_stack_routing_evaluation(
+            state.clone(),
+            format!("pair:{}", refreshed.name),
+        );
+        Ok(self.view_for_record(state, refreshed))
     }
 
     pub async fn test_node(&self, state: &AppState, node_id: &str) -> Result<WorkerNodeView, String> {

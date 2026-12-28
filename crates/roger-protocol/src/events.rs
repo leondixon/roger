@@ -183,6 +183,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: McpSetupUpdate,
     },
+    WorkerPairCardUpdated {
+        #[serde(flatten)]
+        update: WorkerPairCardUpdate,
+    },
     WakeupStatus {
         #[serde(default)]
         text: String,

@@ -17,6 +17,7 @@ use super::review::build_review_card;
 use super::strip::{card_names, CardNames};
 use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
+use super::worker_pair::build_worker_pair_card;
 use crate::features::status_chips::status_chip;
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -498,6 +499,7 @@ fn build_deck_card(
         DeckCardKind::Results => build_results_card(ctx, base, card, active_idx, total),
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
+        DeckCardKind::WorkerPair => build_worker_pair_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -879,7 +881,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Blocked | DeckCardKind::Thread => tokens.text_muted,
         DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
-        DeckCardKind::McpSetup => tokens.accent_text,
+        DeckCardKind::McpSetup | DeckCardKind::WorkerPair => tokens.accent_text,
     }
 }
 

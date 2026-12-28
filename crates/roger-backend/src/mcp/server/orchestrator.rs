@@ -216,6 +216,25 @@ fn status_get_tool() -> ToolDef {
     )
 }
 
+fn worker_pair_open_tool() -> ToolDef {
+    ToolDef::new(
+        "worker_pair_open",
+        "Open a one-click Pair Worker card in the user's Card Deck for pairing a new remote worker node or updating an existing one. Call this instead of printing raw worker URL / pairing token blocks, and never echo raw `rgw_...` tokens into replies or summaries.",
+        json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Display name for the worker machine (e.g. 'Omarchy GPU')." },
+                "worker_url": { "type": "string", "description": "Worker Tailscale URL (e.g. 'http://100.64.0.10:47822' or 'https://worker.ts.net')." },
+                "pairing_token": { "type": "string", "description": "Optional pairing token (`rgw_...`), sealed privately for the card so the user can pair in one click." },
+                "node_id": { "type": "string", "description": "Optional worker node_id from `worker init` for probe verification." },
+                "auto_sync_configs": { "type": "boolean", "description": "Whether to auto-sync hub configs to this worker after pairing (default: true)." }
+            },
+            "required": ["name", "worker_url"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 fn worker_slot_enum_json() -> Value {
     json!(["easy", "medium", "hard", "hardest", "3d_build", "3d_design"])
 }
@@ -676,6 +695,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        worker_pair_open_tool(),
     ]
 }
 
@@ -858,6 +878,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
             }),
         ),
         status_get_tool(),
+        worker_pair_open_tool(),
     ]
 }
 
@@ -2428,6 +2449,7 @@ async fn execute_tool(
             execute_models_preset_manage(state, &args)
         }
         "status_get" => execute_status_get(state, &args).await,
+        "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
         "projects_list" => match state.db.list_projects() {
             Ok(projects) => ToolOutput::ok_json(&json!({ "projects": projects })),
             Err(e) => ToolOutput::err(e),

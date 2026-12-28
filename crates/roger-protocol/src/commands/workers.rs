@@ -14,4 +14,8 @@ api_commands! { WorkerCommand, WorkerReply;
     write SyncConfig { id: String, include_mcp_secrets: bool } Post route!("/api/workers/{}/sync-config", id), json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncWorkerResponse, "sync the worker";
     write SyncAll { include_mcp_secrets: bool } Post "/api/workers/sync-all", json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncAllWorkersResponse, "sync the workers";
     write EvaluateRouting {} Post "/api/workers/evaluate-routing" => Ack, "evaluate machine routing";
+    read ListPairCards {} Get "/api/workers/pair-cards" => Vec<WorkerPairCard>, "load worker pairing cards";
+    write ProbePairCard { id: String, body: WorkerPairProbeReq } Post route!("/api/workers/pair-cards/{}/probe", id), json_body(body) => WorkerPairCard, "check the worker connection";
+    write SubmitPairCard { id: String, body: WorkerPairSubmitReq } Post route!("/api/workers/pair-cards/{}/pair", id), json_body(body) => WorkerPairCard, "pair the worker";
+    write DismissPairCard { id: String } Post route!("/api/workers/pair-cards/{}/dismiss", id) => Ack, "dismiss the pairing card";
 }

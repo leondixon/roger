@@ -32,7 +32,7 @@ use roger_protocol::{
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot,
     OrchRoutingFeedback, ProviderLimitsStatus, SettingsCommand, TaskCommand, WorkerCommand,
-    WorkerSyncOutcome, WorkspaceTrust,
+    WorkerPairCard, WorkerSyncOutcome, WorkspaceTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,6 +58,7 @@ pub struct SettingsState {
     pub trusted_folders: Vec<WorkspaceTrust>,
     pub mcp_sign_ins: McpSignInSnapshot,
     pub mcp_setups: Vec<McpSetup>,
+    pub worker_pair_cards: Vec<WorkerPairCard>,
     pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
@@ -429,6 +430,20 @@ impl AppState {
         let setups = &mut self.features.settings.mcp_setups;
         setups.retain(|setup| setup.id != id);
         self.forget_mcp_card(id);
+    }
+
+    pub(crate) fn receive_worker_pair_card(&mut self, card: WorkerPairCard) {
+        upsert_by_id(
+            &mut self.features.settings.worker_pair_cards,
+            card,
+            |c| &c.id,
+        );
+    }
+
+    pub(crate) fn forget_worker_pair_card(&mut self, id: &str) {
+        let cards = &mut self.features.settings.worker_pair_cards;
+        cards.retain(|card| card.id != id);
+        self.forget_worker_pair_draft(id);
     }
 
     pub(crate) fn poll_settings(&mut self) {
