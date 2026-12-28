@@ -1,7 +1,8 @@
 use crate::{AppState, BackendEffect};
 use roger_core::VaultCardAction;
 use roger_protocol::{
-    VaultApproveCardReq, VaultCard, VaultCardStatus, VaultCommand, VaultSubmitCardReq,
+    VaultApproveCardReq, VaultCard, VaultCardKind, VaultCardStatus, VaultCommand,
+    VaultSubmitCardReq,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -268,7 +269,12 @@ impl AppState {
         vault.errors.remove(&card.id);
         match card.status {
             VaultCardStatus::Stored => {
-                self.set_success_toast(format!("Stored {} in vault", card.key));
+                self.set_success_toast(match card.kind {
+                    VaultCardKind::AllowStored => format!("Allowed {}", card.key),
+                    VaultCardKind::RequestSecret | VaultCardKind::AddToVault => {
+                        format!("Stored {} in vault", card.key)
+                    }
+                });
                 self.forget_vault_card(&card.id);
             }
             VaultCardStatus::Dismissed => {

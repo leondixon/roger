@@ -49,6 +49,19 @@ fn run(app: &mut TestHarness<impl ViewRenderer>, steps: Value) {
     app.run_script_json(&steps.to_string()).unwrap();
 }
 
+fn shots(app: &mut TestHarness<impl ViewRenderer>, name: &str) {
+    let Ok(folder) = std::env::var("ROGER_SHOTS") else {
+        return;
+    };
+    for theme in ["Dark", "Light"] {
+        let path = format!("{folder}/{name}-{}.png", theme.to_lowercase());
+        run(
+            app,
+            json!([{ "op": "set_theme", "theme": theme }, { "op": "shot", "path": path }]),
+        );
+    }
+}
+
 #[test]
 fn blind_secret_card_masks_input_submits_and_wipes_buffer() {
     let mut state = live();
@@ -66,6 +79,7 @@ fn blind_secret_card_masks_input_submits_and_wipes_buffer() {
     });
 
     let mut app = harness(state);
+    shots(&mut app, "vault-card-request");
     let secret = "sk-ui-blind-secret-424242";
     run(
         &mut app,
@@ -134,6 +148,7 @@ fn add_to_vault_card_shows_safe_metadata_and_approves() {
     });
 
     let mut app = harness(state);
+    shots(&mut app, "vault-card-add");
     run(
         &mut app,
         json!({
@@ -162,4 +177,47 @@ fn add_to_vault_card_shows_safe_metadata_and_approves() {
         )
     });
     assert!(approved, "expected VaultCommand::ApproveCard in {effects:?}");
+}
+
+#[test]
+fn a_stored_key_is_allowed_without_asking_for_its_value() {
+    let mut state = live();
+    state.features.settings.vault_cards.push(VaultCard {
+        id: "vcard_allow".into(),
+        task_id: "otask_3".into(),
+        task_title: "Run Gemini check".into(),
+        kind: VaultCardKind::AllowStored,
+        key: "GEMINI_API_KEY".into(),
+        reason: "Needed for Gemini smoke test".into(),
+        status: VaultCardStatus::Pending,
+        ..Default::default()
+    });
+
+    let mut app = harness(state);
+    shots(&mut app, "vault-card-allow");
+    let tree = app.dump_tree().unwrap();
+    assert!(tree.contains("already in your vault"));
+    assert!(!tree.contains("vault-card:vcard_allow:value"));
+
+    let _ = app.take_effects();
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "vault-card:vcard_allow:grant" },
+            { "op": "click", "test_id": "vault-card:vcard_allow:approve" }
+        ]),
+    );
+    let effects = app.take_effects();
+    let allowed = effects.iter().any(|eff| {
+        matches!(
+            eff,
+            BackendEffect::Api(cmd)
+                if matches!(
+                    cmd.as_ref(),
+                    ApiCommand::Vault(VaultCommand::ApproveCard { id, body })
+                        if id == "vcard_allow" && body.grant_to_project == Some(true)
+                )
+        )
+    });
+    assert!(allowed, "expected VaultCommand::ApproveCard in {effects:?}");
 }

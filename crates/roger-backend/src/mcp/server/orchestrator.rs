@@ -256,7 +256,7 @@ fn terminal_open_tool() -> ToolDef {
 fn vault_request_secret_tool() -> ToolDef {
     ToolDef::new(
         "vault_request_secret",
-        "Pause the task and open a blind Secret Request card in the user's Card Deck so the user can enter a secret value directly into the vault without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
+        "Get an API key or token you will reuse. If it is already in the vault and allowed here, nothing opens and the status is 'available'. Otherwise this pauses the task and opens a card where the user allows the stored key or enters its value directly into the vault, without exposing it in chat or tool outputs. Once stored, the secret is injected into subsequent turns as an environment variable.",
         json!({
             "type": "object",
             "properties": {
@@ -265,6 +265,7 @@ fn vault_request_secret_tool() -> ToolDef {
                 "reason": { "type": "string", "description": "Short explanation of why this secret is needed." },
                 "target_project_id": { "type": "string", "description": "Optional Bitwarden Secrets Manager project ID." },
                 "grant_to_project": { "type": "boolean", "description": "Also add this key to the project's vault allowlist for future tasks (default: false)." },
+                "replace": { "type": "boolean", "description": "Ask for a new value even if the key is already stored, because the stored one is wrong or expired (default: false)." },
                 "note": { "type": "string", "description": "Optional non-secret note stored alongside the vault item." }
             },
             "required": ["key"],
@@ -1045,9 +1046,9 @@ pub async fn handle_orchestrator_mcp(
         let auth = auth.clone();
         // why: Boxing prevents handle_mcp_http/handle_single_message from stacking copies of execute_tool's large debug future.
         Box::pin(async move {
+            let args = super::redact_agent_args(&state, &auth, args);
             if let Some(answer) = crate::sync::away_tool(&state, &name, &args).await {
                 return match answer {
-            let args = super::redact_agent_args(&state, &auth, args);
                     Ok(done) => ToolOutput::ok_json(&done),
                     Err(e) => ToolOutput::err(e),
                 };

@@ -140,6 +140,20 @@ impl VaultCardStore {
         let explicit_project_id = arg_str(args, "target_project_id");
         let grant_to_project = arg_bool(args, "grant_to_project").unwrap_or(false);
         let note = arg_str(args, "note");
+        let replace = arg_bool(args, "replace").unwrap_or(false);
+        let stored = !replace && key_is_stored(state, &task, &key).await;
+        if stored && key_is_allowed(state, &task, &key) {
+            return Ok(json!({
+                "key": key,
+                "status": "available",
+                "hint": "Already in the vault and allowed here, so no card was opened. It is set as an environment variable from this thread's next turn if it is not set now. If the value is wrong or expired, call again with replace: true.",
+            }));
+        }
+        let kind = if stored {
+            VaultCardKind::AllowStored
+        } else {
+            VaultCardKind::RequestSecret
+        };
         let target_project_id = resolve_target_project_id(state, &task, explicit_project_id);
 
         let now = Utc::now().to_rfc3339();
@@ -147,7 +161,7 @@ impl VaultCardStore {
             id: format!("vcard_{}", Uuid::new_v4().simple()),
             task_id: task.id.clone(),
             task_title: task.title.clone(),
-            kind: VaultCardKind::RequestSecret,
+            kind,
             key: key.clone(),
             reason,
             target_project_id,
@@ -259,6 +273,7 @@ impl VaultCardStore {
                 .inspect_drop(&task_id, &drop_id, explicit_key.as_deref())?
         };
 
+        validate_vault_key(&inspected.key)?;
         let target_project_id = resolve_target_project_id(state, &task, explicit_project_id);
         let now = Utc::now().to_rfc3339();
         let card = VaultCard {
@@ -273,7 +288,6 @@ impl VaultCardStore {
             note,
             drop_id: Some(inspected.drop_id.clone()),
             byte_len: Some(inspected.byte_len),
-        validate_vault_key(&inspected.key)?;
             sha256_prefix: Some(inspected.sha256_prefix.clone()),
             backend: None,
             status: VaultCardStatus::Pending,
@@ -412,13 +426,32 @@ impl VaultCardStore {
                     "This vault card has already been handled.".into(),
                 ));
             }
-            if card.kind != VaultCardKind::AddToVault {
+            if card.kind == VaultCardKind::RequestSecret {
                 return Err(VaultCardError::Invalid(
-                    "Only drop-file capture cards can be approved.".into(),
+                    "This card needs a value before it can be saved.".into(),
                 ));
             }
             card
         };
+
+        if card.kind == VaultCardKind::AllowStored {
+            let allowed = self.allow_stored(state, &card, &req)?;
+            drop(resolving);
+            Self::publish(state, card_id, None);
+            let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
+            let resume_prompt = format!(
+                "The user allowed {} from the vault. Continue using the injected environment variable.",
+                card.key
+            );
+            let _ = runner::continue_task_turn(
+                state.clone(),
+                card.task_id.clone(),
+                resume_prompt,
+                Vec::new(),
+            )
+            .await;
+            return Ok(allowed);
+        }
 
         let drop_id = card
             .drop_id
@@ -571,6 +604,27 @@ impl VaultCardStore {
         Ok(())
     }
 
+    fn allow_stored(
+        &self,
+        state: &AppState,
+        card: &VaultCard,
+        req: &VaultApproveCardReq,
+    ) -> Result<VaultCard, VaultCardError> {
+        let grant_to_project = req.grant_to_project.unwrap_or(card.grant_to_project);
+        grant_key_to_task_and_project(state, &card.task_id, &card.key, grant_to_project);
+        let mut cards = self.lock();
+        let idx = cards
+            .iter()
+            .position(|c| c.id == card.id)
+            .ok_or_else(VaultCardError::gone)?;
+        cards[idx].status = VaultCardStatus::Stored;
+        cards[idx].grant_to_project = grant_to_project;
+        cards[idx].error = None;
+        cards[idx].updated_at = Utc::now().to_rfc3339();
+        self.persist(&cards)?;
+        Ok(cards[idx].clone())
+    }
+
     pub fn dismiss_for_task(&self, state: &AppState, task_id: &str) {
         let dismissed: Vec<VaultCard> = {
             let mut cards = self.lock();
@@ -602,6 +656,7 @@ impl VaultCardStore {
             Self::publish(state, &card.id, None);
         }
         state.vault.drops().shred_task_drops(task_id);
+        state.terminal_cards.forget_task(task_id);
     }
 
     fn record_card_error(&self, state: &AppState, card_id: &str, err: &str) {
@@ -656,7 +711,6 @@ fn resolve_target_project_id(
     state: &AppState,
     task: &OrchTask,
     explicit: Option<String>,
-        state.terminal_cards.forget_task(task_id);
 ) -> Option<String> {
     if let Some(id) = explicit
         .as_deref()
@@ -674,6 +728,26 @@ fn resolve_target_project_id(
         }
     }
     state.vault.default_project_id()
+}
+
+async fn key_is_stored(state: &AppState, task: &OrchTask, key: &str) -> bool {
+    let project = resolve_target_project_id(state, task, None);
+    match state.vault.list_secrets(project.as_deref()).await {
+        Ok(secrets) => secrets.iter().any(|secret| secret.key == key),
+        Err(err) => {
+            eprintln!("[vault-cards] could not check for {key}, asking for it instead: {err}");
+            false
+        }
+    }
+}
+
+fn key_is_allowed(state: &AppState, task: &OrchTask, key: &str) -> bool {
+    let by_project = || {
+        non_empty_ref(&task.project_id)
+            .and_then(|id| state.db.get_project(id).ok().flatten())
+            .is_some_and(|project| project.vault_secret_keys.iter().any(|k| k == key))
+    };
+    task.vault_secret_keys.iter().any(|k| k == key) || by_project()
 }
 
 async fn pause_task_for_vault_card(state: &AppState, task_id: &str) {
@@ -757,6 +831,9 @@ pub(crate) async fn resolve_turn_secrets(
         .vault
         .resolve_env_for_keys(&keys, project.and_then(|p| p.vault_project_id.as_deref()))
         .await;
+    resolved.missing.retain(|key| !passed.contains_key(key));
+    // why: the user passed it to this thread just now, so it is newer than the vault's copy.
+    resolved.env.extend(passed);
     if resolved.missing.is_empty() {
         return (resolved.env, None);
     }
@@ -796,6 +873,3 @@ fn load_cards(path: &Path) -> Vec<VaultCard> {
         Vec::new()
     })
 }
-    resolved.missing.retain(|key| !passed.contains_key(key));
-    // why: the user passed it to this thread just now, so it is newer than the vault's copy.
-    resolved.env.extend(passed);

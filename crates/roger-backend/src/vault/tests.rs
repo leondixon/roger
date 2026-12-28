@@ -893,3 +893,71 @@ async fn unencrypted_worker_gets_no_secrets_and_no_drop_read() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn a_stored_key_is_reused_or_allowed_instead_of_pasted_again() {
+    let tmp = make_temp_dir("roger-vault-reuse");
+    let (state, store_path) = vault_state(&tmp);
+    state
+        .vault
+        .store_secret("DEMO_API_KEY", "fake-stored-value", None, None)
+        .await
+        .unwrap();
+    let task = task_with_keys(&state, &[]);
+    let auth = AuthContext::AgentSession(state.session_tokens.mint(&task.id, "claude", "/tmp"));
+    let ask = |args: Value| {
+        let (state, auth) = (&state, &auth);
+        async move {
+            unwrap_tool_json(state.vault_cards.tool_request_secret(state, auth, &args).await)
+        }
+    };
+
+    let asked = ask(json!({ "key": "DEMO_API_KEY" })).await;
+    let card = state.vault_cards.list_pending().remove(0);
+    assert_eq!(card.id, asked["card_id"]);
+    assert_eq!(card.kind, VaultCardKind::AllowStored);
+    let (env, _) = resolve_turn_secrets(&state, &task, None).await;
+    assert!(env.is_empty(), "nothing is given before Allow");
+
+    let allowed = state
+        .vault_cards
+        .approve_card(&state, &card.id, approve_req())
+        .await
+        .unwrap();
+    assert_eq!(allowed.status, VaultCardStatus::Stored);
+    let task = store::get_task(&state.db, &task.id).unwrap().unwrap();
+    let (env, note) = resolve_turn_secrets(&state, &task, None).await;
+    assert!(env.contains_key("DEMO_API_KEY") && note.is_none());
+    assert_eq!(mock_secret_count(&store_path), 1);
+
+    let again = ask(json!({ "key": "DEMO_API_KEY" })).await;
+    assert_eq!(again["status"], "available");
+    assert!(!again.to_string().contains("fake-stored-value"));
+    assert!(state.vault_cards.list_pending().is_empty());
+
+    ask(json!({ "key": "DEMO_API_KEY", "replace": true })).await;
+    ask(json!({ "key": "OTHER_API_KEY" })).await;
+    set_mock_flag(&store_path, "fail_secret_list", true);
+    ask(json!({ "key": "THIRD_API_KEY" })).await;
+    let pending = state.vault_cards.list_pending();
+    assert_eq!(pending.len(), 3);
+    assert!(pending.iter().all(|c| c.kind == VaultCardKind::RequestSecret));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn a_named_key_file_may_hold_any_text() {
+    for (raw, value) in [
+        ("QUJDREVG=\n", "QUJDREVG="),
+        ("BW_SESSION=abc==\n", "abc=="),
+        ("export BW_SESSION='abc'", "abc"),
+        ("{\"BW_SESSION\":\"abc\"}", "abc"),
+        ("{\"key\":\"OTHER\",\"value\":\"x\"}", "{\"key\":\"OTHER\",\"value\":\"x\"}"),
+    ] {
+        let (key, read) = drops::parse_drop_payload(raw, Some("BW_SESSION")).unwrap();
+        assert_eq!((key.as_str(), read.as_str()), ("BW_SESSION", value));
+    }
+    assert!(drops::parse_drop_payload("BW_SESSION=", Some("BW_SESSION")).is_err());
+    assert!(drops::parse_drop_payload("BW_SESSION=abc", None).is_err());
+}
