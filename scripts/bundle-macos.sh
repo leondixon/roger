@@ -34,6 +34,15 @@ for binary in "$app/Contents/MacOS/"*; do
 done
 
 codesign --force --sign - "$app/Contents/MacOS/roger-backend"
+
+if [ "${SKIP_LINUX_BACKEND:-0}" != 1 ]; then
+    "$root/scripts/build-linux-backend.sh" \
+        --out-dir "$app/Contents/Resources/backends" \
+        --mac-binary "$app/Contents/MacOS/roger-backend" \
+        --profile release \
+        --target-dir "$target"
+fi
+
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 

@@ -6,6 +6,7 @@ use roger_core::{DevBackendState, DevBackendStatus};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -31,6 +32,22 @@ const DEV_BUILD_NICE: &str = "10";
 const DEV_BUILD_MAX_JOBS: usize = 4;
 const DEV_BUILD_JOBS_ENV: &str = "ROGER_DEV_BUILD_JOBS";
 const CARGO_BUILD_JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+
+static LAST_LINUX_BUILD_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_linux_build_error(error: Option<String>) {
+    let mut guard = LAST_LINUX_BUILD_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = error;
+}
+
+fn take_linux_build_error() -> Option<String> {
+    let mut guard = LAST_LINUX_BUILD_ERROR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.take()
+}
 
 pub type SourceTimes = BTreeMap<PathBuf, SystemTime>;
 pub type Change = (DevBuildTarget, String);
@@ -277,16 +294,26 @@ impl DevProgress {
         self.busy = None;
         if target == Backend {
             self.restart_app_after_backend = false;
+            let _ = take_linux_build_error();
         }
         self.part(target).failed(error);
     }
 
     pub fn backend_reloaded(&mut self) {
+        self.backend_reloaded_with_warning(take_linux_build_error());
+    }
+
+    fn backend_reloaded_with_warning(&mut self, warning: Option<String>) {
         self.finish(Backend);
         self.last_reloaded_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .map(|d| d.as_secs());
+        if let Some(error) = warning {
+            // why: a Linux cross-build failure must not block the macOS restart, but still needs
+            // to be surfaced in the dev reload status.
+            self.backend.error = Some(error);
+        }
     }
 
     pub fn views_built(&mut self) {
@@ -369,11 +396,17 @@ impl DevBuild {
     pub async fn build(&self, target: DevBuildTarget) -> Result<Built> {
         match target {
             Backend => {
+                set_linux_build_error(None);
                 let profile_dir = self.exe.parent().context("the app has no folder")?;
                 if !build_profile_args(profile_dir).is_empty() {
                     self.build_beside_app("roger-backend").await?;
                 } else {
                     cargo_build(&self.root, &self.home, "roger-backend", &[]).await?;
+                }
+                if let Err(err) = self.build_linux_backend().await {
+                    let message = format_linux_build_error(&err);
+                    eprintln!("[dev-build] {message}");
+                    set_linux_build_error(Some(message));
                 }
                 Ok(Built::Backend)
             }
@@ -438,6 +471,112 @@ impl DevBuild {
         args.extend(build_profile_args(profile_dir));
         cargo_build(&self.root, &self.home, package, &args).await
     }
+
+    async fn build_linux_backend(&self) -> Result<()> {
+        let script = self.root.join("scripts/build-linux-backend.sh");
+        if !script.is_file() {
+            return Ok(());
+        }
+        let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+        let layout = linux_build_layout(&self.root, &self.exe, cargo_target_dir.as_deref())?;
+        let path = augmented_path(&self.home, std::env::var_os("PATH"));
+        let mut command = low_priority_cargo_command(Path::new("/bin/sh"));
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy();
+            if text.starts_with("CARGO_PKG_") || text.starts_with("CARGO_MANIFEST_") {
+                command.env_remove(name);
+            }
+        }
+        let jobs = resolve_dev_build_jobs();
+        let mut child = command
+            .arg(&script)
+            .arg("--out-dir")
+            .arg(&layout.backends_dir)
+            .arg("--mac-binary")
+            .arg(&layout.mac_binary)
+            .arg("--profile")
+            .arg(layout.profile)
+            .arg("--target-dir")
+            .arg(&layout.target_dir)
+            .current_dir(&self.root)
+            .env("PATH", path)
+            .env(CARGO_BUILD_JOBS_ENV, jobs.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("failed to run scripts/build-linux-backend.sh")?;
+        let stderr = child.stderr.take().context("linux build script has no stderr")?;
+        let mut lines = BufReader::new(stderr).lines();
+        let mut output = Vec::new();
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .context("failed to read linux build output")?
+        {
+            eprintln!("[dev-build][linux] {line}");
+            output.push(line);
+        }
+        let status = child
+            .wait()
+            .await
+            .context("failed to wait for scripts/build-linux-backend.sh")?;
+        if !status.success() {
+            bail!(
+                cargo_error_summary(&output)
+                    .unwrap_or_else(|| format!("build-linux-backend.sh stopped with {status}"))
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LinuxBuildLayout {
+    target_dir: PathBuf,
+    backends_dir: PathBuf,
+    mac_binary: PathBuf,
+    profile: &'static str,
+}
+
+fn linux_build_layout(
+    root: &Path,
+    exe: &Path,
+    cargo_target_dir: Option<&Path>,
+) -> Result<LinuxBuildLayout> {
+    let profile_dir = exe.parent().context("the app has no folder")?;
+    if !build_profile_args(profile_dir).is_empty() {
+        let target_dir = profile_dir
+            .parent()
+            .context("the app is not in a target folder")?
+            .to_path_buf();
+        let profile = match profile_dir.file_name().and_then(|n| n.to_str()) {
+            Some("release") => "release",
+            _ => "dev",
+        };
+        return Ok(LinuxBuildLayout {
+            target_dir,
+            backends_dir: profile_dir.join("backends"),
+            mac_binary: profile_dir.join("roger-backend"),
+            profile,
+        });
+    }
+    let target_dir = cargo_target_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.join("target"));
+    let debug_dir = target_dir.join("debug");
+    Ok(LinuxBuildLayout {
+        target_dir,
+        backends_dir: debug_dir.join("backends"),
+        mac_binary: debug_dir.join("roger-backend"),
+        profile: "dev",
+    })
+}
+
+fn format_linux_build_error(err: &anyhow::Error) -> String {
+    let message = format!("Linux backend cross-build failed: {err:#}");
+    message.chars().take(MAX_ERROR_CHARS).collect()
 }
 
 fn build_profile_args(profile_dir: &Path) -> Vec<&str> {
@@ -845,5 +984,70 @@ mod tests {
         assert_eq!(forwarded, "-p|roger-views");
         let nice: i32 = nice_raw.trim().parse().unwrap();
         assert!(nice >= 10, "expected niceness >= 10, got {nice}");
+    }
+
+    #[test]
+    fn maps_linux_build_layout_for_each_profile() {
+        let root = Path::new("/src");
+        assert_eq!(
+            linux_build_layout(root, Path::new("/src/target/release/roger-app"), None).unwrap(),
+            LinuxBuildLayout {
+                target_dir: PathBuf::from("/src/target"),
+                backends_dir: PathBuf::from("/src/target/release/backends"),
+                mac_binary: PathBuf::from("/src/target/release/roger-backend"),
+                profile: "release",
+            }
+        );
+        assert_eq!(
+            linux_build_layout(root, Path::new("/src/target/dev-fast/roger-app"), None).unwrap(),
+            LinuxBuildLayout {
+                target_dir: PathBuf::from("/src/target"),
+                backends_dir: PathBuf::from("/src/target/dev-fast/backends"),
+                mac_binary: PathBuf::from("/src/target/dev-fast/roger-backend"),
+                profile: "dev",
+            }
+        );
+        assert_eq!(
+            linux_build_layout(root, Path::new("/src/target/debug/roger-app"), None).unwrap(),
+            LinuxBuildLayout {
+                target_dir: PathBuf::from("/src/target"),
+                backends_dir: PathBuf::from("/src/target/debug/backends"),
+                mac_binary: PathBuf::from("/src/target/debug/roger-backend"),
+                profile: "dev",
+            }
+        );
+        assert_eq!(
+            linux_build_layout(
+                root,
+                Path::new("/src/target/debug/roger-app"),
+                Some(Path::new("/custom/target")),
+            )
+            .unwrap(),
+            LinuxBuildLayout {
+                target_dir: PathBuf::from("/custom/target"),
+                backends_dir: PathBuf::from("/custom/target/debug/backends"),
+                mac_binary: PathBuf::from("/custom/target/debug/roger-backend"),
+                profile: "dev",
+            }
+        );
+    }
+
+    #[test]
+    fn linux_cross_build_failure_surfaces_after_backend_reload() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "chats.rs");
+        dev.request_build(Backend);
+        assert_eq!(dev.next_build(), Some(Backend));
+        dev.reloading_backend();
+        dev.backend_reloaded_with_warning(Some(
+            "Linux backend cross-build failed: Missing Linux cross-build prerequisites: zig".into(),
+        ));
+        let status = dev.status();
+        assert!(status.last_reloaded_at.is_some());
+        assert_eq!((status.target, status.state), (Backend, DevBackendState::Error));
+        assert!(status
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Linux backend cross-build failed")));
     }
 }
