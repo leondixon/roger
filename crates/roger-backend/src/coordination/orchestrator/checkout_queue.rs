@@ -1,4 +1,4 @@
-use super::nodes::NodePlacement;
+use super::nodes::{NodePlacement, WorkerCheckoutOutcome};
 use super::store::{self, UpdateOrchTaskParams};
 use super::types::{OrchEvent, OrchTask, OrchTaskStatus};
 use crate::app::AppState;
@@ -22,6 +22,7 @@ pub struct PlannedCheckout {
     pub base_branch: Option<String>,
     pub saved_path: Option<PathBuf>,
     pub is_target: bool,
+    pub can_bundle_fallback: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -280,6 +281,7 @@ pub fn plan_checkouts(
                             .or_else(|| project.default_branch.clone()),
                         saved_path: (!saved.is_empty()).then(|| PathBuf::from(saved)),
                         is_target,
+                        can_bundle_fallback: repo.is_main || project.repos.len() <= 1,
                     });
                 }
             }
@@ -289,6 +291,9 @@ pub fn plan_checkouts(
             let node_repo_paths = node
                 .as_ref()
                 .map(|n| &n.capabilities.repo_paths);
+            let worker_lacks_checkout = node
+                .as_ref()
+                .is_some_and(|n| state.workers.is_checkout_endpoint_unsupported(n));
             worker_node_id = Some(node_id.clone());
             worker_name = node.as_ref().map(|n| n.name.clone());
 
@@ -306,6 +311,7 @@ pub fn plan_checkouts(
                                 .or_else(|| project.default_branch.clone()),
                             saved_path: (!saved.is_empty()).then(|| PathBuf::from(saved)),
                             is_target: true,
+                            can_bundle_fallback: target.is_main || project.repos.len() <= 1,
                         });
                     }
                 }
@@ -316,10 +322,14 @@ pub fn plan_checkouts(
                     continue;
                 };
                 let is_target = target_repo_id == Some(repo.repo_id.as_str());
+                let can_bundle_fallback = repo.is_main || project.repos.len() <= 1;
                 if is_target && is_worker_bundle_fallback(&task.id, &repo.repo_id) {
                     continue;
                 }
                 if !is_target && is_extra_repo_skipped(&task.id, &repo.repo_id) {
+                    continue;
+                }
+                if worker_lacks_checkout && (!is_target || can_bundle_fallback) {
                     continue;
                 }
                 let worker_has_repo = node_repo_paths.is_some_and(|paths| {
@@ -338,6 +348,7 @@ pub fn plan_checkouts(
                             .or_else(|| project.default_branch.clone()),
                         saved_path: None,
                         is_target,
+                        can_bundle_fallback,
                     });
                 }
             }
@@ -527,11 +538,16 @@ pub fn spawn_checkout_and_start(
         };
 
         let worker_future = async {
-            let mut results: Vec<(PlannedCheckout, CheckoutState)> = Vec::new();
+            let mut results: Vec<(PlannedCheckout, WorkerCheckoutOutcome)> = Vec::new();
             let Some(ref node_id) = plan.worker_node_id else {
                 return results;
             };
+            let mut endpoint_unsupported = false;
             for planned in &plan.worker_repos {
+                if endpoint_unsupported {
+                    results.push((planned.clone(), WorkerCheckoutOutcome::EndpointNotSupported));
+                    continue;
+                }
                 let outcome = state
                     .workers
                     .ensure_worker_repo_checkout(
@@ -543,6 +559,9 @@ pub fn spawn_checkout_and_start(
                         planned.base_branch.as_deref(),
                     )
                     .await;
+                if outcome == WorkerCheckoutOutcome::EndpointNotSupported {
+                    endpoint_unsupported = true;
+                }
                 results.push((planned.clone(), outcome));
             }
             results
@@ -589,11 +608,40 @@ pub fn spawn_checkout_and_start(
 
         for (planned, outcome) in worker_results {
             match outcome {
-                CheckoutState::Ready { .. } => {}
-                CheckoutState::Failed {
+                WorkerCheckoutOutcome::EndpointNotSupported => {
+                    if planned.is_target {
+                        if !planned.can_bundle_fallback {
+                            let detail = format!(
+                                "{worker_label} is running an older Roger worker that does not support direct repo checkout yet. Update {worker_label} to run threads on secondary workspace repositories."
+                            );
+                            mark_task_checkout_failed(&state, &task_id, detail);
+                            return;
+                        }
+                        if local_target_ready {
+                            record_worker_bundle_fallback(&task_id, &planned.repo_id);
+                        } else if local_target_failed.is_none() {
+                            let detail = format!(
+                                "{worker_label} is running an older Roger worker that does not support direct repo checkout yet. Update {worker_label} and retry."
+                            );
+                            mark_task_checkout_failed(&state, &task_id, detail);
+                            return;
+                        }
+                    } else {
+                        record_skipped_extra_repo(
+                            &task_id,
+                            &planned.repo_id,
+                            format!(
+                                "Note: Read-only workspace repository '{}' was skipped because {worker_label} is running an older Roger worker without direct repo checkout support.",
+                                planned.github_repo
+                            ),
+                        );
+                    }
+                }
+                WorkerCheckoutOutcome::State(CheckoutState::Ready { .. }) => {}
+                WorkerCheckoutOutcome::State(CheckoutState::Failed {
                     reason: CheckoutFailure::NoAccess,
                     message,
-                } => {
+                }) => {
                     if planned.is_target {
                         if local_target_ready {
                             record_worker_bundle_fallback(&task_id, &planned.repo_id);
@@ -619,7 +667,7 @@ pub fn spawn_checkout_and_start(
                         );
                     }
                 }
-                CheckoutState::Failed { reason, message } => {
+                WorkerCheckoutOutcome::State(CheckoutState::Failed { reason, message }) => {
                     if planned.is_target {
                         let detail = format!(
                             "Failed to clone {} on {worker_label} ({reason:?}): {message}",
@@ -638,9 +686,11 @@ pub fn spawn_checkout_and_start(
                         );
                     }
                 }
-                CheckoutState::Cloning { .. }
-                | CheckoutState::Missing
-                | CheckoutState::Unknown => {}
+                WorkerCheckoutOutcome::State(
+                    CheckoutState::Cloning { .. }
+                    | CheckoutState::Missing
+                    | CheckoutState::Unknown,
+                ) => {}
             }
         }
 
@@ -1144,5 +1194,236 @@ mod tests {
         )
         .unwrap();
         assert!(b_off.git_credentials.is_empty());
+    }
+
+    #[tokio::test]
+    async fn older_worker_404_on_checkout_falls_back_to_bundle_sync_and_clears_after_upgrade() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let env = TestEnv::new("worker-checkout-404");
+        let bare = create_bare_repo(&env.root, "roger-rust").await;
+        let bare_url = bare.to_string_lossy().to_string();
+        let local_checkout = env.projects_root.join("roger-rust");
+        let local_checkout_str = local_checkout.to_string_lossy().to_string();
+        git(None, &["clone", &bare_url, &local_checkout_str]).await;
+        let base_sha = git(Some(&local_checkout), &["rev-parse", "refs/heads/main"]).await;
+
+        let proj = create_github_workspace(
+            &env.state.db,
+            "Roger",
+            "leondixon/roger-rust",
+            &bare_url,
+            &local_checkout_str,
+        );
+        let main_repo_id = proj.main_repo().unwrap().repo_id.clone();
+
+        let secondary_repo_id = roger_workspace::github::repo_id_for_github("leondixon/docs");
+        env.state
+            .db
+            .add_workspace_repo(
+                &proj.id,
+                WorkspaceRepo {
+                    project_id: proj.id.clone(),
+                    repo_id: secondary_repo_id.clone(),
+                    github_repo: Some("leondixon/docs".to_string()),
+                    remote_url: Some(bare_url.clone()),
+                    default_branch: Some("main".to_string()),
+                    is_main: false,
+                    position: 1,
+                    path: String::new(),
+                },
+            )
+            .unwrap();
+        let proj = env.state.db.get_project(&proj.id).unwrap().unwrap();
+
+        let sync_origin_hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_route = sync_origin_hits.clone();
+        let sha_for_route = base_sha.clone();
+        let worker_app = Router::new().route(
+            "/worker/repos/{project_id}/sync-origin",
+            post(move || {
+                let hits = hits_for_route.clone();
+                let sha = sha_for_route.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(crate::worker::protocol::WorkerRepoSyncResp {
+                        refs: crate::worker::protocol::WorkerRefsResponse {
+                            project_id: "proj".to_string(),
+                            has_repo: true,
+                            refs: BTreeMap::from([("refs/heads/main".to_string(), sha.clone())]),
+                        },
+                        origin: roger_protocol::OriginSync::UpToDate { sha },
+                    })
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_addr = listener.local_addr().unwrap();
+        let worker_server = tokio::spawn(async move {
+            axum::serve(listener, worker_app).await.unwrap();
+        });
+
+        let token_key = "worker/node_mac_mini/token".to_string();
+        env.state
+            .mcp
+            .secrets()
+            .set(&token_key, "rgw_old_worker_token")
+            .unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let caps = WorkerCapabilities {
+            protocol_version: Some(crate::worker::protocol::WORKER_PROTOCOL_VERSION),
+            build_id: Some("old-build-v1".to_string()),
+            max_concurrent_tasks: 4,
+            agents: vec![crate::worker::protocol::WorkerAgentCapability {
+                id: "mock".to_string(),
+                available: true,
+                version: Some("1.0".to_string()),
+                logged_in: true,
+            }],
+            ..Default::default()
+        };
+        let mut node = WorkerNodeRecord {
+            id: "node_mac_mini".to_string(),
+            name: "Mac Mini".to_string(),
+            tailscale_url: format!("http://{worker_addr}"),
+            token_secret_key: token_key,
+            enabled: true,
+            auto_sync_configs: false,
+            routing_priority: 10,
+            max_slots_override: None,
+            status: WorkerNodeStatus::Online,
+            capabilities: caps,
+            telemetry: WorkerTelemetry {
+                max_slots: 4,
+                ..Default::default()
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            last_seen_at: Some(now.clone()),
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        env.state.db.insert_worker_node(&node).unwrap();
+
+        let task = store::create_task(
+            &env.state.db,
+            CreateOrchTaskParams {
+                title: "Run on older Mac Mini".into(),
+                goal: "Do work".into(),
+                project_id: Some(proj.id.clone()),
+                repo_id: Some(main_repo_id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some(node.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let placement = NodePlacement::Remote(node.id.clone());
+        let initial_plan = plan_checkouts(&env.state, &task, Some(&proj), &placement)
+            .expect("first task should plan worker checkout before 404 is seen");
+        assert_eq!(initial_plan.worker_repos.len(), 2);
+
+        ticket_manager::start_new_thread(&env.state, &task.id, "Implement fix".into(), Vec::new())
+            .await
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if sync_origin_hits.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            let current = store::get_task(&env.state.db, &task.id).unwrap().unwrap();
+            if current.status == OrchTaskStatus::Failed {
+                let err = current.error.as_deref().unwrap_or("");
+                assert!(
+                    !err.contains("404 Not Found") && !err.contains("Failed to clone"),
+                    "older worker 404 must fall back instead of failing checkout: {err}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for checkout 404 fallback to reach sync-origin: {current:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+
+        assert!(
+            sync_origin_hits.load(Ordering::SeqCst) >= 1,
+            "expected legacy sync-origin fallback to run after checkout 404"
+        );
+        assert!(is_worker_bundle_fallback(&task.id, &main_repo_id));
+        assert!(env.state.workers.is_checkout_endpoint_unsupported(&node));
+
+        let second_task = store::create_task(
+            &env.state.db,
+            CreateOrchTaskParams {
+                title: "Second thread on older Mac Mini".into(),
+                goal: "Do more work".into(),
+                project_id: Some(proj.id.clone()),
+                repo_id: Some(main_repo_id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some(node.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            plan_checkouts(&env.state, &second_task, Some(&proj), &placement).is_none(),
+            "subsequent main-repo tasks on the same old worker build should skip checkout planning"
+        );
+
+        let secondary_task = store::create_task(
+            &env.state.db,
+            CreateOrchTaskParams {
+                title: "Secondary repo thread on older Mac Mini".into(),
+                goal: "Edit docs".into(),
+                project_id: Some(proj.id.clone()),
+                repo_id: Some(secondary_repo_id.clone()),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some(node.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let secondary_plan = plan_checkouts(&env.state, &secondary_task, Some(&proj), &placement)
+            .expect("secondary repo on older worker should not silently bundle into main repo");
+        assert!(secondary_plan
+            .worker_repos
+            .iter()
+            .any(|r| r.repo_id == secondary_repo_id && !r.can_bundle_fallback));
+
+        node.capabilities.build_id = Some("new-build-v2".to_string());
+        node.capabilities.projects_root = Some("/Users/macmini/Projects".to_string());
+        env.state
+            .db
+            .update_worker_node_runtime(
+                &node.id,
+                node.status,
+                Some(&node.capabilities),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!env.state.workers.is_checkout_endpoint_unsupported(&node));
+        assert!(
+            plan_checkouts(&env.state, &second_task, Some(&proj), &placement).is_some(),
+            "upgraded worker should resume direct repo checkout planning"
+        );
+
+        worker_server.abort();
+        env.stop_all().await;
     }
 }

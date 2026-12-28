@@ -255,6 +255,12 @@ type TestBuildReader = Arc<dyn Fn() -> Result<(Vec<u8>, String), String> + Send 
 
 type RecentDispatchesMap = Arc<std::sync::Mutex<HashMap<String, Vec<(Instant, String)>>>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerCheckoutOutcome {
+    State(CheckoutState),
+    EndpointNotSupported,
+}
+
 pub struct WorkerNodeManager {
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
@@ -263,6 +269,7 @@ pub struct WorkerNodeManager {
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
     pending_launcher_repo: Arc<std::sync::Mutex<Option<String>>>,
     checkout_updates: broadcast::Sender<(String, String, CheckoutState)>,
+    checkout_unsupported_nodes: Arc<std::sync::Mutex<HashMap<String, Option<String>>>>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
     origin_sync_poller_started: Arc<AtomicBool>,
@@ -297,6 +304,7 @@ impl WorkerNodeManager {
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
             pending_launcher_repo: Arc::new(std::sync::Mutex::new(None)),
             checkout_updates,
+            checkout_unsupported_nodes: Arc::new(std::sync::Mutex::new(HashMap::new())),
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
             origin_sync_poller_started: Arc::new(AtomicBool::new(false)),
@@ -492,6 +500,33 @@ impl WorkerNodeManager {
         }
     }
 
+    pub fn is_checkout_endpoint_unsupported(&self, node: &WorkerNodeRecord) -> bool {
+        if node.capabilities.projects_root.is_some() {
+            return false;
+        }
+        let guard = self
+            .checkout_unsupported_nodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .get(&node.id)
+            .is_some_and(|recorded_build| recorded_build == &node.capabilities.build_id)
+    }
+
+    fn mark_checkout_endpoint_unsupported(&self, node: &WorkerNodeRecord) {
+        self.checkout_unsupported_nodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(node.id.clone(), node.capabilities.build_id.clone());
+    }
+
+    fn clear_checkout_endpoint_unsupported(&self, node_id: &str) {
+        self.checkout_unsupported_nodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(node_id);
+    }
+
     pub async fn ensure_worker_repo_checkout(
         &self,
         state: &AppState,
@@ -500,29 +535,29 @@ impl WorkerNodeManager {
         github_repo: &str,
         remote_url: &str,
         base_branch: Option<&str>,
-    ) -> CheckoutState {
+    ) -> WorkerCheckoutOutcome {
         let node = match state.db.get_worker_node(node_id) {
             Ok(Some(n)) => n,
             Ok(None) => {
-                return CheckoutState::Failed {
+                return WorkerCheckoutOutcome::State(CheckoutState::Failed {
                     reason: CheckoutFailure::Unreachable,
                     message: format!("Worker '{node_id}' not found"),
-                };
+                });
             }
             Err(err) => {
-                return CheckoutState::Failed {
+                return WorkerCheckoutOutcome::State(CheckoutState::Failed {
                     reason: CheckoutFailure::Unknown,
                     message: err,
-                };
+                });
             }
         };
         let token = match self.load_node_token(state, &node) {
             Ok(t) => t,
             Err(err) => {
-                return CheckoutState::Failed {
+                return WorkerCheckoutOutcome::State(CheckoutState::Failed {
                     reason: CheckoutFailure::NoAccess,
                     message: err,
-                };
+                });
             }
         };
 
@@ -548,16 +583,21 @@ impl WorkerNodeManager {
         {
             Ok(r) => r,
             Err(err) => {
-                return CheckoutState::Failed {
+                return WorkerCheckoutOutcome::State(CheckoutState::Failed {
                     reason: CheckoutFailure::Unreachable,
                     message: format!("Failed to reach worker checkout endpoint: {err}"),
-                };
+                });
             }
         };
 
         let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            self.mark_checkout_endpoint_unsupported(&node);
+            return WorkerCheckoutOutcome::EndpointNotSupported;
+        }
         if status == reqwest::StatusCode::OK {
-            return match resp.json::<WorkerCheckoutResp>().await {
+            self.clear_checkout_endpoint_unsupported(node_id);
+            return WorkerCheckoutOutcome::State(match resp.json::<WorkerCheckoutResp>().await {
                 Ok(parsed) => {
                     if let CheckoutState::Ready { ref path, .. } = parsed.state {
                         self.record_worker_repo_path(state, node_id, repo_id, path);
@@ -576,16 +616,24 @@ impl WorkerNodeManager {
                     reason: CheckoutFailure::Unknown,
                     message: format!("Invalid worker checkout response: {err}"),
                 },
-            };
+            });
         }
 
         if status != reqwest::StatusCode::ACCEPTED {
             let body = resp.text().await.unwrap_or_default();
-            return CheckoutState::Failed {
-                reason: CheckoutFailure::Unreachable,
-                message: format!("Worker checkout request failed ({status}): {body}"),
+            let trimmed = body.trim();
+            let message = if trimmed.is_empty() {
+                format!("Worker checkout request failed ({status})")
+            } else {
+                format!("Worker checkout request failed ({status}): {trimmed}")
             };
+            return WorkerCheckoutOutcome::State(CheckoutState::Failed {
+                reason: CheckoutFailure::Unreachable,
+                message,
+            });
         }
+
+        self.clear_checkout_endpoint_unsupported(node_id);
 
         let wait_fut = async {
             loop {
@@ -611,13 +659,15 @@ impl WorkerNodeManager {
             }
         };
 
-        match tokio::time::timeout(Duration::from_secs(900), wait_fut).await {
-            Ok(final_state) => final_state,
-            Err(_) => CheckoutState::Failed {
-                reason: CheckoutFailure::Unreachable,
-                message: format!("Timed out waiting for worker to clone {github_repo}"),
+        WorkerCheckoutOutcome::State(
+            match tokio::time::timeout(Duration::from_secs(900), wait_fut).await {
+                Ok(final_state) => final_state,
+                Err(_) => CheckoutState::Failed {
+                    reason: CheckoutFailure::Unreachable,
+                    message: format!("Timed out waiting for worker to clone {github_repo}"),
+                },
             },
-        }
+        )
     }
 
     pub fn on_hub_config_changed(self: &Arc<Self>, state: AppState) {
@@ -725,6 +775,7 @@ impl WorkerNodeManager {
     }
 
     pub async fn disconnect_node(&self, node_id: &str) {
+        self.clear_checkout_endpoint_unsupported(node_id);
         let removed = {
             let mut guard = self.connections.lock().await;
             guard.remove(node_id)
@@ -1394,6 +1445,9 @@ impl WorkerNodeManager {
             _ => hb.status,
         };
         let normalized_caps = hb.normalized_capabilities();
+        if normalized_caps.projects_root.is_some() {
+            self.clear_checkout_endpoint_unsupported(node_id);
+        }
         let now = Utc::now().to_rfc3339();
         let updated = state.db.update_worker_node_runtime(
             node_id,
