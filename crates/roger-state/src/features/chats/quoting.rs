@@ -134,6 +134,41 @@ impl AppState {
         None
     }
 
+    pub(crate) fn seed_side_chat_quote(
+        &mut self,
+        field: &str,
+        passage: &str,
+        region: Option<String>,
+        decision_id: Option<String>,
+        artifact_id: Option<String>,
+        heading: Option<String>,
+    ) {
+        let trimmed = passage.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let current = self.field_value(field).to_string();
+        let Some(edit) = insert_inline_quote(&current, trimmed, None) else {
+            return;
+        };
+        let label = format_inline_quote(trimmed, INLINE_QUOTE_MAX_CHARS);
+        if !label.is_empty() {
+            self.features.chats.quote_sources.insert(
+                label,
+                QuoteSource {
+                    text: trimmed.to_string(),
+                    region,
+                    decision_id,
+                    artifact_id,
+                    heading,
+                },
+            );
+        }
+        if let Some(effect) = self.apply_input(field, edit.text) {
+            self.pending_effects.push(effect);
+        }
+    }
+
     pub(crate) fn side_chat_on_passage(
         &mut self,
         decision_id: String,
@@ -218,6 +253,61 @@ impl AppState {
                     }
                 }
             }
+            if remembered.is_none() {
+                if let Some(chat) = self.features.chats.plan_side_chats.iter().find(|chat| {
+                    chat.decision_id == *dec_id
+                        && !chat.highlight_text.trim().is_empty()
+                        && format_inline_quote(&chat.highlight_text, INLINE_QUOTE_MAX_CHARS)
+                            == quote.trim()
+                }) {
+                    full_text = chat.highlight_text.clone();
+                    if heading.is_none() {
+                        heading = chat.section_heading.clone();
+                    }
+                }
+            }
+        }
+
+        if let Some(ref art_id) = artifact_id {
+            if remembered.is_none() {
+                if let Some(anchor) = self
+                    .features
+                    .chats
+                    .artifact_side_chats
+                    .iter()
+                    .filter(|chat| chat.artifact_id == *art_id)
+                    .filter_map(|chat| chat.anchor.as_ref())
+                    .find(|anchor| {
+                        anchor.text.as_deref().is_some_and(|text| {
+                            !text.trim().is_empty()
+                                && format_inline_quote(text, INLINE_QUOTE_MAX_CHARS) == quote.trim()
+                        })
+                    })
+                {
+                    if let Some(text) = anchor.text.as_deref() {
+                        full_text = text.to_string();
+                    }
+                    if heading.is_none() {
+                        heading = anchor.section_heading.clone();
+                    }
+                }
+            }
+        }
+
+        if remembered.is_none() && decision_id.is_none() && artifact_id.is_none() {
+            if let Some(item) = self.active_standalone_chat().and_then(|chat| {
+                chat.context_items.iter().find(|item| {
+                    item.kind == "quote"
+                        && !item.snippet.trim().is_empty()
+                        && format_inline_quote(&item.snippet, INLINE_QUOTE_MAX_CHARS)
+                            == quote.trim()
+                })
+            }) {
+                full_text = item.snippet.clone();
+                if !item.ref_id.is_empty() {
+                    region = Some(format!("standalone-messages:{}", item.ref_id));
+                }
+            }
         }
 
         let needle = clean_quote_needle(&full_text);
@@ -258,6 +348,16 @@ impl AppState {
         }
 
         let region = region?;
+        if let Some(source_chat_id) = region.strip_prefix("standalone-messages:") {
+            let source_open = self.standalone_chats.iter().any(|chat| {
+                chat.id == source_chat_id && chat.status == OrchStandaloneChatStatus::Open
+            });
+            if source_open && self.active_standalone_chat_id.as_deref() != Some(source_chat_id) {
+                self.active_standalone_chat_id = Some(source_chat_id.to_string());
+                self.features.chats.standalone_open = true;
+                self.canvas_mode = roger_core::CanvasMode::Cards;
+            }
+        }
         let mut texts = Vec::new();
         if !needle.is_empty() {
             texts.push(needle);

@@ -53,17 +53,18 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         );
         column = column.child(inset(notice));
     }
+    let mut trailing = Vec::new();
+    let zoomable = !ctx.state.is_json_artifact(artifact)
+        && artifact.kind != "script"
+        && editing::mode(ctx, artifact) != DocMode::Source;
+    if zoomable {
+        trailing.push(editing::zoom_controls(ctx));
+    }
+    trailing.push(export::copy_content(ctx, artifact));
+    trailing.push(comments::toggle(ctx, artifact));
     column = column
         .children(chat::branch_bar(ctx, artifact))
-        .child(editing::toolbar(
-            ctx,
-            artifact,
-            Vec::new(),
-            vec![
-                export::copy_content(ctx, artifact),
-                comments::toggle(ctx, artifact),
-            ],
-        ))
+        .child(editing::toolbar(ctx, artifact, Vec::new(), trailing))
         .children(editing::conflict(ctx, artifact));
     let main = if let Some((compare_bar, compare_body)) = revisions::comparison_parts(ctx, task, artifact) {
         column = column.child(compare_bar);
@@ -132,12 +133,13 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     }
     let key = format!("orch-art-{}", artifact.id);
     let id = format!("artifact-read-{}", artifact.id);
+    let reading_width = READING_WIDTH * ctx.state.artifact_zoom_scale();
     if let Some(area) = markdown_virtual(
         ctx,
         task,
         key.clone(),
         &id,
-        READING_WIDTH,
+        reading_width,
         source,
         selection::region(artifact),
     ) {
@@ -151,7 +153,7 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .max_w(READING_WIDTH)
+                .max_w(reading_width)
                 .shrink(0.0),
         )
         .child(rendered)

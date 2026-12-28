@@ -104,9 +104,15 @@ fn quote_jump_context(
         });
     let region = card.and_then(|card| {
         if card.kind == DeckCardKind::Chat {
-            ctx.state
-                .active_standalone_chat()
-                .map(|chat| passage_region(&chat.id))
+            ctx.state.active_standalone_chat().map(|chat| {
+                let source_id = chat
+                    .context_items
+                    .iter()
+                    .find(|item| item.kind == "quote" && !item.ref_id.is_empty())
+                    .map(|item| item.ref_id.as_str())
+                    .unwrap_or(&chat.id);
+                passage_region(source_id)
+            })
         } else {
             Some(card_passage_region(&card.id))
         }

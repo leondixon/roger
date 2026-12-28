@@ -4,6 +4,7 @@ use super::bus::{
     DEFAULT_ORCHESTRATOR_3D_DESIGN_AGENT, DEFAULT_ORCHESTRATOR_3D_DESIGN_MODEL,
     DEFAULT_ORCHESTRATOR_CHAT_AGENT, DEFAULT_ORCHESTRATOR_CHAT_FAST_AGENT,
     DEFAULT_ORCHESTRATOR_CHAT_FAST_MODEL, DEFAULT_ORCHESTRATOR_CHAT_MODEL,
+    DEFAULT_ORCHESTRATOR_DEFINE_AGENT, DEFAULT_ORCHESTRATOR_DEFINE_MODEL,
     DEFAULT_ORCHESTRATOR_DISPATCH_AGENT, DEFAULT_ORCHESTRATOR_DISPATCH_MODEL,
     DEFAULT_ORCHESTRATOR_EASY_AGENT, DEFAULT_ORCHESTRATOR_EASY_MODEL,
     DEFAULT_ORCHESTRATOR_HARDEST_AGENT, DEFAULT_ORCHESTRATOR_HARDEST_MODEL,
@@ -188,6 +189,12 @@ pub fn saved_choices(settings: &AppSettings) -> TierChoices {
             DEFAULT_ORCHESTRATOR_CHAT_FAST_AGENT,
             DEFAULT_ORCHESTRATOR_CHAT_FAST_MODEL,
         ),
+        define: choice(
+            &settings.orchestration_define_agent,
+            &settings.orchestration_define_model,
+            DEFAULT_ORCHESTRATOR_DEFINE_AGENT,
+            DEFAULT_ORCHESTRATOR_DEFINE_MODEL,
+        ),
     }
 }
 
@@ -243,6 +250,7 @@ fn smart_defaults(engine: &FallbackEngine) -> TierChoices {
         design_3d: resolve(RoutingSlot::Design3d),
         chat: resolve(RoutingSlot::Chat),
         chat_fast: resolve(RoutingSlot::ChatFast),
+        define: resolve(RoutingSlot::Define),
     }
 }
 
@@ -297,6 +305,7 @@ fn apply_overrides(
         design_3d: pick(RoutingSlot::Design3d),
         chat: pick(RoutingSlot::Chat),
         chat_fast: pick(RoutingSlot::ChatFast),
+        define: pick(RoutingSlot::Define),
     }
 }
 

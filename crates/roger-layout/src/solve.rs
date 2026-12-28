@@ -6,8 +6,15 @@ use roger_core::{Border, Edges, RichText, Size, TextMeasurer, TextStyle};
 use taffy::prelude::TaffyAuto;
 
 pub(crate) enum LeafMeasure<'a> {
-    Text { text: &'a str, style: &'a TextStyle },
-    Rich(&'a RichText),
+    Text {
+        text: &'a str,
+        style: &'a TextStyle,
+        max_lines: Option<usize>,
+    },
+    Rich {
+        text: &'a RichText,
+        max_lines: Option<usize>,
+    },
     Image(Size),
     Icon { size: f32 },
     PixelArt { size: f32 },
@@ -196,11 +203,18 @@ fn build_taffy_tree<'a>(
                     LeafMeasure::Text {
                         text: text.as_str(),
                         style,
+                        max_lines: element.style.max_lines,
                     },
                 )
                 .expect("taffy leaf allocation"),
             ElementKind::RichText { text, .. } => tree
-                .new_leaf_with_context(taffy_style, LeafMeasure::Rich(text))
+                .new_leaf_with_context(
+                    taffy_style,
+                    LeafMeasure::Rich {
+                        text,
+                        max_lines: element.style.max_lines,
+                    },
+                )
                 .expect("taffy leaf allocation"),
             ElementKind::Image { natural, .. } => tree
                 .new_leaf_with_context(taffy_style, LeafMeasure::Image(*natural))
@@ -295,28 +309,51 @@ pub(crate) fn layout_tree<'a>(
                 style,
                 |_, _| 0.0,
                 |known_dimensions, available| match node_context {
-                    Some(LeafMeasure::Text { text, style }) => {
+                    Some(LeafMeasure::Text {
+                        text,
+                        style,
+                        max_lines,
+                    }) => {
                         let max_width = known_dimensions.width.or_else(|| match available.width {
                             taffy::AvailableSpace::Definite(w) => Some(w.max(0.0)),
                             taffy::AvailableSpace::MinContent => Some(0.0),
                             taffy::AvailableSpace::MaxContent => None,
                         });
                         let metrics = measurer.measure(text, style, max_width);
+                        let height = if let Some(limit) = max_lines {
+                            let line_h = (style.size * style.line_height).max(1.0);
+                            let capped_lines = metrics.line_count.min((*limit).max(1)).max(1);
+                            capped_lines as f32 * line_h
+                        } else {
+                            metrics.height
+                        };
                         taffy::Size {
                             width: metrics.width,
-                            height: metrics.height,
+                            height,
                         }
                     }
-                    Some(LeafMeasure::Rich(text)) => {
+                    Some(LeafMeasure::Rich { text, max_lines }) => {
                         let max_width = known_dimensions.width.or(match available.width {
                             taffy::AvailableSpace::Definite(w) => Some(w.max(0.0)),
                             taffy::AvailableSpace::MinContent => Some(0.0),
                             taffy::AvailableSpace::MaxContent => None,
                         });
                         let layout = measurer.layout_rich(text, max_width);
+                        let height = if let Some(limit) = max_lines {
+                            let line_h = layout.line_height.max(1.0);
+                            let line_count = if !layout.lines.is_empty() {
+                                layout.lines.len()
+                            } else {
+                                (layout.height / line_h).round().max(1.0) as usize
+                            };
+                            let capped_lines = line_count.min((*limit).max(1)).max(1);
+                            capped_lines as f32 * line_h
+                        } else {
+                            layout.height
+                        };
                         taffy::Size {
                             width: layout.width,
-                            height: layout.height,
+                            height,
                         }
                     }
                     Some(LeafMeasure::Image(natural)) => {

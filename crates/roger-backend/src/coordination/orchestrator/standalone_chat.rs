@@ -45,11 +45,10 @@ static ACTIVE_STREAMS: LazyLock<Mutex<ActiveStreamMap>> =
 
 use super::side_chat_common::{
     deserialize_optional_nullable, emit_sse, err_resp, internal, not_found, respond, ApiError,
-    ScannerEvent,
 };
 use super::thread_proposals::{
-    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
-    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
+    build_thread_proposal_context_block, parse_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedProposal, ProposalScanEvent, ThreadProposalScanner,
 };
 
 pub(super) fn standalone_chat_session_id(chat_id: &str) -> String {
@@ -313,7 +312,7 @@ async fn build_standalone_context_block(
         "## Standalone Side Chat (Strictly Read-Only)".to_string(),
         "You are in a standalone read-only Roger side chat for answering questions and exploring the codebase and active work.".to_string(),
         "STRICT RULES:".to_string(),
-        "- Stay STRICTLY read-only: NEVER edit files, create files, or run destructive commands. You cannot directly spawn tasks; propose them with new-thread blocks instead.".to_string(),
+        "- Stay STRICTLY read-only: NEVER edit files, create files, or run destructive commands. You cannot directly spawn tasks or message threads; propose new work with new-thread blocks and follow-up messages to existing threads with send-message blocks instead.".to_string(),
         "- Shell execution (run_command / Bash) is blocked in side chat; use only direct read-only file-read or search tools (such as read_file, Grep, Glob, or search_web) and the context below.".to_string(),
         "- Keep answers crisp, direct, and grounded in the repository and current task state.".to_string(),
     ];
@@ -349,7 +348,7 @@ async fn build_standalone_context_block(
     }
 
     sections.push(String::new());
-    sections.push(build_thread_proposal_context_block(&state.db));
+    sections.push(build_thread_proposal_context_block(&state.db, true));
 
     sections.join("\n")
 }
@@ -686,7 +685,7 @@ pub(super) async fn api_stream_side_chat(
 
         let mut client_cancelled = false;
         let mut proposal_scanner = ThreadProposalScanner::default();
-        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
+        let mut pending_proposals: Vec<ParsedProposal> = Vec::new();
         let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
@@ -711,11 +710,11 @@ pub(super) async fn api_stream_side_chat(
                             raw_accumulated.push_str(&chunk);
                             for scan_ev in proposal_scanner.push(&chunk) {
                                 match scan_ev {
-                                    ScannerEvent::Text(text) => {
+                                    ProposalScanEvent::Text(text) => {
                                         emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
                                     }
-                                    ScannerEvent::EditBlock(raw_block) => {
-                                        if let Some(parsed) = parse_thread_proposal_block(&raw_block) {
+                                    ProposalScanEvent::Block { kind, raw } => {
+                                        if let Some(parsed) = parse_proposal_block(kind, &raw) {
                                             pending_proposals.push(parsed);
                                         }
                                     }
@@ -749,7 +748,7 @@ pub(super) async fn api_stream_side_chat(
         let join_res = turn_handle.await;
 
         for scan_ev in proposal_scanner.finish() {
-            if let ScannerEvent::Text(text) = scan_ev {
+            if let ProposalScanEvent::Text(text) = scan_ev {
                 emit_sse(&sse_tx, "delta", json!({ "text": text }).to_string()).await;
             }
         }

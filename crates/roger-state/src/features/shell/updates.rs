@@ -239,6 +239,33 @@ fn single_worker_alert_copy(worker: &WorkerNodeView) -> (String, String) {
         );
     }
 
+    if worker.update_status.state == WorkerUpdateState::Idle {
+        match worker.mismatch {
+            Some(WorkerMismatchKind::WorkerNewer) => {
+                return (
+                    format!("{name}: newer Roger build"),
+                    "Worker is running a newer Roger build than this hub. Auto-update is paused; open Workers to match this hub's build manually."
+                        .to_string(),
+                );
+            }
+            Some(WorkerMismatchKind::DifferentProfile) => {
+                return (
+                    format!("{name}: different build profile"),
+                    "Worker is running a different build profile than this hub. Auto-update is paused; open Workers to match this hub's build manually."
+                        .to_string(),
+                );
+            }
+            Some(WorkerMismatchKind::DifferentBuild) => {
+                return (
+                    format!("{name}: different Roger build"),
+                    "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; open Workers to match this hub's build manually."
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     let detail = match worker.update_status.state {
         WorkerUpdateState::WaitingForIdle => {
             "Update queued and waiting for active threads on this worker to finish."
@@ -433,5 +460,43 @@ mod tests {
             .expect("unsupported plus older backend");
         assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
         assert_eq!(alert.count, 2);
+    }
+
+    #[test]
+    fn worker_mismatch_alert_explains_paused_auto_update_for_protected_manual_builds() {
+        let mut state = live_state();
+        state.workers.push(WorkerNodeView {
+            id: "mini".into(),
+            name: "Mac Mini".into(),
+            mismatch: Some(WorkerMismatchKind::WorkerNewer),
+            ..Default::default()
+        });
+        let alert = state.worker_mismatch_alert().expect("worker newer alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+        assert!(alert.title.contains("Mac Mini"));
+        assert!(alert.title.contains("newer Roger build"));
+        assert!(alert.detail.contains("Auto-update is paused"));
+        assert!(alert.detail.contains("match this hub's build manually"));
+
+        state.workers[0].mismatch = Some(WorkerMismatchKind::DifferentProfile);
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("different profile alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+        assert!(alert.title.contains("different build profile"));
+        assert!(alert.detail.contains("Auto-update is paused"));
+        assert!(alert.detail.contains("match this hub's build manually"));
+
+        state.workers[0].mismatch = Some(WorkerMismatchKind::DifferentBuild);
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("different build alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+        assert!(alert.title.contains("different Roger build"));
+        assert!(alert.detail.contains("Auto-update is paused"));
+        assert!(alert.detail.contains("match this hub's build manually"));
     }
 }

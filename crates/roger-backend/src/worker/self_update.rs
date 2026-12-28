@@ -3,6 +3,7 @@ use super::launchd::LAUNCHD_LABEL;
 use super::protocol::{
     WorkerCapabilities, WorkerHubBuildInfo, WorkerMismatchKind, WORKER_PROTOCOL_VERSION,
 };
+use std::cmp::Ordering;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -74,15 +75,108 @@ pub fn build_commit() -> Option<String> {
         .map(str::to_string)
 }
 
+pub fn build_profile() -> Option<String> {
+    option_env!("ROGER_BUILD_PROFILE")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn build_commit_epoch() -> Option<i64> {
+    option_env!("ROGER_GIT_COMMIT_EPOCH")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+}
+
+pub fn built_at_epoch() -> Option<i64> {
+    option_env!("ROGER_BUILD_EPOCH")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+}
+
+pub fn build_git_dirty() -> Option<bool> {
+    match option_env!("ROGER_GIT_DIRTY")?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 pub fn hub_build_info() -> WorkerHubBuildInfo {
     WorkerHubBuildInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         commit: build_commit(),
         build_id: build_id().map(str::to_string),
+        build_profile: build_profile(),
+        commit_epoch: build_commit_epoch(),
+        built_at_epoch: built_at_epoch(),
+        git_dirty: build_git_dirty(),
         protocol_version: WORKER_PROTOCOL_VERSION,
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
     }
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64, Option<&str>)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let without_build = trimmed.split('+').next()?;
+    let (core, pre) = match without_build.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some((core, _)) => (core, None),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch, pre))
+}
+
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let mut a_parts = a.split('.');
+    let mut b_parts = b.split('.');
+    loop {
+        match (a_parts.next(), b_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ap), Some(bp)) => {
+                let ord = match (ap.parse::<u64>(), bp.parse::<u64>()) {
+                    (Ok(an), Ok(bn)) => an.cmp(&bn),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => ap.cmp(bp),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+fn compare_semver(a: &str, b: &str) -> Option<Ordering> {
+    let (a_maj, a_min, a_pat, a_pre) = parse_semver(a)?;
+    let (b_maj, b_min, b_pat, b_pre) = parse_semver(b)?;
+    let core_ord = (a_maj, a_min, a_pat).cmp(&(b_maj, b_min, b_pat));
+    if core_ord != Ordering::Equal {
+        return Some(core_ord);
+    }
+    Some(match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(ap), Some(bp)) => compare_prerelease(ap, bp),
+    })
 }
 
 pub fn read_own_build() -> Result<(Vec<u8>, String), String> {
@@ -154,34 +248,95 @@ pub(crate) fn classify_mismatch_with(
         return Some(WorkerMismatchKind::ProtocolMismatch);
     }
 
+    let worker_commit = non_empty(caps.commit.as_deref());
+    let hub_commit = non_empty(hub.commit.as_deref());
+    let worker_version = non_empty(caps.worker_version.as_deref());
+    let hub_version = non_empty(Some(hub.version.as_str()));
+    let neither_dirty = caps.git_dirty != Some(true) && hub.git_dirty != Some(true);
+
     let worker_target = worker_target_triple(caps);
     let hub_target = hub_target_triple(hub);
-    let reported_any_platform = non_empty_trimmed(caps.target.as_deref()).is_some()
-        || non_empty_trimmed(caps.os.as_deref()).is_some()
-        || non_empty_trimmed(caps.arch.as_deref()).is_some();
+    let reported_any_platform = non_empty(caps.target.as_deref()).is_some()
+        || non_empty(caps.os.as_deref()).is_some()
+        || non_empty(caps.arch.as_deref()).is_some();
     let same_target = match (&worker_target, &hub_target) {
         (Some(wt), Some(ht)) => wt == ht,
         _ => !reported_any_platform,
     };
 
-    let worker_build = non_empty_trimmed(caps.build_id.as_deref());
+    let worker_build = non_empty(caps.build_id.as_deref());
     if same_target {
-        let hub_build = non_empty_trimmed(hub.build_id.as_deref());
-        return match (worker_build, hub_build) {
-            (None, Some(_)) => Some(WorkerMismatchKind::MissingBuildId),
-            (Some(theirs), Some(ours)) if theirs != ours => Some(WorkerMismatchKind::BuildMismatch),
-            _ => None,
-        };
+        let hub_build = non_empty(hub.build_id.as_deref());
+        match (worker_build, hub_build) {
+            (Some(theirs), Some(ours)) if theirs == ours => return None,
+            (None, Some(_)) => return Some(WorkerMismatchKind::MissingBuildId),
+            (Some(_), Some(_)) => {}
+            _ => return None,
+        }
+    } else if let Some(wanted_sha) = worker_target.as_deref().and_then(find_build) {
+        match worker_build {
+            None => return Some(WorkerMismatchKind::MissingBuildId),
+            Some(theirs) if theirs == wanted_sha => return None,
+            Some(_) => {}
+        }
+    } else {
+        let same_release_commit = worker_version.is_some()
+            && worker_version == hub_version
+            && hub_commit.is_some()
+            && worker_commit == hub_commit
+            && neither_dirty;
+        return (!same_release_commit).then_some(WorkerMismatchKind::PlatformMismatch);
     }
 
-    let Some(wanted_sha) = worker_target.as_deref().and_then(find_build) else {
-        return Some(WorkerMismatchKind::PlatformMismatch);
-    };
-    match worker_build {
-        None => Some(WorkerMismatchKind::MissingBuildId),
-        Some(theirs) if theirs != wanted_sha => Some(WorkerMismatchKind::BuildMismatch),
-        Some(_) => None,
+    let worker_profile = non_empty(caps.build_profile.as_deref());
+    let hub_profile = non_empty(hub.build_profile.as_deref());
+    let worker_has_no_provenance = worker_commit.is_none()
+        && worker_profile.is_none()
+        && caps.commit_epoch.is_none()
+        && caps.built_at_epoch.is_none()
+        && caps.git_dirty.is_none();
+    if worker_has_no_provenance && (worker_version.is_none() || worker_version == hub_version) {
+        return Some(WorkerMismatchKind::BuildMismatch);
     }
+
+    if let (Some(wv), Some(hv)) = (worker_version, hub_version) {
+        if let Some(ord) = compare_semver(hv, wv) {
+            match ord {
+                Ordering::Greater => return Some(WorkerMismatchKind::BuildMismatch),
+                Ordering::Less => return Some(WorkerMismatchKind::WorkerNewer),
+                Ordering::Equal => {}
+            }
+        }
+    }
+
+    let same_commit = worker_commit.is_some() && worker_commit == hub_commit;
+    let different_profile =
+        worker_profile.is_some() && hub_profile.is_some() && worker_profile != hub_profile;
+    if same_commit && neither_dirty && different_profile {
+        return Some(WorkerMismatchKind::DifferentProfile);
+    }
+
+    if let (Some(we), Some(he)) = (caps.commit_epoch, hub.commit_epoch) {
+        match he.cmp(&we) {
+            Ordering::Greater => return Some(WorkerMismatchKind::BuildMismatch),
+            Ordering::Less => return Some(WorkerMismatchKind::WorkerNewer),
+            Ordering::Equal => {}
+        }
+    }
+
+    if same_commit && different_profile {
+        return Some(WorkerMismatchKind::DifferentProfile);
+    }
+
+    if let (Some(wb), Some(hb)) = (caps.built_at_epoch, hub.built_at_epoch) {
+        match hb.cmp(&wb) {
+            Ordering::Greater => return Some(WorkerMismatchKind::BuildMismatch),
+            Ordering::Less => return Some(WorkerMismatchKind::WorkerNewer),
+            Ordering::Equal => {}
+        }
+    }
+
+    Some(WorkerMismatchKind::DifferentBuild)
 }
 
 pub fn can_push_binary(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> bool {
@@ -285,6 +440,7 @@ mod tests {
             protocol_version: WORKER_PROTOCOL_VERSION,
             os: "macos".to_string(),
             arch: "aarch64".to_string(),
+            ..Default::default()
         }
     }
 

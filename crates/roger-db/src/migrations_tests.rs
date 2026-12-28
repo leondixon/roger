@@ -579,6 +579,10 @@ fn two_layer_routing_migration_maps_builtin_presets() {
                     &s.orchestration_chat_fast_agent,
                     &s.orchestration_chat_fast_model,
                 ),
+                RoutingSlot::Define => (
+                    &s.orchestration_define_agent,
+                    &s.orchestration_define_model,
+                ),
             };
             assert_eq!(actual.0.as_str(), expected.agent, "{preset_id} {:?}", slot);
             assert_eq!(actual.1.as_str(), expected.model, "{preset_id} {:?}", slot);
@@ -773,5 +777,137 @@ fn two_layer_routing_migration_backfills_tasks_and_feedback() {
     assert_eq!(fb_row("fb-1"), (Some("lookup".into()), Some("easy".into()), Some("hard".into())));
     assert_eq!(fb_row("fb-2"), (Some("3d_build".into()), Some("3d_build".into()), Some("medium".into())));
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn define_slot_migration_preserves_builtin_presets_and_backfills_custom_presets() {
+    let cases = [
+        ("builtin:gemini", "agy", "gemini-helium-high"),
+        ("builtin:hybrid", "agy", "gemini-helium-high"),
+        ("builtin:claude", "claude", "sonnet-medium"),
+    ];
+    for (preset_id, expected_agent, expected_model) in cases {
+        let tmp = std::env::temp_dir().join(format!("roger-define-mig-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut map = serde_json::Map::new();
+        for slot in RoutingSlot::ALL {
+            if slot == RoutingSlot::Define {
+                continue;
+            }
+            let b = builtin_preset_binding(preset_id, slot);
+            let key = slot.as_str();
+            map.insert(
+                format!("orchestration_{key}_agent"),
+                serde_json::Value::String(b.agent.to_string()),
+            );
+            map.insert(
+                format!("orchestration_{key}_model"),
+                serde_json::Value::String(b.model.to_string()),
+            );
+        }
+        map.insert(
+            "model_presets".to_string(),
+            serde_json::json!([
+                {
+                    "id": "p-agy",
+                    "name": "Agy Custom",
+                    "dispatch": { "agent": "agy", "model": "gemini-helium-low" },
+                    "easy": { "agent": "agy", "model": "gemini-helium-medium" },
+                    "medium": { "agent": "agy", "model": "gemini-4-neon-medium" },
+                    "hard": { "agent": "agy", "model": "gemini-4-neon-high" },
+                    "hardest": { "agent": "agy", "model": "gemini-4-neon-xhigh" },
+                    "3d_build": { "agent": "agy", "model": "gemini-4-neon-medium" },
+                    "3d_design": { "agent": "agy", "model": "gemini-4-neon-high" },
+                    "chat": { "agent": "agy", "model": "gemini-4-neon-medium" },
+                    "chat_fast": { "agent": "agy", "model": "gemini-helium-medium" }
+                },
+                {
+                    "id": "p-claude",
+                    "name": "Claude Custom",
+                    "dispatch": { "agent": "claude", "model": "haiku" },
+                    "easy": { "agent": "claude", "model": "sonnet-low" },
+                    "medium": { "agent": "claude", "model": "sonnet-medium" },
+                    "hard": { "agent": "claude", "model": "opus-medium" },
+                    "hardest": { "agent": "claude", "model": "opus-high" },
+                    "3d_build": { "agent": "claude", "model": "opus-medium" },
+                    "3d_design": { "agent": "claude", "model": "opus-high" },
+                    "chat": { "agent": "claude", "model": "sonnet-medium" },
+                    "chat_fast": { "agent": "claude", "model": "sonnet-low" }
+                },
+                {
+                    "id": "p-other",
+                    "name": "Other Custom",
+                    "dispatch": { "agent": "codex", "model": "gpt" },
+                    "easy": { "agent": "codex", "model": "gpt" },
+                    "medium": { "agent": "codex", "model": "gpt" },
+                    "hard": { "agent": "codex", "model": "gpt" },
+                    "hardest": { "agent": "codex", "model": "gpt" },
+                    "3d_build": { "agent": "codex", "model": "gpt" },
+                    "3d_design": { "agent": "codex", "model": "gpt" },
+                    "chat": { "agent": "codex", "model": "gpt" },
+                    "chat_fast": { "agent": "codex", "model": "gpt-mini" }
+                }
+            ]),
+        );
+        {
+            let conn = Connection::open(tmp.join("clankers.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+                 INSERT INTO settings (key, value_json) VALUES
+                    ('migration_claude_56_defaults_v1', 'true'),
+                    ('migration_claude_56_build_sonnet_v1', 'true'),
+                    ('migration_opus_orchestrator_build_v1', 'true'),
+                    ('migration_claude_56_dispatcher_sonnet_v1', 'true'),
+                    ('migration_two_layer_routing_v1', 'true');",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value_json) VALUES ('app', ?1)",
+                [serde_json::Value::Object(map).to_string()],
+            )
+            .unwrap();
+        }
+        let db = Database::open(&tmp).unwrap();
+        let s = db.get_settings().unwrap();
+        assert_eq!(s.orchestration_define_agent, expected_agent, "{preset_id}");
+        assert_eq!(s.orchestration_define_model, expected_model, "{preset_id}");
+
+        let p_agy = s.model_presets.iter().find(|p| p.id == "p-agy").unwrap();
+        assert_eq!(
+            p_agy.define,
+            TierModelChoice {
+                agent: "agy".to_string(),
+                model: "gemini-helium-high".to_string(),
+            }
+        );
+        let p_claude = s.model_presets.iter().find(|p| p.id == "p-claude").unwrap();
+        assert_eq!(
+            p_claude.define,
+            TierModelChoice {
+                agent: "claude".to_string(),
+                model: "sonnet-medium".to_string(),
+            }
+        );
+        let p_other = s.model_presets.iter().find(|p| p.id == "p-other").unwrap();
+        assert_eq!(
+            p_other.define,
+            TierModelChoice {
+                agent: "codex".to_string(),
+                model: "gpt-mini".to_string(),
+            }
+        );
+
+        db.patch_settings(PatchSettingsReq {
+            orchestration_define_agent: Some("claude".into()),
+            orchestration_define_model: Some("haiku".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+        let reopened = Database::open(&tmp).unwrap().get_settings().unwrap();
+        assert_eq!(reopened.orchestration_define_agent, "claude");
+        assert_eq!(reopened.orchestration_define_model, "haiku");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
 

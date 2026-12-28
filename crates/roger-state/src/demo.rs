@@ -14,7 +14,7 @@ use roger_protocol::{
     OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, OriginSync, PermissionOption,
     PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
     RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, ThreadCatchUp, ThreadProposalStatus,
+    SlackThreadMessage, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -926,6 +926,7 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         chat_kind: "standalone".to_string(),
                         chat_id: chat_id.clone(),
                         message_id: assistant_msg_id.clone(),
+                        kind: ThreadProposalKind::NewThread,
                         title: "Tighten checkout skill prompt".to_string(),
                         prompt: "Update the checkout skill instructions to document PIXEL10 and FRUITY25 promo code normalization and the post-discount free delivery rule."
                             .to_string(),
@@ -937,12 +938,14 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         position: 0,
                         created_at: "2026-12-25T14:04:00Z".to_string(),
                         updated_at: "2026-12-25T14:04:00Z".to_string(),
+                        ..Default::default()
                     },
                     OrchThreadProposal {
                         id: "tprop_demo_2".to_string(),
                         chat_kind: "standalone".to_string(),
                         chat_id: chat_id.clone(),
-                        message_id: assistant_msg_id,
+                        message_id: assistant_msg_id.clone(),
+                        kind: ThreadProposalKind::NewThread,
                         title: "Add basket delivery edge-case tests".to_string(),
                         prompt: "Add unit tests in cart.test.js covering empty baskets and discounted subtotals right below the £15 free delivery threshold."
                             .to_string(),
@@ -954,6 +957,23 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         position: 1,
                         created_at: "2026-12-25T14:04:00Z".to_string(),
                         updated_at: "2026-12-25T14:04:00Z".to_string(),
+                        ..Default::default()
+                    },
+                    OrchThreadProposal {
+                        id: "tprop_demo_send_1".to_string(),
+                        chat_kind: "standalone".to_string(),
+                        chat_id: chat_id.clone(),
+                        message_id: assistant_msg_id,
+                        kind: ThreadProposalKind::SendMessage,
+                        title: "Ask checkout thread to handle empty promo codes".to_string(),
+                        prompt: "Please also guard against blank/whitespace promo codes in checkout validation and add a regression test."
+                            .to_string(),
+                        target_task_id: Some("otask_fruit_3".to_string()),
+                        status: ThreadProposalStatus::Pending,
+                        position: 2,
+                        created_at: "2026-12-25T14:04:00Z".to_string(),
+                        updated_at: "2026-12-25T14:04:00Z".to_string(),
+                        ..Default::default()
                     },
                 ],
                 created_at: "2026-12-25T14:04:00Z".to_string(),
@@ -975,6 +995,7 @@ fn demo_settings() -> AppSettings {
     let design_3d = bind(RoutingSlot::Design3d);
     let chat = bind(RoutingSlot::Chat);
     let chat_fast = bind(RoutingSlot::ChatFast);
+    let define = bind(RoutingSlot::Define);
     AppSettings {
         orchestration_dispatch_agent: dispatch.agent.to_string(),
         orchestration_dispatch_model: dispatch.model.to_string(),
@@ -994,6 +1015,8 @@ fn demo_settings() -> AppSettings {
         orchestration_chat_model: chat.model.to_string(),
         orchestration_chat_fast_agent: chat_fast.agent.to_string(),
         orchestration_chat_fast_model: chat_fast.model.to_string(),
+        orchestration_define_agent: define.agent.to_string(),
+        orchestration_define_model: define.model.to_string(),
         ..AppSettings::default()
     }
 }

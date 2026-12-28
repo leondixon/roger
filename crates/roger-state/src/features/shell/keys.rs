@@ -2,7 +2,10 @@ use crate::logic::integrations::shortcuts::{
     matches_accelerator, KeyPress, ShortcutAction, ShortcutCommand, BUILTIN_SHORTCUTS,
 };
 use crate::AppState;
-use roger_core::{FrameOutput, NativeAction, ShellAction, ShellCommand, UiAction, UiCommand};
+use roger_core::{
+    ArtifactZoom, ArtifactsAction, FilesAction, FrameOutput, ImageZoom, InspectorTab, NativeAction,
+    ShellAction, ShellCommand, UiAction, UiCommand,
+};
 
 use super::LIGHTBOX_ZOOM_STEP;
 
@@ -15,10 +18,11 @@ pub struct KeyContext {
     pub passage: Vec<(&'static str, UiAction)>,
 }
 
-const PASSAGE_KEYS: [(&str, &str); 3] = [
+const PASSAGE_KEYS: [(&str, &str); 4] = [
     ("KeyQ", "selection-quote"),
     ("KeyS", "selection-side-chat"),
     ("KeyL", "selection-to-launcher"),
+    ("KeyD", "selection-define"),
 ];
 
 impl KeyContext {
@@ -121,6 +125,39 @@ impl AppState {
         }
         if primary && !press.alt && (press.code == "KeyS" || matches!(press.key, "s" | "S")) {
             return self.artifact_save_shortcut();
+        }
+        if self.inspector_open()
+            && self.inspector_tab == InspectorTab::Artifacts
+            && self.features.inspector.open_file.is_none()
+            && !context.editing
+            && !primary
+            && !press.alt
+        {
+            let image = self.shown_image_source().is_some();
+            match press.key {
+                "+" | "=" => {
+                    return Some(if image {
+                        FilesAction::Zoom(ImageZoom::In).into()
+                    } else {
+                        ArtifactsAction::Zoom(ArtifactZoom::In).into()
+                    });
+                }
+                "-" => {
+                    return Some(if image {
+                        FilesAction::Zoom(ImageZoom::Out).into()
+                    } else {
+                        ArtifactsAction::Zoom(ArtifactZoom::Out).into()
+                    });
+                }
+                "0" => {
+                    return Some(if image {
+                        FilesAction::Zoom(ImageZoom::Actual).into()
+                    } else {
+                        ArtifactsAction::Zoom(ArtifactZoom::Reset).into()
+                    });
+                }
+                _ => {}
+            }
         }
         let back = |key: &str| key == "ArrowLeft" || key == "BracketLeft" || key == "[";
         let forward = |key: &str| key == "ArrowRight" || key == "BracketRight" || key == "]";

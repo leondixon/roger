@@ -4,6 +4,7 @@ mod canvas;
 mod cards;
 mod chats;
 mod composer;
+mod define;
 mod diff;
 mod dock;
 mod documents;
@@ -23,8 +24,8 @@ mod terminal;
 
 pub use artifact_stage::ArtifactStageAction;
 pub use artifacts::{
-    ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction, ImageCompareAction,
-    ImageCompareMode, SandboxStep, TestResultsAction, TestResultsFilter,
+    ArtifactZoom, ArtifactsAction, CommentFilter, DesignViewport, DocMode, DocumentAction,
+    ImageCompareAction, ImageCompareMode, SandboxStep, TestResultsAction, TestResultsFilter,
 };
 pub use canvas::CanvasAction;
 pub use cards::{
@@ -33,6 +34,7 @@ pub use cards::{
 };
 pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;
+pub use define::DefineAction;
 pub use diff::DiffAction;
 pub use dock::DockAction;
 pub use documents::DocumentsAction;
@@ -59,6 +61,7 @@ pub enum FeatureAction {
     Shell(ShellAction),
     Canvas(CanvasAction),
     Composer(ComposerAction),
+    Define(DefineAction),
     Dock(DockAction),
     Cards(CardsAction),
     Chats(ChatsAction),
@@ -94,6 +97,7 @@ feature_actions! {
     Shell(ShellAction),
     Canvas(CanvasAction),
     Composer(ComposerAction),
+    Define(DefineAction),
     Dock(DockAction),
     Cards(CardsAction),
     Chats(ChatsAction),

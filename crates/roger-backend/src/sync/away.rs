@@ -43,6 +43,20 @@ pub async fn away_middleware(
         _ => {}
     }
     // why: until syncing has been turned on, every thread is here and nothing needs looking up.
+    if state.sync.journal().is_ok() {
+        if let Some(proposal_id) = away_proposal_start_id(&method, &path) {
+            if let Some((home, target_task_id)) = away_send_message_target(&state, proposal_id) {
+                return start_away_send_message_proposal(
+                    &state,
+                    proposal_id,
+                    &home,
+                    &target_task_id,
+                    request,
+                )
+                .await;
+            }
+        }
+    }
     let subject = state.sync.journal().ok().and_then(|_| subject_of(&path));
     let Some((subject, id)) = subject else {
         return next.run(request).await;
@@ -148,6 +162,159 @@ pub async fn away_tool(
             home.name
         ))),
     }
+}
+
+fn away_proposal_start_id<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
+    if method != Method::POST {
+        return None;
+    }
+    let rest = path.strip_prefix("/api/orchestrator/thread-proposals/")?;
+    let id = rest.strip_suffix("/start")?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+fn away_send_message_target(state: &AppState, proposal_id: &str) -> Option<(AwayHome, String)> {
+    let proposal = store::get_thread_proposal(&state.db, proposal_id).ok().flatten()?;
+    if proposal.kind != crate::coordination::orchestrator::types::ThreadProposalKind::SendMessage {
+        return None;
+    }
+    let target_task_id = proposal
+        .target_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let home = state
+        .db
+        .with_conn(|conn| away_home(conn, &target_task_id))
+        .ok()
+        .flatten()?;
+    Some((home, target_task_id))
+}
+
+async fn start_away_send_message_proposal(
+    state: &AppState,
+    proposal_id: &str,
+    home: &AwayHome,
+    target_task_id: &str,
+    request: Request,
+) -> Response {
+    use crate::coordination::orchestrator::types::{
+        OrchEvent, OrchTask, ThreadProposalDeliveryOutcome, ThreadProposalStatus,
+    };
+    use roger_protocol::PatchThreadProposalBody;
+
+    let body = match to_bytes(request.into_body(), MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let patch_body: PatchThreadProposalBody = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        PatchThreadProposalBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(e) => return refuse(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")),
+        }
+    };
+
+    let existing = match store::get_thread_proposal(&state.db, proposal_id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return refuse(
+                StatusCode::NOT_FOUND,
+                format!("Thread proposal '{proposal_id}' not found"),
+            )
+        }
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if existing.status != ThreadProposalStatus::Pending {
+        return refuse(
+            StatusCode::CONFLICT,
+            format!(
+                "Thread proposal '{proposal_id}' is already {}",
+                existing.status.as_str()
+            ),
+        );
+    }
+    if patch_body.title.is_some() || patch_body.prompt.is_some() {
+        if let Err(e) = store::update_thread_proposal(
+            &state.db,
+            proposal_id,
+            patch_body.title.as_deref(),
+            patch_body.prompt.as_deref(),
+            None,
+            None,
+            None,
+        ) {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+    }
+
+    let claimed = match store::claim_thread_proposal_for_start(&state.db, proposal_id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return refuse(
+                StatusCode::CONFLICT,
+                format!("Thread proposal '{proposal_id}' is already started or dismissed"),
+            )
+        }
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let path = format!("/api/orchestrator/tasks/{target_task_id}/send");
+    let send_req = Request::new(Body::from(
+        json!({ "content": claimed.prompt, "attachments": [] }).to_string(),
+    ));
+    let answer = act_away(state, home, target_task_id, &Method::POST, &path, send_req).await;
+    let status = answer.status();
+    let bytes = match to_bytes(answer.into_body(), MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = store::release_thread_proposal_start_claim(&state.db, proposal_id);
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+    if !status.is_success() {
+        let _ = store::release_thread_proposal_start_claim(&state.db, proposal_id);
+        let err_body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let msg = err_body["error"]
+            .as_str()
+            .unwrap_or("The remote machine refused the message.")
+            .to_string();
+        return refuse(status, msg);
+    }
+
+    let task: OrchTask = match serde_json::from_slice(&bytes) {
+        Ok(task) => task,
+        Err(e) => {
+            let _ = store::release_thread_proposal_start_claim(&state.db, proposal_id);
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Invalid away task response: {e}"),
+            );
+        }
+    };
+
+    let updated = match store::complete_thread_proposal_send(
+        &state.db,
+        proposal_id,
+        ThreadProposalDeliveryOutcome::Queued,
+    ) {
+        Ok(Some(p)) => p,
+        Ok(None) => claimed,
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    state.orchestrator.publish_event(
+        state,
+        OrchEvent::ThreadProposalUpdated {
+            proposal: Box::new(updated.clone()),
+        },
+    );
+    Json(json!({
+        "proposal": updated,
+        "task": task,
+    }))
+    .into_response()
 }
 
 async fn send_from_tool(

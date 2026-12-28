@@ -443,6 +443,19 @@ fn bubble(ctx: &RenderCtx<'_>, props: &Transcript<'_>, key: &str, text: &str) ->
                         ctx.state
                             .selected_deck_card()
                             .map(|card| super::card_passage_region(&card.id))
+                    } else if let Some(source_id) = props.chat_id.and_then(|id| {
+                        ctx.state
+                            .standalone_chats
+                            .iter()
+                            .find(|chat| chat.id == id)
+                            .and_then(|chat| {
+                                chat.context_items
+                                    .iter()
+                                    .find(|item| item.kind == "quote" && !item.ref_id.is_empty())
+                                    .map(|item| item.ref_id.as_str())
+                            })
+                    }) {
+                        Some(super::passage_region(source_id))
                     } else {
                         Some(props.id.clone())
                     };

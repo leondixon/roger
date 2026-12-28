@@ -73,7 +73,9 @@ pub fn build(ctx: &RenderCtx<'_>) -> Element {
         )
         .children(activity::failure_banner(ctx, task))
         .child(body(ctx, task).selection_region(crate::features::chats::INSPECTOR_PASSAGE));
-    if state.inspector_tab != InspectorTab::Run || file.is_some() {
+    if !matches!(state.inspector_tab, InspectorTab::Run | InspectorTab::Artifacts)
+        || file.is_some()
+    {
         content_col = content_col.child(followup::build(ctx, task));
     }
 

@@ -721,6 +721,10 @@ fn image_artifact_has_shared_toolbar_works_beside_compare_and_stays_above_follow
     for size in [Size::new(1440.0, 900.0), Size::new(1100.0, 760.0)] {
         app.set_viewport(size);
         let fit_frame = app.render_frame().unwrap();
+        assert!(
+            fit_frame.ui_tree.find_by_test_id("inspector-input").is_none(),
+            "follow-up bar should be hidden in artifact viewer"
+        );
         let stage = fit_frame
             .ui_tree
             .find_by_test_id("artifact-stage")
@@ -731,18 +735,13 @@ fn image_artifact_has_shared_toolbar_works_beside_compare_and_stays_above_follow
             .find_by_test_id("artifact-image")
             .unwrap()
             .bounds;
-        let followup = fit_frame.ui_tree.find_by_test_id("files:t1").unwrap().bounds;
         assert!(
-            stage.y + stage.height <= followup.y + 0.5,
-            "stage overlapped follow-up at {size:?}: stage={stage:?}, followup={followup:?}"
+            stage.y + stage.height <= size.height + 0.5,
+            "stage overflowed viewport at {size:?}: stage={stage:?}"
         );
         assert!(
-            image.y + image.height <= followup.y + 0.5,
-            "fit image pushed under follow-up at {size:?}: image={image:?}, followup={followup:?}"
-        );
-        assert!(
-            followup.y + followup.height <= size.height + 0.5,
-            "follow-up pushed out of viewport at {size:?}: followup={followup:?}"
+            image.y + image.height <= size.height + 0.5,
+            "fit image overflowed viewport at {size:?}: image={image:?}"
         );
 
         run(
@@ -762,18 +761,9 @@ fn image_artifact_has_shared_toolbar_works_beside_compare_and_stays_above_follow
             .scroll("artifact-stage")
             .unwrap()
             .bounds;
-        let zoomed_followup = zoomed_frame
-            .ui_tree
-            .find_by_test_id("files:t1")
-            .unwrap()
-            .bounds;
         assert!(
-            zoomed_stage.y + zoomed_stage.height <= zoomed_followup.y + 0.5,
-            "zoomed stage overlapped follow-up at {size:?}: stage={zoomed_stage:?}, followup={zoomed_followup:?}"
-        );
-        assert!(
-            zoomed_followup.y + zoomed_followup.height <= size.height + 0.5,
-            "follow-up pushed out of viewport when zoomed at {size:?}: followup={zoomed_followup:?}"
+            zoomed_stage.y + zoomed_stage.height <= size.height + 0.5,
+            "zoomed stage overflowed viewport at {size:?}: stage={zoomed_stage:?}"
         );
         click(&mut app, "artifact-zoom-fit");
     }

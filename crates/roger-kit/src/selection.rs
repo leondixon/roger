@@ -16,6 +16,12 @@ pub struct Selected {
     pub bounds: Rect,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectionContext {
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Unit {
     Char,
@@ -181,17 +187,99 @@ impl Area {
         for index in from.0..=to.0 {
             let block = &self.blocks[index];
             if index > from.0 {
-                out.push_str(match block.brk {
-                    BlockBreak::Paragraph => "\n\n",
-                    BlockBreak::Line => "\n",
-                    BlockBreak::Cell => "\t",
-                });
+                out.push_str(block_break_str(block.brk));
             }
             let range = self.range_in(index).unwrap_or_default();
             out.push_str(block.text.get(range).unwrap_or_default());
         }
         out
     }
+
+    fn context(&self, max_before: usize, max_after: usize) -> Option<SelectionContext> {
+        let (from, to) = self.ordered()?;
+        let mut before_raw = String::new();
+        for (index, block) in self.blocks[..=from.0].iter().enumerate() {
+            if index > 0 {
+                before_raw.push_str(block_break_str(block.brk));
+            }
+            if index == from.0 {
+                let end = from.1.min(block.text.len());
+                before_raw.push_str(block.text.get(..end).unwrap_or_default());
+            } else {
+                before_raw.push_str(&block.text);
+            }
+        }
+        let mut after_raw = String::new();
+        for (offset, block) in self.blocks[to.0..].iter().enumerate() {
+            if offset > 0 {
+                after_raw.push_str(block_break_str(block.brk));
+            }
+            if offset == 0 {
+                let start = to.1.min(block.text.len());
+                after_raw.push_str(block.text.get(start..).unwrap_or_default());
+            } else {
+                after_raw.push_str(&block.text);
+            }
+        }
+        Some(SelectionContext {
+            before: take_tail_chars(&before_raw, max_before),
+            after: take_head_chars(&after_raw, max_after),
+        })
+    }
+}
+
+fn block_break_str(brk: BlockBreak) -> &'static str {
+    match brk {
+        BlockBreak::Paragraph => "\n\n",
+        BlockBreak::Line => "\n",
+        BlockBreak::Cell => "\t",
+    }
+}
+
+fn take_tail_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 || s.is_empty() {
+        return String::new();
+    }
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    let skip = total - max_chars;
+    let cut = s
+        .char_indices()
+        .nth(skip)
+        .map_or(s.len(), |(idx, _)| idx);
+    let slice = &s[cut..];
+    let prev = s[..cut].chars().next_back();
+    let next = slice.chars().next();
+    let mid_word = prev.is_some_and(|c| !c.is_whitespace())
+        && next.is_some_and(|c| !c.is_whitespace());
+    if mid_word {
+        if let Some(ws) = slice.find(char::is_whitespace) {
+            return slice[ws..].trim_start().to_string();
+        }
+    }
+    slice.trim_start().to_string()
+}
+
+fn take_head_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 || s.is_empty() {
+        return String::new();
+    }
+    let Some((cut, _)) = s.char_indices().nth(max_chars) else {
+        return s.to_string();
+    };
+    let slice = &s[..cut];
+    let prev = slice.chars().next_back();
+    let next = s[cut..].chars().next();
+    let mid_word = prev.is_some_and(|c| !c.is_whitespace())
+        && next.is_some_and(|c| !c.is_whitespace());
+    if mid_word {
+        if let Some(ws) = slice.rfind(char::is_whitespace) {
+            return slice[..ws].trim_end().to_string();
+        }
+    }
+    slice.trim_end().to_string()
 }
 
 pub(crate) fn on_link(frame: &FrameOutput, p: Point) -> bool {
@@ -257,6 +345,10 @@ impl PageSelection {
             .as_ref()
             .map(Area::text)
             .filter(|text| !text.is_empty())
+    }
+
+    pub fn context(&self, max_before: usize, max_after: usize) -> Option<SelectionContext> {
+        self.area.as_ref()?.context(max_before, max_after)
     }
 
     pub fn autoscroll(&self) -> &[(String, f32, f32)] {
@@ -525,5 +617,61 @@ impl PageSelection {
             let (from, to) = region.commands;
             region.commands = (from + below(from), to + below(to));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_area(blocks: Vec<(&str, BlockBreak, &str)>, anchor: (&str, usize), focus: (&str, usize)) -> Area {
+        let ends = TextSelection {
+            anchor: TextPoint {
+                block: anchor.0.to_string(),
+                offset: anchor.1,
+            },
+            focus: TextPoint {
+                block: focus.0.to_string(),
+                offset: focus.1,
+            },
+        };
+        Area {
+            region: "doc".to_string(),
+            marked: true,
+            scrolls: Vec::new(),
+            unit: Unit::Char,
+            origin: ends.clone(),
+            ends,
+            blocks: blocks
+                .into_iter()
+                .enumerate()
+                .map(|(i, (key, brk, text))| Block {
+                    key: key.to_string(),
+                    brk,
+                    text: text.to_string(),
+                    y: i as f32 * 20.0,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn selection_context_joins_blocks_and_trims_to_word_boundaries() {
+        let area = test_area(
+            vec![
+                ("b0", BlockBreak::Paragraph, "alpha beta gamma"),
+                ("b1", BlockBreak::Paragraph, "delta TARGET epsilon zeta"),
+                ("b2", BlockBreak::Line, "eta theta iota"),
+            ],
+            ("b1", 6),
+            ("b1", 12),
+        );
+        let full = area.context(200, 200).expect("context");
+        assert_eq!(full.before, "alpha beta gamma\n\ndelta ");
+        assert_eq!(full.after, " epsilon zeta\neta theta iota");
+
+        let trimmed = area.context(12, 12).expect("trimmed");
+        assert_eq!(trimmed.before, "delta ");
+        assert_eq!(trimmed.after, " epsilon");
     }
 }

@@ -31,8 +31,27 @@ pub enum WorkerMismatchKind {
     BuildMismatch,
     MissingBuildId,
     PlatformMismatch,
+    WorkerNewer,
+    DifferentProfile,
+    DifferentBuild,
     #[serde(other)]
     Unknown,
+}
+
+impl WorkerMismatchKind {
+    pub fn allows_auto_update(self) -> bool {
+        matches!(
+            self,
+            Self::ProtocolMismatch | Self::BuildMismatch | Self::MissingBuildId
+        )
+    }
+
+    pub fn is_protected_manual_build(self) -> bool {
+        matches!(
+            self,
+            Self::WorkerNewer | Self::DifferentProfile | Self::DifferentBuild
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -73,6 +92,14 @@ pub struct WorkerHubBuildInfo {
     pub commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_epoch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_at_epoch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dirty: Option<bool>,
     #[serde(default)]
     pub protocol_version: u32,
     #[serde(default)]
@@ -107,6 +134,14 @@ pub struct WorkerCapabilities {
     pub build_id: Option<String>,
     #[serde(default)]
     pub commit: Option<String>,
+    #[serde(default)]
+    pub build_profile: Option<String>,
+    #[serde(default)]
+    pub commit_epoch: Option<i64>,
+    #[serde(default)]
+    pub built_at_epoch: Option<i64>,
+    #[serde(default)]
+    pub git_dirty: Option<bool>,
     #[serde(default)]
     pub protocol_version: Option<u32>,
     #[serde(default)]

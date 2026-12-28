@@ -208,7 +208,8 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
             .child(roger_kit::spacer())
             .child(close_button(ctx));
     }
-    row.with_background(tokens.bg_sidebar)
+    row.children(crate::features::shell::dev_capture_pill(ctx))
+        .with_background(tokens.bg_sidebar)
 }
 
 fn close_button(ctx: &RenderCtx<'_>) -> Element {

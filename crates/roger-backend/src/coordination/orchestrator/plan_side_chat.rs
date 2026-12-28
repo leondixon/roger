@@ -8,8 +8,8 @@ use super::plan_replies;
 use super::routes::read_artifact_text;
 use super::store::{self, CreateOrchPlanSideChatParams, UpdateOrchArtifactParams};
 use super::thread_proposals::{
-    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
-    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
+    build_thread_proposal_context_block, parse_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedProposal, ProposalScanEvent, ThreadProposalScanner,
 };
 use super::types::{
     cap_text, compact_single_line, OrchArtifact, OrchDecision, OrchDecisionQuestion, OrchEvent,
@@ -1886,7 +1886,7 @@ pub(super) async fn api_stream_side_chat(
         domain_map.as_deref(),
     );
     context_block.push_str("\n\n");
-    context_block.push_str(&build_thread_proposal_context_block(&state.db));
+    context_block.push_str(&build_thread_proposal_context_block(&state.db, false));
 
     let project = task
         .project_id
@@ -1937,7 +1937,7 @@ pub(super) async fn api_stream_side_chat(
         let mut client_cancelled = false;
         let mut scanner = PlanEditScanner::default();
         let mut proposal_scanner = ThreadProposalScanner::default();
-        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
+        let mut pending_proposals: Vec<ParsedProposal> = Vec::new();
         let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
@@ -1963,11 +1963,11 @@ pub(super) async fn api_stream_side_chat(
                                     ScannerEvent::Text(text) => {
                                         for prop_ev in proposal_scanner.push(&text) {
                                             match prop_ev {
-                                                ScannerEvent::Text(clean) => {
+                                                ProposalScanEvent::Text(clean) => {
                                                     emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
                                                 }
-                                                ScannerEvent::EditBlock(raw_prop) => {
-                                                    if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                                                ProposalScanEvent::Block { kind, raw } => {
+                                                    if let Some(parsed) = parse_proposal_block(kind, &raw) {
                                                         pending_proposals.push(parsed);
                                                     }
                                                 }
@@ -2023,11 +2023,11 @@ pub(super) async fn api_stream_side_chat(
             if let ScannerEvent::Text(text) = scan_ev {
                 for prop_ev in proposal_scanner.push(&text) {
                     match prop_ev {
-                        ScannerEvent::Text(clean) => {
+                        ProposalScanEvent::Text(clean) => {
                             emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
                         }
-                        ScannerEvent::EditBlock(raw_prop) => {
-                            if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                        ProposalScanEvent::Block { kind, raw } => {
+                            if let Some(parsed) = parse_proposal_block(kind, &raw) {
                                 pending_proposals.push(parsed);
                             }
                         }
@@ -2036,7 +2036,7 @@ pub(super) async fn api_stream_side_chat(
             }
         }
         for prop_ev in proposal_scanner.finish() {
-            if let ScannerEvent::Text(clean) = prop_ev {
+            if let ProposalScanEvent::Text(clean) = prop_ev {
                 emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
             }
         }

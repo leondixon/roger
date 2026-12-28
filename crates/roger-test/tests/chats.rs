@@ -1,18 +1,18 @@
 use roger_core::{
-    ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, Modifiers,
-    Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer, ThemeMode, UiAction,
-    UiCommand, ViewMode,
+    ArtifactsAction, CanvasMode, ChatsAction, FrameOutput, InputEvent, InspectorTab, KeyCode,
+    Modifiers, Point, PointerButton, Rect, ResolvedTokens, Role, Size, TextMeasurer, ThemeMode,
+    UiAction, UiCommand, ViewMode,
 };
 use roger_kit::Interaction;
 use roger_protocol::{
     ApiCommand, ApiResponse, ArtifactCommand, ArtifactReply, ArtifactSideChatResponse,
     AttachedContextItem, CatchUpPoint, CatchUpSource, ChatCommand, ChatReply,
-    CreateArtifactSideChatBody, OrchArtifact, OrchArtifactSideChat, OrchDecision,
+    CreateArtifactSideChatBody, DefineResponse, OrchArtifact, OrchArtifactSideChat, OrchDecision,
     OrchDecisionOption, OrchDecisionQuestion, OrchPlanSideChat, OrchStandaloneChat,
     OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchTask, OrchTaskBlocker,
     OrchTaskMessage, OrchTaskStatus, PlanCommand, PlanReply, PlanSideChatResponse, Project,
-    SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget,
-    ThreadCatchUp,
+    SettingsCommand, StandaloneChatResponse, StreamCommand, StreamEvent, StreamTarget, TaskCommand,
+    TaskReply, ThreadCatchUp,
 };
 use roger_state::features::cards::catch_up::CardCatchUpEntry;
 use roger_state::{AppState, BackendEffect};
@@ -518,6 +518,57 @@ fn text_picked_from_a_chat_is_quoted_into_it_or_into_the_launcher() {
 }
 
 #[test]
+fn text_picked_from_a_chat_opens_contextual_define_popover() {
+    let mut harness = opened();
+    pick_text(&mut harness, "standalone-messages:a-msg-m2");
+    assert!(shown(&mut harness, "selection-define"));
+    click(&mut harness, "selection-define");
+    frame(&mut harness);
+    assert!(!shown(&mut harness, "selection-toolbar"));
+    assert!(shown(&mut harness, "define-popover"));
+    assert!(shown(&mut harness, "define-term"));
+    assert!(shown(&mut harness, "define-loading"));
+
+    let define_cmd = harness
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            BackendEffect::Api(command)
+                if matches!(command.as_ref(), ApiCommand::Task(TaskCommand::Define { .. })) =>
+            {
+                Some(*command)
+            }
+            _ => None,
+        })
+        .expect("clicking Define emits TaskCommand::Define");
+    let term = match &define_cmd {
+        ApiCommand::Task(TaskCommand::Define { body }) => body.term.clone(),
+        _ => unreachable!(),
+    };
+    harness.state_mut().apply_response(
+        &define_cmd,
+        ApiResponse::Task(TaskReply::Define(Box::new(DefineResponse {
+            term,
+            summary: "A concise contextual explanation.".into(),
+            in_context: Some("Explains how it is used in this chat message.".into()),
+            note: None,
+            agent: "agy".into(),
+            model: "gemini-helium-high".into(),
+            cached: false,
+        }))),
+    );
+    frame(&mut harness);
+    assert!(shown(&mut harness, "define-summary"));
+    assert!(shown(&mut harness, "define-in-context"));
+    assert!(shown(&mut harness, "define-model"));
+    assert!(shown(&mut harness, "define-copy"));
+    assert!(shown(&mut harness, "define-escalate"));
+    click(&mut harness, "define-close");
+    frame(&mut harness);
+    assert!(!shown(&mut harness, "define-popover"));
+}
+
+#[test]
 fn text_picked_from_a_chat_opens_a_side_chat_with_the_highlighted_excerpt() {
     let mut harness = opened();
     {
@@ -603,16 +654,41 @@ fn text_picked_from_a_chat_opens_a_side_chat_with_the_highlighted_excerpt() {
         harness.state().active_standalone_chat_id.as_deref(),
         Some("side-1")
     );
-    assert!(shown(&mut harness, "standalone-quote-banner"));
-    assert!(shown(&mut harness, "standalone-quote-source"));
+    let side_key = StreamTarget::StandaloneChat {
+        chat_id: "side-1".into(),
+    }
+    .key();
+    let draft = harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&side_key)
+        .cloned()
+        .unwrap_or_default();
+    assert!(draft.starts_with('“') && draft.contains('”'), "got draft: {draft:?}");
+    assert!(!shown(&mut harness, "standalone-quote-banner"));
     shoot(&mut harness, "selection-chat-side-chat");
 
-    click(&mut harness, "standalone-quote-source");
+    let composer_bounds = harness
+        .render_frame()
+        .unwrap()
+        .ui_tree
+        .find_by_test_id(&expected_standalone)
+        .expect("standalone side chat composer")
+        .bounds;
+    harness
+        .cmd_click_point(roger_core::Point::new(
+            composer_bounds.x + 24.0,
+            composer_bounds.y + composer_bounds.height / 2.0,
+        ))
+        .unwrap();
     frame(&mut harness);
     assert_eq!(
         harness.state().active_standalone_chat_id.as_deref(),
         Some("a")
     );
+    assert!(harness.state().features.chats.highlighted_quote.is_some());
 }
 
 const PLAN: &str = "Add a flush before the writer closes the file, then cover it with a test.";
@@ -694,11 +770,24 @@ fn a_passage_of_a_plan_opens_a_side_chat_or_becomes_a_note() {
                 highlight_text: "Add a flush".into(),
                 ..Default::default()
             },
+            artifact: None,
+            decision: None,
         }))),
     );
     let expected_plan = roger_state::fields::chat_field(&StreamTarget::PlanSideChat {
         chat_id: "ps-1".into(),
     });
+    let plan_side_key = StreamTarget::PlanSideChat {
+        chat_id: "ps-1".into(),
+    }
+    .key();
+    assert!(harness
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&plan_side_key)
+        .is_some_and(|draft| draft.contains("“Add a flush”")));
     let focused_plan = harness.state_mut().take_effects().into_iter().any(|effect| {
         matches!(
             effect,
@@ -971,6 +1060,14 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
         selected.bounds,
         bullet
     );
+
+    harness
+        .send(InputEvent::KeyDown {
+            key: KeyCode::Escape,
+            modifiers: Modifiers::default(),
+        })
+        .expect("escape clears selection");
+    frame(&mut harness);
 
     let heading = node_bounds_containing(&mut harness, "Capabilities Added");
     drag_between(

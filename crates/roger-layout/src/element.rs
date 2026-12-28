@@ -46,6 +46,7 @@ pub enum ElementKind {
     Web {
         id: String,
         content: WebContent,
+        zoom: f32,
     },
     RichText {
         text: Arc<RichText>,
@@ -155,6 +156,38 @@ impl Element {
             }
             ElementKind::RichText { text, .. } => {
                 Arc::make_mut(text).wrap = false;
+                self.style.ellipsis = true;
+                if matches!(self.style.min_width, Dim::Auto) {
+                    self.style.min_width = Dim::Px(0.0);
+                }
+                if matches!(self.style.max_width, Dim::Auto) {
+                    self.style.max_width = Dim::Percent(100.0);
+                }
+                self.style.flex_shrink = 1.0;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    pub fn max_lines(mut self, max_lines: usize) -> Self {
+        let limit = max_lines.max(1);
+        match &mut self.kind {
+            ElementKind::Text { style, .. } => {
+                style.wrap = limit > 1;
+                self.style.max_lines = Some(limit);
+                self.style.ellipsis = true;
+                if matches!(self.style.min_width, Dim::Auto) {
+                    self.style.min_width = Dim::Px(0.0);
+                }
+                if matches!(self.style.max_width, Dim::Auto) {
+                    self.style.max_width = Dim::Percent(100.0);
+                }
+                self.style.flex_shrink = 1.0;
+            }
+            ElementKind::RichText { text, .. } => {
+                Arc::make_mut(text).wrap = limit > 1;
+                self.style.max_lines = Some(limit);
                 self.style.ellipsis = true;
                 if matches!(self.style.min_width, Dim::Auto) {
                     self.style.min_width = Dim::Px(0.0);
@@ -305,8 +338,19 @@ impl Element {
             .with_action(UiAction::Native(NativeAction::EnterPage {
                 surface_id: id.clone(),
             }));
-        el.kind = ElementKind::Web { id, content };
+        el.kind = ElementKind::Web {
+            id,
+            content,
+            zoom: 1.0,
+        };
         el
+    }
+
+    pub fn with_web_zoom(mut self, zoom: f32) -> Self {
+        if let ElementKind::Web { zoom: target, .. } = &mut self.kind {
+            *target = zoom;
+        }
+        self
     }
 
     pub fn with_test_id(mut self, test_id: impl Into<String>) -> Self {
@@ -338,6 +382,9 @@ impl Element {
             if matches!(style.max_width, Dim::Auto) {
                 style.max_width = Dim::Percent(100.0);
             }
+        }
+        if let Some(max_lines) = self.style.max_lines {
+            style.max_lines = Some(max_lines);
         }
         self.style = style;
         self

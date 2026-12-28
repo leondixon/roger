@@ -299,11 +299,14 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             chat_kind TEXT NOT NULL,
             chat_id TEXT NOT NULL,
             message_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'new_thread',
             title TEXT NOT NULL,
             prompt TEXT NOT NULL,
             project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
             work_type TEXT NOT NULL DEFAULT 'bounded_feature',
             work_key TEXT,
+            target_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
+            delivery_outcome TEXT,
             status TEXT NOT NULL DEFAULT 'pending',
             spawned_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
             position INTEGER NOT NULL DEFAULT 0,
@@ -813,6 +816,34 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         if !side_cols.iter().any(|c| c == col) {
             conn.execute(sql, [])
                 .map_err(|e| format!("migrate orch_plan_side_chats.{col}: {e}"))?;
+        }
+    }
+
+    let mut prop_stmt = conn
+        .prepare("PRAGMA table_info(orch_thread_proposals)")
+        .map_err(|e| format!("inspect orch_thread_proposals: {e}"))?;
+    let prop_cols: Vec<String> = prop_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_thread_proposals columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_thread_proposals columns: {e}"))?;
+    for (col, sql) in [
+        (
+            "kind",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN kind TEXT NOT NULL DEFAULT 'new_thread'",
+        ),
+        (
+            "target_task_id",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN target_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL",
+        ),
+        (
+            "delivery_outcome",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN delivery_outcome TEXT",
+        ),
+    ] {
+        if !prop_cols.iter().any(|c| c == col) {
+            conn.execute(sql, [])
+                .map_err(|e| format!("migrate orch_thread_proposals.{col}: {e}"))?;
         }
     }
     Ok(())

@@ -56,7 +56,6 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
         .child(topbar(ctx, chat, replying))
         .child(divider(ctx.tokens))
         .children(context_strip(ctx, chat))
-        .children(quote_banner(ctx, chat))
         .child(messages(ctx, chat, &target));
     if is_open {
         card = card
@@ -533,110 +532,6 @@ fn quote_context(chat: &OrchStandaloneChat) -> Option<&roger_protocol::AttachedC
         .find(|item| item.kind == "quote" && !item.snippet.trim().is_empty())
 }
 
-fn quote_banner(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Element> {
-    let item = quote_context(chat)?;
-    let tokens = ctx.tokens;
-    let quote_underline = match tokens.theme {
-        ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 199),
-        ThemeMode::Light => Color::from_rgba8(158, 101, 29, 173),
-    };
-    let strip_bg = match tokens.theme {
-        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.02),
-        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.02),
-    };
-    let source_open = !item.ref_id.is_empty()
-        && item.ref_id != chat.id
-        && ctx
-            .state
-            .open_standalone_chats()
-            .into_iter()
-            .any(|open| open.id == item.ref_id);
-    let source_title = strip_status_refs(&item.title).into_owned();
-    let heading = if source_title.trim().is_empty() {
-        "Quoted passage".to_string()
-    } else {
-        source_title
-    };
-    let mut header = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .align(Align::Center)
-                .gap(8.0)
-                .shrink(0.0),
-        )
-        .child(label(
-            heading.clone(),
-            11.0,
-            FontWeight::Medium,
-            tokens.text_secondary,
-        ))
-        .child(spacer());
-    if source_open {
-        let back_id = "standalone-quote-source";
-        let hovered = ctx.is_hovered(back_id);
-        let fg = if hovered {
-            tokens.text_primary
-        } else {
-            tokens.text_muted
-        };
-        header = header.child(
-            Element::row(Role::Button)
-                .with_test_id(back_id)
-                .with_label(format!("Back to {heading}"))
-                .with_tooltip("Switch back to the source chat")
-                .with_style(
-                    LayoutStyle::row()
-                        .align(Align::Center)
-                        .gap(4.0)
-                        .shrink(0.0),
-                )
-                .with_action(UiAction::SelectStandaloneChat(item.ref_id.clone()))
-                .with_focusable(true)
-                .with_focused(ctx.is_focused(back_id))
-                .with_cursor(CursorKind::Pointer)
-                .child(label("Back to chat", 11.0, FontWeight::Medium, fg))
-                .child(Element::icon(IconKind::ArrowUpRight, fg, 11.0)),
-        );
-    }
-    let strip = Element::column(Role::Region)
-        .with_test_id("standalone-quote-banner")
-        .with_label(format!("Quoted from {heading}"))
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::xy(18.0, 10.0))
-                .gap(6.0)
-                .shrink(0.0),
-        )
-        .with_background(strip_bg)
-        .child(header)
-        .child(
-            Element::column(Role::Region)
-                .with_style(LayoutStyle::column().w_full().align(Align::Start).shrink(0.0))
-                .child(
-                    Element::column(Role::Region)
-                        .with_style(LayoutStyle::column().w_full().shrink(0.0))
-                        .child(wrapped(
-                            format!("“{}”", item.snippet.trim()),
-                            12.0,
-                            tokens.text_primary,
-                        ))
-                        .child(
-                            Element::container(Role::Region)
-                                .with_style(LayoutStyle::default().w_full().h(1.5).shrink(0.0))
-                                .with_background(quote_underline),
-                        ),
-                ),
-        );
-    Some(
-        Element::column(Role::Region)
-            .with_style(LayoutStyle::column().w_full().shrink(0.0))
-            .child(strip)
-            .child(divider(tokens)),
-    )
-}
-
 fn messages(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, target: &StreamTarget) -> Element {
     let entries = chat
         .messages
@@ -704,7 +599,7 @@ fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
                 tokens.text_strong,
             ))
             .child(wrapped(
-                "Read-only side chat branched from the highlighted excerpt above.",
+                "Read-only side chat branched from the quoted passage.",
                 11.0,
                 tokens.text_secondary,
             ));

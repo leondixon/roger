@@ -64,6 +64,13 @@ pub enum TestResultsAction {
     SendFailures(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtifactZoom {
+    In,
+    Out,
+    Reset,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArtifactsAction {
     Open(String),
@@ -71,6 +78,7 @@ pub enum ArtifactsAction {
     Save(String),
     Discard(String),
     SetRail(bool),
+    Zoom(ArtifactZoom),
     SetViewport(DesignViewport),
     SetAnnotate(bool),
     SetVariant(String),

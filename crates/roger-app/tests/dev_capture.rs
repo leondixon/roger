@@ -69,15 +69,54 @@ fn dev_capture_pill_visible_in_dev_mode_and_passes_clicks_through() {
     );
 
     let task_id = app.state().tasks[0].id.clone();
-    app.state_mut().inspector_task_id = Some(task_id);
+    app.state_mut().inspector_task_id = Some(task_id.clone());
     run(
         &mut app,
         json!([
             { "op": "assert_node", "test_id": "inspector-close" },
-            { "op": "assert_node", "test_id": "dev-capture-pill" },
-            { "op": "click", "test_id": "inspector-close" }
+            { "op": "assert_node", "test_id": "dev-capture-pill" }
         ]),
     );
+    let dev_frame = app.render_frame().unwrap();
+    let header = dev_frame
+        .ui_tree
+        .find_by_test_id("inspector-header")
+        .unwrap()
+        .bounds;
+    let close_dev = dev_frame
+        .ui_tree
+        .find_by_test_id("inspector-close")
+        .unwrap()
+        .bounds;
+    let pill = dev_frame
+        .ui_tree
+        .find_by_test_id("dev-capture-pill")
+        .unwrap()
+        .bounds;
+    assert!(
+        pill.x >= close_dev.x + close_dev.width - 0.5,
+        "dev capture pill should be to the right of Esc/close: close={close_dev:?}, pill={pill:?}"
+    );
+    assert!(
+        pill.y >= header.y - 0.5 && pill.y + pill.height <= header.y + header.height + 0.5,
+        "dev capture pill should be docked inside inspector header: header={header:?}, pill={pill:?}"
+    );
+
+    app.state_mut().dev_mode = false;
+    app.state_mut().dev_backend_status.enabled = false;
+    let prod_frame = app.render_frame().unwrap();
+    let close_prod = prod_frame
+        .ui_tree
+        .find_by_test_id("inspector-close")
+        .unwrap()
+        .bounds;
+    assert!(
+        close_dev.x < close_prod.x - 10.0,
+        "Esc/close should shift left when dev capture is docked: dev={close_dev:?}, prod={close_prod:?}"
+    );
+
+    app.state_mut().dev_mode = true;
+    run(&mut app, json!([{ "op": "click", "test_id": "inspector-close" }]));
     assert!(app.state().inspector_task_id.is_none());
 }
 

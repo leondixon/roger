@@ -758,6 +758,7 @@ fn all_three_builtin_presets_bind_all_seven_slots_exactly() {
     assert_eq!((gemini.hardest.agent.as_str(), gemini.hardest.model.as_str()), ("agy", "gemini-4-neon-xhigh"));
     assert_eq!((gemini.build_3d.agent.as_str(), gemini.build_3d.model.as_str()), ("agy", "gemini-4-neon-medium"));
     assert_eq!((gemini.design_3d.agent.as_str(), gemini.design_3d.model.as_str()), ("agy", "gemini-4-neon-high"));
+    assert_eq!((gemini.define.agent.as_str(), gemini.define.model.as_str()), ("agy", "gemini-helium-high"));
 
     let claude = by_id("builtin:claude");
     assert_eq!((claude.dispatch.agent.as_str(), claude.dispatch.model.as_str()), ("claude", "haiku"));
@@ -767,6 +768,7 @@ fn all_three_builtin_presets_bind_all_seven_slots_exactly() {
     assert_eq!((claude.hardest.agent.as_str(), claude.hardest.model.as_str()), ("claude", "opus-high"));
     assert_eq!((claude.build_3d.agent.as_str(), claude.build_3d.model.as_str()), ("claude", "opus-medium"));
     assert_eq!((claude.design_3d.agent.as_str(), claude.design_3d.model.as_str()), ("claude", "opus-high"));
+    assert_eq!((claude.define.agent.as_str(), claude.define.model.as_str()), ("claude", "sonnet-medium"));
 
     let hybrid = by_id("builtin:hybrid");
     assert_eq!((hybrid.dispatch.agent.as_str(), hybrid.dispatch.model.as_str()), ("agy", "gemini-helium-low"));
@@ -776,6 +778,7 @@ fn all_three_builtin_presets_bind_all_seven_slots_exactly() {
     assert_eq!((hybrid.hardest.agent.as_str(), hybrid.hardest.model.as_str()), ("claude", "opus-high"));
     assert_eq!((hybrid.build_3d.agent.as_str(), hybrid.build_3d.model.as_str()), ("claude", "opus-medium"));
     assert_eq!((hybrid.design_3d.agent.as_str(), hybrid.design_3d.model.as_str()), ("claude", "opus-high"));
+    assert_eq!((hybrid.define.agent.as_str(), hybrid.define.model.as_str()), ("agy", "gemini-helium-high"));
 }
 
 #[tokio::test]

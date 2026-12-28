@@ -66,6 +66,11 @@ fn settings_copy(tier: TierId) -> Copy {
             "Fast model option for quick chat replies and side chats.",
             "Chat Fast reasoning",
         ),
+        TierId::Define => (
+            "Define",
+            "Explains selected terms and concepts in context",
+            "Define reasoning",
+        ),
     };
     Copy {
         label,

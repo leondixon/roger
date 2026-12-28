@@ -12,4 +12,4 @@ pub use emit::compute_frame;
 pub use floating::{Placement, Side};
 pub use interact::{EditorSpec, Effects, Interact, LayerSpec, ScrollSpec};
 pub use style::{AbsoluteInset, Align, Dim, Direction, Justify, LayoutStyle};
-pub use text::{apply_text_tracking, cut_to_width};
+pub use text::{apply_text_tracking, cut_to_lines, cut_to_width};

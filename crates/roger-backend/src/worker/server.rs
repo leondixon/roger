@@ -229,6 +229,10 @@ impl WorkerServerState {
             target: Some(crate::worker::builds::current_target_triple().to_string()),
             build_id: self_update::build_id().map(str::to_string),
             commit: self_update::build_commit(),
+            build_profile: self_update::build_profile(),
+            commit_epoch: self_update::build_commit_epoch(),
+            built_at_epoch: self_update::built_at_epoch(),
+            git_dirty: self_update::build_git_dirty(),
             protocol_version: Some(WORKER_PROTOCOL_VERSION),
             can_self_update: Some(self.update_target.is_some()),
         };

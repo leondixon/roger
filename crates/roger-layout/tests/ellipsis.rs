@@ -92,3 +92,79 @@ fn ellipsis_survives_with_style_and_respects_max_width_in_either_order() {
         );
     }
 }
+
+#[test]
+fn max_lines_wraps_up_to_limit_and_truncates_excess_with_ellipsis() {
+    let engine = FontEngine::new();
+    let wrap_style = TextStyle {
+        size: 12.0,
+        line_height: 1.45,
+        wrap: true,
+        ..TextStyle::default()
+    };
+    let line_h = wrap_style.size * wrap_style.line_height;
+    let long = "This quoted passage from the implementation plan is deliberately long so that when it wraps inside a narrow side chat container it would normally span seven or eight full lines unless clamped cleanly at four lines with a trailing ellipsis.";
+    let root = Element::column(Role::Window)
+        .with_style(LayoutStyle::column().w(240.0).align(roger_layout::Align::Start))
+        .child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().max_w_full().min_w(0.0))
+                .child(
+                    Element::text(long, wrap_style.clone())
+                        .max_lines(4)
+                        .with_test_id("clamped"),
+                ),
+        );
+    let frame = compute_frame(&root, Size::new(240.0, 300.0), &engine);
+    let node = frame.ui_tree.find_by_test_id("clamped").expect("clamped node");
+    assert_eq!(node.label, long);
+    assert!(node.bounds.width <= 240.0 + 0.5, "{:?}", node.bounds);
+    assert!(
+        (node.bounds.height - 4.0 * line_h).abs() <= 0.5,
+        "expected 4 lines ({}), got {}",
+        4.0 * line_h,
+        node.bounds.height
+    );
+    let painted = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text { text, bounds, .. } => Some((text, bounds)),
+            _ => None,
+        })
+        .expect("painted text");
+    assert!(painted.0.ends_with('…'), "expected ellipsis, got {:?}", painted.0);
+    let measured = engine.measure(painted.0, &wrap_style, Some(painted.1.width));
+    assert!(measured.line_count <= 4, "got {} lines for {:?}", measured.line_count, painted.0);
+    assert!(measured.width <= painted.1.width + 0.5);
+
+    let short = "Short two-word quote";
+    let short_root = Element::column(Role::Window)
+        .with_style(LayoutStyle::column().w(240.0).align(roger_layout::Align::Start))
+        .child(
+            Element::column(Role::Region)
+                .with_style(LayoutStyle::column().max_w_full().min_w(0.0))
+                .child(
+                    Element::text(short, wrap_style.clone())
+                        .max_lines(4)
+                        .with_test_id("short"),
+                ),
+        );
+    let short_frame = compute_frame(&short_root, Size::new(240.0, 300.0), &engine);
+    let short_node = short_frame
+        .ui_tree
+        .find_by_test_id("short")
+        .expect("short node");
+    assert!((short_node.bounds.height - line_h).abs() <= 0.5);
+    let short_painted = short_frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("short painted text");
+    assert_eq!(short_painted, short);
+}

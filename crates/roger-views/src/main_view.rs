@@ -126,10 +126,10 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::shell::project_modal(ctx));
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
-    root = root.children(crate::features::shell::dev_capture_pill(ctx));
 
     root = root.children(crate::features::shell::toast_stack(ctx));
     root = root.children(crate::features::chats::selection_toolbar(ctx));
+    root = root.children(crate::features::define::popover(ctx));
     root = root.children(crate::features::status_chips::inline_preview(ctx));
 
     root.children(tooltip_layer(ctx.ui, tokens))

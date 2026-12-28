@@ -1059,7 +1059,7 @@ fn render_word_diff(ctx: &RenderCtx<'_>, words: &[WordSegment]) -> Element {
     Element::rich_text(RichText::new(&style, spans))
 }
 
-fn render_inline_diff_blocks(
+pub(super) fn render_inline_diff_blocks(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
     task_id: &str,

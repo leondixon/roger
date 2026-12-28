@@ -12,7 +12,7 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
     let Some(map) = patch.as_object() else {
         return false;
     };
-    const KEYS: [&str; 21] = [
+    const KEYS: [&str; 23] = [
         "auto_switch_on_provider_limit",
         "fallback_on_claude_limit",
         "fallback_on_antigravity_limit",
@@ -34,6 +34,8 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
         "orchestration_chat_model",
         "orchestration_chat_fast_agent",
         "orchestration_chat_fast_model",
+        "orchestration_define_agent",
+        "orchestration_define_model",
     ];
     KEYS.iter().any(|key| map.contains_key(*key))
 }
@@ -117,6 +119,11 @@ impl AppState {
             TaskReply::CatchUp(catch_up) => {
                 if let TaskCommand::CatchUp { task_id, .. } = command {
                     self.apply_catch_up_reply(task_id, *catch_up);
+                }
+            }
+            TaskReply::Define(response) => {
+                if let TaskCommand::Define { body } = command {
+                    self.apply_define_reply(&body.term, *response);
                 }
             }
             TaskReply::SetAutonomy(reply) => {
@@ -363,10 +370,25 @@ impl AppState {
             }
             PlanReply::CreateSideChat(reply) => {
                 let chat_id = reply.side_chat.id.clone();
+                let decision_id = reply.side_chat.decision_id.clone();
+                let highlight_text = reply.side_chat.highlight_text.clone();
+                let section_heading = reply.side_chat.section_heading.clone();
+                let is_empty = reply.side_chat.messages.is_empty();
                 let active = &mut self.features.chats.active_plan_side_chat;
-                active.insert(reply.side_chat.decision_id.clone(), chat_id.clone());
+                active.insert(decision_id.clone(), chat_id.clone());
                 self.apply_plan_side_chat_response(*reply);
                 let id = crate::fields::chat_field(&StreamTarget::PlanSideChat { chat_id });
+                if is_empty && !highlight_text.trim().is_empty() {
+                    let region = Some(format!("card-passage:decision:{decision_id}"));
+                    self.seed_side_chat_quote(
+                        &id,
+                        &highlight_text,
+                        region,
+                        Some(decision_id),
+                        None,
+                        section_heading,
+                    );
+                }
                 self.pending_effects
                     .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
@@ -503,10 +525,34 @@ impl AppState {
             }
             (_, ArtifactReply::CreateSideChat(reply)) => {
                 let chat_id = reply.side_chat.id.clone();
+                let artifact_id = reply.side_chat.artifact_id.clone();
+                let is_empty = reply.side_chat.messages.is_empty();
+                let text_anchor = reply
+                    .side_chat
+                    .anchor
+                    .as_ref()
+                    .filter(|anchor| anchor.kind == "text")
+                    .and_then(|anchor| {
+                        let text = anchor.text.as_deref()?.trim();
+                        (!text.is_empty())
+                            .then(|| (text.to_string(), anchor.section_heading.clone()))
+                    });
                 let active = &mut self.features.chats.active_artifact_side_chat;
-                active.insert(reply.side_chat.artifact_id.clone(), chat_id.clone());
+                active.insert(artifact_id.clone(), chat_id.clone());
                 self.upsert_artifact_side_chat(reply.side_chat);
                 let id = crate::fields::chat_field(&StreamTarget::ArtifactSideChat { chat_id });
+                if is_empty {
+                    if let Some((text, heading)) = text_anchor {
+                        self.seed_side_chat_quote(
+                            &id,
+                            &text,
+                            None,
+                            None,
+                            Some(artifact_id),
+                            heading,
+                        );
+                    }
+                }
                 self.pending_effects
                     .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
@@ -589,9 +635,26 @@ impl AppState {
                 if let Some(card_id) = self.features.chats.opening_reply.take() {
                     self.dismiss_reply_card(&card_id);
                 }
-                self.active_standalone_chat_id = Some(reply.side_chat.id.clone());
+                let chat_id = reply.side_chat.id.clone();
+                let is_empty = reply.side_chat.messages.is_empty();
+                let quote_item = reply
+                    .side_chat
+                    .context_items
+                    .iter()
+                    .find(|item| item.kind == "quote" && !item.snippet.trim().is_empty())
+                    .map(|item| (item.snippet.clone(), item.ref_id.clone()));
+                self.active_standalone_chat_id = Some(chat_id.clone());
                 self.upsert_standalone_chat(reply.side_chat);
                 self.show_chat_card();
+                if is_empty {
+                    if let Some((snippet, ref_id)) = quote_item {
+                        let id =
+                            crate::fields::chat_field(&StreamTarget::StandaloneChat { chat_id });
+                        let region =
+                            (!ref_id.is_empty()).then(|| format!("standalone-messages:{ref_id}"));
+                        self.seed_side_chat_quote(&id, &snippet, region, None, None, None);
+                    }
+                }
             }
             ChatReply::PatchStandalone(reply) | ChatReply::DiscardStandalone(reply) => {
                 self.upsert_standalone_chat(reply.side_chat);
@@ -1024,6 +1087,10 @@ impl AppState {
         if let ApiCommand::Task(command) = command {
             if let TaskCommand::CatchUp { task_id, .. } = command {
                 self.apply_catch_up_failure(task_id);
+                return true;
+            }
+            if let TaskCommand::Define { body } = command {
+                self.apply_define_failure(&body.term, &error.message);
                 return true;
             }
             if self.review_failed(command, error) {

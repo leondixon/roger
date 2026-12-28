@@ -426,7 +426,7 @@ pub fn image(
     let versions_h = if has_version_tabs { 32.0 } else { 0.0 };
     let avail_w = (ctx.viewport.width - rail_w - side_w - 32.0).max(1.0);
     let avail_h =
-        (ctx.viewport.height - 44.0 - relations_h - versions_h - 50.0 - 84.0 - 32.0).max(1.0);
+        (ctx.viewport.height - 44.0 - relations_h - versions_h - 50.0 - 32.0).max(1.0);
     picture(
         ctx,
         &PictureSpec {

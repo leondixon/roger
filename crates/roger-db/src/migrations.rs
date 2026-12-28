@@ -970,6 +970,189 @@ pub(super) fn migrate_two_layer_routing_v1(conn: &Connection) -> Result<(), Stri
     }
 }
 
+fn choice_is_populated(val: Option<&serde_json::Value>) -> bool {
+    let Some(obj) = val.and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let agent = obj.get("agent").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    let model = obj.get("model").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+    !agent.is_empty() && !model.is_empty()
+}
+
+fn preset_define_backfill(obj: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    let source = obj
+        .get("chat_fast")
+        .filter(|v| choice_is_populated(Some(v)))
+        .or_else(|| obj.get("easy").filter(|v| choice_is_populated(Some(v))));
+    if let Some(src_obj) = source.and_then(|v| v.as_object()) {
+        let agent = src_obj
+            .get("agent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if agent.eq_ignore_ascii_case("agy") {
+            return serde_json::json!({ "agent": "agy", "model": "gemini-helium-high" });
+        }
+        if agent.eq_ignore_ascii_case("claude") || agent.eq_ignore_ascii_case("claude-cli") {
+            return serde_json::json!({ "agent": "claude", "model": "sonnet-medium" });
+        }
+        return serde_json::Value::Object(src_obj.clone());
+    }
+    serde_json::json!({ "agent": "claude", "model": "sonnet-medium" })
+}
+
+fn app_settings_matches_non_define_preset(
+    map: &serde_json::Map<String, serde_json::Value>,
+    preset_id: &str,
+) -> bool {
+    use roger_backend_models::models::{builtin_preset_binding, RoutingSlot};
+    let get_trimmed = |k: &str| -> String {
+        map.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let non_define_slots = [
+        RoutingSlot::Dispatch,
+        RoutingSlot::Easy,
+        RoutingSlot::Medium,
+        RoutingSlot::Hard,
+        RoutingSlot::Hardest,
+        RoutingSlot::Build3d,
+        RoutingSlot::Design3d,
+    ];
+    non_define_slots.into_iter().all(|slot| {
+        let binding = builtin_preset_binding(preset_id, slot);
+        let key = slot.as_str();
+        let agent = get_trimmed(&format!("orchestration_{key}_agent"));
+        let model = get_trimmed(&format!("orchestration_{key}_model"));
+        let norm_agent = if agent == "claude-cli" { "claude" } else { agent.as_str() };
+        norm_agent == binding.agent && model == binding.model
+    })
+}
+
+pub(super) fn migrate_define_slot_v1(conn: &Connection) -> Result<(), String> {
+    const MIGRATION_KEY: &str = "migration_define_slot_v1";
+    let already_ran: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM settings WHERE key = ?1",
+            params![MIGRATION_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("check migration {MIGRATION_KEY}: {e}"))?;
+    if already_ran.is_some() {
+        return Ok(());
+    }
+    conn.execute_batch("SAVEPOINT migrate_define_slot_v1;")
+        .map_err(|e| format!("begin migration {MIGRATION_KEY}: {e}"))?;
+    let res = (|| -> Result<(), String> {
+        let existing_json: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = 'app'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("read app settings for {MIGRATION_KEY}: {e}"))?;
+
+        if let Some(raw) = existing_json {
+            if let Ok(serde_json::Value::Object(mut map)) = serde_json::from_str(&raw) {
+                let get_trimmed =
+                    |m: &serde_json::Map<String, serde_json::Value>, k: &str| -> String {
+                        m.get(k)
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or("")
+                            .to_string()
+                    };
+                let mut changed = false;
+
+                let define_agent = get_trimmed(&map, "orchestration_define_agent");
+                let define_model = get_trimmed(&map, "orchestration_define_model");
+                if define_agent.is_empty() || define_model.is_empty() {
+                    let chat_fast_agent = get_trimmed(&map, "orchestration_chat_fast_agent");
+                    let easy_agent = get_trimmed(&map, "orchestration_easy_agent");
+                    let use_gemini = app_settings_matches_non_define_preset(&map, "builtin:gemini")
+                        || app_settings_matches_non_define_preset(&map, "builtin:hybrid")
+                        || chat_fast_agent.eq_ignore_ascii_case("agy")
+                        || easy_agent.eq_ignore_ascii_case("agy");
+                    let (target_agent, target_model) = if use_gemini {
+                        ("agy", "gemini-helium-high")
+                    } else {
+                        ("claude", "sonnet-medium")
+                    };
+                    if define_agent.is_empty() {
+                        map.insert(
+                            "orchestration_define_agent".to_string(),
+                            serde_json::Value::String(target_agent.to_string()),
+                        );
+                    }
+                    if define_model.is_empty() {
+                        map.insert(
+                            "orchestration_define_model".to_string(),
+                            serde_json::Value::String(target_model.to_string()),
+                        );
+                    }
+                    changed = true;
+                }
+
+                if let Some(serde_json::Value::Array(mut presets)) = map.get("model_presets").cloned()
+                {
+                    let mut presets_changed = false;
+                    for item in &mut presets {
+                        if let Some(obj) = item.as_object_mut() {
+                            if !choice_is_populated(obj.get("define")) {
+                                let backfill = preset_define_backfill(obj);
+                                obj.insert("define".to_string(), backfill);
+                                presets_changed = true;
+                            }
+                        }
+                    }
+                    if presets_changed {
+                        map.insert(
+                            "model_presets".to_string(),
+                            serde_json::Value::Array(presets),
+                        );
+                        changed = true;
+                    }
+                }
+
+                if changed {
+                    let updated = serde_json::to_string(&serde_json::Value::Object(map))
+                        .map_err(|e| format!("serialize app settings for {MIGRATION_KEY}: {e}"))?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value_json) VALUES ('app', ?1)",
+                        params![updated],
+                    )
+                    .map_err(|e| format!("save app settings for {MIGRATION_KEY}: {e}"))?;
+                }
+            }
+        }
+
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value_json) VALUES (?1, 'true')",
+            params![MIGRATION_KEY],
+        )
+        .map_err(|e| format!("record migration {MIGRATION_KEY}: {e}"))?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute_batch("RELEASE SAVEPOINT migrate_define_slot_v1;")
+                .map_err(|e| format!("commit migration {MIGRATION_KEY}: {e}"))?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT migrate_define_slot_v1; RELEASE SAVEPOINT migrate_define_slot_v1;",
+            );
+            Err(err)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "migrations_tests.rs"]
 mod tests;

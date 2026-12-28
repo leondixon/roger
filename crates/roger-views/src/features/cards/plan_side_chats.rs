@@ -888,7 +888,7 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         spacer()
     };
     let chats = &ctx.state.features.chats;
-    let mut body = Element::column(Role::Region)
+    let body = Element::column(Role::Region)
         .with_label(chat.title.as_str())
         .with_style(
             LayoutStyle::column()
@@ -898,111 +898,6 @@ fn conversation(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                 .min_h(0.0)
                 .clip(),
         );
-    if !chat.highlight_text.is_empty() {
-        let heading = chat.section_heading.as_deref().unwrap_or("Plan");
-        let quote_underline = match tokens.theme {
-            ThemeMode::Dark => Color::from_rgba8(217, 155, 82, 199),
-            ThemeMode::Light => Color::from_rgba8(158, 101, 29, 173),
-        };
-        let strip_bg = match tokens.theme {
-            ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.02),
-            ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.02),
-        };
-        body = body
-            .child(
-                Element::column(Role::Region)
-                    .with_style(
-                        LayoutStyle::column()
-                            .w_full()
-                            .padding(Edges::xy(18.0, 10.0))
-                            .gap(6.0)
-                            .shrink(0.0),
-                    )
-                    .with_background(strip_bg)
-                    .child(
-                        Element::row(Role::Region)
-                            .with_style(
-                                LayoutStyle::row()
-                                    .w_full()
-                                    .align(Align::Center)
-                                    .gap(8.0)
-                                    .shrink(0.0),
-                            )
-                            .child(label(
-                                heading,
-                                11.0,
-                                FontWeight::Medium,
-                                tokens.text_secondary,
-                            ))
-                            .child(spacer())
-                            .child({
-                                let view_id = "plan-side-view-in-plan";
-                                let hovered = ctx.is_hovered(view_id);
-                                let fg = if hovered {
-                                    tokens.text_primary
-                                } else {
-                                    tokens.text_muted
-                                };
-                                Element::row(Role::Button)
-                                    .with_test_id(view_id)
-                                    .with_label(format!("View {heading} in plan"))
-                                    .with_tooltip("Jump to this section in the plan")
-                                    .with_style(
-                                        LayoutStyle::row()
-                                            .align(Align::Center)
-                                            .gap(4.0)
-                                            .shrink(0.0),
-                                    )
-                                    .with_action(
-                                        CardsAction::ViewInPlan {
-                                            decision_id: chat.decision_id.clone(),
-                                            heading: chat.section_heading.clone(),
-                                        }
-                                        .into(),
-                                    )
-                                    .with_focusable(true)
-                                    .with_focused(ctx.is_focused(view_id))
-                                    .with_cursor(CursorKind::Pointer)
-                                    .child(label("View in plan", 11.0, FontWeight::Medium, fg))
-                                    .child(Element::icon(IconKind::ArrowUpRight, fg, 11.0))
-                            }),
-                    )
-                    .child(
-                        Element::column(Role::Region)
-                            .with_test_id("plan-side-quote")
-                            .with_tooltip("⌘+Click to jump to section")
-                            .on_cmd_click(
-                                roger_core::ChatsAction::JumpToQuote {
-                                    quote: chat.highlight_text.clone(),
-                                    region: None,
-                                    decision_id: Some(chat.decision_id.clone()),
-                                    artifact_id: None,
-                                    heading: chat.section_heading.clone(),
-                                }
-                                .into(),
-                            )
-                            .with_style(LayoutStyle::column().align(Align::Start).shrink(0.0))
-                            .child(
-                                Element::column(Role::Region)
-                                    .with_style(LayoutStyle::column().shrink(0.0))
-                                    .child(label(
-                                        format!("“{}”", chat.highlight_text),
-                                        12.0,
-                                        FontWeight::Regular,
-                                        tokens.text_primary,
-                                    ))
-                                    .child(
-                                        Element::container(Role::Region)
-                                            .with_style(
-                                                LayoutStyle::default().w_full().h(1.5).shrink(0.0),
-                                            )
-                                            .with_background(quote_underline),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(divider(tokens));
-    }
     let retry = ctx.state.can_retry_reply(&target).then(|| {
         roger_core::ChatsAction::RetryStream {
             target: target.clone(),

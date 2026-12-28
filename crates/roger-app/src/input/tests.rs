@@ -391,3 +391,56 @@ fn a_long_paste_is_offered_as_a_file() {
     input.clipboard.write_text("short");
     assert!(input.clipboard.read_files().is_empty());
 }
+
+#[test]
+fn send_message_action_card_edits_queues_and_opens_target_thread() {
+    let mut app = app(|state| {
+        state.apply_action(roger_core::ChatsAction::SetStandaloneOpen(true).into());
+    });
+    app.run_script_json(
+        &json!([
+            { "op": "assert_node", "test_id": "thread-proposal-tprop_demo_send_1" },
+            { "op": "click", "test_id": "proposal-edit-tprop_demo_send_1" },
+            { "op": "assert_node", "test_id": "proposal-prompt:tprop_demo_send_1" },
+            { "op": "click", "test_id": "proposal-prompt:tprop_demo_send_1" },
+            { "op": "type_text", "text": " Also log metrics." },
+            { "op": "click", "test_id": "proposal-save-tprop_demo_send_1" },
+            { "op": "assert_absent", "test_id": "proposal-prompt:tprop_demo_send_1" },
+            { "op": "click", "test_id": "proposal-dismiss-tprop_demo_send_1" },
+            { "op": "assert_node", "test_id": "proposal-undo-tprop_demo_send_1" },
+            { "op": "click", "test_id": "proposal-undo-tprop_demo_send_1" },
+            { "op": "click", "test_id": "proposal-start-tprop_demo_send_1" },
+            { "op": "assert_node", "test_id": "proposal-open-tprop_demo_send_1" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let proposal = app
+        .state()
+        .find_thread_proposal("tprop_demo_send_1")
+        .expect("demo send proposal exists");
+    assert_eq!(
+        proposal.status,
+        roger_protocol::ThreadProposalStatus::Started
+    );
+    assert_eq!(
+        proposal.delivery_outcome,
+        Some(roger_protocol::ThreadProposalDeliveryOutcome::Queued)
+    );
+    let target = app
+        .state()
+        .task_by_id("otask_fruit_3")
+        .expect("target demo task exists");
+    assert!(target
+        .queued_messages
+        .iter()
+        .any(|m| m.content.contains("Also log metrics.")));
+
+    app.click_test_id("proposal-open-tprop_demo_send_1")
+        .unwrap();
+    assert_eq!(
+        app.state().inspector_task_id.as_deref(),
+        Some("otask_fruit_3")
+    );
+}

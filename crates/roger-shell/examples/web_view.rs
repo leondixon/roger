@@ -152,6 +152,7 @@ fn surfaces(server: &str, video: Option<&Path>) -> Result<Vec<WebSurface>> {
         clip: None,
         occluders: Vec::new(),
         corner_radius: 8.0,
+        zoom: 1.0,
     };
     let html = |html: String| WebContent::Html { html };
     let mut surfaces = vec![

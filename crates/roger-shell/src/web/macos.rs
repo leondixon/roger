@@ -315,16 +315,18 @@ impl Page {
             clip: surface.clip.map(scaled),
             occluders: surface.occluders.iter().copied().map(scaled).collect(),
             corner_radius: surface.corner_radius * scale,
+            zoom: surface.zoom,
         };
         let points = Size::new(viewport.width * scale, viewport.height * scale);
         let regions = in_points.visible_regions(points);
         let visible = regions.iter().copied().reduce(union).unwrap_or_default();
+        let page_zoom = scale * surface.zoom.max(0.1);
         let placement = Placement {
             bounds: in_points.bounds,
             visible,
             regions,
             corner_radius: in_points.corner_radius,
-            scale,
+            scale: page_zoom,
         };
         if self.placement.as_ref() == Some(&placement) {
             return;
@@ -340,7 +342,7 @@ impl Page {
                 ..placement.bounds
             }));
             // SAFETY: plain property setter.
-            unsafe { self.view.setPageZoom(f64::from(scale)) };
+            unsafe { self.view.setPageZoom(f64::from(page_zoom)) };
         }
         self.placement = Some(placement);
     }

@@ -1,10 +1,10 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CaptureState, Color, CursorKind, FontKind, FontWeight, IconKind, NativeAction, Role,
-    Shadow, TextAlign, TextStyle, ThemeMode, UiAction, ViewMode,
+    TextAlign, TextStyle, ThemeMode, UiAction, ViewMode,
 };
 use roger_kit::label;
-use roger_layout::{AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 
 const SCREENSHOT_ID: &str = "dev-capture-screenshot";
 const RECORD_ID: &str = "dev-capture-record";
@@ -19,16 +19,10 @@ pub fn dev_capture_pill(ctx: &RenderCtx<'_>) -> Option<Element> {
     let encoding = capture.state == CaptureState::Encoding;
     let recording = capture.state == CaptureState::Recording;
 
-    let (top, right) = if ctx.state.inspector_open() {
-        (52.0, 16.0)
-    } else {
-        (8.0, 12.0)
-    };
-
     let border_color = if recording {
         tokens.danger
     } else {
-        tokens.border_medium
+        tokens.border_subtle
     };
 
     let screenshot_hovered = !encoding && ctx.is_hovered(SCREENSHOT_ID);
@@ -82,41 +76,24 @@ pub fn dev_capture_pill(ctx: &RenderCtx<'_>) -> Option<Element> {
 
     let record_btn = build_record_button(ctx, capture.state, capture.started_at_ms);
 
-    let pill = Element::row(Role::Region)
-        .with_test_id("dev-capture-pill")
-        .with_label("Dev capture controls")
-        .with_style(
-            LayoutStyle::row()
-                .pos_absolute(AbsoluteInset::tr(top, right))
-                .h(28.0)
-                .px(4.0)
-                .gap(2.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(tokens.glass_pill_bg)
-        .with_border(Border::new(1.0, border_color))
-        .with_radius(999.0)
-        .with_shadow(Shadow {
-            offset_x: 0.0,
-            offset_y: 2.0,
-            blur: 8.0,
-            spread: 0.0,
-            color: Color::rgba(0.0, 0.0, 0.0, 0.22),
-        })
-        .child(screenshot_btn)
-        .child(divider)
-        .child(record_btn);
-
     Some(
         Element::row(Role::Region)
+            .with_test_id("dev-capture-pill")
+            .with_label("Dev capture controls")
             .with_style(
                 LayoutStyle::row()
-                    .w(ctx.viewport.width)
-                    .h(ctx.viewport.height),
+                    .h(28.0)
+                    .px(4.0)
+                    .gap(2.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
             )
-            .with_layer(LayerSpec::overlay())
-            .child(pill),
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, border_color))
+            .with_radius(999.0)
+            .child(screenshot_btn)
+            .child(divider)
+            .child(record_btn),
     )
 }
 

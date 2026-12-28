@@ -3,8 +3,9 @@ use crate::logic::threads::routing_feedback::slot_configured;
 use crate::{AppState, BackendEffect};
 use roger_core::UiCommand;
 use roger_protocol::{
-    AppSettings, ChatCommand, DismissThreadProposalBody, OrchTask, OrchTaskStatus,
-    OrchThreadProposal, PatchThreadProposalBody, ThreadProposalStatus, NO_REPO_PROJECT_ID,
+    AppSettings, ChatCommand, DismissThreadProposalBody, OrchQueuedMessage, OrchTask,
+    OrchTaskStatus, OrchThreadProposal, PatchThreadProposalBody, ThreadProposalDeliveryOutcome,
+    ThreadProposalKind, ThreadProposalStatus, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 
@@ -139,7 +140,12 @@ impl AppState {
         let proposal = self.find_thread_proposal(&proposal_id)?.clone();
         let title_field = proposal_title_field(&proposal_id);
         let prompt_field = proposal_prompt_field(&proposal_id);
-        self.set_field(title_field.clone(), proposal.title);
+        let focus_id = if proposal.kind.is_send_message() {
+            prompt_field.clone()
+        } else {
+            title_field.clone()
+        };
+        self.set_field(title_field, proposal.title);
         self.set_field(prompt_field, proposal.prompt);
         self.features.chats.editing_proposal = Some(ThreadProposalEditDraft {
             proposal_id: proposal.id,
@@ -147,7 +153,7 @@ impl AppState {
             work_type: proposal.work_type,
         });
         self.features.chats.proposal_errors.remove(&proposal_id);
-        Some(BackendEffect::Ui(UiCommand::Focus { id: title_field }))
+        Some(BackendEffect::Ui(UiCommand::Focus { id: focus_id }))
     }
 
     pub(crate) fn cancel_thread_proposal_edit(&mut self) {
@@ -203,23 +209,34 @@ impl AppState {
             .filter(|draft| draft.proposal_id == proposal_id)
             .cloned();
         let existing = self.find_thread_proposal(&proposal_id).cloned();
-        let project_id = match &draft {
-            Some(draft) => draft.project_id.clone(),
-            None => existing.as_ref().and_then(|p| p.project_id.clone()),
-        };
-        let work_type = match &draft {
-            Some(draft) => draft.work_type.trim().to_string(),
-            None => existing
-                .as_ref()
-                .map(|p| p.work_type.trim().to_string())
-                .unwrap_or_default(),
-        };
-        let body = PatchThreadProposalBody {
-            title: (!title.is_empty()).then_some(title.clone()),
-            prompt: (!prompt.is_empty()).then_some(prompt.clone()),
-            project_id: Some(project_id.clone()),
-            work_type: (!work_type.is_empty()).then_some(work_type.clone()),
-            work_key: None,
+        let is_send_message = existing.as_ref().is_some_and(|p| p.kind.is_send_message());
+        let body = if is_send_message {
+            PatchThreadProposalBody {
+                title: None,
+                prompt: (!prompt.is_empty()).then_some(prompt),
+                project_id: None,
+                work_type: None,
+                work_key: None,
+            }
+        } else {
+            let project_id = match &draft {
+                Some(draft) => draft.project_id.clone(),
+                None => existing.as_ref().and_then(|p| p.project_id.clone()),
+            };
+            let work_type = match &draft {
+                Some(draft) => draft.work_type.trim().to_string(),
+                None => existing
+                    .as_ref()
+                    .map(|p| p.work_type.trim().to_string())
+                    .unwrap_or_default(),
+            };
+            PatchThreadProposalBody {
+                title: (!title.is_empty()).then_some(title),
+                prompt: (!prompt.is_empty()).then_some(prompt),
+                project_id: Some(project_id),
+                work_type: (!work_type.is_empty()).then_some(work_type),
+                work_key: None,
+            }
         };
         self.features.chats.editing_proposal = None;
         self.features.chats.proposal_errors.remove(&proposal_id);
@@ -330,43 +347,97 @@ impl AppState {
         if proposal.status == ThreadProposalStatus::Started {
             return;
         }
-        let preview = self.preview_work_type_routing(&proposal.work_type);
-        let default_settings = AppSettings::default();
-        let active_settings = self.settings.as_ref().unwrap_or(&default_settings);
-        let (agent, model) = slot_configured(preview.slot, active_settings);
-        let task_id = format!("otask_from_{}", proposal.id);
-        let ticket_number = self
-            .tasks
-            .iter()
-            .map(|task| task.ticket_number)
-            .max()
-            .unwrap_or(0)
-            + 1;
         let now = self.now_iso();
-        let task = OrchTask {
-            id: task_id.clone(),
-            ticket_number,
-            title: proposal.title.clone(),
-            goal: proposal.prompt.clone(),
-            status: OrchTaskStatus::Running,
-            project_id: proposal.project_id.clone(),
-            agent_id: agent.to_string(),
-            model: model.to_string(),
-            work_type: (!preview.work_type.is_empty()).then_some(preview.work_type),
-            routing_slot: Some(preview.slot),
-            work_key: proposal.work_key.clone(),
-            latest_summary: "Started from chat proposal.".to_string(),
-            current_activity: Some(format!("Starting · {}", preview.model_label)),
-            work_stage: "implement".to_string(),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-            ..Default::default()
-        };
-        self.receive_task(task);
-        proposal.status = ThreadProposalStatus::Started;
-        proposal.spawned_task_id = Some(task_id);
-        proposal.updated_at = now;
-        self.upsert_thread_proposal(proposal);
+        match proposal.kind {
+            ThreadProposalKind::NewThread => {
+                let preview = self.preview_work_type_routing(&proposal.work_type);
+                let default_settings = AppSettings::default();
+                let active_settings = self.settings.as_ref().unwrap_or(&default_settings);
+                let (agent, model) = slot_configured(preview.slot, active_settings);
+                let task_id = format!("otask_from_{}", proposal.id);
+                let ticket_number = self
+                    .tasks
+                    .iter()
+                    .map(|task| task.ticket_number)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let task = OrchTask {
+                    id: task_id.clone(),
+                    ticket_number,
+                    title: proposal.title.clone(),
+                    goal: proposal.prompt.clone(),
+                    status: OrchTaskStatus::Running,
+                    project_id: proposal.project_id.clone(),
+                    agent_id: agent.to_string(),
+                    model: model.to_string(),
+                    work_type: (!preview.work_type.is_empty()).then_some(preview.work_type),
+                    routing_slot: Some(preview.slot),
+                    work_key: proposal.work_key.clone(),
+                    latest_summary: "Started from chat proposal.".to_string(),
+                    current_activity: Some(format!("Starting · {}", preview.model_label)),
+                    work_stage: "implement".to_string(),
+                    created_at: now.clone(),
+                    updated_at: now.clone(),
+                    ..Default::default()
+                };
+                self.receive_task(task);
+                proposal.status = ThreadProposalStatus::Started;
+                proposal.spawned_task_id = Some(task_id);
+                proposal.updated_at = now;
+                self.upsert_thread_proposal(proposal);
+            }
+            ThreadProposalKind::SendMessage => {
+                let Some(target_task_id) = proposal.target_task_id.as_deref() else {
+                    self.features
+                        .chats
+                        .proposal_errors
+                        .insert(proposal.id, "Target thread no longer exists".to_string());
+                    return;
+                };
+                let Some(mut task) = self.task_by_id(target_task_id).cloned() else {
+                    self.features
+                        .chats
+                        .proposal_errors
+                        .insert(proposal.id, "Target thread no longer exists".to_string());
+                    return;
+                };
+                if matches!(
+                    task.status,
+                    OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval
+                ) {
+                    let queued_id = format!(
+                        "qmsg_from_{}_{}",
+                        proposal.id,
+                        task.queued_messages.len() + 1
+                    );
+                    task.queued_messages.push(OrchQueuedMessage {
+                        id: queued_id,
+                        task_id: task.id.clone(),
+                        content: proposal.prompt.clone(),
+                        attachments: Vec::new(),
+                        created_at: now.clone(),
+                        updated_at: now.clone(),
+                    });
+                    proposal.delivery_outcome = Some(ThreadProposalDeliveryOutcome::Queued);
+                } else {
+                    task.status = OrchTaskStatus::Running;
+                    let snippet = proposal
+                        .prompt
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or(&proposal.title)
+                        .trim();
+                    task.latest_summary = format!("Received follow-up from chat: {snippet}");
+                    proposal.delivery_outcome = Some(ThreadProposalDeliveryOutcome::Started);
+                }
+                task.updated_at = now.clone();
+                proposal.status = ThreadProposalStatus::Started;
+                proposal.updated_at = now;
+                self.receive_task(task);
+                self.upsert_thread_proposal(proposal);
+            }
+        }
     }
 }
 
@@ -399,6 +470,7 @@ mod tests {
             position: 0,
             created_at: "2026-12-25T14:00:00Z".to_string(),
             updated_at: "2026-12-25T14:00:00Z".to_string(),
+            ..Default::default()
         }
     }
 
@@ -711,6 +783,241 @@ mod tests {
                 .unwrap()
                 .title,
             "Patched title"
+        );
+    }
+
+    #[test]
+    fn demo_mode_send_message_edit_queue_start_missing_and_dismiss() {
+        let mut state = AppState::demo();
+        assert!(state.find_thread_proposal("tprop_demo_send_1").is_some());
+
+        let focus_effect = state.apply_action(UiAction::from(ChatsAction::EditThreadProposal {
+            proposal_id: "tprop_demo_send_1".to_string(),
+        }));
+        assert_eq!(
+            focus_effect,
+            Some(BackendEffect::Ui(UiCommand::Focus {
+                id: proposal_prompt_field("tprop_demo_send_1"),
+            }))
+        );
+
+        state.apply_input(
+            &proposal_prompt_field("tprop_demo_send_1"),
+            "Also trim blank promo codes before lookup.".to_string(),
+        );
+        state.apply_action(UiAction::from(ChatsAction::SaveThreadProposal {
+            proposal_id: "tprop_demo_send_1".to_string(),
+            start: true,
+        }));
+        assert!(state.features.chats.editing_proposal.is_none());
+
+        let sent = state.find_thread_proposal("tprop_demo_send_1").unwrap();
+        assert_eq!(sent.status, ThreadProposalStatus::Started);
+        assert_eq!(
+            sent.delivery_outcome,
+            Some(ThreadProposalDeliveryOutcome::Queued)
+        );
+        assert_eq!(sent.prompt, "Also trim blank promo codes before lookup.");
+        let target_id = sent.target_task_id.clone().unwrap();
+        let target_task = state.task_by_id(&target_id).unwrap();
+        assert_eq!(target_task.queued_messages.len(), 1);
+        assert_eq!(
+            target_task.queued_messages[0].content,
+            "Also trim blank promo codes before lookup."
+        );
+
+        let paused_proposal = OrchThreadProposal {
+            id: "tprop_send_paused".to_string(),
+            chat_kind: "standalone".to_string(),
+            chat_id: "schat_demo_fruit_shop".to_string(),
+            message_id: "smsg_demo_assistant_1".to_string(),
+            kind: ThreadProposalKind::SendMessage,
+            title: "Resume paused sprite task".to_string(),
+            prompt: "Proceed with the gift box sprite using the 16x16 palette.".to_string(),
+            target_task_id: Some("otask_pfs_8".to_string()),
+            status: ThreadProposalStatus::Pending,
+            position: 3,
+            ..Default::default()
+        };
+        state.upsert_thread_proposal(paused_proposal);
+        state.apply_action(UiAction::from(ChatsAction::StartThreadProposal {
+            proposal_id: "tprop_send_paused".to_string(),
+        }));
+        let started_paused = state.find_thread_proposal("tprop_send_paused").unwrap();
+        assert_eq!(started_paused.status, ThreadProposalStatus::Started);
+        assert_eq!(
+            started_paused.delivery_outcome,
+            Some(ThreadProposalDeliveryOutcome::Started)
+        );
+        let resumed_task = state.task_by_id("otask_pfs_8").unwrap();
+        assert_eq!(resumed_task.status, OrchTaskStatus::Running);
+        assert!(resumed_task
+            .latest_summary
+            .contains("Proceed with the gift box sprite"));
+
+        let completed_proposal = OrchThreadProposal {
+            id: "tprop_send_completed".to_string(),
+            chat_kind: "standalone".to_string(),
+            chat_id: "schat_demo_fruit_shop".to_string(),
+            message_id: "smsg_demo_assistant_1".to_string(),
+            kind: ThreadProposalKind::SendMessage,
+            title: "Reopen stock audit".to_string(),
+            prompt: "Double-check seasonal berries stock too.".to_string(),
+            target_task_id: Some("otask_pfs_10".to_string()),
+            status: ThreadProposalStatus::Pending,
+            position: 4,
+            ..Default::default()
+        };
+        state.upsert_thread_proposal(completed_proposal);
+        state.apply_action(UiAction::from(ChatsAction::StartThreadProposal {
+            proposal_id: "tprop_send_completed".to_string(),
+        }));
+        let reopened = state.find_thread_proposal("tprop_send_completed").unwrap();
+        assert_eq!(reopened.status, ThreadProposalStatus::Started);
+        assert_eq!(
+            reopened.delivery_outcome,
+            Some(ThreadProposalDeliveryOutcome::Started)
+        );
+        assert_eq!(
+            state.task_by_id("otask_pfs_10").unwrap().status,
+            OrchTaskStatus::Running
+        );
+
+        let missing_proposal = OrchThreadProposal {
+            id: "tprop_send_missing".to_string(),
+            chat_kind: "standalone".to_string(),
+            chat_id: "schat_demo_fruit_shop".to_string(),
+            message_id: "smsg_demo_assistant_1".to_string(),
+            kind: ThreadProposalKind::SendMessage,
+            title: "Send to missing thread".to_string(),
+            prompt: "Hello?".to_string(),
+            target_task_id: Some("otask_does_not_exist".to_string()),
+            status: ThreadProposalStatus::Pending,
+            position: 5,
+            ..Default::default()
+        };
+        state.upsert_thread_proposal(missing_proposal);
+        state.apply_action(UiAction::from(ChatsAction::StartThreadProposal {
+            proposal_id: "tprop_send_missing".to_string(),
+        }));
+        assert_eq!(
+            state
+                .features
+                .chats
+                .proposal_errors
+                .get("tprop_send_missing")
+                .map(String::as_str),
+            Some("Target thread no longer exists")
+        );
+        assert_eq!(
+            state.find_thread_proposal("tprop_send_missing").unwrap().status,
+            ThreadProposalStatus::Pending
+        );
+
+        state.apply_action(UiAction::from(ChatsAction::DismissThreadProposal {
+            proposal_id: "tprop_send_missing".to_string(),
+            dismissed: true,
+        }));
+        assert_eq!(
+            state.find_thread_proposal("tprop_send_missing").unwrap().status,
+            ThreadProposalStatus::Dismissed
+        );
+        state.apply_action(UiAction::from(ChatsAction::DismissThreadProposal {
+            proposal_id: "tprop_send_missing".to_string(),
+            dismissed: false,
+        }));
+        assert_eq!(
+            state.find_thread_proposal("tprop_send_missing").unwrap().status,
+            ThreadProposalStatus::Pending
+        );
+    }
+
+    #[test]
+    fn live_mode_send_message_patch_start_and_ws_delivery_outcome() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.standalone_chats = crate::demo::build_demo_state().standalone_chats;
+
+        state.apply_action(UiAction::from(ChatsAction::EditThreadProposal {
+            proposal_id: "tprop_demo_send_1".to_string(),
+        }));
+        state.apply_input(
+            &proposal_prompt_field("tprop_demo_send_1"),
+            "Updated message body".to_string(),
+        );
+        let patch_effect = state.apply_action(UiAction::from(ChatsAction::SaveThreadProposal {
+            proposal_id: "tprop_demo_send_1".to_string(),
+            start: false,
+        }));
+        match patch_effect {
+            Some(BackendEffect::Api(cmd)) => match *cmd {
+                ApiCommand::Chat(ChatCommand::PatchThreadProposal { proposal_id, body }) => {
+                    assert_eq!(proposal_id, "tprop_demo_send_1");
+                    assert_eq!(body.prompt.as_deref(), Some("Updated message body"));
+                    assert_eq!(body.title, None);
+                    assert_eq!(body.project_id, None);
+                    assert_eq!(body.work_type, None);
+                    assert_eq!(body.work_key, None);
+                }
+                other => panic!("expected PatchThreadProposal, got {other:?}"),
+            },
+            other => panic!("expected Api effect, got {other:?}"),
+        }
+
+        let start_effect = state.apply_action(UiAction::from(ChatsAction::StartThreadProposal {
+            proposal_id: "tprop_demo_send_1".to_string(),
+        }));
+        let start_cmd = match start_effect {
+            Some(BackendEffect::Api(cmd)) => *cmd,
+            other => panic!("expected Api effect, got {other:?}"),
+        };
+        assert!(state
+            .features
+            .chats
+            .starting_proposals
+            .contains("tprop_demo_send_1"));
+
+        let mut updated = state
+            .find_thread_proposal("tprop_demo_send_1")
+            .unwrap()
+            .clone();
+        updated.status = ThreadProposalStatus::Started;
+        updated.delivery_outcome = Some(ThreadProposalDeliveryOutcome::Queued);
+        let target_task = OrchTask {
+            id: updated.target_task_id.clone().unwrap(),
+            title: "Target thread".to_string(),
+            status: OrchTaskStatus::Running,
+            ..Default::default()
+        };
+        state.apply_response(
+            &start_cmd,
+            ApiResponse::Chat(ChatReply::StartThreadProposal(Box::new(
+                StartThreadProposalResponse {
+                    proposal: updated.clone(),
+                    task: target_task,
+                },
+            ))),
+        );
+        assert_eq!(
+            state
+                .find_thread_proposal("tprop_demo_send_1")
+                .unwrap()
+                .delivery_outcome,
+            Some(ThreadProposalDeliveryOutcome::Queued)
+        );
+
+        let mut ws_updated = updated;
+        ws_updated.delivery_outcome = Some(ThreadProposalDeliveryOutcome::Started);
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::ThreadProposalUpdated {
+                proposal: Box::new(ws_updated),
+            },
+        ));
+        assert_eq!(
+            state
+                .find_thread_proposal("tprop_demo_send_1")
+                .unwrap()
+                .delivery_outcome,
+            Some(ThreadProposalDeliveryOutcome::Started)
         );
     }
 }

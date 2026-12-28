@@ -134,6 +134,8 @@ pub struct LayoutStyle {
     pub overflow_clip: bool,
     pub ellipsis: bool,
     #[serde(default)]
+    pub max_lines: Option<usize>,
+    #[serde(default)]
     pub grid_columns: u16,
 }
 
@@ -158,6 +160,7 @@ impl Default for LayoutStyle {
             inset: None,
             overflow_clip: false,
             ellipsis: false,
+            max_lines: None,
             grid_columns: 0,
         }
     }
@@ -232,6 +235,11 @@ impl LayoutStyle {
 
     pub fn max_w(mut self, px: f32) -> Self {
         self.max_width = Dim::Px(px);
+        self
+    }
+
+    pub fn max_w_full(mut self) -> Self {
+        self.max_width = Dim::Percent(100.0);
         self
     }
 

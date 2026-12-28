@@ -768,24 +768,44 @@ fn cmd_clicking_a_side_chat_quote_scrolls_the_artifact_to_its_section() {
         section_heading: Some("Final Refunds".into()),
         ..Default::default()
     });
-    state.features.chats.artifact_side_chats = vec![chat];
-    state
-        .features
-        .chats
-        .active_artifact_side_chat
-        .insert("brief".into(), "as_1".into());
+    let create_cmd = roger_protocol::ApiCommand::Artifact(
+        roger_protocol::ArtifactCommand::CreateSideChat {
+            artifact_id: "brief".into(),
+            body: roger_protocol::CreateArtifactSideChatBody::default(),
+        },
+    );
+    state.apply_response(
+        &create_cmd,
+        roger_protocol::ApiResponse::Artifact(roger_protocol::ArtifactReply::CreateSideChat(
+            Box::new(roger_protocol::ArtifactSideChatResponse { side_chat: chat }),
+        )),
+    );
 
     let mut app = harness(state);
     app.set_viewport(Size::new(1400.0, 620.0));
-    click(&mut app, "artifact-side-chat");
     let frame = app.render_frame().unwrap();
+    assert!(frame.ui_tree.find_by_test_id("artifact-chat-quote").is_none());
     let before = frame
         .interaction
         .scroll("artifact-read-brief")
         .map_or(0.0, |s| s.offset.y);
     assert_eq!(before, 0.0);
 
-    app.cmd_click_test_id("artifact-chat-quote").unwrap();
+    let field_id = roger_state::fields::chat_field(
+        &roger_protocol::StreamTarget::ArtifactSideChat {
+            chat_id: "c1".into(),
+        },
+    );
+    let composer_bounds = frame
+        .ui_tree
+        .find_by_test_id(&field_id)
+        .expect("artifact side chat composer")
+        .bounds;
+    app.cmd_click_point(roger_core::Point::new(
+        composer_bounds.x + 24.0,
+        composer_bounds.y + composer_bounds.height / 2.0,
+    ))
+    .unwrap();
     let frame = app.render_frame().unwrap();
     let after = frame
         .interaction
@@ -798,5 +818,70 @@ fn cmd_clicking_a_side_chat_quote_scrolls_the_artifact_to_its_section() {
     assert_eq!(
         app.state().features.chats.highlighted_quote.as_deref(),
         Some("Larger refunds go back to the card immediately.")
+    );
+}
+
+#[test]
+fn artifact_viewer_hides_bottom_followup_bar_and_supports_zoom_controls() {
+    let mut app = harness(live(artifact("mermaid", FLOW)));
+    app.set_viewport(Size::new(2560.0, 1080.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "inspector-input" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "100%" },
+            { "op": "click", "test_id": "artifact-zoom-in" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "125%" },
+            { "op": "click", "test_id": "artifact-zoom-in" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "150%" },
+            { "op": "click", "test_id": "artifact-zoom-reset" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "100%" },
+            { "op": "click", "test_id": "artifact-zoom-out" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "75%" }
+        ]),
+    );
+    let effects = app.take_effects();
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            roger_state::BackendEffect::Native(roger_core::NativeAction::PostWebMessage { surface_id, json })
+                if surface_id == "artifact-diagram-brief" && json.contains("roger:diagram-zoom")
+        )),
+        "zooming a diagram should post a zoom message to its web surface"
+    );
+
+    click(&mut app, "inspector-tab-activity");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "inspector-input" }]),
+    );
+
+    let mut design_app = harness(live(artifact("design", "<div>Mockup</div>")));
+    design_app.set_viewport(Size::new(2560.0, 1080.0));
+    run(
+        &mut design_app,
+        json!([
+            { "op": "assert_absent", "test_id": "inspector-input" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "100%" },
+            { "op": "click", "test_id": "design-tablet" },
+            { "op": "click", "test_id": "artifact-zoom-in" },
+            { "op": "assert_node", "test_id": "artifact-zoom-reset", "label_contains": "125%" }
+        ]),
+    );
+    let zoomed = design_app.render_frame().unwrap();
+    let surface = zoomed
+        .web_surfaces
+        .iter()
+        .find(|s| s.id == "artifact-design-brief")
+        .expect("design preview surface");
+    assert!((surface.zoom - 1.25).abs() < 0.01);
+    let frame_bounds = zoomed
+        .ui_tree
+        .find_by_test_id("design-frame")
+        .unwrap()
+        .bounds;
+    assert!(
+        frame_bounds.width > 768.0,
+        "tablet frame should widen when zoomed on ultrawide: {frame_bounds:?}"
     );
 }

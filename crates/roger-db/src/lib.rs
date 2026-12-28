@@ -118,6 +118,7 @@ impl Database {
         migrations::migrate_claude_56_dispatcher_default_once(&conn)?;
         migrations::migrate_two_layer_routing_v1(&conn)?;
         migrations::migrate_delete_normal_chats_once(&conn)?;
+        migrations::migrate_define_slot_v1(&conn)?;
         Ok(())
     }
 

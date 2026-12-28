@@ -274,7 +274,11 @@ fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             .with_tooltip(hint),
         );
     }
-    bar = bar.child(vp_seg).children(try_live(ctx, artifact)).child(
+    bar = bar
+        .child(vp_seg)
+        .child(super::editing::zoom_controls(ctx))
+        .children(try_live(ctx, artifact))
+        .child(
         bar_button(
             ctx,
             "design-live-edit",
@@ -629,6 +633,7 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             connection.id, connection.load
         ));
     }
+    let zoom = ctx.state.artifact_zoom_scale();
     let mut page = Element::web(
         surface,
         WebContent::Url {
@@ -636,6 +641,7 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
             auth: WebAuth::Backend,
         },
     )
+    .with_web_zoom(zoom)
     .with_label(format!("Design preview: {}", artifact.title));
     page.style.height = Dim::Percent(100.0);
     page.style.width = Dim::Percent(100.0);
@@ -663,8 +669,8 @@ fn preview(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, view: Option<&DesignVie
     let stage_w = stage_w.max(320.0);
     let target_w = match viewport {
         DesignViewport::Desktop => stage_w,
-        DesignViewport::Tablet => 768.0_f32.min(stage_w),
-        DesignViewport::Mobile => 390.0_f32.min(stage_w),
+        DesignViewport::Tablet => (768.0 * zoom).min(stage_w),
+        DesignViewport::Mobile => (390.0 * zoom).min(stage_w),
     };
     let anim_w = ctx.ui.motion.value("design:frame-width", target_w);
     shell_style.width = if viewport == DesignViewport::Desktop && (anim_w - stage_w).abs() < 0.5 {
