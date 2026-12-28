@@ -6,7 +6,8 @@ use super::deck::{
 };
 use super::hold::hold_buttons;
 use super::note::{
-    flat_decision_note_dock, flat_note_dock_layer, flat_step_note, make_selectable,
+    flat_note_dock_layer, flat_step_note, floating_note_dock, floating_note_layer_with_pills,
+    make_selectable, FLOATING_NOTE_CLEARANCE, FLOATING_PAGER_CLEARANCE, FLOATING_PILLS_CLEARANCE,
 };
 use super::plan_document::plan_sections;
 use super::plan_editor::{plan_edit_button, plan_editor};
@@ -161,11 +162,22 @@ pub(super) fn build_plan_card(
 
     let pills = floating_refinement_pills(ctx, &decision_id);
     let is_question_stage = matches!(stage, PlanStage::Question { .. });
+    let bottom_clearance = if is_question_stage {
+        0.0
+    } else {
+        FLOATING_NOTE_CLEARANCE + if pills.is_some() { FLOATING_PILLS_CLEARANCE } else { 0.0 }
+    };
 
     let (body, pager) = match stage {
-        PlanStage::Document => build_plan_step_doc(ctx, card, decision),
-        PlanStage::Question { .. } => (build_plan_step_decision(ctx, card, decision), None),
-        PlanStage::Approve => (build_plan_step_approve(ctx, card, decision), None),
+        PlanStage::Document => build_plan_step_doc(ctx, card, decision, bottom_clearance),
+        PlanStage::Question { .. } => (
+            build_plan_step_decision(ctx, card, decision, bottom_clearance),
+            None,
+        ),
+        PlanStage::Approve => (
+            build_plan_step_approve(ctx, card, decision, bottom_clearance),
+            None,
+        ),
     };
 
     let note_placeholder = if has_stepper && stage == PlanStage::Approve {
@@ -206,8 +218,8 @@ pub(super) fn build_plan_card(
             flat_note_dock_layer("plan-note-dock", body, pills, note)
         }
         _ => {
-            let note = flat_decision_note_dock(ctx, note_id, note_placeholder, "Send note");
-            flat_note_dock_layer(
+            let note = floating_note_dock(ctx, note_id, note_placeholder, "Send note");
+            floating_note_layer_with_pills(
                 "plan-note-dock",
                 body,
                 pills.into_iter().chain(pager),
@@ -514,6 +526,7 @@ fn build_plan_step_doc(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
+    bottom_clearance: f32,
 ) -> (Element, Option<Element>) {
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
@@ -707,7 +720,7 @@ fn build_plan_step_doc(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(20.0, 22.0, 16.0, 22.0))
+                .padding(Edges::new(20.0, 22.0, bottom_clearance, 22.0))
                 .gap(16.0)
                 .grow(1.0)
                 .shrink(1.0)
@@ -952,6 +965,9 @@ fn build_plan_step_doc(
         }
     }
 
+    if pager.is_some() {
+        body.style.padding.bottom += FLOATING_PAGER_CLEARANCE;
+    }
     (body, pager)
 }
 

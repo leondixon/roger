@@ -4,10 +4,10 @@ use crate::features::composer::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, RichText, Role, Selectable, SubmitKey,
-    TextSpan, UiAction, UiCommand,
+    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, RichText, Role, Selectable, Shadow,
+    SubmitKey, TextSpan, ThemeMode, UiAction, UiCommand,
 };
-use roger_layout::{Align, Direction, Element, ElementKind, LayoutStyle};
+use roger_layout::{AbsoluteInset, Align, Direction, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::{decision_draft_key, decision_question_draft_key};
 use roger_state::fields::{note_field, step_note_field};
 use std::collections::HashSet;
@@ -317,27 +317,116 @@ fn select_card_text(
     seen_text
 }
 
-pub(crate) fn flat_note_dock_layer(
+pub(crate) const FLOATING_NOTE_CLEARANCE: f32 = 72.0;
+pub(crate) const FLOATING_PILLS_CLEARANCE: f32 = 38.0;
+pub(crate) const FLOATING_PAGER_CLEARANCE: f32 = 42.0;
+
+pub(crate) fn floating_note_layer_with_pills(
     test_id: impl Into<String>,
     body: Element,
     above: impl IntoIterator<Item = Element>,
     composer: Element,
 ) -> Element {
-    let above: Vec<Element> = above.into_iter().collect();
+    let mut overlay = Element::column(Role::Region)
+        .with_test_id(test_id.into())
+        .with_style(
+            LayoutStyle::column()
+                .pos_absolute(AbsoluteInset::new(None, Some(16.0), Some(12.0), Some(16.0)))
+                .gap(8.0)
+                .shrink(0.0),
+        );
+    for element in above {
+        overlay = overlay.child(element);
+    }
+    overlay = overlay.child(composer);
+    Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_h(0.0)
+                .clip(),
+        )
+        .child(body)
+        .child(overlay)
+}
+
+fn floating_note_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element {
+    let tokens = ctx.tokens;
+    let surface = surface_id(props);
+    let focused = ctx.is_focused(props.field) || ctx.ui.drag.is_over(&surface);
+    let chips = unpadded_tray(ctx, props.draft);
+    let row = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().align(Align::End).gap(7.0))
+        .child(compact_field(ctx, props, None))
+        .child(note_attach_button(ctx, props))
+        .child(send(ctx, props));
+    let shadow = Shadow {
+        offset_x: 0.0,
+        offset_y: 4.0,
+        blur: 16.0,
+        spread: 0.0,
+        color: Color::rgba(
+            0.0,
+            0.0,
+            0.0,
+            if tokens.theme == ThemeMode::Dark {
+                0.42
+            } else {
+                0.16
+            },
+        ),
+    };
+    let mut box_el = Element::column(Role::Region)
+        .with_test_id(surface)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(6.0)
+                .padding(Edges::new(4.0, 6.0, 4.0, 12.0))
+                .shrink(0.0),
+        )
+        .with_action(UiAction::Ui(UiCommand::Focus {
+            id: props.field.to_string(),
+        }))
+        .accepts_files()
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(
+            1.0,
+            if focused {
+                tokens.accent_border
+            } else {
+                tokens.border_medium
+            },
+        ))
+        .with_radius(10.0)
+        .with_shadow(shadow);
+    if let Some(chips) = chips {
+        box_el = box_el.child(chips);
+    }
+    box_el.child(row).children(menus(ctx, props))
+}
+
+pub(crate) fn flat_note_dock_layer(
+    test_id: impl Into<String>,
+    body: Element,
+    pills: Option<Element>,
+    composer: Element,
+) -> Element {
     let mut dock = Element::column(Role::Region)
         .with_test_id(test_id.into())
         .with_style(LayoutStyle::column().w_full().shrink(0.0));
-    if !above.is_empty() {
+    if let Some(pills) = pills {
         dock = dock.child(
             Element::column(Role::Region)
                 .with_style(
                     LayoutStyle::column()
                         .w_full()
                         .padding(Edges::new(6.0, 16.0, 6.0, 16.0))
-                        .gap(8.0)
                         .shrink(0.0),
                 )
-                .children(above),
+                .child(pills),
         );
     }
     dock = dock.child(composer);
@@ -465,4 +554,26 @@ pub(crate) fn flat_step_note(
         catch_all: false,
     };
     flat_decision_note_composer(ctx, &props, show_send)
+}
+
+pub(crate) fn floating_note_dock(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    placeholder: &str,
+    send_label: &str,
+) -> Element {
+    let field = note_field(decision_id);
+    let draft = decision_draft_key(decision_id);
+    let props = Composer {
+        field: &field,
+        draft: &draft,
+        value: ctx.state.decision_note(decision_id),
+        placeholder,
+        lines: 1..=5,
+        submit: CardsAction::SubmitNote.into(),
+        send_label,
+        stop: None,
+        catch_all: false,
+    };
+    floating_note_composer(ctx, &props)
 }
