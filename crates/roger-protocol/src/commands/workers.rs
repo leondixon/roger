@@ -13,4 +13,5 @@ api_commands! { WorkerCommand, WorkerReply;
     write Upgrade { id: String } Post route!("/api/workers/{}/update", id) => WorkerNodeView, "update the worker";
     write SyncConfig { id: String, include_mcp_secrets: bool } Post route!("/api/workers/{}/sync-config", id), json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncWorkerResponse, "sync the worker";
     write SyncAll { include_mcp_secrets: bool } Post "/api/workers/sync-all", json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncAllWorkersResponse, "sync the workers";
+    write EvaluateRouting {} Post "/api/workers/evaluate-routing" => Ack, "evaluate machine routing";
 }

@@ -96,6 +96,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             status TEXT NOT NULL DEFAULT 'pending',
             answer TEXT,
             outcome TEXT,
+            metadata_json TEXT,
             created_at TEXT NOT NULL,
             resolved_at TEXT
         );
@@ -733,6 +734,13 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
              COMMIT;",
         )
         .map_err(|e| format!("migrate orch_decisions.outcome: {e}"))?;
+    }
+    if !dec_cols.iter().any(|c| c == "metadata_json") {
+        conn.execute(
+            "ALTER TABLE orch_decisions ADD COLUMN metadata_json TEXT",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_decisions.metadata_json: {e}"))?;
     }
 
     // Migrate existing orch_artifacts tables that predate versioning & metadata columns.

@@ -311,6 +311,39 @@ pub fn set_decision_outcome(db: &Database, id: &str, outcome: &str) -> Result<()
 }
 
 
+pub fn set_decision_metadata(
+    db: &Database,
+    decision_id: &str,
+    metadata_json: Option<&str>,
+) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_decisions SET metadata_json = ?1 WHERE id = ?2",
+            params![metadata_json, decision_id],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
+
+pub fn get_decision_metadata(
+    db: &Database,
+    decision_id: &str,
+) -> Result<Option<String>, String> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT metadata_json FROM orch_decisions WHERE id = ?1",
+            params![decision_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(|opt| opt.flatten())
+        .map_err(|e| e.to_string())
+    })
+}
+
+
 pub fn reopen_decision(db: &Database, id: &str) -> Result<Option<OrchDecision>, String> {
     db.with_conn(|conn| {
         conn.execute(

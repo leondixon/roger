@@ -1100,6 +1100,9 @@ impl AppState {
                 self.features.settings.worker_sync_results = reply.results;
                 self.workers = reply.workers;
             }
+            WorkerReply::EvaluateRouting(_) => {
+                self.set_success_toast("Evaluating machine stack…".to_string());
+            }
         }
     }
 
