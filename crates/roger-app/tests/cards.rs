@@ -1853,3 +1853,193 @@ fn cmd_clicking_a_quote_span_in_a_sent_side_chat_message_jumps_to_its_section() 
         Some("Round at the end of the sale.")
     );
 }
+
+#[test]
+fn plan_decision_step_scopes_inline_update_to_changed_section_and_links_to_plan() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let base_spec = "## Architecture\n\n\
+Keep the plan state in a single table.\n\n\
+## Revision History\n\n\
+Store plans using v1/v2 revision numbering.\n\n\
+## Rollout\n\n\
+Ship behind a workspace flag.";
+    let updated_spec = "## Architecture\n\n\
+Keep the plan state in a single table.\n\n\
+## Revision History\n\n\
+Store plans using a Git-style append-only commit history.\n\n\
+## Rollout\n\n\
+Ship behind a workspace flag.";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_scoped".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Storage spec".into(),
+        content: Some(updated_spec.into()),
+        version: 2,
+        ..Default::default()
+    }];
+    state.decisions[0].questions[0].section_heading = Some("Architecture".into());
+    state.decisions[0].questions[1].section_heading = Some("Rollout".into());
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "chat_q1".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Commit history".into(),
+        question_id: Some("q1".into()),
+        status: "open".into(),
+        applied_live: true,
+        base_spec_snapshot: Some(base_spec.into()),
+        edits: vec![OrchPlanSideChatEdit {
+            id: "ed_rev".into(),
+            summary: "Replace v1/v2 revision numbering with a Git-style append-only commit history"
+                .into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Revision History".into()),
+                before: "v1/v2 revision numbering".into(),
+                after: "Git-style append-only commit history".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.features.cards.inline_plan_view.insert(
+        "odec_3".into(),
+        roger_core::InlinePlanViewMode::Clean,
+    );
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
+            {
+                "op": "assert_node",
+                "test_id": "plan-question-plan-updated-q1",
+                "label_contains": "Plan updated · Revision History"
+            },
+            { "op": "click", "test_id": "plan-question-plan-updated-q1" },
+            {
+                "op": "assert_node",
+                "test_id": "plan-return-to-decision",
+                "label_contains": "Return to Decision 1"
+            }
+        ]),
+    );
+    assert_eq!(app.state().plan_step, 0);
+    assert_eq!(
+        app.state().inline_plan_view("odec_3"),
+        roger_core::InlinePlanViewMode::Diff
+    );
+    let plan_tree = app.dump_tree().unwrap();
+    assert!(
+        plan_tree.contains("Git-style append-only commit history"),
+        "{plan_tree}"
+    );
+}
+
+#[test]
+fn plan_decision_step_updated_inline_badge_toggles_inspectable_diff_summary() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let base_spec = "## Architecture\n\n\
+Keep the plan state in a single table.\n\n\
+## Rollout\n\n\
+Every workspace enters a 30-day mandatory migration window.";
+    let updated_spec = "## Architecture\n\n\
+Keep the plan state in a single table.\n\n\
+## Rollout\n\n\
+Every workspace can join a 7-day opt-in preview.";
+    state.artifacts = vec![OrchArtifact {
+        id: "spec_inspect".into(),
+        task_id: "otask_3".into(),
+        decision_id: Some("odec_3".into()),
+        kind: "spec".into(),
+        title: "Rollout spec".into(),
+        content: Some(updated_spec.into()),
+        version: 2,
+        ..Default::default()
+    }];
+    state.decisions[0].questions[0].section_heading = Some("Architecture".into());
+    state.decisions[0].questions[1].section_heading = Some("Rollout".into());
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "chat_q2".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Shorten rollout".into(),
+        question_id: Some("q2".into()),
+        section_heading: Some("Rollout".into()),
+        status: "open".into(),
+        applied_live: true,
+        base_spec_snapshot: Some(base_spec.into()),
+        edits: vec![OrchPlanSideChatEdit {
+            id: "ed_rollout".into(),
+            summary: "Switch migration window to 7-day opt-in preview".into(),
+            spec_edits: vec![OrchPlanEdit {
+                section_heading: Some("Rollout".into()),
+                before: "30-day mandatory migration window".into(),
+                after: "7-day opt-in preview".into(),
+            }],
+            question_updates: vec![OrchPlanQuestionUpdate {
+                op: "update".into(),
+                id: Some("q2".into()),
+                prompt: Some("Should workspaces opt into the 7-day preview?".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-step-1" },
+            { "op": "assert_absent", "test_id": "plan-question-updated-q1" },
+            { "op": "assert_absent", "test_id": "plan-question-plan-updated-q1" },
+            { "op": "click", "test_id": "plan-step-2" },
+            {
+                "op": "assert_node",
+                "test_id": "plan-question-updated-q2",
+                "label_contains": "Updated inline"
+            },
+            { "op": "assert_absent", "test_id": "plan-question-diff-q2" },
+            { "op": "click", "test_id": "plan-question-updated-q2" },
+            { "op": "assert_node", "test_id": "plan-question-diff-q2" },
+            { "op": "assert_node", "test_id": "plan-question-diff-view-plan-q2" },
+            { "op": "assert_node", "test_id": "plan-question-diff-open-chat-q2" }
+        ]),
+    );
+    let open_tree = app.dump_tree().unwrap();
+    assert!(
+        open_tree.contains("Switch migration window to 7-day opt-in preview"),
+        "{open_tree}"
+    );
+    assert!(open_tree.contains("Decision updated: Prompt"), "{open_tree}");
+    assert!(
+        open_tree.contains("30-day mandatory migration window"),
+        "{open_tree}"
+    );
+    assert!(open_tree.contains("7-day opt-in preview"), "{open_tree}");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "plan-question-updated-q2" },
+            { "op": "assert_absent", "test_id": "plan-question-diff-q2" },
+            { "op": "click", "test_id": "plan-question-updated-q2" },
+            { "op": "click", "test_id": "plan-question-diff-view-plan-q2" },
+            {
+                "op": "assert_node",
+                "test_id": "plan-return-to-decision",
+                "label_contains": "Return to Decision 2"
+            }
+        ]),
+    );
+    assert_eq!(app.state().plan_step, 0);
+}

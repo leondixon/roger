@@ -9,14 +9,32 @@ use crate::logic::plan::plan_sections::{
 };
 use crate::logic::plan::plan_side_chats::{active_edit_count, active_side_chat_edits};
 use crate::{AppState, BackendEffect};
-use roger_core::CardsAction;
+use roger_core::{CardsAction, InlinePlanViewMode};
 use roger_protocol::{
-    ArtifactCommand, OrchDecisionQuestion, OrchPlanChangeSection, OrchPlanSideChat,
+    ArtifactCommand, OrchDecisionQuestion, OrchPlanChangeSection, OrchPlanEdit, OrchPlanSideChat,
     SummarizePlanChangesBody,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestionInlineChange {
+    pub chat_id: String,
+    pub edit_id: String,
+    pub summary: String,
+    pub question_fields: Vec<String>,
+    pub spec_edits: Vec<OrchPlanEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestionInlineStatus {
+    pub step_updated: bool,
+    pub primary_chat_id: Option<String>,
+    pub section_heading: Option<String>,
+    pub changes: Vec<QuestionInlineChange>,
+    pub other_plan_sections: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanInlineOverlay {
@@ -25,6 +43,7 @@ pub struct PlanInlineOverlay {
     pub sections: Vec<PlanDisplaySection>,
     pub touched_sections: HashMap<String, Vec<String>>,
     pub touched_questions: HashMap<String, Vec<String>>,
+    pub question_statuses: HashMap<String, QuestionInlineStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,12 +121,166 @@ impl PlanDocumentView {
             .and_then(|overlay| overlay.touched_questions.get(question_id))
             .map_or(&[], Vec::as_slice)
     }
+
+    pub fn question_inline_status(&self, question_id: &str) -> Option<&QuestionInlineStatus> {
+        self.inline_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.question_statuses.get(question_id))
+    }
+
+    pub fn inline_diff_for_context(&self, context: &PlanContextSection) -> Option<&PlanDiffSection> {
+        let overlay = self.inline_overlay.as_ref()?;
+        find_diff_section_for_context(&overlay.diff, context)
+    }
+
+    pub fn section_has_inline_diff(&self, section_id: &str) -> bool {
+        let Some(overlay) = self.inline_overlay.as_ref() else {
+            return false;
+        };
+        if self
+            .inline_section_diff(section_id)
+            .is_some_and(|d| d.status != PlanSectionStatus::Unchanged)
+        {
+            return true;
+        }
+        self.sections
+            .iter()
+            .find(|s| s.id == section_id)
+            .is_some_and(|sec| {
+                sec.child_section_ids.iter().any(|child_id| {
+                    overlay
+                        .diff
+                        .sections
+                        .iter()
+                        .find(|d| d.id == *child_id)
+                        .is_some_and(|d| d.status != PlanSectionStatus::Unchanged)
+                })
+            })
+    }
 }
 
 fn push_unique(list: &mut Vec<String>, id: &str) {
     if !list.iter().any(|existing| existing == id) {
         list.push(id.to_string());
     }
+}
+
+fn headings_match(left: &str, right: &str) -> bool {
+    let l = left.trim();
+    let r = right.trim();
+    if l.is_empty() || r.is_empty() {
+        return false;
+    }
+    if l == r {
+        return true;
+    }
+    let nl = normalize_plan_heading(l);
+    let nr = normalize_plan_heading(r);
+    !nl.is_empty() && nl == nr
+}
+
+fn find_diff_section_for_context<'a>(
+    diff: &'a PlanDiff,
+    context: &PlanContextSection,
+) -> Option<&'a PlanDiffSection> {
+    diff.sections
+        .iter()
+        .find(|s| s.id == context.id)
+        .or_else(|| {
+            diff.sections
+                .iter()
+                .find(|s| headings_match(&s.heading, &context.heading))
+        })
+        .filter(|s| s.status != PlanSectionStatus::Unchanged)
+}
+
+fn spec_edit_matches_context(
+    spec_edit: &OrchPlanEdit,
+    context: &PlanContextSection,
+    context_diff: Option<&PlanDiffSection>,
+    sections: &[PlanDisplaySection],
+) -> bool {
+    if let Some(heading) = spec_edit
+        .section_heading
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        if headings_match(heading, &context.heading) {
+            return true;
+        }
+        if context.id == context.display_section_id {
+            if let Some(sec) = sections.iter().find(|s| s.id == context.display_section_id) {
+                if sec
+                    .child_headings
+                    .iter()
+                    .any(|child| headings_match(heading, child))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(diff_sec) = context_diff {
+        let after = spec_edit.after.trim();
+        if !after.is_empty() && diff_sec.body.contains(after) {
+            return true;
+        }
+        let before = spec_edit.before.trim();
+        if !before.is_empty()
+            && diff_sec
+                .previous_body
+                .as_deref()
+                .is_some_and(|prev| prev.contains(before))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_spec_edit_heading(spec_edit: &OrchPlanEdit, diff: &PlanDiff) -> Option<String> {
+    if let Some(heading) = spec_edit
+        .section_heading
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        if let Some(sec) = diff
+            .sections
+            .iter()
+            .find(|s| headings_match(&s.heading, heading))
+        {
+            return Some(sec.heading.clone());
+        }
+        return Some(heading.to_string());
+    }
+    let after = spec_edit.after.trim();
+    if !after.is_empty() {
+        if let Some(sec) = diff
+            .sections
+            .iter()
+            .find(|s| s.status != PlanSectionStatus::Unchanged && s.body.contains(after))
+        {
+            if !sec.heading.trim().is_empty() {
+                return Some(sec.heading.clone());
+            }
+        }
+    }
+    let before = spec_edit.before.trim();
+    if !before.is_empty() {
+        if let Some(sec) = diff.sections.iter().find(|s| {
+            s.status != PlanSectionStatus::Unchanged
+                && s.previous_body
+                    .as_deref()
+                    .is_some_and(|prev| prev.contains(before))
+        }) {
+            if !sec.heading.trim().is_empty() {
+                return Some(sec.heading.clone());
+            }
+        }
+    }
+    None
 }
 
 fn live_inline_chats<'a>(
@@ -146,13 +319,20 @@ fn inline_overlay_fingerprint(chats: &[&OrchPlanSideChat]) -> u64 {
         for edit in &chat.edits {
             edit.id.hash(&mut hasher);
             edit.undone.hash(&mut hasher);
+            edit.summary.hash(&mut hasher);
             edit.spec_edits.len().hash(&mut hasher);
             for se in &edit.spec_edits {
                 se.section_heading.hash(&mut hasher);
+                se.before.hash(&mut hasher);
+                se.after.hash(&mut hasher);
             }
             edit.question_updates.len().hash(&mut hasher);
             for qu in &edit.question_updates {
                 qu.id.hash(&mut hasher);
+                qu.prompt.is_some().hash(&mut hasher);
+                qu.options.is_some().hash(&mut hasher);
+                qu.section_heading.hash(&mut hasher);
+                qu.allow_custom.hash(&mut hasher);
             }
         }
     }
@@ -161,6 +341,7 @@ fn inline_overlay_fingerprint(chats: &[&OrchPlanSideChat]) -> u64 {
 
 fn build_inline_overlay(
     chats: &[&OrchPlanSideChat],
+    questions: &[OrchDecisionQuestion],
     text: &str,
     title: &str,
 ) -> Option<PlanInlineOverlay> {
@@ -169,6 +350,7 @@ fn build_inline_overlay(
     let sections = group_plan_display_sections(&diff.sections);
     let mut touched_sections: HashMap<String, Vec<String>> = HashMap::new();
     let mut touched_questions: HashMap<String, Vec<String>> = HashMap::new();
+    let mut question_statuses: HashMap<String, QuestionInlineStatus> = HashMap::new();
 
     for chat in chats {
         let mut mapped_any_section = false;
@@ -199,19 +381,6 @@ fn build_inline_overlay(
                     }
                 }
             }
-            for q_update in &edit.question_updates {
-                if let Some(qid) = q_update
-                    .id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    push_unique(
-                        touched_questions.entry(qid.to_string()).or_default(),
-                        &chat.id,
-                    );
-                }
-            }
         }
         if !mapped_any_section {
             if let Some(heading) = chat
@@ -225,15 +394,168 @@ fn build_inline_overlay(
                 }
             }
         }
-        if let Some(qid) = chat
-            .question_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            push_unique(
-                touched_questions.entry(qid.to_string()).or_default(),
-                &chat.id,
+    }
+
+    for question in questions {
+        let context = resolve_question_context_section(&sections, question);
+        let context_diff = context
+            .as_ref()
+            .and_then(|ctx| find_diff_section_for_context(&diff, ctx));
+        let context_changed = context_diff.is_some()
+            || context.as_ref().is_some_and(|ctx| {
+                ctx.id == ctx.display_section_id
+                    && sections
+                        .iter()
+                        .find(|s| s.id == ctx.display_section_id)
+                        .is_some_and(|s| s.status != PlanSectionStatus::Unchanged)
+            });
+
+        let mut changes = Vec::new();
+        let mut other_plan_sections = Vec::new();
+        let mut primary_chat_id: Option<String> = None;
+
+        for chat in chats {
+            let from_this_question_chat = chat
+                .question_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|qid| qid == question.id);
+
+            for edit in active_side_chat_edits(chat) {
+                let mut question_fields = Vec::new();
+                for q_update in &edit.question_updates {
+                    if q_update
+                        .id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|qid| qid == question.id)
+                    {
+                        if q_update.prompt.is_some() {
+                            push_unique(&mut question_fields, "Prompt");
+                        }
+                        if q_update.options.is_some() {
+                            push_unique(&mut question_fields, "Options");
+                        }
+                        if q_update.section_heading.is_some() {
+                            push_unique(&mut question_fields, "Section");
+                        }
+                        if q_update.allow_custom.is_some() {
+                            push_unique(&mut question_fields, "Custom answer");
+                        }
+                        if question_fields.is_empty() {
+                            push_unique(&mut question_fields, "Decision");
+                        }
+                    }
+                }
+
+                let mut matched_spec_edits = Vec::new();
+                if context_changed {
+                    if let Some(ctx) = context.as_ref() {
+                        for spec_edit in &edit.spec_edits {
+                            if spec_edit_matches_context(spec_edit, ctx, context_diff, &sections) {
+                                matched_spec_edits.push(spec_edit.clone());
+                            }
+                        }
+                    }
+                }
+
+                if !question_fields.is_empty() || !matched_spec_edits.is_empty() {
+                    push_unique(
+                        touched_questions.entry(question.id.clone()).or_default(),
+                        &chat.id,
+                    );
+                    if primary_chat_id.is_none() {
+                        primary_chat_id = Some(chat.id.clone());
+                    }
+                    changes.push(QuestionInlineChange {
+                        chat_id: chat.id.clone(),
+                        edit_id: edit.id.clone(),
+                        summary: edit.summary.clone(),
+                        question_fields,
+                        spec_edits: matched_spec_edits,
+                    });
+                } else if from_this_question_chat {
+                    let mut found_other = false;
+                    for spec_edit in &edit.spec_edits {
+                        if let Some(heading) = resolve_spec_edit_heading(spec_edit, &diff) {
+                            push_unique(&mut other_plan_sections, &heading);
+                            found_other = true;
+                        }
+                    }
+                    if !found_other {
+                        if let Some(heading) = chat
+                            .section_heading
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|h| !h.is_empty())
+                        {
+                            if context
+                                .as_ref()
+                                .is_none_or(|ctx| !headings_match(heading, &ctx.heading))
+                            {
+                                push_unique(&mut other_plan_sections, heading);
+                                found_other = true;
+                            }
+                        }
+                    }
+                    if !found_other {
+                        for sec in &diff.sections {
+                            if sec.status != PlanSectionStatus::Unchanged
+                                && !sec.heading.trim().is_empty()
+                            {
+                                push_unique(&mut other_plan_sections, &sec.heading);
+                            }
+                        }
+                    }
+                    if primary_chat_id.is_none() {
+                        primary_chat_id = Some(chat.id.clone());
+                    }
+                }
+            }
+        }
+
+        let step_updated = !changes.is_empty() || context_changed;
+        if step_updated && primary_chat_id.is_none() {
+            if let Some(ctx) = context.as_ref() {
+                if let Some(chat_id) = touched_sections
+                    .get(&ctx.display_section_id)
+                    .and_then(|ids| ids.first())
+                {
+                    primary_chat_id = Some(chat_id.clone());
+                    push_unique(
+                        touched_questions.entry(question.id.clone()).or_default(),
+                        chat_id,
+                    );
+                } else if let Some(first_chat) = chats.first() {
+                    primary_chat_id = Some(first_chat.id.clone());
+                    push_unique(
+                        touched_questions.entry(question.id.clone()).or_default(),
+                        &first_chat.id,
+                    );
+                }
+            }
+        }
+
+        if step_updated || !other_plan_sections.is_empty() {
+            let section_heading = context_changed
+                .then(|| context.as_ref().map(|ctx| ctx.heading.clone()))
+                .flatten()
+                .or_else(|| {
+                    changes.iter().find_map(|c| {
+                        c.spec_edits
+                            .iter()
+                            .find_map(|se| se.section_heading.clone())
+                    })
+                });
+            question_statuses.insert(
+                question.id.clone(),
+                QuestionInlineStatus {
+                    step_updated,
+                    primary_chat_id,
+                    section_heading,
+                    changes,
+                    other_plan_sections,
+                },
             );
         }
     }
@@ -244,6 +566,7 @@ fn build_inline_overlay(
         sections,
         touched_sections,
         touched_questions,
+        question_statuses,
     })
 }
 
@@ -449,7 +772,7 @@ impl AppState {
         );
         let sections = group_plan_display_sections(&diff.sections);
         let anchored = anchored_decisions(&sections, &questions);
-        let inline_overlay = build_inline_overlay(&live_chats, text, title);
+        let inline_overlay = build_inline_overlay(&live_chats, &questions, text, title);
         self.features.cards.plan_view = Some(PlanDocumentView {
             questions,
             anchored,
@@ -505,17 +828,28 @@ impl AppState {
         self.plan_step = 0;
         let view = self.features.cards.plan_view.as_ref();
         let target = view.zip(heading).and_then(|(view, heading)| {
-            find_display_section_by_heading(&view.sections, heading)
-                .map(|section| (section.id.clone(), section.status))
+            find_display_section_by_heading(&view.sections, heading).map(|section| {
+                (
+                    section.id.clone(),
+                    section.status,
+                    view.section_has_inline_diff(&section.id),
+                )
+            })
         });
         let reading = self.plan_reading_mut(decision_id);
         reading.summary_open = false;
-        if let Some((id, status)) = target {
+        if let Some((id, status, has_inline_diff)) = target {
             if status == PlanSectionStatus::Unchanged {
                 reading.changes_only = Some(false);
             }
             reading.section = Some(id);
             reading.all_sections = false;
+            if has_inline_diff {
+                self.features
+                    .cards
+                    .inline_plan_view
+                    .insert(decision_id.to_string(), InlinePlanViewMode::Diff);
+            }
         }
     }
 
