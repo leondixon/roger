@@ -559,6 +559,7 @@ fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_a
 
     let mut state = seeded();
     state.workers[0].name = "Studio Mac".into();
+    state.workers[0].status = WorkerNodeStatus::Online;
     state.workers[0].mismatch = Some(WorkerMismatchKind::BuildMismatch);
     state.workers[0].update_available = true;
     state.workers[0].capabilities = WorkerCapabilities {
@@ -798,4 +799,60 @@ fn protected_manual_build_mismatches_show_profile_paused_banner_and_match_hub_bu
             id: "mini".into()
         })))
     );
+}
+
+#[test]
+fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
+    let hub_build = WorkerHubBuildInfo {
+        version: "0.1.0-alpha.1".into(),
+        commit: Some("ef35937".into()),
+        build_profile: Some("debug".into()),
+        build_id: Some("5708d318".into()),
+        protocol_version: 2,
+        os: "macos".into(),
+        arch: "aarch64".into(),
+        ..Default::default()
+    };
+
+    let mut state = seeded();
+    state.workers = vec![WorkerNodeView {
+        id: "omarchy".into(),
+        name: "omarchy".into(),
+        tailscale_url: "http://100.109.181.49:47822".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Offline,
+        config_in_sync: true,
+        last_error: Some("Worker heartbeat timed out".into()),
+        mismatch: Some(WorkerMismatchKind::BuildMismatch),
+        update_available: true,
+        capabilities: WorkerCapabilities {
+            worker_version: Some("0.1.0-alpha.1".into()),
+            commit: Some("4fde0d6".into()),
+            build_profile: Some("release".into()),
+            build_id: Some("5cc4d231".into()),
+            protocol_version: Some(2),
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            ..Default::default()
+        },
+        hub_build: Some(hub_build),
+        ..Default::default()
+    }];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 900.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "version-mismatch-banner" },
+            { "op": "assert_absent", "test_id": "settings-nav-workers-badge" },
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert!(!tree.contains("Build mismatch"), "{tree}");
+    assert!(!tree.contains("Hub:"), "{tree}");
+    assert!(tree.contains("Offline"), "{tree}");
+    assert!(tree.contains("Worker heartbeat timed out"), "{tree}");
+    shots(&mut app, "workers-offline-no-mismatch");
 }

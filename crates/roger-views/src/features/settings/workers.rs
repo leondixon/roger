@@ -705,12 +705,20 @@ fn compare_line(view: &View<'_>, who: &str, descriptor: &str) -> Element {
         .child(fill(0.0).child(view.mono_primary(descriptor)))
 }
 
+fn is_offline(worker: &WorkerNodeView) -> bool {
+    matches!(
+        worker.status,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown
+    )
+}
+
 fn build_comparison(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
     let tokens = view.tokens;
     let id = &worker.id;
-    let needs_compare = worker.mismatch.is_some()
-        || worker.update_available
-        || worker.update_status.state != WorkerUpdateState::Idle;
+    let needs_compare = !is_offline(worker)
+        && (worker.mismatch.is_some()
+            || worker.update_available
+            || worker.update_status.state != WorkerUpdateState::Idle);
     if needs_compare {
         let tone = if worker.mismatch == Some(WorkerMismatchKind::ProtocolMismatch)
             || worker.update_status.state == WorkerUpdateState::Failed
@@ -831,7 +839,7 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
         .map(|b| format!(" (target build {})", short_hash(b, 8)))
         .unwrap_or_default();
     let (tone, text) = match worker.update_status.state {
-        WorkerUpdateState::Idle => match worker.mismatch {
+        WorkerUpdateState::Idle if !is_offline(worker) => match worker.mismatch {
             Some(WorkerMismatchKind::WorkerNewer) => (
                 Tone::Warning,
                 "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
@@ -873,6 +881,9 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
 }
 
 fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
+    if is_offline(worker) {
+        return None;
+    }
     let needs_manual = worker.update_status.state == WorkerUpdateState::Unsupported
         || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
         || worker.capabilities.can_self_update == Some(false);
@@ -1029,47 +1040,49 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             );
         }
     }
-    match worker.mismatch {
-        Some(WorkerMismatchKind::ProtocolMismatch) => {
-            badges.push(view.status_badge(Tone::Danger, "Protocol mismatch"));
-        }
-        Some(WorkerMismatchKind::PlatformMismatch) => {
-            badges.push(view.status_badge(Tone::Warning, "Platform mismatch"));
-        }
-        Some(WorkerMismatchKind::MissingBuildId) => {
-            badges.push(view.status_badge(Tone::Warning, "Unverified build"));
-        }
-        Some(WorkerMismatchKind::WorkerNewer) => {
-            if worker.update_status.state == WorkerUpdateState::Idle {
-                badges.push(view.status_badge(Tone::Warning, "Newer Roger"));
+    if !is_offline(worker) {
+        match worker.mismatch {
+            Some(WorkerMismatchKind::ProtocolMismatch) => {
+                badges.push(view.status_badge(Tone::Danger, "Protocol mismatch"));
             }
-        }
-        Some(WorkerMismatchKind::DifferentProfile) => {
-            if worker.update_status.state == WorkerUpdateState::Idle {
-                badges.push(view.status_badge(Tone::Warning, "Different profile"));
+            Some(WorkerMismatchKind::PlatformMismatch) => {
+                badges.push(view.status_badge(Tone::Warning, "Platform mismatch"));
             }
-        }
-        Some(WorkerMismatchKind::DifferentBuild) => {
-            if worker.update_status.state == WorkerUpdateState::Idle {
-                badges.push(view.status_badge(Tone::Warning, "Different build"));
+            Some(WorkerMismatchKind::MissingBuildId) => {
+                badges.push(view.status_badge(Tone::Warning, "Unverified build"));
             }
-        }
-        Some(WorkerMismatchKind::BuildMismatch) => {
-            if worker.update_status.state == WorkerUpdateState::Idle {
+            Some(WorkerMismatchKind::WorkerNewer) => {
+                if worker.update_status.state == WorkerUpdateState::Idle {
+                    badges.push(view.status_badge(Tone::Warning, "Newer Roger"));
+                }
+            }
+            Some(WorkerMismatchKind::DifferentProfile) => {
+                if worker.update_status.state == WorkerUpdateState::Idle {
+                    badges.push(view.status_badge(Tone::Warning, "Different profile"));
+                }
+            }
+            Some(WorkerMismatchKind::DifferentBuild) => {
+                if worker.update_status.state == WorkerUpdateState::Idle {
+                    badges.push(view.status_badge(Tone::Warning, "Different build"));
+                }
+            }
+            Some(WorkerMismatchKind::BuildMismatch) => {
+                if worker.update_status.state == WorkerUpdateState::Idle {
+                    badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
+                }
+            }
+            Some(WorkerMismatchKind::Unknown) => {
+                if worker.update_status.state == WorkerUpdateState::Idle {
+                    badges.push(view.status_badge(Tone::Warning, "Version mismatch"));
+                }
+            }
+            None if worker.update_available
+                && worker.update_status.state == WorkerUpdateState::Idle =>
+            {
                 badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
             }
+            None => {}
         }
-        Some(WorkerMismatchKind::Unknown) => {
-            if worker.update_status.state == WorkerUpdateState::Idle {
-                badges.push(view.status_badge(Tone::Warning, "Version mismatch"));
-            }
-        }
-        None if worker.update_available
-            && worker.update_status.state == WorkerUpdateState::Idle =>
-        {
-            badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
-        }
-        None => {}
     }
     match worker.update_status.state {
         WorkerUpdateState::Idle => {}
