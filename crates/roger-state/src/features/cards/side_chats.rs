@@ -1,8 +1,14 @@
+use crate::features::cards::decision_question_draft_key;
 use crate::fields::chat_field;
-use crate::logic::plan::plan_side_chats::unmerged_side_chats_for_decision;
+use crate::logic::plan::plan_side_chats::{
+    derive_side_chat_tab_title, unmerged_side_chats_for_decision, SIDE_CHAT_TITLE_MAX,
+};
 use crate::{AppState, BackendEffect};
 use roger_core::{ChatsAction, UiCommand};
-use roger_protocol::{PlanCommand, StreamCommand, StreamSideChatBody, StreamTarget};
+use roger_protocol::{
+    CreatePlanRefinementsBody, CreatePlanSideChatBody, PlanCommand, SendPlanSideChatMessageBody,
+    StreamTarget,
+};
 
 impl AppState {
     pub(crate) fn show_plan_side_chat(
@@ -35,10 +41,13 @@ impl AppState {
         }
         .key();
         let typed = self.features.chats.drafts.get(&key);
-        let content = typed.map_or("", |text| text.trim()).to_string();
-        let extras = self.features.composer.extras.get(&key);
-        let has_files = extras.is_some_and(|extras| !extras.attachments.is_empty());
-        if content.is_empty() && !has_files {
+        let text = typed.map_or("", |text| text.trim()).to_string();
+        let attachments = self.ready_attachments(&key);
+        if text.is_empty() && attachments.is_empty() {
+            return None;
+        }
+        if let Some(blocker) = self.attachments_blocker(&key) {
+            self.set_warning_toast(blocker);
             return None;
         }
         let model_override = self
@@ -47,14 +56,19 @@ impl AppState {
             .plan_side_chats
             .iter()
             .find(|chat| chat.id == chat_id)
-            .map(|chat| chat.model_override.clone());
-        self.start_stream(StreamCommand::PlanSideChat {
+            .and_then(|chat| chat.model_override.clone());
+        let content = if text.is_empty() && !attachments.is_empty() {
+            "See the attached files.".to_string()
+        } else {
+            text
+        };
+        self.request(PlanCommand::SendSideChatMessage {
             decision_id,
             chat_id,
-            body: StreamSideChatBody {
+            body: SendPlanSideChatMessageBody {
                 content,
+                attachments,
                 model_override,
-                ..Default::default()
             },
         })
     }
@@ -75,16 +89,141 @@ impl AppState {
             .plan_side_chats
             .iter()
             .find(|chat| chat.id == chat_id)
-            .map(|chat| chat.model_override.clone());
-        self.start_stream(StreamCommand::PlanSideChat {
+            .and_then(|chat| chat.model_override.clone());
+        self.request(PlanCommand::SendSideChatMessage {
             decision_id,
             chat_id,
-            body: StreamSideChatBody {
+            body: SendPlanSideChatMessageBody {
                 content,
+                attachments: Vec::new(),
                 model_override,
-                ..Default::default()
             },
         })
+    }
+
+    fn resolve_question_section_heading(
+        &self,
+        decision_id: &str,
+        question_id: &str,
+    ) -> Option<String> {
+        let decision = self.decision_by_id(decision_id)?;
+        let question = decision.questions.iter().find(|q| q.id == question_id)?;
+        self.features
+            .cards
+            .plan_view
+            .as_ref()
+            .and_then(|view| view.context_for_question(question))
+            .map(|ctx| ctx.heading)
+            .or_else(|| {
+                question
+                    .section_heading
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+    }
+
+    pub(crate) fn send_question_refinement(
+        &mut self,
+        decision_id: String,
+        question_id: String,
+    ) -> Option<BackendEffect> {
+        let draft_key = decision_question_draft_key(&decision_id, &question_id);
+        if let Some(blocker) = self.attachments_blocker(&draft_key) {
+            self.set_warning_toast(blocker);
+            return None;
+        }
+        let text = self
+            .step_note_value(&decision_id, &question_id)
+            .trim()
+            .to_string();
+        let attachments = self.question_attachments(&decision_id, &question_id);
+        if text.is_empty() && attachments.is_empty() {
+            return None;
+        }
+        let section_heading = self.resolve_question_section_heading(&decision_id, &question_id);
+        let content = if text.is_empty() && !attachments.is_empty() {
+            "See the attached files.".to_string()
+        } else {
+            text
+        };
+        let effect = self.request(PlanCommand::CreateRefinements {
+            decision_id: decision_id.clone(),
+            body: CreatePlanRefinementsBody {
+                content,
+                quotes: Vec::new(),
+                attachments,
+                question_id: Some(question_id.clone()),
+                section_heading,
+                auto_split: false,
+            },
+        })?;
+        if let Some(answer) = self.draft_mut(&decision_id).answers.get_mut(&question_id) {
+            if answer.is_custom() {
+                answer.custom_text.clear();
+            } else {
+                answer.note.clear();
+            }
+        }
+        self.features.composer.extras.remove(&draft_key);
+        Some(effect)
+    }
+
+    pub(crate) fn open_question_side_chat(
+        &mut self,
+        decision_id: String,
+        question_id: String,
+    ) -> Option<BackendEffect> {
+        if let Some(existing_id) = self
+            .features
+            .chats
+            .plan_side_chats
+            .iter()
+            .find(|chat| {
+                chat.decision_id == decision_id
+                    && chat.status == "open"
+                    && chat.question_id.as_deref() == Some(question_id.as_str())
+            })
+            .map(|chat| chat.id.clone())
+        {
+            return self.show_plan_side_chat(decision_id, Some(existing_id));
+        }
+        let section_heading = self.resolve_question_section_heading(&decision_id, &question_id);
+        let prompt = self
+            .decision_by_id(&decision_id)
+            .and_then(|d| d.questions.iter().find(|q| q.id == question_id))
+            .map(|q| q.prompt.as_str())
+            .unwrap_or("");
+        let title = derive_side_chat_tab_title(prompt, SIDE_CHAT_TITLE_MAX);
+        self.request(PlanCommand::CreateSideChat {
+            decision_id,
+            body: CreatePlanSideChatBody {
+                highlight_text: String::new(),
+                section_heading,
+                title: Some(title),
+                question_id: Some(question_id),
+            },
+        })
+    }
+
+    pub(crate) fn restore_settled_refinements(
+        &mut self,
+        decision_id: String,
+    ) -> Option<BackendEffect> {
+        let commands: Vec<roger_protocol::ApiCommand> = self
+            .settled_plan_pills(&decision_id)
+            .into_iter()
+            .map(|chat| {
+                PlanCommand::SettleSideChat {
+                    decision_id: decision_id.clone(),
+                    chat_id: chat.id.clone(),
+                    settled: false,
+                }
+                .into()
+            })
+            .collect();
+        self.request_batch(commands)
     }
 
     pub fn unmerged_side_chat_count(&self, decision_id: &str) -> usize {

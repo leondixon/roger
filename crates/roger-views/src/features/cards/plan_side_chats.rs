@@ -9,7 +9,7 @@ use crate::features::widgets::icon_button;
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, CardsAction, Color, CursorKind, Edges, FontWeight, IconKind, Role,
-    ScrollAxis, SidePlanView, ThemeMode, UiAction, UiCommand,
+    ScrollAxis, Shadow, SidePlanView, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
     button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_into_view,
@@ -101,6 +101,9 @@ pub(crate) fn shown_side_chat<'a>(
 
 pub(crate) fn plan_side_branch_pill(ctx: &RenderCtx<'_>, decision_id: &str) -> Option<Element> {
     let chat = shown_side_chat(ctx, decision_id)?;
+    if chat.applied_live {
+        return None;
+    }
     let count = active_edit_count(chat);
     if count == 0 {
         return None;
@@ -197,6 +200,296 @@ pub(crate) fn plan_side_branch_pill(ctx: &RenderCtx<'_>, decision_id: &str) -> O
     )
 }
 
+pub(crate) fn settled_edits_pill(ctx: &RenderCtx<'_>, decision_id: &str) -> Option<Element> {
+    let settled = ctx.state.settled_plan_pills(decision_id);
+    if settled.is_empty() {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let test_id = "plan-settled-edits";
+    let hovered = ctx.is_hovered(test_id);
+    let text = format!("Edits ({})", settled.len());
+    Some(
+        Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(text.clone())
+            .with_tooltip("Show settled plan refinements")
+            .with_action(CardsAction::RestoreSettledRefinements(decision_id.to_string()).into())
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(test_id))
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(8.0, 3.0))
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            })
+            .with_border(Border::new(
+                1.0,
+                if hovered {
+                    tokens.border_medium
+                } else {
+                    tokens.border_subtle
+                },
+            ))
+            .with_radius(999.0)
+            .child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(tokens.success)
+                    .with_radius(2.5),
+            )
+            .child(label(
+                text,
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            )),
+    )
+}
+
+pub(crate) fn floating_refinement_pills(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+) -> Option<Element> {
+    let pills = ctx.state.floating_plan_pills(decision_id);
+    if pills.is_empty() {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let active_id = shown_side_chat(ctx, decision_id).map(|chat| chat.id.as_str());
+    let dark = tokens.theme == ThemeMode::Dark;
+    let shadow = Shadow {
+        offset_x: 0.0,
+        offset_y: 2.0,
+        blur: 8.0,
+        spread: 0.0,
+        color: Color::rgba(0.0, 0.0, 0.0, if dark { 0.34 } else { 0.12 }),
+    };
+
+    let area = scroll_scope(
+        scroll_area(ctx.ui, "plan-refinement-pills-scroll", tokens),
+        ctx.ui,
+        decision_id,
+    );
+    let mut row = scroll_axis(area, ScrollAxis::Horizontal)
+        .with_test_id("plan-refinement-pills")
+        .with_role(Role::Region)
+        .with_label("Active plan refinements")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0)
+                .clip(),
+        );
+    if let Some(scroll) = row.interact_mut().scroll.as_mut() {
+        scroll.thumb = Color::TRANSPARENT;
+    }
+
+    for chat in pills {
+        let selected = active_id == Some(chat.id.as_str());
+        let pill_id = format!("plan-pill-{}", chat.id);
+        let settle_id = format!("plan-pill-settle-{}", chat.id);
+        let hovered = ctx.is_hovered(&pill_id);
+        let close_hovered = ctx.is_hovered(&settle_id);
+        let edits = active_edit_count(chat);
+
+        let lead = if chat.working {
+            Element::icon(IconKind::Loader2, tokens.accent_text, 12.0)
+        } else if chat.error.is_some() {
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.danger)
+                .with_radius(3.0)
+        } else if chat.conflict_note.is_some() {
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.warning)
+                .with_radius(3.0)
+        } else if edits > 0 {
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.success)
+                .with_radius(3.0)
+        } else {
+            Element::icon(IconKind::MessageSquare, tokens.text_muted, 11.0)
+        };
+
+        let title = label(
+            chat.title.as_str(),
+            11.5,
+            if selected {
+                FontWeight::SemiBold
+            } else {
+                FontWeight::Medium
+            },
+            if selected {
+                tokens.accent_text
+            } else {
+                tokens.text_primary
+            },
+        )
+        .ellipsis()
+        .with_style(LayoutStyle::default().max_w(180.0).min_w(0.0).shrink(1.0));
+
+        let mut main_btn = Element::row(Role::Button)
+            .with_test_id(&pill_id)
+            .with_label(chat.title.clone())
+            .with_selected(selected)
+            .with_action(
+                CardsAction::ShowSideChat {
+                    decision_id: decision_id.to_string(),
+                    chat_id: if selected {
+                        None
+                    } else {
+                        Some(chat.id.clone())
+                    },
+                }
+                .into(),
+            )
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(&pill_id))
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .h(28.0)
+                    .padding(Edges::new(0.0, 4.0, 0.0, 10.0))
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(lead)
+            .child(title);
+
+        if chat.working {
+            if let Some(activity) = ctx
+                .state
+                .plan_side_chat_progress(&chat.id)
+                .and_then(|p| p.activity.as_deref())
+                .filter(|s| !s.trim().is_empty())
+            {
+                main_btn = main_btn.child(
+                    label(activity, 10.5, FontWeight::Regular, tokens.text_muted)
+                        .ellipsis()
+                        .with_style(LayoutStyle::default().max_w(120.0).min_w(0.0).shrink(1.0)),
+                );
+            }
+        } else if edits > 0 {
+            let badge_text = if chat.applied_live {
+                format!("{edits} applied")
+            } else {
+                format!("{edits} staged")
+            };
+            main_btn = main_btn.child(label(
+                badge_text,
+                10.5,
+                FontWeight::Medium,
+                if chat.applied_live {
+                    tokens.success
+                } else {
+                    tokens.warning
+                },
+            ));
+        }
+
+        let close_action = if chat.applied_live || edits > 0 || chat.working {
+            UiAction::run(PlanCommand::SettleSideChat {
+                decision_id: decision_id.to_string(),
+                chat_id: chat.id.clone(),
+                settled: true,
+            })
+        } else {
+            UiAction::run(PlanCommand::DiscardSideChat {
+                decision_id: decision_id.to_string(),
+                chat_id: chat.id.clone(),
+            })
+        };
+
+        let close_btn = Element::row(Role::Button)
+            .with_test_id(&settle_id)
+            .with_label(format!("Settle {}", chat.title))
+            .with_tooltip(if chat.applied_live || edits > 0 {
+                "Keep edits and hide pill"
+            } else {
+                "Dismiss pill"
+            })
+            .with_action(close_action)
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(&settle_id))
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .w(20.0)
+                    .h(20.0)
+                    .align(Align::Center)
+                    .justify(roger_layout::Justify::Center)
+                    .shrink(0.0),
+            )
+            .with_radius(999.0)
+            .with_background(if close_hovered {
+                tokens.bg_surface_hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(Element::icon(
+                IconKind::X,
+                if close_hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_muted
+                },
+                10.0,
+            ));
+
+        let bg = if selected {
+            tokens.accent_soft
+        } else if hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_elevated
+        };
+        let border = if selected {
+            tokens.accent_border
+        } else if hovered {
+            tokens.border_medium
+        } else {
+            tokens.border_subtle
+        };
+
+        let pill = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .h(28.0)
+                    .padding(Edges::new(0.0, 4.0, 0.0, 0.0))
+                    .gap(2.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(999.0)
+            .with_shadow(shadow)
+            .child(main_btn)
+            .child(close_btn);
+
+        row = row.child(pill);
+    }
+
+    Some(row)
+}
+
 fn sm_action_button(
     ctx: &RenderCtx<'_>,
     test_id: &str,
@@ -289,10 +582,17 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
         };
         let dot_color = if edit.undone {
             tokens.text_muted.with_alpha(0.45)
+        } else if chat.applied_live {
+            tokens.success
         } else {
             tokens.spark
         };
-        let head = Element::row(Role::Region)
+        let section_heading = edit
+            .spec_edits
+            .first()
+            .and_then(|e| e.section_heading.as_deref())
+            .or(chat.section_heading.as_deref());
+        let mut head = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
                     .w_full()
@@ -328,6 +628,41 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
                 UiAction::run(toggle),
                 chat.status != "open",
             ));
+        if chat.applied_live {
+            if let Some(heading) = section_heading.filter(|h| !h.trim().is_empty()) {
+                let jump_id = format!("plan-side-edit-jump-{}", edit.id);
+                let jump_hovered = ctx.is_hovered(&jump_id);
+                let fg = if jump_hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_muted
+                };
+                head = head.child(
+                    Element::row(Role::Button)
+                        .with_test_id(&jump_id)
+                        .with_label(format!("Jump to {heading}"))
+                        .with_tooltip(format!("View {heading} in plan"))
+                        .with_action(
+                            CardsAction::ViewInPlan {
+                                decision_id: chat.decision_id.clone(),
+                                heading: Some(heading.to_string()),
+                            }
+                            .into(),
+                        )
+                        .with_focusable(true)
+                        .with_focused(ctx.is_focused(&jump_id))
+                        .with_cursor(CursorKind::Pointer)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(4.0, 2.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_radius(4.0)
+                        .child(Element::icon(IconKind::ArrowUpRight, fg, 12.0)),
+                );
+            }
+        }
         let mut card = Element::column(Role::Region)
             .with_label(format!("Edit: {}", edit.summary))
             .with_style(
@@ -341,7 +676,7 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
             .with_border(Border::new(1.0, tokens.border_subtle))
             .with_radius(8.0)
             .child(head);
-        if !edit.undone {
+        if !chat.applied_live && !edit.undone {
             for block in edit_blocks(ctx, &edit.spec_edits) {
                 card = card.child(block);
             }
@@ -352,11 +687,75 @@ fn edits(ctx: &RenderCtx<'_>, mut body: Element, chat: &OrchPlanSideChat) -> Ele
 }
 
 fn after_messages(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
-    let column = Element::column(Role::Region)
+    let tokens = ctx.tokens;
+    let mut column = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().gap(12.0).shrink(0.0));
+    if chat.working {
+        let progress = ctx.state.plan_side_chat_progress(&chat.id);
+        let preview = progress.map_or("", |p| p.preview.as_str());
+        if !preview.is_empty() {
+            column = column.child(markdown(
+                ctx,
+                format!("plan-side-live:{}", chat.id),
+                &chat.task_id,
+                preview,
+            ));
+        }
+        let activity = progress
+            .and_then(|p| p.activity.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if preview.is_empty() {
+                "Thinking…"
+            } else {
+                "Writing…"
+            });
+        column = column.child(
+            Element::row(Role::Status)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::Loader2, tokens.accent_text, 12.0))
+                .child(paragraph(activity, 12.0, tokens.text_muted, 1.4)),
+        );
+    }
+    if let Some(error) = chat.error.as_deref().filter(|_| !chat.working) {
+        let retry = PlanCommand::RetrySideChat {
+            decision_id: chat.decision_id.clone(),
+            chat_id: chat.id.clone(),
+        };
+        column = column.child(
+            Element::row(Role::Alert)
+                .with_label(error)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    paragraph(error, 12.0, tokens.danger, 1.4)
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                )
+                .child(button(
+                    "plan-side-retry",
+                    "Try again",
+                    ButtonVariant::Secondary,
+                    None,
+                    UiAction::run(retry),
+                    ctx.is_hovered("plan-side-retry"),
+                    ctx.is_focused("plan-side-retry"),
+                    tokens,
+                )),
+        );
+    }
     let body = edits(ctx, column, chat);
     match chat.conflict_note.as_deref() {
-        Some(note) => body.child(paragraph(note, 12.0, ctx.tokens.warning, 1.4)),
+        Some(note) => body.child(paragraph(note, 12.0, tokens.warning, 1.4)),
         None => body,
     }
 }
@@ -641,7 +1040,7 @@ fn composer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let key = target.key();
     let field = chat_field(&target);
     let drafts = &ctx.state.features.chats.drafts;
-    let replying = ctx.state.features.chats.live_reply(&target).is_some();
+    let replying = chat.working || ctx.state.features.chats.live_reply(&target).is_some();
     let props = Composer {
         field: &field,
         draft: &key,
@@ -823,14 +1222,15 @@ fn side_model_row(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat, replying: bool) 
 
 fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
     let tokens = ctx.tokens;
-    let replying = ctx
-        .state
-        .features
-        .chats
-        .live_reply(&StreamTarget::PlanSideChat {
-            chat_id: chat.id.clone(),
-        })
-        .is_some();
+    let replying = chat.working
+        || ctx
+            .state
+            .features
+            .chats
+            .live_reply(&StreamTarget::PlanSideChat {
+                chat_id: chat.id.clone(),
+            })
+            .is_some();
     let discard = PlanCommand::DiscardSideChat {
         decision_id: chat.decision_id.clone(),
         chat_id: chat.id.clone(),
@@ -862,6 +1262,24 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     tokens.text_secondary,
                 )),
         );
+    } else if chat.applied_live {
+        let mut status = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0));
+        if count > 0 {
+            status = status.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                    .with_background(tokens.success)
+                    .with_radius(3.0),
+            );
+        }
+        status = status.child(label(
+            format!("{count} applied inline"),
+            11.0,
+            FontWeight::Medium,
+            tokens.text_secondary,
+        ));
+        footer = footer.child(status);
     } else if count > 0 {
         let noun = if count == 1 { "edit" } else { "edits" };
         footer = footer.child(label(
@@ -886,6 +1304,40 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             .into(),
             false,
         ));
+    }
+    if chat.applied_live {
+        let revert = PlanCommand::RevertSideChat {
+            decision_id: chat.decision_id.clone(),
+            chat_id: chat.id.clone(),
+        };
+        let settle = PlanCommand::SettleSideChat {
+            decision_id: chat.decision_id.clone(),
+            chat_id: chat.id.clone(),
+            settled: true,
+        };
+        let revert_blocked = replying || ctx.state.is_loading(revert.clone());
+        let done_blocked = replying || ctx.state.is_loading(settle.clone());
+        let actions = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+            .child(sm_action_button(
+                ctx,
+                "plan-side-revert",
+                "Revert",
+                ButtonVariant::Ghost,
+                None,
+                UiAction::run(revert),
+                revert_blocked,
+            ))
+            .child(sm_action_button(
+                ctx,
+                "plan-side-done",
+                "Done",
+                ButtonVariant::Primary,
+                None,
+                UiAction::run(settle),
+                done_blocked,
+            ));
+        return footer.child(spacer()).child(actions);
     }
     let merge = PlanCommand::MergeSideChat {
         decision_id: chat.decision_id.clone(),
@@ -916,7 +1368,8 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
 }
 
 fn has_draft(chat: &OrchPlanSideChat) -> bool {
-    chat.status == "open"
+    !chat.applied_live
+        && chat.status == "open"
         && (active_edit_count(chat) > 0
             || chat.draft_spec_markdown.is_some()
             || chat.draft_questions.is_some())
@@ -969,13 +1422,6 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
             } else {
                 Color::TRANSPARENT
             });
-        let dot = if active_edit_count(tab) > 0 {
-            Some(tokens.spark)
-        } else if tab.status == "merged" {
-            Some(tokens.success)
-        } else {
-            None
-        };
         let mut label_row = Element::row(Role::Region)
             .with_style(
                 LayoutStyle::row()
@@ -985,7 +1431,21 @@ fn side_topbar(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
                     .shrink(1.0)
                     .clip(),
             );
-        if let Some(dot_color) = dot {
+        if tab.working {
+            label_row = label_row.child(Element::icon(IconKind::Loader2, tokens.accent_text, 11.0));
+        } else if let Some(dot_color) = if tab.error.is_some() {
+            Some(tokens.danger)
+        } else if active_edit_count(tab) > 0 {
+            Some(if tab.applied_live {
+                tokens.success
+            } else {
+                tokens.spark
+            })
+        } else if tab.status == "merged" {
+            Some(tokens.success)
+        } else {
+            None
+        } {
             label_row = label_row.child(
                 Element::container(Role::Region)
                     .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
@@ -1173,7 +1633,7 @@ fn side_chat_column(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> Element {
         SidePlanView::Chat => conversation(ctx, chat),
         SidePlanView::Draft | SidePlanView::Base => draft_plan(ctx, chat, shown),
     };
-    let show_footer = active_edit_count(chat) > 0 || chat.status == "merged";
+    let show_footer = chat.applied_live || active_edit_count(chat) > 0 || chat.status == "merged";
     let mut col = Element::column(Role::Region)
         .with_test_id("plan-split-side")
         .with_label("Plan side chat")

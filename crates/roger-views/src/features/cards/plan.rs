@@ -6,22 +6,22 @@ use super::deck::{
 };
 use super::hold::hold_buttons;
 use super::note::{
-    floating_note_dock, floating_note_layer, floating_step_note, make_selectable,
-    FLOATING_NOTE_CLEARANCE,
+    floating_note_dock, floating_note_layer_with_pills, floating_step_note, make_selectable,
+    FLOATING_NOTE_CLEARANCE, FLOATING_PILLS_CLEARANCE,
 };
 use super::plan_document::plan_sections;
 use super::plan_editor::{plan_edit_button, plan_editor};
-use super::plan_replies::{plan_reply_pane, plan_reply_strip};
 use super::plan_side_chats::{
-    beside_side_chat, plan_side_branch_pill, plan_side_chat_button, unmerged_bar,
+    beside_side_chat, floating_refinement_pills, plan_side_branch_pill, plan_side_chat_button,
+    settled_edits_pill, shown_side_chat, unmerged_bar,
 };
 use super::plan_steps::{build_plan_step_approve, build_plan_step_decision};
 use super::ticket::ticket_context;
-use crate::features::chats::{decision_chat, discuss_button};
+use crate::features::chats::decision_chat;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
-    TextAlign, TextStyle, ThemeMode, UiAction,
+    Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
+    Role, TextAlign, TextStyle, ThemeMode, UiAction,
 };
 use roger_kit::{
     button_with_kbd, divider, label, paragraph, rich::MarkdownView, scroll_area, scroll_scope,
@@ -29,7 +29,9 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{ArtifactCommand, OrchDecision};
-use roger_state::logic::plan::plan_card::{format_revise_plan_label, PLAN_OTHER_OPTION_ID};
+use roger_state::logic::plan::plan_card::{
+    format_revise_plan_label, plan_questions, PLAN_OTHER_OPTION_ID,
+};
 use roger_state::logic::threads::assignments::assigned_issue_key;
 use roger_state::{AppState, DeckCard, PlanStage};
 
@@ -65,6 +67,8 @@ pub(super) fn build_plan_card(
         return base.child(decision_chat(ctx, &decision_id));
     }
 
+    let questions = decision.map(plan_questions).unwrap_or_default();
+    let plan_view = ctx.state.features.cards.plan_view.as_ref();
     let stepper = has_stepper.then(|| {
         let sep = || {
             Element::row(Role::Region)
@@ -91,13 +95,24 @@ pub(super) fn build_plan_card(
                     .min_w(0.0)
                     .shrink(1.0),
             )
-            .child(plan_step_tab("plan-step-0", "Plan", 0, plan_step, ctx));
+            .child(plan_step_tab(
+                "plan-step-0",
+                "Plan",
+                0,
+                plan_step,
+                false,
+                ctx,
+            ));
         for step in 1..approve_step {
+            let updated_inline = questions.get(step - 1).is_some_and(|q| {
+                plan_view.is_some_and(|view| !view.chat_ids_for_question(&q.id).is_empty())
+            });
             crumbs = crumbs.child(sep()).child(plan_step_tab(
                 &format!("plan-step-{step}"),
                 &format!("Decision {step}"),
                 step,
                 plan_step,
+                updated_inline,
                 ctx,
             ));
         }
@@ -106,6 +121,7 @@ pub(super) fn build_plan_card(
             "Approve",
             approve_step,
             plan_step,
+            false,
             ctx,
         ));
 
@@ -120,19 +136,40 @@ pub(super) fn build_plan_card(
                     .shrink(0.0),
             )
             .child(crumbs);
-        if asking {
-            let button = discuss_button(ctx, "plan-step-discuss", &decision_id);
-            stepper = stepper.child(spacer()).child(button);
+        let mut right_items = Vec::new();
+        if let Some(settled_pill) = settled_edits_pill(ctx, &decision_id) {
+            right_items.push(settled_pill);
+        }
+        if let PlanStage::Question { question, .. } = stage {
+            right_items.push(plan_question_discuss_button(
+                ctx,
+                "plan-step-discuss",
+                &decision_id,
+                &question.id,
+            ));
         } else if let Some(pill) = plan_side_branch_pill(ctx, &decision_id) {
-            stepper = stepper.child(spacer()).child(pill);
+            right_items.push(pill);
+        }
+        if !right_items.is_empty() {
+            stepper = stepper.child(spacer()).child(
+                Element::row(Role::Region)
+                    .with_style(LayoutStyle::row().align(Align::Center).gap(8.0).shrink(0.0))
+                    .children(right_items),
+            );
         }
         stepper
     });
 
+    let pills = floating_refinement_pills(ctx, &decision_id);
+    let bottom_clearance =
+        FLOATING_NOTE_CLEARANCE + if pills.is_some() { FLOATING_PILLS_CLEARANCE } else { 0.0 };
+
     let body = match stage {
-        PlanStage::Document => build_plan_step_doc(ctx, card, decision),
-        PlanStage::Question { .. } => build_plan_step_decision(ctx, card, decision),
-        PlanStage::Approve => build_plan_step_approve(ctx, card, decision),
+        PlanStage::Document => build_plan_step_doc(ctx, card, decision, bottom_clearance),
+        PlanStage::Question { .. } => {
+            build_plan_step_decision(ctx, card, decision, bottom_clearance)
+        }
+        PlanStage::Approve => build_plan_step_approve(ctx, card, decision, bottom_clearance),
     };
 
     let note_placeholder = if has_stepper && stage == PlanStage::Approve {
@@ -153,7 +190,23 @@ pub(super) fn build_plan_card(
             } else {
                 note_placeholder
             };
-            floating_step_note(ctx, note_id, &question.id, step_placeholder)
+            let submit = if is_other {
+                CardsAction::SubmitNote.into()
+            } else {
+                CardsAction::SendQuestionRefinement {
+                    decision_id: note_id.to_string(),
+                    question_id: question.id.clone(),
+                }
+                .into()
+            };
+            floating_step_note(
+                ctx,
+                note_id,
+                &question.id,
+                step_placeholder,
+                !is_other,
+                submit,
+            )
         }
         _ => floating_note_dock(ctx, note_id, note_placeholder, "Send note"),
     };
@@ -301,16 +354,6 @@ pub(super) fn build_plan_card(
     let mut base = base
         .child(build_card_head(ctx, card, active_idx, total))
         .children(card_relations(ctx, card));
-    if let Some(decision) = decision {
-        if let Some(strip) = plan_reply_strip(ctx, decision) {
-            base = base.child(divider(tokens)).child(strip);
-        }
-        let (pane, replaced) = plan_reply_pane(ctx, base, decision);
-        if replaced {
-            return pane;
-        }
-        base = pane;
-    }
     if let Some(stepper) = stepper {
         base = base.child(divider(tokens)).child(stepper);
     }
@@ -319,7 +362,12 @@ pub(super) fn build_plan_card(
         base = base.child(divider(tokens));
     }
 
-    let base = base.child(floating_note_layer("plan-note-dock", body, floating_note));
+    let base = base.child(floating_note_layer_with_pills(
+        "plan-note-dock",
+        body,
+        pills,
+        floating_note,
+    ));
     let base = base.child(divider(tokens));
     let base = match decision.and_then(|decision| unmerged_bar(ctx, decision)) {
         Some(bar) => base.child(bar),
@@ -334,11 +382,61 @@ pub(super) fn build_plan_card(
     beside_side_chat(ctx, base, above_plan, chat, width)
 }
 
+fn plan_question_discuss_button(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    decision_id: &str,
+    question_id: &str,
+) -> Element {
+    let tokens = ctx.tokens;
+    let open = shown_side_chat(ctx, decision_id)
+        .is_some_and(|chat| chat.question_id.as_deref() == Some(question_id));
+    let hovered = ctx.is_hovered(test_id);
+    let (bg, border, fg) = if open {
+        (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+    } else if hovered {
+        (
+            tokens.bg_surface_hover,
+            tokens.border_medium,
+            tokens.text_strong,
+        )
+    } else {
+        (Color::TRANSPARENT, tokens.border_subtle, tokens.text_secondary)
+    };
+    Element::row(Role::Button)
+        .with_test_id(test_id)
+        .with_label("Discuss")
+        .with_tooltip("Discuss this decision in side chat")
+        .with_action(
+            CardsAction::OpenQuestionSideChat {
+                decision_id: decision_id.to_string(),
+                question_id: question_id.to_string(),
+            }
+            .into(),
+        )
+        .with_focusable(true)
+        .with_focused(ctx.is_focused(test_id))
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(10.0, 4.0))
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(6.0)
+        .child(Element::icon(IconKind::MessageSquare, fg, 12.0))
+        .child(label("Discuss", 11.0, FontWeight::Medium, fg))
+}
+
 fn plan_step_tab(
     test_id: &str,
     text: &str,
     step: usize,
     current_step: usize,
+    updated_inline: bool,
     ctx: &RenderCtx<'_>,
 ) -> Element {
     let tokens = ctx.tokens;
@@ -385,6 +483,14 @@ fn plan_step_tab(
             wrap: false,
         },
     ));
+    if updated_inline {
+        label_row = label_row.child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                .with_background(tokens.success)
+                .with_radius(2.5),
+        );
+    }
 
     Element::column(Role::Tab)
         .with_test_id(test_id)
@@ -408,6 +514,7 @@ fn build_plan_step_doc(
     ctx: &RenderCtx<'_>,
     card: &DeckCard,
     decision: Option<&OrchDecision>,
+    bottom_clearance: f32,
 ) -> Element {
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
@@ -601,7 +708,7 @@ fn build_plan_step_doc(
         .with_style(
             LayoutStyle::column()
                 .w_full()
-                .padding(Edges::new(20.0, 22.0, FLOATING_NOTE_CLEARANCE, 22.0))
+                .padding(Edges::new(20.0, 22.0, bottom_clearance, 22.0))
                 .gap(16.0)
                 .grow(1.0)
                 .shrink(1.0)

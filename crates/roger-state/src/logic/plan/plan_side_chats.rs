@@ -39,7 +39,7 @@ pub fn active_edit_count(chat: &OrchPlanSideChat) -> usize {
 }
 
 pub fn has_unmerged_edits(chat: &OrchPlanSideChat) -> bool {
-    chat.status == "open" && active_side_chat_edits(chat).next().is_some()
+    chat.status == "open" && !chat.applied_live && active_side_chat_edits(chat).next().is_some()
 }
 
 pub fn unmerged_side_chats_for_decision<'a>(

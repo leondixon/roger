@@ -317,20 +317,34 @@ fn select_card_text(
 }
 
 pub(crate) const FLOATING_NOTE_CLEARANCE: f32 = 72.0;
+pub(crate) const FLOATING_PILLS_CLEARANCE: f32 = 38.0;
 
 pub(crate) fn floating_note_layer(
     test_id: impl Into<String>,
     body: Element,
     composer: Element,
 ) -> Element {
-    let overlay = Element::column(Role::Region)
+    floating_note_layer_with_pills(test_id, body, None, composer)
+}
+
+pub(crate) fn floating_note_layer_with_pills(
+    test_id: impl Into<String>,
+    body: Element,
+    pills: Option<Element>,
+    composer: Element,
+) -> Element {
+    let mut overlay = Element::column(Role::Region)
         .with_test_id(test_id.into())
         .with_style(
             LayoutStyle::column()
                 .pos_absolute(AbsoluteInset::new(None, Some(16.0), Some(12.0), Some(16.0)))
+                .gap(8.0)
                 .shrink(0.0),
-        )
-        .child(composer);
+        );
+    if let Some(pills) = pills {
+        overlay = overlay.child(pills);
+    }
+    overlay = overlay.child(composer);
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -429,6 +443,8 @@ pub(crate) fn floating_step_note(
     decision_id: &str,
     question_id: &str,
     placeholder: &str,
+    show_send: bool,
+    submit: UiAction,
 ) -> Element {
     let field = step_note_field(decision_id, question_id);
     let draft = decision_question_draft_key(decision_id, question_id);
@@ -438,22 +454,10 @@ pub(crate) fn floating_step_note(
         value: ctx.state.step_note_value(decision_id, question_id),
         placeholder,
         lines: 1..=5,
-        submit: CardsAction::SubmitNote.into(),
+        submit,
         send_label: "Send note",
         stop: None,
         catch_all: false,
     };
-    floating_note_composer(ctx, &props, false)
-}
-
-pub(super) fn docked(ctx: &RenderCtx<'_>, test_id: String, props: &Composer<'_>) -> Element {
-    Element::column(Role::Region)
-        .with_test_id(test_id)
-        .with_style(
-            LayoutStyle::column()
-                .w_full()
-                .padding(Edges::new(8.0, 22.0, 12.0, 22.0))
-                .shrink(0.0),
-        )
-        .child(note_composer(ctx, props, true))
+    floating_note_composer(ctx, &props, show_send)
 }

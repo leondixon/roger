@@ -286,12 +286,11 @@ fn a_discussion_confirms_clearing_and_applies_what_it_shows() {
 #[test]
 fn an_empty_discussion_offers_starters_and_escape_leaves_it() {
     let mut app = app(|state| {
-        open_card(state, true);
-        state.apply_action(UiAction::SetPlanStep(1));
+        open_card(state, false);
     });
     app.run_script_json(
         &json!([
-            { "op": "click", "test_id": "plan-step-discuss" },
+            { "op": "click", "test_id": "decision-discuss" },
             { "op": "assert_node", "test_id": "dchat-empty" },
             { "op": "click", "test_id": "dchat-context-toggle" },
             { "op": "assert_node", "test_id": "dchat-option-__other__" },

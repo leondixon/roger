@@ -1,18 +1,23 @@
 use super::plan_replies::markdown;
+use super::plan_side_chats::settled_edits_pill;
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
-    Role, ScrollAxis, Selectable, TextAlign, TextStyle, UiAction,
+    InlinePlanViewMode, RichText, Role, ScrollAxis, Selectable, SpanChip, TextAlign, TextSpan,
+    TextStyle, UiAction,
 };
 use roger_kit::rich::highlight_text;
 use roger_kit::{
-    button, chip_toggle, divider, label, paragraph, scroll_area, scroll_axis, scroll_scope,
-    spacer, ButtonVariant,
+    button, chip_toggle, divider, label, mono_line, paragraph, scroll_area, scroll_axis,
+    scroll_scope, spacer, ButtonVariant,
 };
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchPlanChangeSummary, PlanChangeKind};
 use roger_state::features::cards::plan_document::PlanDocumentView;
-use roger_state::logic::plan::plan_diff::PlanSectionStatus;
+use roger_state::logic::plan::plan_diff::{
+    diff_markdown_table, word_similarity, DiffTableRowKind, PlanDiffBlock, PlanDiffSection,
+    PlanSectionStatus, TableDiff, WordChange, WordSegment,
+};
 use roger_state::logic::plan::plan_sections::PlanDisplaySection;
 
 fn iconed_chip(
@@ -143,6 +148,7 @@ fn section_tabs(
         };
         let replying = view.has_open_reply(&section.id)
             || side_chat_section == Some(section.id.as_str());
+        let inline_touched = !view.chat_ids_for_section(&section.id).is_empty();
         let active = !all && open == Some(section.id.as_str());
         let test_id = format!("plan-section-{index}");
         let hovered = ctx.is_hovered(&test_id);
@@ -213,7 +219,14 @@ fn section_tabs(
                     )),
             );
         }
-        if replying {
+        if inline_touched {
+            label_row = label_row.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(tokens.success)
+                    .with_radius(2.5),
+            );
+        } else if replying {
             label_row = label_row.child(
                 Element::container(Role::Region)
                     .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
@@ -696,6 +709,593 @@ fn compared(
     )
 }
 
+fn inline_view_segmented(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    mode: InlinePlanViewMode,
+) -> Element {
+    let tokens = ctx.tokens;
+    let seg = |test_id: &str, text: &str, target: InlinePlanViewMode| {
+        let active = mode == target;
+        let hovered = ctx.is_hovered(test_id);
+        let bg = if active {
+            tokens.bg_surface_active
+        } else if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        };
+        let fg = if active {
+            tokens.text_strong
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        Element::row(Role::Button)
+            .with_test_id(test_id)
+            .with_label(text)
+            .with_selected(active)
+            .with_action(
+                CardsAction::SetInlinePlanView {
+                    decision_id: decision_id.to_string(),
+                    mode: target,
+                }
+                .into(),
+            )
+            .with_focusable(true)
+            .with_focused(ctx.is_focused(test_id))
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .padding(Edges::xy(8.0, 2.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_radius(999.0)
+            .child(label(
+                text,
+                11.0,
+                if active {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                fg,
+            ))
+    };
+    Element::row(Role::Region)
+        .with_test_id("plan-inline-view-toggle")
+        .with_label("Inline diff view mode")
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(2.0, 2.0))
+                .gap(2.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(999.0)
+        .child(seg("plan-inline-view-diff", "Diff", InlinePlanViewMode::Diff))
+        .child(seg(
+            "plan-inline-view-clean",
+            "Clean",
+            InlinePlanViewMode::Clean,
+        ))
+        .child(seg("plan-inline-view-base", "Base", InlinePlanViewMode::Base))
+}
+
+fn diff_bar_wrap(
+    bar_color: Color,
+    bg_color: Color,
+    content: Element,
+    click_action: Option<UiAction>,
+) -> Element {
+    let mut outer = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().w_full().shrink(0.0).clip())
+        .with_background(bg_color)
+        .with_radius(6.0)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(2.5).shrink(0.0))
+                .with_background(bar_color),
+        )
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .min_w(0.0)
+                        .padding(Edges::xy(10.0, 6.0))
+                        .gap(6.0),
+                )
+                .child(content),
+        );
+    if let Some(action) = click_action {
+        outer = outer.with_action(action).with_cursor(CursorKind::Pointer);
+    }
+    outer
+}
+
+fn render_code_diff(ctx: &RenderCtx<'_>, old_text: &str, new_text: &str) -> Element {
+    let tokens = ctx.tokens;
+    let mut card = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 8.0))
+                .gap(2.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(6.0);
+    for line in old_text.lines() {
+        card = card.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(6.0, 1.0))
+                        .gap(6.0)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.danger.with_alpha(0.10))
+                .with_radius(3.0)
+                .child(mono_line("-", 11.5, tokens.danger))
+                .child(
+                    Element::text(
+                        line,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.4,
+                            color: tokens.text_secondary,
+                            align: TextAlign::Left,
+                            wrap: true,
+                        },
+                    )
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                ),
+        );
+    }
+    for line in new_text.lines() {
+        card = card.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(6.0, 1.0))
+                        .gap(6.0)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.success.with_alpha(0.10))
+                .with_radius(3.0)
+                .child(mono_line("+", 11.5, tokens.success))
+                .child(
+                    Element::text(
+                        line,
+                        TextStyle {
+                            font: FontKind::Mono,
+                            size: 11.5,
+                            weight: FontWeight::Regular,
+                            line_height: 1.4,
+                            color: tokens.text_primary,
+                            align: TextAlign::Left,
+                            wrap: true,
+                        },
+                    )
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                ),
+        );
+    }
+    card
+}
+
+fn render_table_diff(ctx: &RenderCtx<'_>, table: &TableDiff) -> Element {
+    let tokens = ctx.tokens;
+    let cell_style = TextStyle {
+        font: FontKind::Sans,
+        size: 12.0,
+        weight: FontWeight::Regular,
+        line_height: 1.4,
+        color: tokens.text_primary,
+        align: TextAlign::Left,
+        wrap: true,
+    };
+    let mut header_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(10.0, 6.0))
+                .gap(8.0)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface_hover);
+    for h in &table.headers {
+        header_row = header_row.child(
+            Element::text(
+                h.as_str(),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 11.5,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0).w(0.0)),
+        );
+    }
+
+    let mut container = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().shrink(0.0).clip())
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(6.0)
+        .child(header_row);
+
+    for diff_row in &table.rows {
+        container = container.child(divider(tokens));
+        let (bar_color, row_bg) = match diff_row.kind {
+            DiffTableRowKind::Added => (Some(tokens.success), tokens.success.with_alpha(0.08)),
+            DiffTableRowKind::Removed => (Some(tokens.danger), tokens.danger.with_alpha(0.07)),
+            DiffTableRowKind::Modified | DiffTableRowKind::Unchanged => (None, Color::TRANSPARENT),
+        };
+        let mut cells_row = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0)
+                    .padding(Edges::xy(10.0, 6.0))
+                    .gap(8.0),
+            );
+        for cell in &diff_row.cells {
+            let cell_el = match diff_row.kind {
+                DiffTableRowKind::Removed => {
+                    let old_val = cell.old_text.as_deref().unwrap_or("");
+                    let mut span = TextSpan::new(old_val, &cell_style);
+                    span.color = tokens.text_muted;
+                    span.strike = true;
+                    Element::rich_text(RichText::new(&cell_style, vec![span]))
+                }
+                DiffTableRowKind::Modified if cell.changed => {
+                    let mut spans = Vec::new();
+                    if let Some(old_val) = cell.old_text.as_deref().filter(|s| !s.is_empty()) {
+                        let mut del = TextSpan::new(old_val, &cell_style);
+                        del.color = tokens.danger;
+                        del.strike = true;
+                        del.chip = Some(SpanChip {
+                            fill: tokens.danger.with_alpha(0.12),
+                            border: None,
+                            radius: 3.0,
+                            pad_x: 2.0,
+                        });
+                        spans.push(del);
+                        if !cell.new_text.is_empty() {
+                            spans.push(TextSpan::new(" ", &cell_style));
+                        }
+                    }
+                    if !cell.new_text.is_empty() {
+                        let mut add = TextSpan::new(cell.new_text.as_str(), &cell_style);
+                        add.chip = Some(SpanChip {
+                            fill: tokens.success.with_alpha(0.14),
+                            border: None,
+                            radius: 3.0,
+                            pad_x: 2.0,
+                        });
+                        spans.push(add);
+                    }
+                    Element::rich_text(RichText::new(&cell_style, spans))
+                }
+                _ => Element::text(cell.new_text.as_str(), cell_style.clone()),
+            };
+            cells_row = cells_row.child(
+                cell_el.with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0).w(0.0)),
+            );
+        }
+        let mut outer = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().w_full().shrink(0.0))
+            .with_background(row_bg);
+        if let Some(color) = bar_color {
+            outer = outer.child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(2.5).shrink(0.0))
+                    .with_background(color),
+            );
+        }
+        outer = outer.child(cells_row);
+        container = container.child(outer);
+    }
+
+    container
+}
+
+fn render_word_diff(ctx: &RenderCtx<'_>, words: &[WordSegment]) -> Element {
+    let tokens = ctx.tokens;
+    let style = TextStyle {
+        font: FontKind::Sans,
+        size: 13.0,
+        weight: FontWeight::Regular,
+        line_height: 1.5,
+        color: tokens.text_primary,
+        align: TextAlign::Left,
+        wrap: true,
+    };
+    let spans: Vec<TextSpan> = words
+        .iter()
+        .map(|seg| {
+            let mut span = TextSpan::new(seg.text.as_str(), &style);
+            match seg.change {
+                WordChange::Same => {}
+                WordChange::Removed => {
+                    span.color = tokens.danger;
+                    span.strike = true;
+                    span.chip = Some(SpanChip {
+                        fill: tokens.danger.with_alpha(0.12),
+                        border: None,
+                        radius: 3.0,
+                        pad_x: 2.0,
+                    });
+                }
+                WordChange::Added => {
+                    span.chip = Some(SpanChip {
+                        fill: tokens.success.with_alpha(0.14),
+                        border: None,
+                        radius: 3.0,
+                        pad_x: 2.0,
+                    });
+                }
+            }
+            span
+        })
+        .collect();
+    Element::rich_text(RichText::new(&style, spans))
+}
+
+fn render_inline_diff_blocks(
+    ctx: &RenderCtx<'_>,
+    decision_id: &str,
+    task_id: &str,
+    artifact_id: &str,
+    section_id: &str,
+    inline_diff: &PlanDiffSection,
+    primary_chat_id: Option<&str>,
+) -> Element {
+    let tokens = ctx.tokens;
+    let open_chat = || {
+        primary_chat_id.map(|chat_id| {
+            CardsAction::ShowSideChat {
+                decision_id: decision_id.to_string(),
+                chat_id: Some(chat_id.to_string()),
+            }
+            .into()
+        })
+    };
+    let mut stack = Element::column(Role::Region)
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+
+    for (block_idx, block) in inline_diff.blocks.iter().enumerate() {
+        let key = format!("{artifact_id}:{section_id}:{block_idx}");
+        let el = match block {
+            PlanDiffBlock::Unchanged(md) => {
+                markdown(ctx, format!("plan-inline-u:{key}"), task_id, md)
+            }
+            PlanDiffBlock::Added(md) => diff_bar_wrap(
+                tokens.success,
+                tokens.success.with_alpha(0.06),
+                markdown(ctx, format!("plan-inline-a:{key}"), task_id, md),
+                open_chat(),
+            ),
+            PlanDiffBlock::Removed(md) => {
+                let expanded = ctx.state.is_diff_block_expanded(&key);
+                let toggle_id = format!("plan-inline-removed-toggle-{key}");
+                let toggle_hovered = ctx.is_hovered(&toggle_id);
+                let first_line = md
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let header = Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .align(Align::Center)
+                            .gap(8.0)
+                            .shrink(0.0),
+                    )
+                    .child(
+                        label(
+                            format!("− {first_line}"),
+                            12.0,
+                            FontWeight::Regular,
+                            tokens.text_muted,
+                        )
+                        .ellipsis()
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0).shrink(1.0)),
+                    )
+                    .child(
+                        Element::row(Role::Button)
+                            .with_test_id(&toggle_id)
+                            .with_label(if expanded { "Hide" } else { "Expand" })
+                            .with_action(CardsAction::ToggleInlineDiffBlock { key: key.clone() }.into())
+                            .with_focusable(true)
+                            .with_focused(ctx.is_focused(&toggle_id))
+                            .with_cursor(CursorKind::Pointer)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .padding(Edges::xy(6.0, 2.0))
+                                    .align(Align::Center)
+                                    .shrink(0.0),
+                            )
+                            .with_radius(4.0)
+                            .with_background(if toggle_hovered {
+                                tokens.bg_surface_hover
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .child(label(
+                                if expanded { "Hide" } else { "Expand" },
+                                11.0,
+                                FontWeight::Medium,
+                                if toggle_hovered {
+                                    tokens.text_strong
+                                } else {
+                                    tokens.text_secondary
+                                },
+                            )),
+                    );
+                let mut inner = Element::column(Role::Region)
+                    .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                    .child(header);
+                if expanded {
+                    inner = inner.child(paragraph(md, 12.5, tokens.text_muted, 1.45));
+                }
+                diff_bar_wrap(
+                    tokens.danger,
+                    tokens.danger.with_alpha(0.06),
+                    inner,
+                    None,
+                )
+                .with_test_id(format!("plan-inline-removed-{key}"))
+            }
+            PlanDiffBlock::Modified {
+                old_text,
+                new_text,
+                words,
+            } => {
+                if old_text.trim_start().starts_with("```")
+                    || new_text.trim_start().starts_with("```")
+                {
+                    render_code_diff(ctx, old_text, new_text)
+                } else if let Some(table) = diff_markdown_table(old_text, new_text) {
+                    render_table_diff(ctx, &table)
+                } else if word_similarity(words) >= 0.50 {
+                    diff_bar_wrap(
+                        tokens.success,
+                        tokens.success.with_alpha(0.04),
+                        render_word_diff(ctx, words),
+                        open_chat(),
+                    )
+                } else {
+                    let expanded = ctx.state.is_diff_block_expanded(&key);
+                    let toggle_id = format!("plan-inline-before-toggle-{key}");
+                    let toggle_hovered = ctx.is_hovered(&toggle_id);
+                    let badge = Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(6.0, 1.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.success.with_alpha(0.16))
+                        .with_radius(4.0)
+                        .child(label(
+                            "Rewritten",
+                            10.5,
+                            FontWeight::SemiBold,
+                            tokens.success,
+                        ));
+                    let toggle_btn = Element::row(Role::Button)
+                        .with_test_id(&toggle_id)
+                        .with_label(if expanded {
+                            "Hide before"
+                        } else {
+                            "Show before"
+                        })
+                        .with_action(CardsAction::ToggleInlineDiffBlock { key: key.clone() }.into())
+                        .with_focusable(true)
+                        .with_focused(ctx.is_focused(&toggle_id))
+                        .with_cursor(CursorKind::Pointer)
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(6.0, 2.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_radius(4.0)
+                        .with_background(if toggle_hovered {
+                            tokens.bg_surface_hover
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .child(label(
+                            if expanded {
+                                "Hide before"
+                            } else {
+                                "Show before"
+                            },
+                            11.0,
+                            FontWeight::Medium,
+                            if toggle_hovered {
+                                tokens.text_strong
+                            } else {
+                                tokens.text_secondary
+                            },
+                        ));
+                    let head = Element::row(Role::Region)
+                        .with_style(
+                            LayoutStyle::row()
+                                .w_full()
+                                .align(Align::Center)
+                                .gap(8.0)
+                                .shrink(0.0),
+                        )
+                        .child(badge)
+                        .child(spacer())
+                        .child(toggle_btn);
+                    let mut inner = Element::column(Role::Region)
+                        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+                        .child(head)
+                        .child(markdown(
+                            ctx,
+                            format!("plan-inline-rw:{key}"),
+                            task_id,
+                            new_text,
+                        ));
+                    if expanded {
+                        inner = inner.child(
+                            Element::column(Role::Region)
+                                .with_style(
+                                    LayoutStyle::column()
+                                        .w_full()
+                                        .padding(Edges::xy(10.0, 8.0))
+                                        .gap(4.0)
+                                        .shrink(0.0),
+                                )
+                                .with_background(tokens.danger.with_alpha(0.06))
+                                .with_border(Border::new(1.0, tokens.danger.with_alpha(0.2)))
+                                .with_radius(6.0)
+                                .child(label(
+                                    "Previous",
+                                    10.5,
+                                    FontWeight::SemiBold,
+                                    tokens.danger,
+                                ))
+                                .child(paragraph(old_text, 12.0, tokens.text_secondary, 1.45)),
+                        );
+                    }
+                    diff_bar_wrap(
+                        tokens.success,
+                        tokens.success.with_alpha(0.06),
+                        inner,
+                        None,
+                    )
+                }
+            }
+        };
+        stack = stack.child(el);
+    }
+
+    stack
+}
+
 pub(crate) fn plan_sections(
     ctx: &RenderCtx<'_>,
     decision_id: &str,
@@ -707,8 +1307,36 @@ pub(crate) fn plan_sections(
     let open = ctx.state.plan_open_section(decision_id, view);
     let side_chat_section = ctx.state.plan_side_chat_section_id(decision_id, view);
     let previous = view.previous_version;
+    let inline_overlay = view.inline_overlay();
+    let inline_mode = ctx.state.inline_plan_view(decision_id);
+    let has_stepper = ctx
+        .state
+        .decision_by_id(decision_id)
+        .is_some_and(|d| ctx.state.plan_has_stepper(d));
     let mut body = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w_full().shrink(0.0));
+    let top_settled = (!has_stepper)
+        .then(|| settled_edits_pill(ctx, decision_id))
+        .flatten();
+    if inline_overlay.is_some() || top_settled.is_some() {
+        let mut bar = Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::new(0.0, 0.0, 8.0, 0.0))
+                    .align(Align::Center)
+                    .gap(8.0)
+                    .shrink(0.0),
+            )
+            .child(spacer());
+        if let Some(pill) = top_settled {
+            bar = bar.child(pill);
+        }
+        if inline_overlay.is_some() {
+            bar = bar.child(inline_view_segmented(ctx, decision_id, inline_mode));
+        }
+        body = body.child(bar);
+    }
     if let Some(previous) = previous {
         body = body.child(revision_bar(ctx, decision_id, view, previous));
         if reading.summary_open && view.changed() > 0 {
@@ -749,12 +1377,56 @@ pub(crate) fn plan_sections(
         let content = match previous.filter(|_| reading.comparing) {
             Some(previous) => compared(ctx, task_id, view, previous, section),
             None => {
-                let text = markdown(
-                    ctx,
-                    format!("plan-section:{}:{}", view.artifact_id, section.id),
-                    task_id,
-                    &section.body,
-                );
+                let inline_diff = view.inline_section_diff(&section.id);
+                let text = if inline_overlay.is_some() {
+                    match inline_mode {
+                        InlinePlanViewMode::Base => {
+                            let base_body = inline_diff
+                                .and_then(|d| d.previous_body.as_deref())
+                                .unwrap_or(&section.body);
+                            markdown(
+                                ctx,
+                                format!("plan-section-base:{}:{}", view.artifact_id, section.id),
+                                task_id,
+                                base_body,
+                            )
+                        }
+                        InlinePlanViewMode::Clean => markdown(
+                            ctx,
+                            format!("plan-section:{}:{}", view.artifact_id, section.id),
+                            task_id,
+                            &section.body,
+                        ),
+                        InlinePlanViewMode::Diff => match inline_diff
+                            .filter(|d| d.status != PlanSectionStatus::Unchanged)
+                        {
+                            Some(diff) => render_inline_diff_blocks(
+                                ctx,
+                                decision_id,
+                                task_id,
+                                &view.artifact_id,
+                                &section.id,
+                                diff,
+                                view.chat_ids_for_section(&section.id)
+                                    .first()
+                                    .map(String::as_str),
+                            ),
+                            None => markdown(
+                                ctx,
+                                format!("plan-section:{}:{}", view.artifact_id, section.id),
+                                task_id,
+                                &section.body,
+                            ),
+                        },
+                    }
+                } else {
+                    markdown(
+                        ctx,
+                        format!("plan-section:{}:{}", view.artifact_id, section.id),
+                        task_id,
+                        &section.body,
+                    )
+                };
                 let links = decision_links(ctx, view, &section.id);
                 let has_links = !links.is_empty();
                 let mut sec_head = Element::row(Role::Region)

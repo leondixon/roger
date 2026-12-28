@@ -330,6 +330,222 @@ pub fn diff_words(old_text: &str, new_text: &str) -> Vec<WordSegment> {
     segments
 }
 
+pub fn word_similarity(words: &[WordSegment]) -> f64 {
+    let mut same = 0usize;
+    let mut total = 0usize;
+    for seg in words {
+        let count = seg.text.chars().filter(|c| !c.is_whitespace()).count();
+        total += count;
+        if seg.change == WordChange::Same {
+            same += count;
+        }
+    }
+    if total == 0 {
+        1.0
+    } else {
+        same as f64 / total as f64
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffTableCell {
+    pub old_text: Option<String>,
+    pub new_text: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffTableRowKind {
+    Unchanged,
+    Modified,
+    Added,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffTableRow {
+    pub kind: DiffTableRowKind,
+    pub cells: Vec<DiffTableCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableDiff {
+    pub headers: Vec<String>,
+    pub rows: Vec<DiffTableRow>,
+}
+
+fn parse_table_row(line: &str) -> Option<Vec<String>> {
+    if !line.contains('|') {
+        return None;
+    }
+    let row = trim(line);
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let row = row.strip_suffix('|').unwrap_or(row);
+    let cells: Vec<String> = row.split('|').map(|cell| trim(cell).to_string()).collect();
+    (cells.len() >= 2).then_some(cells)
+}
+
+fn parse_markdown_table(block: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
+    let normalized = normalize_newlines(block);
+    let lines: Vec<&str> = normalized
+        .split('\n')
+        .map(trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() < 2 {
+        return None;
+    }
+    let headers = parse_table_row(lines[0])?;
+    let col_count = headers.len();
+    if divider_cells(lines[1]).is_none_or(|cells| cells < 2) {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(lines.len() - 2);
+    for line in &lines[2..] {
+        let mut cells = parse_table_row(line)?;
+        cells.resize(col_count, String::new());
+        rows.push(cells);
+    }
+    Some((headers, rows))
+}
+
+fn table_row_key(row: &[String]) -> Vec<String> {
+    row.iter().map(|cell| normalize_for_compare(cell)).collect()
+}
+
+fn push_replaced_table_rows(
+    out: &mut Vec<DiffTableRow>,
+    removed: &[&Vec<String>],
+    added: &[&Vec<String>],
+) {
+    let added_words: Vec<_> = added
+        .iter()
+        .map(|row| word_set(&row.join(" ")))
+        .collect();
+    let mut used = vec![false; added.len()];
+    let one_for_one = removed.len() == 1 && added.len() == 1;
+
+    for old_row in removed {
+        let old_first = old_row
+            .first()
+            .map(|c| normalize_for_compare(c))
+            .unwrap_or_default();
+        let exact_first = (!old_first.is_empty()).then(|| {
+            added
+                .iter()
+                .enumerate()
+                .find(|(at, row)| {
+                    !used[*at]
+                        && row
+                            .first()
+                            .is_some_and(|c| normalize_for_compare(c) == old_first)
+                })
+                .map(|(at, _)| at)
+        });
+        let pair = exact_first.flatten().or_else(|| {
+            let unused = added_words.iter().enumerate().filter(|(at, _)| !used[*at]);
+            most_similar(&word_set(&old_row.join(" ")), unused)
+                .filter(|(_, sim)| *sim >= MIN_BLOCK_SIMILARITY || one_for_one)
+                .map(|(at, _)| at)
+        });
+        match pair {
+            Some(at) => {
+                used[at] = true;
+                let new_row = added[at];
+                let cells = old_row
+                    .iter()
+                    .zip(new_row.iter())
+                    .map(|(old_cell, new_cell)| {
+                        let changed =
+                            normalize_for_compare(old_cell) != normalize_for_compare(new_cell);
+                        DiffTableCell {
+                            old_text: changed.then(|| old_cell.clone()),
+                            new_text: new_cell.clone(),
+                            changed,
+                        }
+                    })
+                    .collect();
+                out.push(DiffTableRow {
+                    kind: DiffTableRowKind::Modified,
+                    cells,
+                });
+            }
+            None => {
+                let cells = old_row
+                    .iter()
+                    .map(|old_cell| DiffTableCell {
+                        old_text: Some(old_cell.clone()),
+                        new_text: String::new(),
+                        changed: true,
+                    })
+                    .collect();
+                out.push(DiffTableRow {
+                    kind: DiffTableRowKind::Removed,
+                    cells,
+                });
+            }
+        }
+    }
+
+    for (new_row, is_used) in added.iter().zip(&used) {
+        if *is_used {
+            continue;
+        }
+        let cells = new_row
+            .iter()
+            .map(|new_cell| DiffTableCell {
+                old_text: None,
+                new_text: new_cell.clone(),
+                changed: true,
+            })
+            .collect();
+        out.push(DiffTableRow {
+            kind: DiffTableRowKind::Added,
+            cells,
+        });
+    }
+}
+
+pub fn diff_markdown_table(old_block: &str, new_block: &str) -> Option<TableDiff> {
+    let (old_headers, old_rows) = parse_markdown_table(old_block)?;
+    let (new_headers, new_rows) = parse_markdown_table(new_block)?;
+    if old_headers.len() != new_headers.len() {
+        return None;
+    }
+    let old_keys: Vec<_> = old_rows.iter().map(|row| table_row_key(row)).collect();
+    let new_keys: Vec<_> = new_rows.iter().map(|row| table_row_key(row)).collect();
+    let mut rows = Vec::new();
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    for op in lcs(&old_keys, &new_keys) {
+        match op {
+            DiffOp::Eq(_, j) => {
+                push_replaced_table_rows(&mut rows, &removed, &added);
+                removed.clear();
+                added.clear();
+                let cells = new_rows[j]
+                    .iter()
+                    .map(|cell| DiffTableCell {
+                        old_text: None,
+                        new_text: cell.clone(),
+                        changed: false,
+                    })
+                    .collect();
+                rows.push(DiffTableRow {
+                    kind: DiffTableRowKind::Unchanged,
+                    cells,
+                });
+            }
+            DiffOp::Del(i) => removed.push(&old_rows[i]),
+            DiffOp::Add(j) => added.push(&new_rows[j]),
+        }
+    }
+    push_replaced_table_rows(&mut rows, &removed, &added);
+    Some(TableDiff {
+        headers: new_headers,
+        rows,
+    })
+}
+
 const MIN_BLOCK_SIMILARITY: f64 = 0.32;
 const MIN_RENAME_SIMILARITY: f64 = 0.58;
 

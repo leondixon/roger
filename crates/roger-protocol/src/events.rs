@@ -149,6 +149,15 @@ pub enum OrchEvent {
     PlanSideChatUpdated {
         side_chat: OrchPlanSideChat,
     },
+    PlanSideChatProgress {
+        task_id: String,
+        decision_id: String,
+        chat_id: String,
+        #[serde(default)]
+        activity: Option<String>,
+        #[serde(default)]
+        preview: String,
+    },
     ArtifactSideChatUpdated {
         side_chat: OrchArtifactSideChat,
     },

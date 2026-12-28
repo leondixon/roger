@@ -4,20 +4,24 @@ use super::{
 };
 use super::super::types::{
     cap_text, OrchArtifactSideChat, OrchArtifactSideChatEdit, OrchArtifactSideChatMessage,
-    OrchDecisionQuestion, OrchPlanSideChat, OrchPlanSideChatEdit, OrchSideChatQuote,
-    OrchStandaloneChat, OrchStandaloneChatMessage,
+    OrchDecisionQuestion, OrchPlanReplyQuote, OrchPlanSideChat, OrchPlanSideChatEdit,
+    OrchSideChatQuote, OrchStandaloneChat, OrchStandaloneChatMessage,
 };
 use crate::db::Database;
 use crate::models::{AttachedContextItem, Attachment, ToolCallRecord};
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
 
-const PLAN_SIDE_CHAT_COLS: &str = "id, decision_id, task_id, title, highlight_text, section_heading, status, model_override, draft_spec_markdown, draft_questions_json, edits_json, conflict_note, position, created_at, updated_at";
+const PLAN_SIDE_CHAT_COLS: &str = "id, decision_id, task_id, title, highlight_text, section_heading, question_id, quotes_json, status, working, error, settled, applied_live, base_spec_snapshot, model_override, draft_spec_markdown, draft_questions_json, edits_json, conflict_note, position, created_at, updated_at";
 
 
 fn row_to_plan_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchPlanSideChat> {
-    let draft_questions_json: Option<String> = r.get(9)?;
-    let edits_json: String = r.get(10)?;
+    let quotes_json: String = r.get(7)?;
+    let working_int: i64 = r.get(9)?;
+    let settled_int: i64 = r.get(11)?;
+    let applied_live_int: i64 = r.get(12)?;
+    let draft_questions_json: Option<String> = r.get(16)?;
+    let edits_json: String = r.get(17)?;
     Ok(OrchPlanSideChat {
         id: r.get(0)?,
         decision_id: r.get(1)?,
@@ -25,15 +29,22 @@ fn row_to_plan_side_chat(r: &Row<'_>) -> rusqlite::Result<OrchPlanSideChat> {
         title: r.get(3)?,
         highlight_text: r.get(4)?,
         section_heading: r.get(5)?,
-        status: r.get(6)?,
-        model_override: r.get(7)?,
-        draft_spec_markdown: r.get(8)?,
+        question_id: r.get(6)?,
+        quotes: serde_json::from_str(&quotes_json).unwrap_or_default(),
+        status: r.get(8)?,
+        working: working_int != 0,
+        error: r.get(10)?,
+        settled: settled_int != 0,
+        applied_live: applied_live_int != 0,
+        base_spec_snapshot: r.get(13)?,
+        model_override: r.get(14)?,
+        draft_spec_markdown: r.get(15)?,
         draft_questions: draft_questions_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         edits: serde_json::from_str(&edits_json).unwrap_or_default(),
-        conflict_note: r.get(11)?,
-        position: r.get(12)?,
-        created_at: r.get(13)?,
-        updated_at: r.get(14)?,
+        conflict_note: r.get(18)?,
+        position: r.get(19)?,
+        created_at: r.get(20)?,
+        updated_at: r.get(21)?,
         messages: Vec::new(),
     })
 }
@@ -45,6 +56,10 @@ pub struct CreateOrchPlanSideChatParams<'a> {
     pub title: &'a str,
     pub highlight_text: &'a str,
     pub section_heading: Option<&'a str>,
+    pub question_id: Option<&'a str>,
+    pub quotes: &'a [OrchPlanReplyQuote],
+    pub working: bool,
+    pub base_spec_snapshot: Option<&'a str>,
 }
 
 
@@ -57,13 +72,31 @@ pub fn create_plan_side_chat(
     let title = cap_text(p.title, 80);
     let highlight_text = cap_text(p.highlight_text, 4_000);
     let section_heading = opt_trimmed(p.section_heading).map(|h| cap_text(&h, 160));
+    let question_id = opt_trimmed(p.question_id).map(|q| cap_text(&q, 160));
+    let quotes_json = serde_json::to_string(p.quotes).map_err(|e| e.to_string())?;
+    let working_int = if p.working { 1i64 } else { 0i64 };
+    let base_snapshot = p
+        .base_spec_snapshot
+        .map(|s| cap_text(s, MAX_ARTIFACT_CONTENT_CHARS));
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO orch_plan_side_chats (id, decision_id, task_id, title, highlight_text, section_heading, status, position, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open',
+            "INSERT INTO orch_plan_side_chats (id, decision_id, task_id, title, highlight_text, section_heading, question_id, quotes_json, status, working, base_spec_snapshot, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9, ?10,
                      (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_plan_side_chats WHERE decision_id = ?2),
-                     ?7, ?7)",
-            params![id, p.decision_id, p.task_id, title, highlight_text, section_heading, now],
+                     ?11, ?11)",
+            params![
+                id,
+                p.decision_id,
+                p.task_id,
+                title,
+                highlight_text,
+                section_heading,
+                question_id,
+                quotes_json,
+                working_int,
+                base_snapshot,
+                now
+            ],
         )
         .map_err(|e| format!("insert plan side chat: {e}"))?;
         Ok(())
@@ -202,12 +235,80 @@ pub fn set_plan_side_chat_status(
 ) -> Result<bool, String> {
     db.with_conn(|conn| {
         conn.execute(
-            "UPDATE orch_plan_side_chats SET status = ?2, updated_at = ?3 WHERE id = ?1",
+            "UPDATE orch_plan_side_chats SET status = ?2, working = 0, updated_at = ?3 WHERE id = ?1",
             params![id, status, now_rfc3339()],
         )
         .map(|affected| affected > 0)
         .map_err(|e| format!("set plan side chat status: {e}"))
     })
+}
+
+
+pub fn set_plan_side_chat_working(
+    db: &Database,
+    id: &str,
+    working: bool,
+    error: Option<&str>,
+) -> Result<Option<OrchPlanSideChat>, String> {
+    let working_int = if working { 1i64 } else { 0i64 };
+    let cleaned_error = opt_trimmed(error).map(|e| cap_text(&e, 1_000));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats SET working = ?2, error = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, working_int, cleaned_error, now_rfc3339()],
+        )
+        .map_err(|e| format!("set plan side chat working: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_plan_side_chat(db, id)
+}
+
+
+pub fn set_plan_side_chat_settled(
+    db: &Database,
+    id: &str,
+    settled: bool,
+) -> Result<Option<OrchPlanSideChat>, String> {
+    let settled_int = if settled { 1i64 } else { 0i64 };
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats SET settled = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, settled_int, now_rfc3339()],
+        )
+        .map_err(|e| format!("set plan side chat settled: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_plan_side_chat(db, id)
+}
+
+
+pub fn set_plan_side_chat_applied_live(
+    db: &Database,
+    id: &str,
+    applied_live: bool,
+    base_spec_snapshot: Option<&str>,
+) -> Result<Option<OrchPlanSideChat>, String> {
+    let applied_int = if applied_live { 1i64 } else { 0i64 };
+    let snap = base_spec_snapshot.map(|s| cap_text(s, MAX_ARTIFACT_CONTENT_CHARS));
+    let updated = db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE orch_plan_side_chats
+             SET applied_live = ?2,
+                 base_spec_snapshot = COALESCE(base_spec_snapshot, ?3),
+                 updated_at = ?4
+             WHERE id = ?1",
+            params![id, applied_int, snap, now_rfc3339()],
+        )
+        .map_err(|e| format!("set plan side chat applied_live: {e}"))
+    })?;
+    if updated == 0 {
+        return Ok(None);
+    }
+    get_plan_side_chat(db, id)
 }
 
 

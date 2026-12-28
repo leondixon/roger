@@ -3,13 +3,13 @@ use crate::features::cards::{
 };
 use crate::features::chats::UNSAVED_PREFIX;
 use crate::features::composer::UploadState;
+use crate::logic::plan::inline_quote::has_note_commentary;
 use crate::logic::plan::plan_card::{
     is_plan_decision, plan_questions, PlanAction, PLAN_OTHER_OPTION_ID,
 };
 use crate::logic::plan::plan_replies::{
     active_plan_quotes, carry_over_plan_draft, create_plan_draft, find_previous_plan_decision,
-    mark_decision_files_sent, mark_decision_notes_sent, plan_file_moves, route_plan_send,
-    PlanDraft, PlanSend, PlanSendRoute,
+    mark_decision_files_sent, mark_decision_notes_sent, plan_file_moves, PlanDraft,
 };
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{CardsAction, HoldAction};
@@ -347,53 +347,27 @@ impl AppState {
                 .into_iter()
                 .cloned()
                 .collect();
-            let open_replies = self
-                .plan_replies_for(decision_id)
-                .filter(|reply| reply.status == "open")
-                .count();
-            let unsent_notes = self.queued_section_notes_count(&decision);
-            match route_plan_send(PlanSend {
-                note: &note,
-                active_quotes: quotes.len(),
-                open_replies,
-                attachments: attachments.len(),
-                unsent_decision_notes: unsent_notes,
-            }) {
-                PlanSendRoute::NeedsNote => {
+            if !note.is_empty() || !attachments.is_empty() {
+                if !quotes.is_empty() && !has_note_commentary(&note) {
                     self.set_warning_toast("Add a note saying what to change, then send");
                     return None;
                 }
-                PlanSendRoute::Replies => {
-                    let effect = self.request(PlanCommand::CreateReplies {
-                        decision_id: decision_id.to_string(),
-                        body: CreatePlanRepliesBody {
-                            content: note,
-                            quotes,
-                            attachments,
-                            title: None,
-                        },
-                    })?;
-                    self.features.composer.extras.remove(&draft_key);
-                    self.draft_mut(decision_id).quotes.clear();
-                    return Some(effect);
-                }
-                PlanSendRoute::HeldNote => {
-                    let effect = self.request_then(
-                        PlanCommand::AddNote {
-                            decision_id: decision_id.to_string(),
-                            body: PlanReplyMessageBody {
-                                content: note,
-                                attachments,
-                            },
-                        },
-                        OnSuccess::notice("Added to the next plan update".to_string()),
-                    )?;
-                    self.features.composer.extras.remove(&draft_key);
-                    self.draft_mut(decision_id).note.clear();
-                    return Some(effect);
-                }
-                PlanSendRoute::Nothing => return None,
-                PlanSendRoute::Default => {}
+                let effect = self.request(PlanCommand::CreateRefinements {
+                    decision_id: decision_id.to_string(),
+                    body: CreatePlanRefinementsBody {
+                        content: note,
+                        quotes,
+                        attachments,
+                        question_id: None,
+                        section_heading: None,
+                        auto_split: true,
+                    },
+                })?;
+                self.features.composer.extras.remove(&draft_key);
+                let draft = self.draft_mut(decision_id);
+                draft.note.clear();
+                draft.quotes.clear();
+                return Some(effect);
             }
         }
         let body = match self.decision_answer(&decision, action, extra) {

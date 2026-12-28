@@ -318,6 +318,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanReplyProgress { .. }
             | OrchEvent::DecisionUpdated { .. }
             | OrchEvent::PlanSideChatUpdated { .. }
+            | OrchEvent::PlanSideChatProgress { .. }
             | OrchEvent::ArtifactSideChatUpdated { .. }
             | OrchEvent::StandaloneChatUpdated { .. }
             | OrchEvent::ThreadProposalUpdated { .. }

@@ -386,7 +386,7 @@ async fn ask_sorting_agent(state: &AppState, task: &OrchTask, user_prompt: &str)
     .map(|(raw, _, _)| raw)
 }
 
-async fn split_note(
+pub(super) async fn split_note(
     state: &AppState,
     task: &OrchTask,
     content: &str,

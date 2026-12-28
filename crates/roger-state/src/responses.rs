@@ -304,6 +304,24 @@ impl AppState {
         }
     }
 
+    fn apply_plan_side_chat_response(&mut self, reply: PlanSideChatResponse) {
+        let decision_id = reply.side_chat.decision_id.clone();
+        let mut refreshed_doc = false;
+        if let Some(artifact) = reply.artifact {
+            self.features.artifacts.contents.remove(&artifact.id);
+            self.receive_artifact(artifact);
+            refreshed_doc = true;
+        }
+        if let Some(decision) = reply.decision {
+            self.receive_decision(decision);
+            refreshed_doc = true;
+        }
+        self.upsert_plan_side_chat(reply.side_chat);
+        if refreshed_doc {
+            self.refresh_plan_view_if_active(&decision_id);
+        }
+    }
+
     fn apply_plan_reply(&mut self, command: &PlanCommand, reply: PlanReply) {
         match reply {
             PlanReply::CreateReplies(reply) => {
@@ -347,16 +365,37 @@ impl AppState {
                 let chat_id = reply.side_chat.id.clone();
                 let active = &mut self.features.chats.active_plan_side_chat;
                 active.insert(reply.side_chat.decision_id.clone(), chat_id.clone());
-                self.upsert_plan_side_chat(reply.side_chat);
+                self.apply_plan_side_chat_response(*reply);
                 let id = crate::fields::chat_field(&StreamTarget::PlanSideChat { chat_id });
                 self.pending_effects
                     .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
-            PlanReply::SetSideChatModel(reply) | PlanReply::UndoSideChatEdit(reply) => {
-                self.upsert_plan_side_chat(reply.side_chat);
+            PlanReply::CreateRefinements(reply) => {
+                for chat in reply.side_chats {
+                    self.upsert_plan_side_chat(chat);
+                }
+                if let PlanCommand::CreateRefinements { decision_id, .. } = command {
+                    self.refresh_plan_view_if_active(decision_id);
+                }
+            }
+            PlanReply::SendSideChatMessage(reply) => {
+                let key = StreamTarget::PlanSideChat {
+                    chat_id: reply.side_chat.id.clone(),
+                }
+                .key();
+                self.features.chats.drafts.remove(&key);
+                self.features.composer.extras.remove(&key);
+                self.apply_plan_side_chat_response(*reply);
+            }
+            PlanReply::SetSideChatModel(reply)
+            | PlanReply::RetrySideChat(reply)
+            | PlanReply::SettleSideChat(reply)
+            | PlanReply::RevertSideChat(reply)
+            | PlanReply::UndoSideChatEdit(reply) => {
+                self.apply_plan_side_chat_response(*reply);
             }
             PlanReply::DiscardSideChat(reply) => {
-                self.upsert_plan_side_chat(reply.side_chat);
+                self.apply_plan_side_chat_response(*reply);
                 self.set_info_toast("Side chat discarded");
             }
             PlanReply::MergeSideChat(reply) => {

@@ -1,16 +1,31 @@
-use crate::logic::plan::plan_card::plan_questions;
-use crate::logic::plan::plan_diff::{build_plan_change_payload, diff_plan_documents};
-use crate::logic::plan::plan_diff::{find_plan_revision, PlanSectionStatus};
+use crate::logic::plan::plan_card::{normalize_plan_heading, plan_questions};
+use crate::logic::plan::plan_diff::{
+    build_plan_change_payload, diff_plan_documents, find_plan_revision, PlanDiff, PlanDiffSection,
+    PlanSectionStatus,
+};
 use crate::logic::plan::plan_sections::{
     find_display_section_by_heading, group_plan_display_sections, pick_default_plan_section_id,
     resolve_question_context_section, PlanContextSection, PlanDisplaySection,
 };
+use crate::logic::plan::plan_side_chats::{active_edit_count, active_side_chat_edits};
 use crate::{AppState, BackendEffect};
 use roger_core::CardsAction;
 use roger_protocol::{
-    ArtifactCommand, OrchDecisionQuestion, OrchPlanChangeSection, SummarizePlanChangesBody,
+    ArtifactCommand, OrchDecisionQuestion, OrchPlanChangeSection, OrchPlanSideChat,
+    SummarizePlanChangesBody,
 };
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanInlineOverlay {
+    pub base_text: String,
+    pub diff: PlanDiff,
+    pub sections: Vec<PlanDisplaySection>,
+    pub touched_sections: HashMap<String, Vec<String>>,
+    pub touched_questions: HashMap<String, Vec<String>>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanDocumentView {
@@ -24,6 +39,8 @@ pub struct PlanDocumentView {
     questions: Vec<OrchDecisionQuestion>,
     anchored: HashMap<String, Vec<(usize, String)>>,
     replying: Vec<String>,
+    inline_overlay: Option<PlanInlineOverlay>,
+    inline_fingerprint: u64,
 }
 
 impl PlanDocumentView {
@@ -49,6 +66,185 @@ impl PlanDocumentView {
     ) -> Option<PlanContextSection> {
         resolve_question_context_section(&self.sections, question)
     }
+
+    pub fn inline_overlay(&self) -> Option<&PlanInlineOverlay> {
+        self.inline_overlay.as_ref()
+    }
+
+    pub fn inline_section_diff(&self, section_id: &str) -> Option<&PlanDiffSection> {
+        let overlay = self.inline_overlay.as_ref()?;
+        if let Some(found) = overlay.diff.sections.iter().find(|s| s.id == section_id) {
+            return Some(found);
+        }
+        let heading = self
+            .sections
+            .iter()
+            .find(|s| s.id == section_id)
+            .or_else(|| overlay.sections.iter().find(|s| s.id == section_id))
+            .map(|s| s.heading.as_str())?;
+        let target = normalize_plan_heading(heading);
+        overlay.diff.sections.iter().find(|s| {
+            s.heading == heading
+                || (!target.is_empty() && normalize_plan_heading(&s.heading) == target)
+        })
+    }
+
+    pub fn chat_ids_for_section(&self, section_id: &str) -> &[String] {
+        self.inline_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.touched_sections.get(section_id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn chat_ids_for_question(&self, question_id: &str) -> &[String] {
+        self.inline_overlay
+            .as_ref()
+            .and_then(|overlay| overlay.touched_questions.get(question_id))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+fn push_unique(list: &mut Vec<String>, id: &str) {
+    if !list.iter().any(|existing| existing == id) {
+        list.push(id.to_string());
+    }
+}
+
+fn live_inline_chats<'a>(
+    chats: &'a [OrchPlanSideChat],
+    decision_id: &str,
+) -> Vec<&'a OrchPlanSideChat> {
+    let mut live: Vec<&OrchPlanSideChat> = chats
+        .iter()
+        .filter(|chat| {
+            chat.decision_id == decision_id
+                && chat.status == "open"
+                && chat.applied_live
+                && active_edit_count(chat) > 0
+                && chat
+                    .base_spec_snapshot
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .collect();
+    live.sort_by(|a, b| {
+        (a.position, a.created_at.as_str()).cmp(&(b.position, b.created_at.as_str()))
+    });
+    live
+}
+
+fn inline_overlay_fingerprint(chats: &[&OrchPlanSideChat]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    chats.len().hash(&mut hasher);
+    for chat in chats {
+        chat.id.hash(&mut hasher);
+        chat.position.hash(&mut hasher);
+        chat.question_id.hash(&mut hasher);
+        chat.section_heading.hash(&mut hasher);
+        chat.base_spec_snapshot.hash(&mut hasher);
+        chat.edits.len().hash(&mut hasher);
+        for edit in &chat.edits {
+            edit.id.hash(&mut hasher);
+            edit.undone.hash(&mut hasher);
+            edit.spec_edits.len().hash(&mut hasher);
+            for se in &edit.spec_edits {
+                se.section_heading.hash(&mut hasher);
+            }
+            edit.question_updates.len().hash(&mut hasher);
+            for qu in &edit.question_updates {
+                qu.id.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn build_inline_overlay(
+    chats: &[&OrchPlanSideChat],
+    text: &str,
+    title: &str,
+) -> Option<PlanInlineOverlay> {
+    let base_text = chats.first()?.base_spec_snapshot.as_ref()?.clone();
+    let diff = diff_plan_documents(Some(&base_text), text, Some(title));
+    let sections = group_plan_display_sections(&diff.sections);
+    let mut touched_sections: HashMap<String, Vec<String>> = HashMap::new();
+    let mut touched_questions: HashMap<String, Vec<String>> = HashMap::new();
+
+    for chat in chats {
+        let mut mapped_any_section = false;
+        for edit in active_side_chat_edits(chat) {
+            for spec_edit in &edit.spec_edits {
+                if let Some(heading) = spec_edit
+                    .section_heading
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                {
+                    if let Some(sec) = find_display_section_by_heading(&sections, heading) {
+                        push_unique(touched_sections.entry(sec.id.clone()).or_default(), &chat.id);
+                        mapped_any_section = true;
+                    }
+                } else {
+                    let needle = spec_edit.after.trim();
+                    if !needle.is_empty() {
+                        if let Some(sec) = sections.iter().find(|s| {
+                            s.status != PlanSectionStatus::Unchanged && s.body.contains(needle)
+                        }) {
+                            push_unique(
+                                touched_sections.entry(sec.id.clone()).or_default(),
+                                &chat.id,
+                            );
+                            mapped_any_section = true;
+                        }
+                    }
+                }
+            }
+            for q_update in &edit.question_updates {
+                if let Some(qid) = q_update
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    push_unique(
+                        touched_questions.entry(qid.to_string()).or_default(),
+                        &chat.id,
+                    );
+                }
+            }
+        }
+        if !mapped_any_section {
+            if let Some(heading) = chat
+                .section_heading
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+            {
+                if let Some(sec) = find_display_section_by_heading(&sections, heading) {
+                    push_unique(touched_sections.entry(sec.id.clone()).or_default(), &chat.id);
+                }
+            }
+        }
+        if let Some(qid) = chat
+            .question_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            push_unique(
+                touched_questions.entry(qid.to_string()).or_default(),
+                &chat.id,
+            );
+        }
+    }
+
+    Some(PlanInlineOverlay {
+        base_text,
+        diff,
+        sections,
+        touched_sections,
+        touched_questions,
+    })
 }
 
 fn anchored_decisions(
@@ -194,6 +390,22 @@ impl AppState {
             })
     }
 
+    pub(crate) fn refresh_plan_view_if_active(&mut self, decision_id: &str) {
+        let matches_selected = self
+            .selected_deck_card()
+            .is_some_and(|card| card.decision_id.as_deref() == Some(decision_id));
+        let matches_loaded = self.features.cards.plan_view.as_ref().is_some_and(|view| {
+            self.decision_by_id(decision_id)
+                .and_then(|dec| self.plan_artifact(&dec.id, &dec.task_id))
+                .is_some_and(|art| art.id == view.artifact_id)
+        });
+        if matches_selected || matches_loaded {
+            if let Some(decision) = self.decision_by_id(decision_id).cloned() {
+                self.refresh_plan_view(&decision.id, &decision.task_id, &decision.title);
+            }
+        }
+    }
+
     pub(crate) fn refresh_plan_view(&mut self, decision_id: &str, task_id: &str, title: &str) {
         let Some(artifact) = self.plan_artifact(decision_id, task_id) else {
             self.features.cards.plan_view = None;
@@ -217,12 +429,15 @@ impl AppState {
             .decision_by_id(decision_id)
             .map(|decision| plan_questions(decision).into_iter().cloned().collect())
             .unwrap_or_default();
+        let live_chats = live_inline_chats(&self.features.chats.plan_side_chats, decision_id);
+        let inline_fingerprint = inline_overlay_fingerprint(&live_chats);
         let shown = self.features.cards.plan_view.as_ref();
         if shown.is_some_and(|view| {
             view.artifact_id == artifact.id
                 && view.text == text
                 && view.previous == previous
                 && view.questions == questions
+                && view.inline_fingerprint == inline_fingerprint
         }) {
             self.mark_replied_sections(decision_id);
             return;
@@ -234,6 +449,7 @@ impl AppState {
         );
         let sections = group_plan_display_sections(&diff.sections);
         let anchored = anchored_decisions(&sections, &questions);
+        let inline_overlay = build_inline_overlay(&live_chats, text, title);
         self.features.cards.plan_view = Some(PlanDocumentView {
             questions,
             anchored,
@@ -249,6 +465,8 @@ impl AppState {
                 Vec::new()
             },
             previous,
+            inline_overlay,
+            inline_fingerprint,
         });
         self.mark_replied_sections(decision_id);
     }

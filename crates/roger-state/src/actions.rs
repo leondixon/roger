@@ -32,7 +32,9 @@ impl AppState {
                 if let ApiCommand::Plan(
                     PlanCommand::SetSideChatModel { chat_id, .. }
                     | PlanCommand::MergeSideChat { chat_id, .. }
-                    | PlanCommand::DiscardSideChat { chat_id, .. },
+                    | PlanCommand::DiscardSideChat { chat_id, .. }
+                    | PlanCommand::RevertSideChat { chat_id, .. }
+                    | PlanCommand::SettleSideChat { chat_id, .. },
                 ) = command.as_ref()
                 {
                     let target = StreamTarget::PlanSideChat {
