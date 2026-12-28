@@ -1218,48 +1218,99 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
             } else {
                 blend(base_bg, tokens.text_primary, 0.045)
             };
-            let inset_v = if crew_highlight.is_some() { 1.0 } else { 0.0 };
-            let fade_strip = |alpha: f32, w: f32| {
-                Element::container(Role::Region)
-                    .with_style(LayoutStyle::default().w(w).h_full().shrink(0.0))
-                    .with_background(fade_bg.with_alpha(alpha))
+    let mut overlay = if section == ThreadDockSection::Queued {
+                let mut actions = row_actions;
+                let pill_shadow = Shadow {
+                    offset_x: 0.0,
+                    offset_y: 2.0,
+                    blur: 10.0,
+                    spread: 2.0,
+                    color: tokens.shadow_pop,
+                };
+                let pill_surface = blend(base_bg, tokens.text_primary, 0.06);
+                if let Some(first) = actions.first_mut() {
+                    let active = ctx.is_hovered(&format!("task-start-{}", task.id))
+                        || ctx.is_focused(&format!("task-start-{}", task.id));
+                    first.background = Some(blend(
+                        base_bg,
+                        tokens.warning,
+                        if active { 0.26 } else { 0.18 },
+                    ));
+                    first.shadow = Some(pill_shadow);
+                }
+                if let Some(second) = actions.get_mut(1) {
+                    let active = ctx.is_hovered(&format!("task-end-{}", task.id))
+                        || ctx.is_focused(&format!("task-end-{}", task.id));
+                    second.background = Some(if active {
+                        tokens.bg_surface_hover
+                    } else {
+                        pill_surface
+                    });
+                    second.border = Some(Border::new(1.0, tokens.border_subtle));
+                    second.shadow = Some(Shadow {
+                        offset_x: 0.0,
+                        offset_y: 2.0,
+                        blur: 8.0,
+                        spread: 1.0,
+                        color: tokens.shadow_pop,
+                    });
+                }
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(0.0),
+                                Some(4.0),
+                                Some(0.0),
+                                None,
+                            ))
+                            .gap(2.0)
+                            .align(Align::Center),
+                    )
+                    .children(actions)
+            } else {
+                let fade_strip = |alpha: f32, w: f32| {
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(w).h(22.0).shrink(0.0))
+                        .with_background(fade_bg.with_alpha(alpha))
+                };
+                Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .pos_absolute(AbsoluteInset::new(
+                                Some(0.0),
+                                Some(3.0),
+                                Some(0.0),
+                                None,
+                            ))
+                            .align(Align::Center),
+                    )
+                    .child(fade_strip(0.08, 2.0))
+                    .child(fade_strip(0.23, 2.0))
+                    .child(fade_strip(0.38, 2.0))
+                    .child(fade_strip(0.54, 2.0))
+                    .child(fade_strip(0.69, 2.0))
+                    .child(fade_strip(0.85, 2.0))
+                    .child(fade_strip(0.96, 1.0))
+                    .child(
+                        Element::row(Role::Region)
+                            .with_style(
+                                LayoutStyle::row()
+                                    .h(22.0)
+                                    .padding(Edges::new(0.0, 0.0, 0.0, 3.0))
+                                    .gap(1.0)
+                                    .align(Align::Center),
+                            )
+                            .with_background(fade_bg)
+                            .with_radii(roger_core::CornerRadii {
+                                tl: 0.0,
+                                tr: tokens.radius_sm,
+                                br: tokens.radius_sm,
+                                bl: 0.0,
+                            })
+                            .children(row_actions),
+                    )
             };
-            let mut overlay = Element::row(Role::Region)
-                .with_style(
-                    LayoutStyle::row()
-                        .pos_absolute(AbsoluteInset::new(
-                            Some(inset_v),
-                            Some(inset_v),
-                            Some(inset_v),
-                            None,
-                        ))
-                        .align(Align::Stretch),
-                )
-                .child(fade_strip(0.08, 2.0))
-                .child(fade_strip(0.23, 2.0))
-                .child(fade_strip(0.38, 2.0))
-                .child(fade_strip(0.54, 2.0))
-                .child(fade_strip(0.69, 2.0))
-                .child(fade_strip(0.85, 2.0))
-                .child(fade_strip(0.96, 1.0))
-                .child(
-                    Element::row(Role::Region)
-                        .with_style(
-                            LayoutStyle::row()
-                                .h_full()
-                                .padding(Edges::new(0.0, 3.0, 0.0, 3.0))
-                                .gap(1.0)
-                                .align(Align::Center),
-                        )
-                        .with_background(fade_bg)
-                        .with_radii(roger_core::CornerRadii {
-                            tl: 0.0,
-                            tr: tokens.radius_sm,
-                            br: tokens.radius_sm,
-                            bl: 0.0,
-                        })
-                        .children(row_actions),
-                );
             if hover_t < 0.999 {
                 overlay = overlay.with_effects(hover_t, 0.0, 0.0);
             }
