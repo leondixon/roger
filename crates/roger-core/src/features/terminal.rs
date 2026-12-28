@@ -34,6 +34,12 @@ pub enum TerminalAction {
         at: Point,
         modifiers: Modifiers,
     },
+    PointerMove {
+        id: String,
+        at: Point,
+        modifiers: Modifiers,
+    },
+    PointerLeave(String),
     Wheel {
         id: String,
         dy: f32,

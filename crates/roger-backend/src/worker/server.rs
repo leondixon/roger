@@ -579,6 +579,7 @@ impl WorkerServerState {
             cached_project_ids,
             supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
             supports_projectless_tasks: true,
+            supports_terminal: false,
             worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname),
             os: Some(std::env::consts::OS.to_string()),
@@ -621,6 +622,7 @@ impl WorkerServerState {
             active_slots,
             max_slots: WORKER_SAFETY_CAP_TURNS,
             active_task_ids,
+            open_terminals: 0,
             load: Some(snap.load),
         };
 

@@ -124,6 +124,8 @@ pub struct WorkerCapabilities {
     #[serde(default)]
     pub supports_projectless_tasks: bool,
     #[serde(default)]
+    pub supports_terminal: bool,
+    #[serde(default)]
     pub worker_version: Option<String>,
     #[serde(default)]
     pub hostname: Option<String>,
@@ -235,6 +237,8 @@ pub struct WorkerTelemetry {
     pub max_slots: u32,
     #[serde(default)]
     pub active_task_ids: Vec<String>,
+    #[serde(default)]
+    pub open_terminals: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<WorkerLoad>,
 }

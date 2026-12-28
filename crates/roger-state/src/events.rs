@@ -531,6 +531,7 @@ impl AppState {
                 Some(card) => self.receive_worker_pair_card(*card),
                 None => self.forget_worker_pair_card(&update.card_id),
             },
+            OrchEvent::TerminalCardUpdated { .. } => {}
             OrchEvent::TaskTestRunUpdated { task_id, run } => self.receive_run(task_id, run),
             OrchEvent::WakeupStatus { text } => {
                 if let (true, Some(line)) = (

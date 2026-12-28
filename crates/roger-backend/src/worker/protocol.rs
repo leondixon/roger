@@ -695,3 +695,138 @@ pub fn normalize_tailscale_url(raw: &str) -> Result<String, String> {
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
+
+fn default_terminal_cols() -> u16 {
+    80
+}
+
+fn default_terminal_rows() -> u16 {
+    24
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerCreateTerminalReq {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default = "default_terminal_cols")]
+    pub cols: u16,
+    #[serde(default = "default_terminal_rows")]
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerCreateTerminalResp {
+    pub id: String,
+    pub account: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorkerTerminalHubMsg {
+    Resize { cols: u16, rows: u16 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorkerTerminalWorkerMsg {
+    Attached {
+        replay_bytes: usize,
+    },
+    Exit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        reason: roger_protocol::TerminalEndReason,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerSetRuntimeEnvReq {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerSetRuntimeEnvResp {
+    pub ok: bool,
+    pub name: String,
+}
+
+pub fn validate_runtime_env_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("Environment variable name must be 1 to 128 characters".to_string());
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err("Environment variable name is required".to_string());
+    };
+    if !(first.is_ascii_uppercase() || first == '_')
+        || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(
+            "Environment variable name must use uppercase letters, digits, and underscores"
+                .to_string(),
+        );
+    }
+    const FORBIDDEN_PREFIXES: &[&str] = &["ROGER_", "LD_", "DYLD_"];
+    const FORBIDDEN_NAMES: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "SHELL",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "PYTHONPATH",
+        "NODE_OPTIONS",
+        "RUBYOPT",
+        "PERL5OPT",
+    ];
+    if FORBIDDEN_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+        || FORBIDDEN_NAMES.contains(&trimmed)
+    {
+        return Err(format!(
+            "Environment variable '{trimmed}' cannot be set from a terminal card"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn is_encrypted_or_local_worker_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() == "https" {
+        return true;
+    }
+    if parsed.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".ts.net") {
+        return true;
+    }
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host_clean.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() {
+            return true;
+        }
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                o[0] == 100 && (64..=127).contains(&o[1])
+            }
+            std::net::IpAddr::V6(v6) => {
+                let s = v6.segments();
+                s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+            }
+        };
+    }
+    false
+}

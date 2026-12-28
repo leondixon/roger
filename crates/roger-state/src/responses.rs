@@ -767,7 +767,13 @@ impl AppState {
             }
             RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
             RunReply::TerminalInput(_)
-            | RunReply::ResizeTerminal(_) => {}
+            | RunReply::ResizeTerminal(_)
+            | RunReply::ListTerminalCards(_)
+            | RunReply::CreateTerminalCard(_)
+            | RunReply::StartTerminalCard(_)
+            | RunReply::EndTerminalCard(_)
+            | RunReply::CloseTerminalCard(_)
+            | RunReply::HandOverTerminalEnv(_) => {}
             RunReply::HeartbeatSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::DeleteTerminal(_) => {
                 if let RunCommand::DeleteTerminal { id } = command {

@@ -1,13 +1,15 @@
-use roger_protocol::SlackChannel;
+use roger_protocol::{SlackChannel, TerminalTarget};
 use serde::{Deserialize, Serialize};
 
 mod hold;
 mod mcp;
 mod results;
+mod terminal;
 mod worker_pair;
 pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
+pub use terminal::TerminalCardAction;
 pub use worker_pair::WorkerPairCardAction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +155,11 @@ pub enum CardsAction {
         card_id: String,
         action: WorkerPairCardAction,
     },
+    TerminalCard {
+        card_id: String,
+        action: TerminalCardAction,
+    },
+    OpenTerminalForTarget(TerminalTarget),
     UpdatePlan(String),
     SetBuildModel {
         decision_id: String,

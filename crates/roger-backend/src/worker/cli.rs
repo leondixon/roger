@@ -31,6 +31,12 @@ pub struct WorkerConfigFile {
     pub max_heavy_commands: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_dir: Option<PathBuf>,
+    #[serde(default = "default_allow_terminals")]
+    pub allow_terminals: bool,
+}
+
+fn default_allow_terminals() -> bool {
+    true
 }
 
 fn default_max_tasks() -> u32 {
@@ -240,6 +246,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         max_concurrent_tasks: default_max_tasks(),
         max_heavy_commands: default_max_heavy(),
         source_dir: None,
+        allow_terminals: true,
     };
     save_config(&config_path, &cfg)?;
 

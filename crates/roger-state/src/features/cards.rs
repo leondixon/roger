@@ -342,6 +342,7 @@ impl AppState {
             CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
             CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
+            CardsAction::TerminalCard { .. } | CardsAction::OpenTerminalForTarget(_) => {}
         }
         None
     }

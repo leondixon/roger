@@ -421,6 +421,7 @@ pub struct AcpSessionManager {
     available_commands: AvailableCommandsMap,
     command_probe_locks: CommandProbeLocksMap,
     limits_changed: Arc<Notify>,
+    runtime_env: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl AcpSessionManager {
@@ -445,7 +446,36 @@ impl AcpSessionManager {
             available_commands: Arc::new(RwLock::new(HashMap::new())),
             command_probe_locks: Arc::new(Mutex::new(HashMap::new())),
             limits_changed: Arc::new(Notify::new()),
+            runtime_env: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub fn set_runtime_env(&self, name: impl Into<String>, value: impl Into<String>) {
+        if let Ok(mut guard) = self.runtime_env.write() {
+            guard.insert(name.into(), value.into());
+        }
+    }
+
+    pub fn runtime_env_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .runtime_env
+            .read()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
+    pub fn runtime_env_snapshot(&self) -> HashMap<String, String> {
+        self.runtime_env
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub async fn detach_idle_chat(&self, chat_id: &str) {
+        let mut locked = self.lock_sessions().await;
+        let _ = locked.detach_if_idle(chat_id, Duration::ZERO, Instant::now());
     }
 
     pub fn limits_changed(&self) -> Arc<Notify> {
@@ -2080,6 +2110,10 @@ impl AcpSessionManager {
         let session_meta = delegates_to_builders.then(|| claude_builder_session_meta(&builder));
         if delegates_to_builders {
             cmd.env("CLAUDE_CODE_SUBAGENT_MODEL", &builder.model);
+        }
+
+        for (k, v) in self.runtime_env_snapshot() {
+            cmd.env(k, v);
         }
 
         // Apply explicit per-agent environment overrides last

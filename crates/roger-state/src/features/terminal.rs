@@ -289,6 +289,7 @@ impl AppState {
                 self.features.terminal.sessions.get_mut(&id)?.mounted = false;
                 None
             }
+            TerminalAction::PointerMove { .. } | TerminalAction::PointerLeave(_) => None,
         }
     }
 
