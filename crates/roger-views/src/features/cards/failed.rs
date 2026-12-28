@@ -1,5 +1,7 @@
 use super::model_flag;
-use super::shell::{body, checkout_progress_section, footer, head, heading, prose, CardButton};
+use super::shell::{
+    body, checkout_progress_section, footer, head, heading, markdown, CardButton,
+};
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
@@ -168,28 +170,12 @@ pub fn build_failed_card(
         );
     }
 
-    let summary = strip_status_refs(task.latest_summary.trim()).into_owned();
-    if !summary.is_empty() && summary != error_text {
-        content = content.child(
-            prose(summary, 13.0, FontWeight::Regular, tokens.text_secondary).with_selectable(
-                Selectable {
-                    key: format!("failed-summary:{id}"),
-                    brk: BlockBreak::Paragraph,
-                    ..Selectable::default()
-                },
-            ),
-        );
+    let summary = task.latest_summary.trim();
+    if !summary.is_empty() && strip_status_refs(summary) != error_text {
+        content = content.child(markdown(ctx, &format!("failed-summary:{id}"), summary, Some(id)));
     } else if !task.goal.trim().is_empty() {
-        let goal = strip_status_refs(task.goal.trim()).into_owned();
-        content = content.child(
-            prose(goal, 12.5, FontWeight::Regular, tokens.text_muted).with_selectable(
-                Selectable {
-                    key: format!("failed-goal:{id}"),
-                    brk: BlockBreak::Paragraph,
-                    ..Selectable::default()
-                },
-            ),
-        );
+        let key = format!("failed-goal:{id}");
+        content = content.child(markdown(ctx, &key, task.goal.trim(), Some(id)));
     }
 
     let retrying = ctx.state.is_loading(TaskCommand::Resume {

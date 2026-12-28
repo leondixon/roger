@@ -584,6 +584,7 @@ fn orbit25_cache_is_deterministic_and_fast_at_retina() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "the frame budget is set for Metal on macOS")]
 fn offscreen_render_gpu_only_reuses_target_and_caches_static_frames() {
     let mut offscreen = OffscreenRenderer::new().expect("Metal offscreen init");
     let bg = Color::parse_css("#08090a").unwrap();
