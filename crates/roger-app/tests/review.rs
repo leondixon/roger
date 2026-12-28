@@ -1664,7 +1664,7 @@ const total: number = 1;
                 "The worker's branch could not be brought back: Worker export-bundle failed".into(),
             );
         }
-        let mut app = harness(showing(finished, changes()));
+        let mut app = harness(showing_in(with_test_results(), finished, changes()));
         let tree = app.render_frame().unwrap().ui_tree;
 
         let labels: Vec<&str> = tree.nodes.iter().map(|node| node.label.as_str()).collect();
