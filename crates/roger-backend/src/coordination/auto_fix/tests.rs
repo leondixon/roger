@@ -458,6 +458,19 @@ async fn errors_from_a_fix_thread_are_ignored() {
 }
 
 #[tokio::test]
+async fn setup_errors_are_ignored() {
+    let f = fixture(Setup::GitProject).await;
+    let response = f
+        .report(&json!({
+            "source": "alert",
+            "message": "Thread failed Claude Code is signed out. Open setup to fix it."
+        }))
+        .await;
+    assert_eq!(response["outcome"], "ignored");
+    assert!(f.tasks().is_empty());
+}
+
+#[tokio::test]
 async fn cancelling_a_fix_thread_mutes_its_error() {
     let f = fixture(Setup::GitProject).await;
     let started = f.report(&error("boom")).await;
