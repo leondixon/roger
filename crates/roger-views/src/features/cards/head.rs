@@ -909,6 +909,7 @@ mod tests {
     use roger_core::{AccentName, ThemeMode};
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "measures with macOS system fonts")]
     fn slack_approval_head_stays_single_line_at_1440_and_wraps_at_1100() {
         let tokens = crate::resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
         let widths = [
