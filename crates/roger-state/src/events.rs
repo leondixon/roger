@@ -535,6 +535,12 @@ impl AppState {
                 Some(card) => self.receive_terminal_card(*card),
                 None => self.forget_terminal_card(&update.card_id),
             },
+            OrchEvent::VaultCardUpdated { update } => match update.card {
+                Some(card) if card.status == VaultCardStatus::Pending => {
+                    self.receive_vault_card(*card);
+                }
+                _ => self.forget_vault_card(&update.card_id),
+            },
             OrchEvent::TaskTestRunUpdated { task_id, run } => self.receive_run(task_id, run),
             OrchEvent::WakeupStatus { text } => {
                 if let (true, Some(line)) = (

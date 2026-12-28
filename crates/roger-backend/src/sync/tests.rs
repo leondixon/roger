@@ -982,6 +982,7 @@ async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
 

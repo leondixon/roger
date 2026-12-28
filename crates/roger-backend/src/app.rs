@@ -2,6 +2,7 @@ use crate::coordination::auto_fix::AutoFix;
 use crate::coordination::orchestrator::pair_card::WorkerPairCards;
 use crate::coordination::orchestrator::terminal_card::TerminalCards;
 use crate::coordination::orchestrator::test_runner::TaskTestRunner;
+use crate::coordination::orchestrator::vault_cards::VaultCardStore;
 use crate::coordination::orchestrator::OrchestratorCoordinator;
 use crate::coordination::sandbox::SandboxManager;
 use crate::db::Database;
@@ -18,6 +19,7 @@ use crate::runtime::acp_manager::{AcpSessionManager, SessionTokenStore};
 use crate::runtime::agent_registry::AgentRegistry;
 use crate::runtime::agent_updates::AgentUpdateService;
 use crate::sync::SyncService;
+use crate::vault::VaultBroker;
 use crate::workspace::terminal::TerminalManager;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,6 +60,8 @@ pub struct AppState {
     pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
     pub worker_pair_cards: WorkerPairCards,
     pub terminal_cards: TerminalCards,
+    pub vault: VaultBroker,
+    pub vault_cards: VaultCardStore,
     pub data_dir: PathBuf,
     pub port: u16,
     pub hub_identity: HubIdentity,
@@ -93,6 +97,8 @@ impl AppState {
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
         let worker_pair_cards = WorkerPairCards::open(&data_dir, mcp.secrets().clone());
         let terminal_cards = TerminalCards::open(&data_dir, crate::sandbox_mode::enabled());
+        let vault = VaultBroker::open(&data_dir, mcp.secrets().clone());
+        let vault_cards = VaultCardStore::open(&data_dir);
         let external = ExternalIntegrations::with_data_dir_and_urls(
             data_dir.clone(),
             crate::sandbox_mode::integration_urls(),
@@ -129,6 +135,8 @@ impl AppState {
             workers: Arc::new(crate::coordination::orchestrator::nodes::WorkerNodeManager::new()),
             worker_pair_cards,
             terminal_cards,
+            vault,
+            vault_cards,
             data_dir,
             port,
             sync: Arc::new(SyncService::new(&hub_identity.machine_id)),

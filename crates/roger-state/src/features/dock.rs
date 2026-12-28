@@ -127,7 +127,8 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 | DeckCardKind::Reply
                 | DeckCardKind::McpSetup
                 | DeckCardKind::WorkerPair
-                | DeckCardKind::Terminal => continue,
+                | DeckCardKind::Terminal
+                | DeckCardKind::VaultSecret => continue,
             };
             steps.entry(task_id).or_insert(step);
         }

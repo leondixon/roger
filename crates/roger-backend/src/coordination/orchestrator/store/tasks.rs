@@ -96,6 +96,7 @@ pub struct UpdateOrchTaskParams {
     pub node_id: Option<Option<String>>,
     pub requested_node_id: Option<Option<String>>,
     pub remote_branch_sha: Option<Option<String>>,
+    pub vault_secret_keys: Option<Vec<String>>,
     pub preserve_updated_at: bool,
 }
 
@@ -173,7 +174,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
        AND (w.released_at IS NULL OR w.outcome = 'merged_pending_reload')
      ORDER BY w.created_at DESC, w.rowid DESC
      LIMIT 1),
-    repo_id");
+    repo_id,
+    vault_secret_keys_json");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -200,6 +202,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let verification_failures_on_slot: u32 = r.get::<_, Option<i64>>(53)?.unwrap_or(0).max(0) as u32;
     let is_writer_int: i64 = r.get::<_, Option<i64>>(54)?.unwrap_or(0);
     let autofix_link_json: Option<String> = r.get(55)?;
+    let vault_secret_keys_json: String = r.get::<_, Option<String>>(57)?.unwrap_or_default();
     Ok(OrchTask {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -265,6 +268,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         requested_node_id: r.get(47)?,
         remote_branch_sha: r.get(48)?,
         node_name: r.get(49)?,
+        vault_secret_keys: serde_json::from_str(&vault_secret_keys_json).unwrap_or_default(),
     })
 }
 
@@ -736,8 +740,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
             }
         }
         conn.execute(
-            "INSERT INTO orch_tasks (id, title, goal, status, project_id, repo_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?23, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            "INSERT INTO orch_tasks (id, title, goal, status, project_id, repo_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json, vault_secret_keys_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?23, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22, '[]')",
             params![
                 id,
                 title,
@@ -1021,6 +1025,17 @@ fn update_task_on(
     if let Some(remote_branch_sha) = patch.remote_branch_sha {
         task.remote_branch_sha = opt_trimmed(remote_branch_sha.as_deref());
     }
+    if let Some(vault_secret_keys) = patch.vault_secret_keys {
+        let mut deduped = Vec::new();
+        for raw in vault_secret_keys {
+            if let Ok(valid) = crate::vault::validate_vault_key(&raw) {
+                if !deduped.contains(&valid) {
+                    deduped.push(valid);
+                }
+            }
+        }
+        task.vault_secret_keys = deduped;
+    }
     if matches!(
         task.status,
         OrchTaskStatus::Cancelled | OrchTaskStatus::Completed | OrchTaskStatus::Running | OrchTaskStatus::Failed
@@ -1038,10 +1053,12 @@ fn update_task_on(
     let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
     let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
     let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
+    let vault_secret_keys_json =
+        serde_json::to_string(&task.vault_secret_keys).map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39
+         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40
          WHERE id = ?20",
         params![
             task.status.as_str(),
@@ -1082,7 +1099,8 @@ fn update_task_on(
             task.base_routing_slot.map(|s| s.as_str()),
             task.slot_escalation_reason,
             task.verification_failures_on_slot as i64,
-            if task.is_writer { 1i64 } else { 0i64 }
+            if task.is_writer { 1i64 } else { 0i64 },
+            vault_secret_keys_json
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -1333,6 +1351,40 @@ pub fn append_source_task_id(
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(updated)
+    })
+}
+
+pub fn add_task_vault_secret_key(
+    db: &Database,
+    task_id: &str,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let valid_key = crate::vault::validate_vault_key(key)?;
+    db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT vault_secret_keys_json FROM orch_tasks WHERE id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(raw) = raw else {
+            return Err(format!("Task '{task_id}' not found"));
+        };
+        let mut keys: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        if !keys.iter().any(|existing| existing == &valid_key) {
+            keys.push(valid_key);
+            let encoded = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "UPDATE orch_tasks SET vault_secret_keys_json = ?2, updated_at = ?3 WHERE id = ?1",
+                params![task_id, encoded, now_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(keys)
     })
 }
 

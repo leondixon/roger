@@ -249,6 +249,14 @@ pub(crate) async fn serve(config: ServeConfig) {
     if let Err(e) = coordination::orchestrator::reset_interrupted_plan_side_chats(&state.db) {
         eprintln!("[orchestrator] failed to reset interrupted plan side chats: {e}");
     }
+    let active_task_ids: std::collections::HashSet<String> =
+        coordination::orchestrator::store::list_tasks(&state.db, None, None, None)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.settled_as().is_none())
+            .map(|t| t.id)
+            .collect();
+    state.vault.drops().sweep_orphan_drops(&active_task_ids);
     state.workers.spawn_supervisor(state.clone());
     let startup_state = state.clone();
     let shutdown_state = state.clone();

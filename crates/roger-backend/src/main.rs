@@ -13,6 +13,7 @@ mod server;
 mod slack_server_tests;
 mod sync;
 mod setup;
+mod vault;
 mod worker;
 mod workspace;
 

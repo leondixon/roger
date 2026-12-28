@@ -4,7 +4,7 @@ use crate::worker::protocol::{
 };
 use crate::workspace::terminal::{
     default_shell, pty_left_canonical_mode, resolve_cwd, run_pty_batch_reader, set_pty_size,
-    spawn_pty_shell, terminate_pid_tree, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
+    spawn_pty_shell_with_env, terminate_pid_tree, MAX_SCROLLBACK_BYTES, PROMPT_WAIT_LIMIT,
 };
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::StatusCode;
@@ -214,12 +214,12 @@ impl WorkerTerminalManager {
         let rows = req.rows.clamp(2, 200);
         let cwd = resolve_cwd(None);
 
-        let (master_fd, read_fd, mut child) = spawn_pty_shell(&cwd, cols, rows)
+        let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, &[])
             .map_err(WorkerTerminalError::Internal)?;
         let child_pid = child.id();
-        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_shell`.
+        // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_shell_with_env`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
-        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell`.
+        // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell_with_env`.
         let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let now = Instant::now();
