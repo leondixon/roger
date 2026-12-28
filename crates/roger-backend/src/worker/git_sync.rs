@@ -531,6 +531,46 @@ pub async fn sync_origin(
     Ok(WorkerRepoSyncResp { refs, origin })
 }
 
+pub async fn push_branch_to_origin_in_repo(
+    repo_path: &Path,
+    branch: &str,
+) -> Result<WorkerPushBranchResp, String> {
+    let valid_branch = validate_branch_name(branch)?;
+    if !is_thread_branch(valid_branch) {
+        return Err(format!(
+            "Refusing to push non-thread branch '{valid_branch}'"
+        ));
+    }
+    if !repo_path.is_dir()
+        || run_git_cmd(Some(repo_path), &["rev-parse", "--git-dir"], 10)
+            .await
+            .is_err()
+    {
+        return Err(format!("Git repository missing at '{}'", repo_path.display()));
+    }
+    run_git_cmd(Some(repo_path), &["remote", "get-url", "origin"], 10)
+        .await
+        .map_err(|_| format!("Repository at '{}' has no origin remote", repo_path.display()))?;
+
+    let branch_ref = format!("refs/heads/{valid_branch}");
+    let commit_spec = format!("{branch_ref}^{{commit}}");
+    let pushed_sha = run_git_cmd(Some(repo_path), &["rev-parse", "--verify", &commit_spec], 10)
+        .await
+        .map_err(|e| format!("Branch '{valid_branch}' not found in repo: {e}"))?
+        .trim()
+        .to_string();
+
+    let refspec = format!("{branch_ref}:{branch_ref}");
+    run_git_cmd(
+        Some(repo_path),
+        &["push", "--force-with-lease", "origin", &refspec],
+        GIT_TRANSFER_TIMEOUT_SECS,
+    )
+    .await?;
+
+    Ok(WorkerPushBranchResp { pushed_sha })
+}
+
 pub async fn push_branch_to_origin(
     data_dir: &Path,
     project_id: &str,
@@ -547,27 +587,7 @@ pub async fn push_branch_to_origin(
     if !bare.is_dir() || run_git_cmd(Some(&bare), &["rev-parse", "--git-dir"], 10).await.is_err() {
         return Err(format!("Bare mirror missing for project '{id}'"));
     }
-    run_git_cmd(Some(&bare), &["remote", "get-url", "origin"], 10)
-        .await
-        .map_err(|_| format!("Bare mirror for project '{id}' has no origin remote"))?;
-
-    let branch_ref = format!("refs/heads/{valid_branch}");
-    let commit_spec = format!("{branch_ref}^{{commit}}");
-    let pushed_sha = run_git_cmd(Some(&bare), &["rev-parse", "--verify", &commit_spec], 10)
-        .await
-        .map_err(|e| format!("Branch '{valid_branch}' not found in mirror: {e}"))?
-        .trim()
-        .to_string();
-
-    let refspec = format!("{branch_ref}:{branch_ref}");
-    run_git_cmd(
-        Some(&bare),
-        &["push", "--force-with-lease", "origin", &refspec],
-        GIT_TRANSFER_TIMEOUT_SECS,
-    )
-    .await?;
-
-    Ok(WorkerPushBranchResp { pushed_sha })
+    push_branch_to_origin_in_repo(&bare, valid_branch).await
 }
 
 pub async fn apply_bundle(
@@ -738,6 +758,155 @@ pub async fn ensure_task_worktree(
     }
 
     Ok(wt_path)
+}
+
+pub async fn ensure_task_worktree_from_checkout(
+    data_dir: &Path,
+    checkout_path: &Path,
+    repo_slug: &str,
+    branch: &str,
+    base_branch: Option<&str>,
+    base_sha: &str,
+    github_token: Option<&str>,
+) -> Result<PathBuf, String> {
+    let valid_branch = validate_branch_name(branch)?;
+    if !checkout_path.is_dir()
+        || run_git_cmd(Some(checkout_path), &["rev-parse", "--git-dir"], 10)
+            .await
+            .is_err()
+    {
+        return Err(format!(
+            "Checkout path '{}' is not a valid git repository",
+            checkout_path.display()
+        ));
+    }
+    let wt_path = worktree_path(data_dir, repo_slug, valid_branch)?;
+    if wt_path.join(".git").exists()
+        && run_git_cmd(Some(&wt_path), &["rev-parse", "--show-toplevel"], 10)
+            .await
+            .is_ok()
+    {
+        return Ok(wt_path);
+    }
+
+    // why: sync_existing_checkout only fast-forwards when clean, preserving any uncommitted user files.
+    let _ = roger_workspace::checkout::sync_existing_checkout(
+        checkout_path,
+        base_branch,
+        github_token,
+    )
+    .await;
+
+    if let Some(parent) = wt_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let _ = run_git_cmd(Some(checkout_path), &["worktree", "prune"], 10).await;
+    if wt_path.exists() {
+        let _ = fs::remove_dir_all(&wt_path);
+    }
+
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let branch_ref = format!("refs/heads/{valid_branch}");
+    let branch_exists = run_git_cmd(
+        Some(checkout_path),
+        &["show-ref", "--verify", "--quiet", &branch_ref],
+        10,
+    )
+    .await
+    .is_ok();
+
+    if branch_exists {
+        let checked_out_branch = run_git_cmd(
+            Some(checkout_path),
+            &["symbolic-ref", "--short", "HEAD"],
+            10,
+        )
+        .await
+        .ok()
+        .map(|s| s.trim().to_string());
+        if checked_out_branch.as_deref() == Some(valid_branch) {
+            run_git_cmd(
+                Some(checkout_path),
+                &["worktree", "add", "--detach", "--force", &wt_str, valid_branch],
+                GIT_TRANSFER_TIMEOUT_SECS,
+            )
+            .await?;
+        } else {
+            run_git_cmd(
+                Some(checkout_path),
+                &["worktree", "add", "--force", &wt_str, valid_branch],
+                GIT_TRANSFER_TIMEOUT_SECS,
+            )
+            .await?;
+        }
+    } else {
+        let start_ref = resolve_checkout_start_ref(checkout_path, base_branch, base_sha).await?;
+        run_git_cmd(
+            Some(checkout_path),
+            &[
+                "worktree",
+                "add",
+                "-b",
+                valid_branch,
+                &wt_str,
+                &start_ref,
+            ],
+            GIT_TRANSFER_TIMEOUT_SECS,
+        )
+        .await?;
+    }
+
+    let seed_src = find_seed_source_worktree(checkout_path, &wt_path)
+        .await
+        .unwrap_or_else(|| checkout_path.to_path_buf());
+    crate::workspace::cargo_seed::seed(&seed_src, &wt_path).await;
+
+    Ok(wt_path)
+}
+
+async fn resolve_checkout_start_ref(
+    checkout_path: &Path,
+    base_branch: Option<&str>,
+    base_sha: &str,
+) -> Result<String, String> {
+    let trimmed_sha = base_sha.trim();
+    if !trimmed_sha.is_empty() {
+        let valid_sha = validate_commit_ish(trimmed_sha)?;
+        let spec = format!("{valid_sha}^{{commit}}");
+        if run_git_cmd(Some(checkout_path), &["cat-file", "-e", &spec], 10)
+            .await
+            .is_ok()
+        {
+            return Ok(valid_sha.to_string());
+        }
+    }
+    if let Some(branch) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(valid_b) = validate_branch_name(branch) {
+            let remote_ref = format!("refs/remotes/origin/{valid_b}");
+            if run_git_cmd(
+                Some(checkout_path),
+                &["show-ref", "--verify", "--quiet", &remote_ref],
+                10,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(remote_ref);
+            }
+            let local_ref = format!("refs/heads/{valid_b}");
+            if run_git_cmd(
+                Some(checkout_path),
+                &["show-ref", "--verify", "--quiet", &local_ref],
+                10,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(local_ref);
+            }
+        }
+    }
+    Ok("HEAD".to_string())
 }
 
 pub async fn worktree_head_and_dirty(worktree_dir: &Path) -> (Option<String>, bool) {
@@ -932,15 +1101,13 @@ pub async fn export_task_bundle(
     .await
 }
 
-pub async fn cleanup_worktree(
+pub async fn cleanup_worktree_in_repo(
     data_dir: &Path,
-    project_id: &str,
+    repo_path: &Path,
     branch: &str,
 ) -> Result<(), String> {
-    let id = validate_project_id(project_id)?;
     let valid_branch = validate_branch_name(branch)?;
-    let bare = repo_dir(data_dir, &id)?;
-    if !bare.is_dir() {
+    if !repo_path.is_dir() {
         return Ok(());
     }
 
@@ -948,25 +1115,27 @@ pub async fn cleanup_worktree(
     let canon_root = fs::canonicalize(&worktrees_root).ok();
     let target_ref = format!("refs/heads/{valid_branch}");
 
-    if let Ok(list) = run_git_cmd(Some(&bare), &["worktree", "list", "--porcelain"], 15).await {
+    if let Ok(list) = run_git_cmd(Some(repo_path), &["worktree", "list", "--porcelain"], 15).await {
         let mut cur_path: Option<PathBuf> = None;
         let mut cur_branch: Option<String> = None;
         for line in list.lines().chain(std::iter::once("")) {
             if line.is_empty() {
                 if cur_branch.as_deref() == Some(target_ref.as_str()) {
                     if let Some(wt_path) = cur_path.take() {
-                        let p_str = wt_path.to_string_lossy().to_string();
-                        let _ = run_git_cmd(
-                            Some(&bare),
-                            &["worktree", "remove", "--force", &p_str],
-                            GIT_LOCAL_TIMEOUT_SECS,
-                        )
-                        .await;
-                        if wt_path.exists() {
-                            if let (Some(root), Ok(canon_wt)) =
-                                (canon_root.as_ref(), fs::canonicalize(&wt_path))
-                            {
-                                if canon_wt.starts_with(root) && canon_wt != *root {
+                        let is_managed_wt = canon_root
+                            .as_ref()
+                            .zip(fs::canonicalize(&wt_path).ok())
+                            .is_some_and(|(root, canon)| canon.starts_with(root) && canon != *root);
+                        if is_managed_wt {
+                            let p_str = wt_path.to_string_lossy().to_string();
+                            let _ = run_git_cmd(
+                                Some(repo_path),
+                                &["worktree", "remove", "--force", &p_str],
+                                GIT_LOCAL_TIMEOUT_SECS,
+                            )
+                            .await;
+                            if wt_path.exists() {
+                                if let Ok(canon_wt) = fs::canonicalize(&wt_path) {
                                     let _ = fs::remove_dir_all(&canon_wt);
                                 }
                             }
@@ -985,19 +1154,29 @@ pub async fn cleanup_worktree(
         }
     }
 
-    let _ = run_git_cmd(Some(&bare), &["worktree", "prune"], 10).await;
+    let _ = run_git_cmd(Some(repo_path), &["worktree", "prune"], 10).await;
     if run_git_cmd(
-        Some(&bare),
+        Some(repo_path),
         &["show-ref", "--verify", "--quiet", &target_ref],
         10,
     )
     .await
     .is_ok()
     {
-        let _ = run_git_cmd(Some(&bare), &["branch", "-D", valid_branch], 10).await;
+        let _ = run_git_cmd(Some(repo_path), &["branch", "-D", valid_branch], 10).await;
     }
 
     Ok(())
+}
+
+pub async fn cleanup_worktree(
+    data_dir: &Path,
+    project_id: &str,
+    branch: &str,
+) -> Result<(), String> {
+    let id = validate_project_id(project_id)?;
+    let bare = repo_dir(data_dir, &id)?;
+    cleanup_worktree_in_repo(data_dir, &bare, branch).await
 }
 
 pub fn read_worktree_file(worktree_dir: &Path, rel_path: &str) -> Result<String, String> {
@@ -1675,6 +1854,54 @@ mod tests {
         fs::write(&stale, b"stale").unwrap();
         cleanup_stale_temp_bundles(&worker_data);
         assert!(!stale.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn worktree_from_normal_checkout_preserves_dirty_user_files() {
+        let root = std::env::temp_dir().join(format!("roger-gs-norm-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, src_work, _base_sha) = setup_fake_origin(&root).await;
+        let worker_data = root.join("worker");
+        let checkout = root.join("coding/myrepo");
+
+        let origin_str = origin_bare.to_string_lossy().to_string();
+        let checkout_str = checkout.to_string_lossy().to_string();
+        run_git_cmd(None, &["clone", &origin_str, &checkout_str], 20)
+            .await
+            .unwrap();
+
+        fs::write(checkout.join("README.md"), "user dirty edit\n").unwrap();
+        let v2_sha = commit_and_push(&src_work, "upstream.txt", "from origin\n", "upstream").await;
+
+        let wt = ensure_task_worktree_from_checkout(
+            &worker_data,
+            &checkout,
+            "myrepo",
+            "roger/from-checkout",
+            Some("main"),
+            &v2_sha,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "user dirty edit\n"
+        );
+        assert!(wt.join("upstream.txt").is_file());
+
+        cleanup_worktree_in_repo(&worker_data, &checkout, "roger/from-checkout")
+            .await
+            .unwrap();
+        assert!(!wt.exists());
+        assert!(checkout.is_dir());
+        assert_eq!(
+            fs::read_to_string(checkout.join("README.md")).unwrap(),
+            "user dirty edit\n"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
