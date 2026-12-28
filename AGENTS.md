@@ -27,4 +27,4 @@ scripts/lint-boundaries.py
 - **No new code comments.** `scripts/lint-comments.py` fails on Rust comments (doc comments included) added since `main`; only `// SAFETY:`, license headers, and `why:` pass. Apply the same rule to other languages.
 - After changing `crates/roger-backend/sandbox-client`, run `scripts/build-sandbox-client.sh` (needs `bun`) and commit the rebuilt `client.js`.
 
-[README.md](README.md) describes the crates and how they fit together. For agent-readable domain boundaries, sub-domain wiring, and event flows, see [docs/domain.md](docs/domain.md), [docs/event.md](docs/event.md), and `docs/domains/<domain>/sub-domains.md`.
+[README.md](README.md) describes the crates and how they fit together. For agent-readable domain boundaries, sub-domain wiring, and event flows, see [docs/domain.md](docs/domain.md), [docs/event.md](docs/event.md), and `docs/domains/<domain>/domain.md`, which links down to `<sub-domain>/domain.md`. After editing them, run `scripts/domain-map.py --check`; `scripts/domain-map.py --out <file>` builds the drill-down map to publish as a `design` artifact.
