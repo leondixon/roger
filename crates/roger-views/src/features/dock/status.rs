@@ -742,18 +742,37 @@ fn badge_text(compute: Option<&ComputeSnapshot>, metrics: &[Metric; 3]) -> Strin
     format!("{}/{} slots", c.active_tasks, c.max_concurrent_tasks)
 }
 
-fn worker_summary(workers: &[WorkerNodeView]) -> Option<(usize, String)> {
+struct WorkerSummary {
+    online: usize,
+    outdated: usize,
+    text: String,
+}
+
+fn is_worker_online(worker: &WorkerNodeView) -> bool {
+    matches!(
+        worker.status,
+        WorkerNodeStatus::Online | WorkerNodeStatus::Degraded
+    )
+}
+
+fn worker_has_version_mismatch(worker: &WorkerNodeView) -> bool {
+    worker.update_available
+        || worker
+            .capabilities
+            .worker_version
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|version| !version.is_empty() && version != env!("CARGO_PKG_VERSION"))
+}
+
+fn worker_summary(workers: &[WorkerNodeView]) -> Option<WorkerSummary> {
     if workers.is_empty() {
         return None;
     }
-    let online = workers
+    let online = workers.iter().filter(|w| is_worker_online(w)).count();
+    let outdated = workers
         .iter()
-        .filter(|w| {
-            matches!(
-                w.status,
-                WorkerNodeStatus::Online | WorkerNodeStatus::Degraded
-            )
-        })
+        .filter(|w| is_worker_online(w) && worker_has_version_mismatch(w))
         .count();
     let (active, max) = workers.iter().fold((0, 0), |(active, max), w| {
         (
@@ -761,7 +780,11 @@ fn worker_summary(workers: &[WorkerNodeView]) -> Option<(usize, String)> {
             max + effective_worker_max_slots(w),
         )
     });
-    Some((online, format!("{online} online · {active}/{max} remote")))
+    Some(WorkerSummary {
+        online,
+        outdated,
+        text: format!("{online} online · {active}/{max} remote"),
+    })
 }
 
 fn toggle_compute() -> UiAction {
@@ -992,9 +1015,12 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         );
     }
     section = section.child(trigger);
-    if let Some((online, text)) = worker_summary(&ctx.state.workers) {
+    if let Some(workers) = worker_summary(&ctx.state.workers) {
         let hovered = ctx.is_hovered("dock-workers-pill");
-        let dot_color = if online > 0 {
+        let mismatch = workers.outdated > 0;
+        let dot_color = if mismatch {
+            tokens.warning
+        } else if workers.online > 0 {
             tokens.success
         } else {
             tokens.text_muted
@@ -1004,45 +1030,74 @@ pub(super) fn compute(dock: &Dock<'_, '_>) -> Element {
         } else {
             tokens.text_secondary
         };
-        section = section.child(
-            Element::row(Role::Button)
-                .with_test_id("dock-workers-pill")
-                .with_label(format!("Worker nodes: {text}"))
-                .with_action(toggle_compute())
-                .with_focusable(true)
-                .with_cursor(CursorKind::Pointer)
-                .with_tooltip(format!("Worker nodes: {text}"))
-                .with_style(
-                    LayoutStyle::row()
-                        .w_full()
-                        .padding(Edges::xy(7.0, 4.0))
-                        .gap(5.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .with_background(if hovered {
-                    tokens.bg_surface_hover
-                } else {
-                    tokens.bg_surface.with_alpha(0.78)
-                })
-                .with_border(Border::new(
-                    1.0,
-                    if hovered {
-                        tokens.border_medium
-                    } else {
-                        tokens.border_subtle
-                    },
-                ))
-                .with_radius(tokens.radius_sm)
-                .child(
-                    Element::container(Role::Region)
-                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                        .with_background(dot_color)
-                        .with_radius(2.5),
-                )
-                .child(Element::icon(IconKind::Server, ink, 10.0))
-                .child(label(text, 10.0, FontWeight::Medium, ink).ellipsis()),
-        );
+        let icon_color = if mismatch { tokens.warning } else { ink };
+        let bg = if mismatch {
+            tokens.warning.with_alpha(if hovered { 0.16 } else { 0.10 })
+        } else if hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_surface.with_alpha(0.78)
+        };
+        let border = if mismatch {
+            tokens.warning.with_alpha(if hovered { 0.52 } else { 0.36 })
+        } else if hovered {
+            tokens.border_medium
+        } else {
+            tokens.border_subtle
+        };
+        let full_label = if mismatch {
+            format!(
+                "Worker nodes: {} · {} outdated (version mismatch)",
+                workers.text, workers.outdated
+            )
+        } else {
+            format!("Worker nodes: {}", workers.text)
+        };
+        let mut pill = Element::row(Role::Button)
+            .with_test_id("dock-workers-pill")
+            .with_label(full_label.clone())
+            .with_action(toggle_compute())
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_tooltip(full_label)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(7.0, 4.0))
+                    .gap(5.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(tokens.radius_sm)
+            .child(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                    .with_background(dot_color)
+                    .with_radius(2.5),
+            )
+            .child(Element::icon(IconKind::Server, icon_color, 10.0))
+            .child(
+                label(workers.text, 10.0, FontWeight::Medium, ink)
+                    .ellipsis()
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+            );
+        if mismatch {
+            pill = pill.child(
+                Element::row(Role::Badge)
+                    .with_style(LayoutStyle::row().padding(Edges::xy(5.0, 1.0)).shrink(0.0))
+                    .with_background(tokens.warning.with_alpha(0.16))
+                    .with_radius(999.0)
+                    .child(label(
+                        format!("{} outdated", workers.outdated),
+                        9.5,
+                        FontWeight::SemiBold,
+                        tokens.warning,
+                    )),
+            );
+        }
+        section = section.child(pill);
     }
     section.children(popover(
         ctx.ui,
@@ -1292,43 +1347,60 @@ fn compute_panel(
                     )),
             );
         for worker in &ctx.state.workers {
-            let color = match worker.status {
-                WorkerNodeStatus::Online => tokens.success,
-                WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
-                WorkerNodeStatus::Offline => tokens.danger,
-                WorkerNodeStatus::Unknown => tokens.text_muted,
+            let mismatch = is_worker_online(worker) && worker_has_version_mismatch(worker);
+            let color = if mismatch {
+                tokens.warning
+            } else {
+                match worker.status {
+                    WorkerNodeStatus::Online => tokens.success,
+                    WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => tokens.warning,
+                    WorkerNodeStatus::Offline => tokens.danger,
+                    WorkerNodeStatus::Unknown => tokens.text_muted,
+                }
             };
             let telemetry = &worker.telemetry;
-            worker_inner = worker_inner.child(
-                Element::row(Role::Region)
-                    .with_label(worker.name.clone())
-                    .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
-                    .child(
-                        Element::container(Role::Region)
-                            .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
-                            .with_background(color)
-                            .with_radius(2.5),
-                    )
-                    .child(label(
-                        worker.name.clone(),
-                        10.0,
-                        FontWeight::Medium,
-                        tokens.text_primary,
-                    ))
-                    .child(spacer())
-                    .child(label(
-                        format!(
-                            "{}/{} · {}%/{}%",
-                            telemetry.active_slots,
-                            effective_worker_max_slots(worker),
-                            clamp_pct(telemetry.cpu_pct),
-                            clamp_pct(telemetry.ram_pct)
-                        ),
-                        10.0,
-                        FontWeight::Regular,
-                        tokens.text_muted,
-                    )),
-            );
+            let mut row = Element::row(Role::Region)
+                .with_label(worker.name.clone())
+                .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(5.0).h(5.0).shrink(0.0))
+                        .with_background(color)
+                        .with_radius(2.5),
+                )
+                .child(label(
+                    worker.name.clone(),
+                    10.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                ));
+            if mismatch {
+                row = row.child(
+                    Element::row(Role::Badge)
+                        .with_tooltip("Worker build or version does not match hub")
+                        .with_style(LayoutStyle::row().padding(Edges::xy(4.0, 1.0)).shrink(0.0))
+                        .with_background(tokens.warning.with_alpha(0.14))
+                        .with_radius(999.0)
+                        .child(label(
+                            "Outdated",
+                            9.0,
+                            FontWeight::SemiBold,
+                            tokens.warning,
+                        )),
+                );
+            }
+            worker_inner = worker_inner.child(row.child(spacer()).child(label(
+                format!(
+                    "{}/{} · {}%/{}%",
+                    telemetry.active_slots,
+                    effective_worker_max_slots(worker),
+                    clamp_pct(telemetry.cpu_pct),
+                    clamp_pct(telemetry.ram_pct)
+                ),
+                10.0,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )));
         }
         workers_block = workers_block.child(worker_inner);
         panel = panel.child(workers_block);

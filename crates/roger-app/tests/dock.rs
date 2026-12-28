@@ -382,6 +382,52 @@ fn usage_and_load_are_shown_and_can_be_changed() {
 }
 
 #[test]
+fn workers_pill_surfaces_version_mismatch_for_online_workers_only() {
+    let mut state = with_usage_and_load();
+    state.workers.push(WorkerNodeView {
+        id: "w2".into(),
+        name: "offline-mini".into(),
+        status: WorkerNodeStatus::Offline,
+        update_available: true,
+        ..Default::default()
+    });
+    let mut app = harness(state.clone());
+    let clean_tree = app.dump_tree().unwrap();
+    assert!(
+        clean_tree.contains("Worker nodes: 1 online · 1/4 remote"),
+        "{clean_tree}"
+    );
+    assert!(!clean_tree.contains("outdated"), "{clean_tree}");
+    assert!(!clean_tree.contains("version mismatch"), "{clean_tree}");
+
+    state.workers[0].update_available = true;
+    let mut app = harness(state.clone());
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-workers-pill", "label_contains": "1 outdated" },
+            { "op": "assert_node", "test_id": "dock-workers-pill", "label_contains": "version mismatch" },
+            { "op": "click", "test_id": "dock-workers-pill" },
+            { "op": "wait", "seconds": 1 }
+        ]),
+    );
+    let popover_tree = app.dump_tree().unwrap();
+    assert!(popover_tree.contains("Outdated"), "{popover_tree}");
+    shots(&mut app, "dock-workers-mismatch");
+
+    state.workers[0].update_available = false;
+    state.workers[0].capabilities.worker_version = Some("0.0.1-old".into());
+    let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "dock-workers-pill", "label_contains": "1 outdated" },
+            { "op": "assert_node", "test_id": "dock-workers-pill", "label_contains": "version mismatch" }
+        ]),
+    );
+}
+
+#[test]
 fn claude_usage_defaults_missing_5h_window_to_100_percent() {
     let mut state = loaded();
     state.features.settings.claude_usage = Some(AntigravityUsageResponse {
