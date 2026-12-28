@@ -4,7 +4,7 @@ pub mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::app::AppState;
+use crate::app::{AppState, AuthContext};
 use axum::{
     routing::post,
     Router,
@@ -26,6 +26,16 @@ pub fn router() -> Router<AppState> {
                 .get(protocol::method_not_allowed_response)
                 .delete(protocol::method_not_allowed_response),
         )
+}
+
+fn redact_agent_args(state: &AppState, auth: &AuthContext, mut args: Value) -> Value {
+    if let AuthContext::AgentSession(info) = auth {
+        state
+            .session_tokens
+            .redactor_for_chat(&info.chat_id)
+            .redact_json(&mut args);
+    }
+    args
 }
 
 pub use roger_runtime::acp_transport::ChatMcpProfile;

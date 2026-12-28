@@ -1046,6 +1046,7 @@ pub async fn handle_orchestrator_mcp(
         Box::pin(async move {
             if let Some(answer) = crate::sync::away_tool(&state, &name, &args).await {
                 return match answer {
+            let args = super::redact_agent_args(&state, &auth, args);
                     Ok(done) => ToolOutput::ok_json(&done),
                     Err(e) => ToolOutput::err(e),
                 };

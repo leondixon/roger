@@ -409,6 +409,16 @@ async fn proxy_handler(
     .await
     .unwrap_or_default();
 
+    // why: an external server may be a legitimate receiver of the key, but the hub stores what it gets.
+    let body = match task_id.as_deref() {
+        Some(chat_id) if !uri.path().starts_with("/mcp/external/") => proxy
+            .session_tokens
+            .redactor_for_chat(chat_id)
+            .redact_body(&body)
+            .unwrap_or(body),
+        _ => body,
+    };
+
     let req_id = format!("mcp_{}", Uuid::new_v4().simple());
     let (resp_tx, resp_rx) = oneshot::channel();
     {

@@ -18,6 +18,7 @@ use crate::build_team::{self, ClaudeBuilder};
 use crate::engine_errors;
 use crate::provider_limits::{self, ClaudeUsageUpdate, LimitObservation, LimitProvider};
 use crate::providers;
+use crate::secret_redactor::{SecretRedactor, StreamRedactor};
 use roger_workspace::skills::{self, SkillInfo, SkillsResponse};
 use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
 use chrono::Utc;
@@ -29,7 +30,7 @@ use std::env;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
@@ -55,13 +56,35 @@ pub struct SessionTokenInfo {
 #[derive(Clone, Default)]
 pub struct SessionTokenStore {
     tokens: Arc<RwLock<HashMap<String, SessionTokenInfo>>>,
+    secrets: Arc<RwLock<HashMap<String, SecretRedactor>>>,
 }
 
 impl SessionTokenStore {
     pub fn new() -> Self {
         Self {
             tokens: Arc::new(RwLock::new(HashMap::new())),
+            secrets: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    // why: never dropped on revoke, since a rotated value may still be in the agent's context.
+    pub fn remember_secrets<'a>(
+        &self,
+        chat_id: &str,
+        secrets: impl IntoIterator<Item = (&'a String, &'a String)>,
+    ) {
+        let mut guard = self.secrets.write().unwrap_or_else(PoisonError::into_inner);
+        let known = guard.entry(chat_id.to_string()).or_default();
+        *known = known.with(secrets);
+    }
+
+    pub fn redactor_for_chat(&self, chat_id: &str) -> SecretRedactor {
+        self.secrets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(chat_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn mint(&self, chat_id: &str, provider_id: &str, workspace_dir: &str) -> SessionTokenInfo {
@@ -383,6 +406,85 @@ struct PendingPermission {
     tx: oneshot::Sender<PermissionDecisionReq>,
 }
 
+fn redact_event(redactor: &SecretRedactor, event: &mut AcpStreamEvent) {
+    match event {
+        AcpStreamEvent::Delta(text)
+        | AcpStreamEvent::Thought(text)
+        | AcpStreamEvent::Error(text) => {
+            redactor.redact_string(text);
+        }
+        AcpStreamEvent::ToolCall(call) => {
+            redactor.redact_string(&mut call.title);
+            for value in [&mut call.input, &mut call.output].into_iter().flatten() {
+                redactor.redact_json(value);
+            }
+            if let Some(diff) = &mut call.diff {
+                redactor.redact_string(diff);
+            }
+        }
+        AcpStreamEvent::Plan(entries) => {
+            for entry in entries {
+                redactor.redact_string(&mut entry.content);
+            }
+        }
+        AcpStreamEvent::Usage(_) => {}
+    }
+}
+
+fn redact_permission(redactor: &SecretRedactor, event: &mut PermissionRequestEvent) {
+    redactor.redact_string(&mut event.title);
+    redactor.redact_string(&mut event.kind);
+    for option in &mut event.options {
+        redactor.redact_string(&mut option.name);
+    }
+}
+
+async fn relay_redacted(
+    secrets: SessionTokenStore,
+    chat_id: String,
+    mut rx: mpsc::Receiver<AcpStreamEvent>,
+    tx: mpsc::Sender<AcpStreamEvent>,
+) {
+    let mut message = StreamRedactor::default();
+    let mut thought = StreamRedactor::default();
+    loop {
+        let next = rx.recv().await;
+        let finished = next.is_none();
+        let redactor = secrets.redactor_for_chat(&chat_id);
+        let ready = match next {
+            Some(AcpStreamEvent::Delta(chunk)) => {
+                let text = message.push(&redactor, chunk);
+                [None, (!text.is_empty()).then_some(AcpStreamEvent::Delta(text)), None]
+            }
+            Some(AcpStreamEvent::Thought(chunk)) => {
+                let text = thought.push(&redactor, chunk);
+                [(!text.is_empty()).then_some(AcpStreamEvent::Thought(text)), None, None]
+            }
+            Some(usage @ AcpStreamEvent::Usage(_)) => [None, None, Some(usage)],
+            mut boundary => {
+                if let Some(event) = &mut boundary {
+                    redact_event(&redactor, event);
+                }
+                let thought_tail = thought.flush(&redactor);
+                let message_tail = message.flush(&redactor);
+                [
+                    (!thought_tail.is_empty()).then_some(AcpStreamEvent::Thought(thought_tail)),
+                    (!message_tail.is_empty()).then_some(AcpStreamEvent::Delta(message_tail)),
+                    boundary,
+                ]
+            }
+        };
+        for event in ready.into_iter().flatten() {
+            if tx.send(event).await.is_err() {
+                return;
+            }
+        }
+        if finished {
+            return;
+        }
+    }
+}
+
 type LiveSessions = HashMap<SessionKey, Arc<Mutex<LiveAcpSession>>>;
 
 pub struct LockedSessions<'a> {
@@ -509,6 +611,10 @@ impl AcpSessionManager {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn redactor_for_chat(&self, chat_id: &str) -> SecretRedactor {
+        self.session_tokens.redactor_for_chat(chat_id)
     }
 
     pub async fn detach_idle_chat(&self, chat_id: &str) {
@@ -1257,6 +1363,31 @@ impl AcpSessionManager {
         req: AcpTurnRequest,
         fallback_recap: Option<String>,
         tx: mpsc::Sender<AcpStreamEvent>,
+        cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        let chat_id = req.chat_id.clone();
+        self.session_tokens
+            .remember_secrets(&chat_id, &req.env_overrides);
+        let (raw_tx, raw_rx) = mpsc::channel(64);
+        // why: a task of its own, so held text still reaches `tx` if the turn is dropped.
+        let relay = tokio::spawn(relay_redacted(
+            self.session_tokens.clone(),
+            chat_id.clone(),
+            raw_rx,
+            tx,
+        ));
+        let result = self.run_turn(req, fallback_recap, raw_tx, cancel_rx).await;
+        relay
+            .await
+            .map_err(|e| format!("Agent output relay failed: {e}"))?;
+        result.map_err(|e| self.redactor_for_chat(&chat_id).redact(&e).into_owned())
+    }
+
+    async fn run_turn(
+        &self,
+        req: AcpTurnRequest,
+        fallback_recap: Option<String>,
+        tx: mpsc::Sender<AcpStreamEvent>,
         mut cancel_rx: oneshot::Receiver<()>,
     ) -> Result<(), String> {
         let is_orchestration = req.agent_id.eq_ignore_ascii_case("orchestration");
@@ -1895,7 +2026,7 @@ impl AcpSessionManager {
                         }
                     } else {
                         let perm_id = format!("perm-{}", Uuid::new_v4());
-                        let perm_event = PermissionRequestEvent {
+                        let mut perm_event = PermissionRequestEvent {
                             id: perm_id.clone(),
                             chat_id: req.chat_id.clone(),
                             agent_id: agent_cfg.id.clone(),
@@ -1905,6 +2036,10 @@ impl AcpSessionManager {
                             options: options.clone(),
                             created_at: Utc::now().to_rfc3339(),
                         };
+                        redact_permission(
+                            &self.redactor_for_chat(&req.chat_id),
+                            &mut perm_event,
+                        );
 
                         let (perm_tx, perm_rx) = oneshot::channel::<PermissionDecisionReq>();
                         {
@@ -2169,7 +2304,9 @@ impl AcpSessionManager {
             cmd.env("CLAUDE_CODE_SUBAGENT_MODEL", &builder.model);
         }
 
-        for (k, v) in self.runtime_env_snapshot() {
+        let runtime_env = self.runtime_env_snapshot();
+        self.session_tokens.remember_secrets(chat_id, &runtime_env);
+        for (k, v) in runtime_env {
             cmd.env(k, v);
         }
 
@@ -3782,6 +3919,59 @@ mod tests {
         );
         assert!(
             with_builder["claudeCode"]["options"]["agents"][CLAUDE_BUILDER_AGENT].is_object()
+        );
+    }
+
+    #[tokio::test]
+    async fn held_stream_text_is_flushed_in_order_around_tool_calls() {
+        let secrets = SessionTokenStore::new();
+        let env = BTreeMap::from([("FAKE_KEY".to_string(), "fake-value-123456".to_string())]);
+        secrets.remember_secrets("chat-relay", &env);
+        let (raw_tx, raw_rx) = mpsc::channel(64);
+        let (tx, mut rx) = mpsc::channel(64);
+        let relay = tokio::spawn(relay_redacted(secrets, "chat-relay".into(), raw_rx, tx));
+
+        let call = ToolCallRecord {
+            id: "tc-1".into(),
+            title: "echo fake-value-123456".into(),
+            diff: Some("+fake-value-123456".into()),
+            ..parse_tool_call_record(&json!({}), true)
+        };
+        for event in [
+            AcpStreamEvent::Delta("key: fake-val".into()),
+            AcpStreamEvent::Thought("think fake-value-".into()),
+            AcpStreamEvent::Delta("ue-123456 and fake".into()),
+            AcpStreamEvent::Thought("123456 then f".into()),
+            AcpStreamEvent::ToolCall(call),
+            AcpStreamEvent::Delta("done fake-value".into()),
+        ] {
+            raw_tx.send(event).await.unwrap();
+        }
+        drop(raw_tx);
+        relay.await.unwrap();
+
+        let mut seen = Vec::new();
+        while let Some(event) = rx.recv().await {
+            seen.push(match event {
+                AcpStreamEvent::Delta(t) => format!("text:{t}"),
+                AcpStreamEvent::Thought(t) => format!("thought:{t}"),
+                AcpStreamEvent::ToolCall(c) => format!("tool:{}:{}", c.title, c.diff.unwrap()),
+                other => format!("{other:?}"),
+            });
+        }
+        assert_eq!(
+            seen,
+            [
+                "text:key: ",
+                "thought:think ",
+                "text:[secret:FAKE_KEY] and ",
+                "thought:[secret:FAKE_KEY] then ",
+                "thought:f",
+                "text:fake",
+                "tool:echo [secret:FAKE_KEY]:+[secret:FAKE_KEY]",
+                "text:done ",
+                "text:fake-value",
+            ]
         );
     }
 }
