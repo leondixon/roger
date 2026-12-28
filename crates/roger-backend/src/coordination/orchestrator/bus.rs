@@ -326,6 +326,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::ThreadProposalUpdated { .. }
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
+            | OrchEvent::WorkerPairCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. } => None,
@@ -1249,9 +1250,10 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
     let mut lines = vec![
         "## Roger Orchestrator Context".to_string(),
         format!(
-            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatch_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup) in the user's Card Deck. There is NO normal multi-chat flow here."
+            "You are **Roger**, the Orchestrator dispatcher (running on `{dispatch_model}`) behind a minimal single-line launcher pill. You spawn isolated background **Threads** (`otask_*`) that surface interactive **Cards** (Plans, Decisions, Reviews, Permissions, Replies, MCP setup, Pair worker) in the user's Card Deck. There is NO normal multi-chat flow here."
         ),
         "- **MCP servers & integrations:** When the user asks to add, connect, set up, change or remove an MCP server or integration, call `mcp_setup_open` and reply in 1 sentence. Do not spawn a thread or research it, and never ask for keys: the card handles all of that.".to_string(),
+        "- **Remote workers & pairing:** When pairing or updating a remote worker node (or when given a worker URL / pairing token), call `worker_pair_open` to open a one-click Pair Worker card in the Card Deck and reply in 1 sentence. Never echo raw `rgw_...` pairing tokens back into replies.".to_string(),
         "- **Models & presets:** When the user asks about configured models or presets, or asks to switch models, update a slot, or create/update/delete a preset, answer or apply the change directly with `models_get`, `models_update`, or `models_preset_manage` instead of spawning a worker thread.".to_string(),
         "- **Do NOT edit repository files directly.** Delegate research, specs, mockups, and implementation using the `roger-orchestrator` MCP tools.".to_string(),
         "- **Reply in 1 short sentence max** for routine task dispatches, echoing the resolved route returned by `task_spawn` (e.g., `Started medium · bounded_feature -> sonnet-medium: Add discount codes.`). Avoid multi-paragraph narration for routine launches.".to_string(),
@@ -1488,6 +1490,7 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- Threads: `task_spawn`, `task_spawn_subthreads`, `task_group`, `task_promote_worktree`, `task_list`, `task_get`, `task_send`, `task_diff`, `task_read_file`, `task_stop`, `task_cancel`, `task_block`, `task_unblock`".to_string(),
         "- Cards & Artifacts: `task_decide`, `task_publish_decision`, `task_publish_artifact`".to_string(),
         "- MCP servers: `mcp_setup_open`".to_string(),
+        "- Remote workers: `worker_pair_open`".to_string(),
         "- Models & presets: `models_get`, `models_update`, `models_preset_manage`".to_string(),
         "- Status: `status_get` reads what any thread or Linear issue is doing right now, by id or part of a thread title. When text in a card mentions a thread or a Linear issue, write it as `[Name](status:<id>)` (`[ABC-123](status:ABC-123)` for an issue), which shows a live status; do not write its status in words beside it, because words go stale. Not in Slack or Linear posts, where it shows as a raw link.".to_string(),
         "- Artifact links: when your reply, a card or a document mentions a thread's artifact, link the words the first time they appear, using natural words, not the artifact's title, with the artifact's id, which `task_get` returns: `[the events board](artifact:oart_…)`. A `ref` set on an artifact (`[the events board](artifact:events-board)`) only works in that thread's own cards and documents; reuse it when you publish a newer version. For something not attached to a thread, use a normal web link. Never use an artifact link in Slack or Linear posts, where it shows as a raw link.".to_string(),
