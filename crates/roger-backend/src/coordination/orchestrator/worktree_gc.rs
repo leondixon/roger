@@ -107,6 +107,9 @@ pub fn find_orphan_worktrees(db: &Database) -> Result<OrphanWorktreeReport, Stri
                 continue;
             }
             let project_dir = project_entry.file_name().to_string_lossy().to_string();
+            if project_dir == crate::worker::server::READONLY_WORKTREES_DIR {
+                continue;
+            }
             if project_path.join(".git").exists() {
                 if !is_referenced(&project_path, &refs) {
                     orphans.push(OrphanWorktreeEntry {
@@ -201,7 +204,51 @@ async fn sweep(state: &AppState, now: SystemTime) -> Result<SweepReport, String>
             Err(Skip::Failed(e)) => report.failed.push(format!("{path}: {e}")),
         }
     }
+    sweep_readonly_worktrees(state, &mut report).await;
     Ok(report)
+}
+
+async fn sweep_readonly_worktrees(state: &AppState, report: &mut SweepReport) {
+    let ro_root = state
+        .db
+        .worktrees_dir
+        .join(crate::worker::server::READONLY_WORKTREES_DIR);
+    if !ro_root.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&ro_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let task_dir = entry.path();
+        if !is_real_dir(&task_dir) {
+            continue;
+        }
+        let task_id = entry.file_name().to_string_lossy().to_string();
+        if state.orchestrator.is_task_active(&task_id).await
+            || state.orchestrator.is_merge_active(&task_id).await
+        {
+            continue;
+        }
+        let removable = match store::get_task(&state.db, &task_id) {
+            Ok(None) => true,
+            Ok(Some(task)) => is_finished(&task),
+            Err(_) => false,
+        };
+        if !removable {
+            continue;
+        }
+        let path = task_dir.to_string_lossy().to_string();
+        match crate::worker::server::cleanup_readonly_worktrees_for_task(
+            &state.db.worktrees_dir,
+            &task_id,
+        )
+        .await
+        {
+            Ok(()) => report.removed.push(path),
+            Err(e) => report.failed.push(format!("{path}: {e}")),
+        }
+    }
 }
 
 fn managed_worktrees(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -219,6 +266,12 @@ fn managed_worktrees(root: &Path) -> Result<Vec<PathBuf>, String> {
     };
     let mut worktrees = Vec::new();
     for project in folders(root)? {
+        if project
+            .file_name()
+            .is_some_and(|n| n == crate::worker::server::READONLY_WORKTREES_DIR)
+        {
+            continue;
+        }
         if !project.join(".git").exists() {
             worktrees.extend(folders(&project)?);
         }
@@ -275,6 +328,11 @@ async fn remove_claimed(
     .map_err(Skip::Failed)?;
 
     for task in &confirmed.owners {
+        let _ = crate::worker::server::cleanup_readonly_worktrees_for_task(
+            &state.db.worktrees_dir,
+            &task.id,
+        )
+        .await;
         let _ = state.acp_manager.evict_chat_sessions(&task.id).await;
         let patch = UpdateOrchTaskParams {
             worktree_path: Some(None),
@@ -838,6 +896,38 @@ async fn prune_orphan_worktrees_at(
         }
     }
 
+    let ro_root = db
+        .worktrees_dir
+        .join(crate::worker::server::READONLY_WORKTREES_DIR);
+    if ro_root.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&ro_root) {
+            for entry in entries.flatten() {
+                let task_dir = entry.path();
+                if !is_real_dir(&task_dir) {
+                    continue;
+                }
+                let task_id = entry.file_name().to_string_lossy().to_string();
+                let removable = match store::get_task(db, &task_id) {
+                    Ok(None) => true,
+                    Ok(Some(task)) => is_finished(&task),
+                    Err(_) => false,
+                };
+                if removable {
+                    let path = task_dir.to_string_lossy().to_string();
+                    match crate::worker::server::cleanup_readonly_worktrees_for_task(
+                        &db.worktrees_dir,
+                        &task_id,
+                    )
+                    .await
+                    {
+                        Ok(()) => removed.push(path),
+                        Err(e) => failed.push(format!("{path}: {e}")),
+                    }
+                }
+            }
+        }
+    }
+
     if db.worktrees_dir.is_dir() {
         let entries =
             std::fs::read_dir(&db.worktrees_dir).map_err(|e| format!("read worktrees dir: {e}"))?;
@@ -1324,5 +1414,146 @@ mod tests {
         assert!(has_live_process_procfs(&proc_root, &worktree));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn multi_repo_readonly_worktree_isolates_and_detects_edits() {
+        let f = Fixture::new().await;
+        let repo_b = f.tmp.join("repo-b");
+        std::fs::create_dir_all(&repo_b).unwrap();
+        run(&repo_b, &["init", "-b", "main"]).await;
+        run(&repo_b, &["config", "user.email", "test@roger.local"]).await;
+        run(&repo_b, &["config", "user.name", "Roger Test"]).await;
+        std::fs::write(repo_b.join("companion.txt"), "original\n").unwrap();
+        run(&repo_b, &["add", "."]).await;
+        run(&repo_b, &["commit", "-m", "init companion"]).await;
+
+        let added_b = f
+            .state
+            .db
+            .add_workspace_repo(
+                &f.project_id,
+                crate::models::WorkspaceRepo {
+                    project_id: f.project_id.clone(),
+                    repo_id: "wrepo_companion".to_string(),
+                    github_repo: Some("acme/companion-repo".to_string()),
+                    remote_url: None,
+                    default_branch: Some("main".to_string()),
+                    is_main: false,
+                    position: 1,
+                    path: repo_b.to_string_lossy().to_string(),
+                },
+            )
+            .unwrap();
+        let project = f.state.db.get_project(&f.project_id).unwrap().unwrap();
+        let repo_a_id = project
+            .repos
+            .iter()
+            .find(|r| r.repo_id != added_b.repo_id)
+            .unwrap()
+            .repo_id
+            .clone();
+
+        let task = store::create_task(
+            &f.state.db,
+            CreateOrchTaskParams {
+                project_id: Some(f.project_id.clone()),
+                repo_id: Some(repo_a_id),
+                title: "Two-repo thread".to_string(),
+                goal: "Inspect companion repo".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let companions = crate::coordination::orchestrator::runner::prepare_readonly_companion_worktrees(
+            &f.state.db.worktrees_dir,
+            &task,
+            Some(&project),
+        )
+        .await;
+        assert_eq!(companions.len(), 1);
+        assert_eq!(companions[0].name, "acme/companion-repo");
+        let ro_path = companions[0].path.clone();
+        assert_eq!(
+            ro_path,
+            f.state
+                .db
+                .worktrees_dir
+                .join("readonly")
+                .join(&task.id)
+                .join(&added_b.repo_id)
+        );
+        assert!(ro_path.join(".git").exists());
+        assert_eq!(
+            std::fs::read_to_string(ro_path.join("companion.txt")).unwrap(),
+            "original\n"
+        );
+
+        let head_ref = git_diff::run_git_with_timeout(
+            &ro_path,
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(head_ref.trim(), "HEAD");
+
+        let reused = crate::coordination::orchestrator::runner::prepare_readonly_companion_worktrees(
+            &f.state.db.worktrees_dir,
+            &task,
+            Some(&project),
+        )
+        .await;
+        assert_eq!(reused.len(), 1);
+        assert_eq!(reused[0].path, ro_path);
+
+        let ctx_note = crate::worker::server::format_readonly_repos_context_note(&companions)
+            .expect("companion note should be formatted");
+        assert!(ctx_note.contains("acme/companion-repo"));
+        assert!(ctx_note.contains(&ro_path.display().to_string()));
+        assert!(ctx_note.contains("not kept"));
+
+        std::fs::write(ro_path.join("companion.txt"), "modified in ro\n").unwrap();
+        std::fs::write(ro_path.join("scratch.txt"), "untracked\n").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(repo_b.join("companion.txt")).unwrap(),
+            "original\n"
+        );
+        assert!(!repo_b.join("scratch.txt").exists());
+        let orig_status = git_diff::run_git_with_timeout(&repo_b, &["status", "--porcelain"], 10)
+            .await
+            .unwrap();
+        assert!(orig_status.trim().is_empty());
+
+        let dirty = crate::worker::server::check_and_reset_readonly_worktrees(&companions).await;
+        assert_eq!(dirty, vec!["acme/companion-repo".to_string()]);
+        let dirty_note = crate::worker::server::format_dirty_readonly_note(&dirty)
+            .expect("dirty note should be generated");
+        assert!(dirty_note.contains("acme/companion-repo"));
+        assert!(dirty_note.contains("not kept"));
+
+        let ro_status_after =
+            git_diff::run_git_with_timeout(&ro_path, &["status", "--porcelain"], 10)
+                .await
+                .unwrap();
+        assert!(ro_status_after.trim().is_empty());
+        assert!(!ro_path.join("scratch.txt").exists());
+
+        assert!(find_orphan_worktrees(&f.state.db).unwrap().orphans.is_empty());
+
+        store::update_task(
+            &f.state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pruned = prune_orphan_worktrees(&f.state.db).await.unwrap();
+        assert!(pruned.failed.is_empty());
+        assert!(!ro_path.exists());
     }
 }

@@ -5,7 +5,7 @@ use crate::mcp::secrets::{write_private, SecretStore};
 use crate::mcp::server::protocol::{arg_bool, arg_required_str, arg_str, ToolOutput};
 use crate::worker::protocol::{
     normalize_tailscale_url, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus, WorkerPairReq,
-    WorkerTelemetry,
+    WorkerSetProjectsRootReq, WorkerTelemetry,
 };
 use axum::{
     body::Bytes,
@@ -71,6 +71,7 @@ pub struct OpenPairCardReq {
     pub pairing_token: Option<String>,
     pub node_id: Option<String>,
     pub auto_sync_configs: bool,
+    pub projects_root: Option<String>,
     pub source_task_id: Option<String>,
     pub source_title: Option<String>,
 }
@@ -151,6 +152,7 @@ impl WorkerPairCards {
             pairing_token,
             node_id,
             auto_sync_configs,
+            projects_root,
             source_task_id,
             source_title,
         } = req;
@@ -166,6 +168,11 @@ impl WorkerPairCards {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let clean_node_id = node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let clean_projects_root = projects_root
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -199,6 +206,9 @@ impl WorkerPairCards {
                 card.token_preview = Some(format_token_preview(token));
             }
             card.auto_sync_configs = auto_sync_configs;
+            if clean_projects_root.is_some() {
+                card.projects_root = clean_projects_root;
+            }
             if source_task_id.is_some() {
                 card.source_task_id = source_task_id;
                 card.source_title = source_title;
@@ -227,6 +237,7 @@ impl WorkerPairCards {
                 has_token,
                 token_preview,
                 auto_sync_configs,
+                projects_root: clean_projects_root,
                 source_task_id,
                 source_title,
                 existing_worker,
@@ -349,6 +360,12 @@ impl WorkerPairCards {
         let normalized_url =
             normalize_tailscale_url(&req.worker_url).map_err(PairCardError::Invalid)?;
         let token = self.resolve_token(card_id, req.pairing_token.as_deref())?;
+        let clean_projects_root = req
+            .projects_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
         {
             let mut cards = self.lock();
@@ -372,6 +389,7 @@ impl WorkerPairCards {
             cards[idx].name = trimmed_name.clone();
             cards[idx].worker_url = normalized_url.clone();
             cards[idx].auto_sync_configs = req.auto_sync_configs;
+            cards[idx].projects_root = clean_projects_root.clone();
             cards[idx].state = WorkerPairCardStatus::Pairing;
             cards[idx].error = None;
             cards[idx].updated_at = Utc::now().to_rfc3339();
@@ -382,6 +400,7 @@ impl WorkerPairCards {
 
         let nodes = state.db.list_worker_nodes().unwrap_or_default();
         let existing = find_existing_worker(&nodes, &normalized_url);
+        let token_for_root = token.clone();
 
         let pair_outcome = if let Some(ref existing_ref) = existing {
             state
@@ -408,6 +427,7 @@ impl WorkerPairCards {
                         auto_sync_configs: req.auto_sync_configs,
                         routing_priority: None,
                         max_slots_override: None,
+                        projects_root: clean_projects_root.clone(),
                     },
                 )
                 .await
@@ -416,6 +436,10 @@ impl WorkerPairCards {
 
         match pair_outcome {
             Ok((view, updated_existing)) => {
+                if let Some(ref root) = clean_projects_root {
+                    forward_projects_root(state, &view.id, &normalized_url, &token_for_root, root)
+                        .await;
+                }
                 let _ = self.secrets.remove(&token_secret_key(card_id));
                 let updated_nodes = state.db.list_worker_nodes().unwrap_or_default();
                 let refreshed_existing = find_existing_worker(&updated_nodes, &normalized_url);
@@ -492,6 +516,7 @@ fn open_from_tool(state: &AppState, auth: &AuthContext, args: &Value) -> Result<
     let pairing_token = arg_str(args, "pairing_token");
     let node_id = arg_str(args, "node_id");
     let auto_sync_configs = arg_bool(args, "auto_sync_configs").unwrap_or(true);
+    let projects_root = arg_str(args, "projects_root");
 
     let (source_task_id, source_title) = match auth {
         AuthContext::AgentSession(info) if info.chat_id.starts_with("otask_") => {
@@ -515,6 +540,7 @@ fn open_from_tool(state: &AppState, auth: &AuthContext, args: &Value) -> Result<
                 pairing_token,
                 node_id,
                 auto_sync_configs,
+                projects_root,
                 source_task_id,
                 source_title,
             },
@@ -727,6 +753,8 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         cpu_model: caps.cpu_model,
         gpu_model: caps.gpu_model,
         gpu_vram_mb: caps.gpu_vram_mb,
+        projects_root: caps.projects_root,
+        repo_paths: caps.repo_paths,
     }
 }
 
@@ -746,5 +774,177 @@ fn to_protocol_telemetry(telemetry: WorkerTelemetry) -> ProtoWorkerTelemetry {
         active_task_ids: telemetry.active_task_ids,
         open_terminals: telemetry.open_terminals,
         load: telemetry.load,
+    }
+}
+
+async fn forward_projects_root(
+    state: &AppState,
+    worker_id: &str,
+    base_url: &str,
+    token: &str,
+    projects_root: &str,
+) {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    else {
+        return;
+    };
+    let url = format!("{}/worker/projects-root", base_url.trim_end_matches('/'));
+    let resp = client
+        .put(&url)
+        .bearer_auth(token)
+        .json(&WorkerSetProjectsRootReq {
+            projects_root: projects_root.to_string(),
+        })
+        .send()
+        .await;
+    let Ok(resp) = resp else {
+        return;
+    };
+    if !resp.status().is_success() {
+        return;
+    }
+    if let Ok(Some(node)) = state.db.get_worker_node(worker_id) {
+        let mut caps = node.capabilities;
+        caps.projects_root = Some(projects_root.to_string());
+        let _ = state.db.update_worker_node_runtime(
+            worker_id,
+            node.status,
+            Some(&caps),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        state.workers.publish_views(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use crate::worker::protocol::{WorkerAgentCapability, WorkerProbeResponse};
+    use axum::http::HeaderMap;
+    use axum::routing::put;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn pair_card_accepts_and_forwards_projects_root() {
+        let tmp = std::env::temp_dir().join(format!("roger-pair-card-root-{}", Uuid::new_v4()));
+        let data = tmp.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let db = Database::open(&data).unwrap();
+        let agents = AgentRegistry::open_in_temp().unwrap();
+        let state = AppState::new_with_data_dir(db, agents, data, 0);
+
+        let token = "rgw_projects_root_test_1234";
+        let received_root: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let received_root_clone = received_root.clone();
+        let mock_app = Router::new()
+            .route(
+                "/worker/probe",
+                get(move |headers: HeaderMap| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != format!("Bearer {token}") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" })))
+                            .into_response();
+                    }
+                    Json(WorkerProbeResponse {
+                        ok: true,
+                        node_id: "wkr_root_01".into(),
+                        worker_version: "0.1.0".into(),
+                        protocol_version: 1,
+                        hostname: "mini-root".into(),
+                        os: "macos".into(),
+                        arch: "aarch64".into(),
+                        target: None,
+                        build_id: None,
+                        commit: None,
+                        can_self_update: Some(false),
+                        can_git_update: Some(false),
+                        capabilities: WorkerCapabilities {
+                            agents: vec![WorkerAgentCapability {
+                                id: "claude".into(),
+                                available: true,
+                                version: Some("1.0.0".into()),
+                                logged_in: true,
+                            }],
+                            max_concurrent_tasks: 4,
+                            max_heavy_commands: 2,
+                            ..Default::default()
+                        },
+                        telemetry: WorkerTelemetry::default(),
+                        synced_config_hash: None,
+                        synced_config_at: None,
+                    })
+                    .into_response()
+                }),
+            )
+            .route(
+                "/worker/projects-root",
+                put(move |Json(req): Json<WorkerSetProjectsRootReq>| {
+                    let received = received_root_clone.clone();
+                    async move {
+                        *received.lock().unwrap() = Some(req.projects_root);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+        let worker_url = format!("http://{addr}");
+
+        let output = state.worker_pair_cards.open_tool(
+            &state,
+            &AuthContext::UiClient,
+            &json!({
+                "name": "Root Mini",
+                "worker_url": worker_url,
+                "pairing_token": token,
+                "auto_sync_configs": false,
+                "projects_root": "~/work"
+            }),
+        );
+        let card_id = match output {
+            ToolOutput::Json(val) => val["card_id"].as_str().unwrap().to_string(),
+            ToolOutput::Error(err) => panic!("unexpected tool error: {err}"),
+        };
+        let cards = state.worker_pair_cards.list(&state);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].projects_root.as_deref(), Some("~/work"));
+
+        let paired = state
+            .worker_pair_cards
+            .pair_card(
+                &state,
+                &card_id,
+                WorkerPairSubmitReq {
+                    name: "Root Mini".into(),
+                    worker_url: worker_url.clone(),
+                    pairing_token: None,
+                    auto_sync_configs: false,
+                    projects_root: Some("~/src".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(paired.projects_root.as_deref(), Some("~/src"));
+        assert_eq!(received_root.lock().unwrap().as_deref(), Some("~/src"));
+
+        let nodes = state.db.list_worker_nodes().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].capabilities.projects_root.as_deref(), Some("~/src"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

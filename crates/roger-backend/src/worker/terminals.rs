@@ -1087,6 +1087,8 @@ mod tests {
             update_target: None,
             source_dir: None,
             allow_terminals: false,
+            config_path: None,
+            projects_root: None,
         };
         let (state_disabled, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
         let app = build_worker_router(state_disabled);
@@ -1162,6 +1164,8 @@ mod tests {
             update_target: Some(target),
             source_dir: None,
             allow_terminals: true,
+            config_path: None,
+            projects_root: None,
         };
         let (state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
         let app = build_worker_router(state.clone());

@@ -1433,6 +1433,8 @@ mod tests {
             update_target: None,
             source_dir: None,
             allow_terminals: true,
+            config_path: None,
+            projects_root: None,
         };
         let (worker_state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
         let worker_app = build_worker_router(worker_state.clone());

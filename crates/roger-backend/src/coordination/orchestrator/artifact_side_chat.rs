@@ -918,6 +918,7 @@ pub(super) async fn api_stream_side_chat(
             project,
             workspace_override,
             branch: task_clone.branch.clone(),
+            extra_dirs: Vec::new(),
             history,
             context_block,
             settings,

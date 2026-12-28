@@ -3,6 +3,7 @@ pub use roger_protocol::{
     WorkerUpdateState, WorkerUpdateStatus,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +96,10 @@ pub struct WorkerCapabilities {
     pub gpu_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_vram_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
+    #[serde(default)]
+    pub repo_paths: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

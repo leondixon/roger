@@ -2,6 +2,24 @@ use crate::common::default_true;
 use crate::RunCommandSpec;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkspaceRepo {
+    pub project_id: String,
+    pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub is_main: bool,
+    #[serde(default)]
+    pub position: i32,
+    #[serde(default)]
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Project {
     pub id: String,
@@ -30,9 +48,46 @@ pub struct Project {
     #[serde(default)]
     pub default_node_id: Option<String>,
     #[serde(default)]
+    pub repos: Vec<WorkspaceRepo>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+impl Project {
+    pub fn main_repo(&self) -> Option<&WorkspaceRepo> {
+        self.repos
+            .iter()
+            .find(|r| r.is_main)
+            .or_else(|| self.repos.first())
+    }
+
+    pub fn repo_by_id(&self, repo_id: &str) -> Option<&WorkspaceRepo> {
+        self.repos.iter().find(|r| r.repo_id == repo_id)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AddWorkspaceRepoReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct UpdateWorkspaceRepoReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_main: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -43,6 +98,8 @@ pub struct CreateProjectReq {
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
     #[serde(default)]
     pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

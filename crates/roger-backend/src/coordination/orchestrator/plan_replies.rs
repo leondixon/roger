@@ -836,6 +836,7 @@ async fn stream_reply_turn(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
         branch: task.branch.clone(),
+        extra_dirs: Vec::new(),
         history,
         context_block,
         settings,

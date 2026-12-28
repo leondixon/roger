@@ -129,6 +129,7 @@ async fn picking_several_items_assigns_each_to_its_own_worktree_thread() {
             name: "repo".into(),
             description: String::new(),
             path: Some(repo.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: Some(true),
             auto_push_on_merge: None,

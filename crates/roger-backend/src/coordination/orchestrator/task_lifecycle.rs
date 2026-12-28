@@ -50,6 +50,8 @@ pub(super) struct SpawnFollowupTaskBody {
     #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
     pub project_id: Option<Option<String>>,
     #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
     pub source_task_ids: Vec<String>,
     /// Titles of the other items being started from the same card.
     #[serde(default)]
@@ -1009,6 +1011,7 @@ pub(super) async fn spawn_followup_task(
             title,
             goal: requested_prompt,
             project_id: target_project_id,
+            repo_id: body.repo_id.clone(),
             branch,
             base_branch,
             worktree_path: None,

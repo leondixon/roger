@@ -27,7 +27,7 @@ fn by_project<'a>(view: &View<'a>) -> Vec<Project<'a>> {
                     live.map_or("", |p| p.name.as_str()),
                     &rule.project_name,
                     &rule.project_id,
-                    "No project",
+                    "No workspace",
                 ]
                 .into_iter()
                 .find(|name| !name.is_empty())
@@ -82,7 +82,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
                     TextSpan::new("Choose ", &copy_style),
                     bold,
                     TextSpan::new(
-                        " on a permission prompt and Roger will stop asking for that exact action in that project.",
+                        " on a permission prompt and Roger will stop asking for that exact action in that workspace.",
                         &copy_style,
                     ),
                 ],
@@ -134,7 +134,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
                     list = list.child(divider(tokens));
                 }
                 let project = if rule.project_name.is_empty() {
-                    "No project"
+                    "No workspace"
                 } else {
                     &rule.project_name
                 };

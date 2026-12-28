@@ -1,9 +1,10 @@
 use super::{is_unique_constraint_error, Database};
-use roger_backend_models::models::{CreateProjectReq, Project, UpdateProjectReq};
+use roger_backend_models::models::{CreateProjectReq, Project, UpdateProjectReq, WorkspaceRepo};
 use roger_backend_models::ticket_prefix::{generate_ticket_prefix, normalize_ticket_prefix, validate_ticket_prefix};
+use roger_workspace::github::{canonical_https_url, parse_github_repo, repo_id_for_github, repo_id_for_local};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use uuid::Uuid;
 
@@ -65,6 +66,21 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS workspace_repos (
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            repo_id TEXT NOT NULL,
+            github_repo TEXT,
+            remote_url TEXT,
+            default_branch TEXT,
+            is_main INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL DEFAULT 0,
+            path TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (project_id, repo_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_workspace_repos_github
+            ON workspace_repos(lower(github_repo));
         ",
     )
     .map_err(|e| format!("init schema: {e}"))
@@ -84,7 +100,63 @@ pub(super) fn ensure_columns(conn: &Connection) -> Result<(), String> {
             ("run_commands_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("default_node_id", "TEXT"),
         ],
+    )?;
+    backfill_workspace_repos(conn)
+}
+
+fn backfill_workspace_repos(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO workspace_repos (project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path)
+         SELECT p.id, 'local-' || p.id, NULL, NULL, p.default_branch, 1, 0, COALESCE(p.path, '')
+         FROM projects p
+         WHERE NOT EXISTS (SELECT 1 FROM workspace_repos r WHERE r.project_id = p.id)",
+        [],
     )
+    .map_err(|e| format!("backfill workspace_repos: {e}"))?;
+    Ok(())
+}
+
+fn map_workspace_repo_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRepo> {
+    Ok(WorkspaceRepo {
+        project_id: r.get(0)?,
+        repo_id: r.get(1)?,
+        github_repo: r.get(2)?,
+        remote_url: r.get(3)?,
+        default_branch: r.get(4)?,
+        is_main: r.get::<_, i64>(5).unwrap_or(0) != 0,
+        position: r.get::<_, i32>(6).unwrap_or(0),
+        path: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+    })
+}
+
+fn load_repos_for_project(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<WorkspaceRepo>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path
+             FROM workspace_repos
+             WHERE project_id = ?1
+             ORDER BY is_main DESC, position ASC, repo_id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![project_id], map_workspace_repo_row)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn attach_main_repo_fields(project: &mut Project, repos: Vec<WorkspaceRepo>) {
+    if let Some(main) = repos.iter().find(|r| r.is_main).or_else(|| repos.first()) {
+        project.path = main.path.clone();
+        project.default_branch = main.default_branch.clone();
+    }
+    project.repos = repos;
 }
 
 impl Database {
@@ -105,6 +177,7 @@ impl Database {
             linear_project_ids: serde_json::from_str(&proj_ids_raw).unwrap_or_default(),
             run_commands: serde_json::from_str(&run_cmds_raw).unwrap_or_default(),
             default_node_id: r.get(14)?,
+            repos: Vec::new(),
             created_at: r.get(8)?,
             updated_at: r.get(9)?,
             ticket_prefix: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
@@ -126,19 +199,48 @@ impl Database {
         for row in rows {
             out.push(row.map_err(|e| e.to_string())?);
         }
+        let mut repos_by_project: HashMap<String, Vec<WorkspaceRepo>> = HashMap::new();
+        let mut repo_stmt = conn
+            .prepare(
+                "SELECT project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path
+                 FROM workspace_repos
+                 ORDER BY is_main DESC, position ASC, repo_id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let repo_rows = repo_stmt
+            .query_map([], map_workspace_repo_row)
+            .map_err(|e| e.to_string())?;
+        for row in repo_rows {
+            let repo = row.map_err(|e| e.to_string())?;
+            repos_by_project
+                .entry(repo.project_id.clone())
+                .or_default()
+                .push(repo);
+        }
+        for proj in &mut out {
+            let repos = repos_by_project.remove(&proj.id).unwrap_or_default();
+            attach_main_repo_fields(proj, repos);
+        }
         Ok(out)
     }
 
     pub fn get_project(&self, id: &str) -> Result<Option<Project>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id
-             FROM projects WHERE id = ?1",
-            params![id],
-            Self::map_project_row,
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        let Some(mut proj) = conn
+            .query_row(
+                "SELECT id, name, description, path, color, default_branch, default_use_worktree, auto_push_on_merge, created_at, updated_at, linear_team_keys_json, linear_project_ids_json, ticket_prefix, run_commands_json, default_node_id
+                 FROM projects WHERE id = ?1",
+                params![id],
+                Self::map_project_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let repos = load_repos_for_project(&conn, &proj.id)?;
+        attach_main_repo_fields(&mut proj, repos);
+        Ok(Some(proj))
     }
 
     pub fn create_project(&self, req: CreateProjectReq) -> Result<Project, ProjectWriteError> {
@@ -238,6 +340,18 @@ impl Database {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
+        let github_repo = match req.github.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(parse_github_repo(raw).ok_or_else(|| {
+                ProjectWriteError::Invalid(format!("Invalid GitHub repository '{raw}'"))
+            })?),
+            None => None,
+        };
+        let remote_url = github_repo.as_deref().map(canonical_https_url);
+        let main_repo_id = match github_repo.as_deref() {
+            Some(gh) => repo_id_for_github(gh),
+            None => repo_id_for_local(&id),
+        };
+
         conn.execute(
             "INSERT INTO projects (id, name, description, path, color, ticket_prefix, default_branch, default_use_worktree, auto_push_on_merge, linear_team_keys_json, linear_project_ids_json, run_commands_json, default_node_id, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
@@ -267,6 +381,24 @@ impl Database {
             }
         })?;
 
+        conn.execute(
+            "INSERT INTO workspace_repos (project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path)
+             VALUES (?1, ?2, ?3, ?4, NULL, 1, 0, ?5)",
+            params![id, main_repo_id, github_repo, remote_url, path],
+        )
+        .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+
+        let main_repo = WorkspaceRepo {
+            project_id: id.clone(),
+            repo_id: main_repo_id,
+            github_repo,
+            remote_url,
+            default_branch: None,
+            is_main: true,
+            position: 0,
+            path: path.clone(),
+        };
+
         Ok(Project {
             id,
             name: name.to_string(),
@@ -281,6 +413,7 @@ impl Database {
             linear_project_ids,
             run_commands,
             default_node_id,
+            repos: vec![main_repo],
             created_at: now.clone(),
             updated_at: now,
         })
@@ -335,6 +468,7 @@ impl Database {
         if let Some(desc) = req.description {
             proj.description = desc.trim().to_string();
         }
+        let path_changed = req.path.is_some();
         if let Some(path) = req.path {
             proj.path = path.trim().to_string();
         }
@@ -344,6 +478,7 @@ impl Database {
                 proj.color = c.to_string();
             }
         }
+        let default_branch_changed = req.default_branch.is_some();
         if let Some(default_branch) = req.default_branch {
             let b = default_branch.trim();
             proj.default_branch = if b.is_empty() {
@@ -412,7 +547,299 @@ impl Database {
                 ProjectWriteError::Db(e.to_string())
             }
         })?;
+        if path_changed {
+            conn.execute(
+                "UPDATE workspace_repos SET path = ?1 WHERE project_id = ?2 AND is_main = 1",
+                params![proj.path, proj.id],
+            )
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        }
+        if default_branch_changed {
+            conn.execute(
+                "UPDATE workspace_repos SET default_branch = ?1 WHERE project_id = ?2 AND is_main = 1",
+                params![proj.default_branch, proj.id],
+            )
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        }
+        let repos = load_repos_for_project(&conn, &proj.id).map_err(ProjectWriteError::Db)?;
+        attach_main_repo_fields(&mut proj, repos);
         Ok(Some(proj))
+    }
+
+    pub fn list_workspace_repos(&self, project_id: &str) -> Result<Vec<WorkspaceRepo>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        load_repos_for_project(&conn, project_id)
+    }
+
+    pub fn get_workspace_repo(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+    ) -> Result<Option<WorkspaceRepo>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path
+             FROM workspace_repos WHERE project_id = ?1 AND repo_id = ?2",
+            params![project_id, repo_id],
+            map_workspace_repo_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn add_workspace_repo(
+        &self,
+        project_id: &str,
+        mut repo: WorkspaceRepo,
+    ) -> Result<WorkspaceRepo, ProjectWriteError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM projects WHERE id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        if exists.is_none() {
+            return Err(ProjectWriteError::Invalid("Workspace not found".to_string()));
+        }
+        let max_pos: i32 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) FROM workspace_repos WHERE project_id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        repo.project_id = project_id.to_string();
+        if repo.position <= max_pos {
+            repo.position = max_pos + 1;
+        }
+        if repo.is_main {
+            conn.execute(
+                "UPDATE workspace_repos SET is_main = 0 WHERE project_id = ?1",
+                params![project_id],
+            )
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        }
+        conn.execute(
+            "INSERT INTO workspace_repos (project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                repo.project_id,
+                repo.repo_id,
+                repo.github_repo,
+                repo.remote_url,
+                repo.default_branch,
+                if repo.is_main { 1 } else { 0 },
+                repo.position,
+                repo.path,
+            ],
+        )
+        .map_err(|e| {
+            if is_unique_constraint_error(&e) {
+                ProjectWriteError::Conflict("Repository is already in this workspace".to_string())
+            } else {
+                ProjectWriteError::Db(e.to_string())
+            }
+        })?;
+        if repo.is_main {
+            let _ = conn.execute(
+                "UPDATE projects SET path = ?1, default_branch = ?2, updated_at = ?3 WHERE id = ?4",
+                params![repo.path, repo.default_branch, Utc::now().to_rfc3339(), project_id],
+            );
+        }
+        Ok(repo)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "explicit patch fields for workspace_repos")]
+    pub fn update_workspace_repo(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+        is_main: Option<bool>,
+        path: Option<String>,
+        default_branch: Option<Option<String>>,
+        github_repo: Option<Option<String>>,
+        remote_url: Option<Option<String>>,
+    ) -> Result<Option<WorkspaceRepo>, ProjectWriteError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        let Some(mut repo) = conn
+            .query_row(
+                "SELECT project_id, repo_id, github_repo, remote_url, default_branch, is_main, position, path
+                 FROM workspace_repos WHERE project_id = ?1 AND repo_id = ?2",
+                params![project_id, repo_id],
+                map_workspace_repo_row,
+            )
+            .optional()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if let Some(false) = is_main {
+            if repo.is_main {
+                return Err(ProjectWriteError::Invalid(
+                    "Cannot unset main repo directly; set another repo as main instead".to_string(),
+                ));
+            }
+        }
+        if let Some(true) = is_main {
+            conn.execute(
+                "UPDATE workspace_repos SET is_main = 0 WHERE project_id = ?1",
+                params![project_id],
+            )
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+            repo.is_main = true;
+        }
+        if let Some(p) = path {
+            repo.path = p.trim().to_string();
+        }
+        if let Some(b) = default_branch {
+            repo.default_branch = b.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(gh) = github_repo {
+            repo.github_repo = gh.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(url) = remote_url {
+            repo.remote_url = url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        conn.execute(
+            "UPDATE workspace_repos SET github_repo = ?1, remote_url = ?2, default_branch = ?3, is_main = ?4, path = ?5
+             WHERE project_id = ?6 AND repo_id = ?7",
+            params![
+                repo.github_repo,
+                repo.remote_url,
+                repo.default_branch,
+                if repo.is_main { 1 } else { 0 },
+                repo.path,
+                project_id,
+                repo_id,
+            ],
+        )
+        .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        if repo.is_main {
+            let _ = conn.execute(
+                "UPDATE projects SET path = ?1, default_branch = ?2, updated_at = ?3 WHERE id = ?4",
+                params![repo.path, repo.default_branch, Utc::now().to_rfc3339(), project_id],
+            );
+        }
+        Ok(Some(repo))
+    }
+
+    pub fn delete_workspace_repo(
+        &self,
+        project_id: &str,
+        repo_id: &str,
+    ) -> Result<bool, ProjectWriteError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        let is_main: Option<i64> = conn
+            .query_row(
+                "SELECT is_main FROM workspace_repos WHERE project_id = ?1 AND repo_id = ?2",
+                params![project_id, repo_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        let Some(flag) = is_main else {
+            return Ok(false);
+        };
+        if flag != 0 {
+            return Err(ProjectWriteError::Invalid(
+                "Cannot remove the main repository from a workspace".to_string(),
+            ));
+        }
+        let affected = conn
+            .execute(
+                "DELETE FROM workspace_repos WHERE project_id = ?1 AND repo_id = ?2",
+                params![project_id, repo_id],
+            )
+            .map_err(|e| ProjectWriteError::Db(e.to_string()))?;
+        Ok(affected > 0)
+    }
+
+    pub fn set_repo_path_everywhere(&self, repo_id: &str, path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let trimmed = path.trim();
+        conn.execute(
+            "UPDATE workspace_repos SET path = ?1 WHERE repo_id = ?2",
+            params![trimmed, repo_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET path = ?1 WHERE id IN (SELECT project_id FROM workspace_repos WHERE repo_id = ?2 AND is_main = 1)",
+            params![trimmed, repo_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn link_workspace_repo_github(
+        &self,
+        project_id: &str,
+        old_repo_id: &str,
+        github_repo: &str,
+        remote_url: &str,
+    ) -> Result<bool, String> {
+        let new_repo_id = repo_id_for_github(github_repo);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conflict: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM workspace_repos WHERE project_id = ?1 AND repo_id = ?2 AND repo_id != ?3",
+                params![project_id, new_repo_id, old_repo_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if conflict.is_some() {
+            return Ok(false);
+        }
+        let affected = conn
+            .execute(
+                "UPDATE workspace_repos SET repo_id = ?1, github_repo = ?2, remote_url = ?3
+                 WHERE project_id = ?4 AND repo_id = ?5",
+                params![new_repo_id, github_repo, remote_url, project_id, old_repo_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if affected > 0 && new_repo_id != old_repo_id {
+            let _ = conn.execute(
+                "UPDATE orch_tasks SET repo_id = ?1 WHERE project_id = ?2 AND repo_id = ?3",
+                params![new_repo_id, project_id, old_repo_id],
+            );
+        }
+        Ok(affected > 0)
+    }
+
+    pub fn find_single_repo_project_by_github(
+        &self,
+        github_repo: &str,
+    ) -> Result<Option<Project>, String> {
+        let project_id: Option<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT r.project_id
+                 FROM workspace_repos r
+                 WHERE lower(r.github_repo) = lower(?1)
+                   AND (SELECT COUNT(*) FROM workspace_repos r2 WHERE r2.project_id = r.project_id) = 1
+                 LIMIT 1",
+                params![github_repo],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        };
+        match project_id {
+            Some(id) => self.get_project(&id),
+            None => Ok(None),
+        }
     }
 
     pub fn delete_project(&self, id: &str) -> Result<bool, String> {

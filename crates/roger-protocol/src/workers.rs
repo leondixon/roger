@@ -1,5 +1,6 @@
 use crate::common::double_option;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +160,10 @@ pub struct WorkerCapabilities {
     pub gpu_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_vram_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
+    #[serde(default)]
+    pub repo_paths: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -318,6 +323,8 @@ pub struct WorkerPairReq {
     pub routing_priority: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_slots_override: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -514,6 +521,8 @@ pub struct WorkerPairCard {
     #[serde(default = "default_pair_auto_sync")]
     pub auto_sync_configs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_title: Option<String>,
@@ -554,4 +563,16 @@ pub struct WorkerPairSubmitReq {
     pub pairing_token: Option<String>,
     #[serde(default = "default_pair_auto_sync")]
     pub auto_sync_configs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SetWorkerProjectsRootReq {
+    pub projects_root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SetWorkerRepoPathReq {
+    pub path: String,
 }

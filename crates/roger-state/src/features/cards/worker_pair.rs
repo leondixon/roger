@@ -10,6 +10,8 @@ const FIELD_PREFIX: &str = "worker-pair:";
 const NAME: &str = "name";
 const URL: &str = "url";
 const TOKEN: &str = "token";
+const PROJECTS_ROOT: &str = "projects_root";
+pub const DEFAULT_WORKER_PROJECTS_ROOT: &str = "~/coding";
 
 pub fn worker_pair_name_field(card_id: &str) -> String {
     format!("{FIELD_PREFIX}{card_id}:{NAME}")
@@ -21,6 +23,10 @@ pub fn worker_pair_url_field(card_id: &str) -> String {
 
 pub fn worker_pair_token_field(card_id: &str) -> String {
     format!("{FIELD_PREFIX}{card_id}:{TOKEN}")
+}
+
+pub fn worker_pair_projects_root_field(card_id: &str) -> String {
+    format!("{FIELD_PREFIX}{card_id}:{PROJECTS_ROOT}")
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +112,17 @@ impl AppState {
 
     pub fn effective_token(&self, card_id: &str) -> &str {
         self.worker_pair_typed(card_id, TOKEN).unwrap_or("")
+    }
+
+    pub fn effective_projects_root<'a>(&'a self, card: &'a WorkerPairCard) -> &'a str {
+        self.worker_pair_typed(&card.id, PROJECTS_ROOT)
+            .or_else(|| {
+                card.projects_root
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(DEFAULT_WORKER_PROJECTS_ROOT)
     }
 
     pub fn effective_auto_sync(&self, card: &WorkerPairCard) -> bool {
@@ -278,6 +295,10 @@ impl AppState {
                     return None;
                 }
                 let auto_sync_configs = self.effective_auto_sync(&card);
+                let projects_root = {
+                    let value = self.effective_projects_root(&card).trim().to_string();
+                    (!value.is_empty()).then_some(value)
+                };
                 let command = WorkerCommand::SubmitPairCard {
                     id: id.clone(),
                     body: WorkerPairSubmitReq {
@@ -285,6 +306,7 @@ impl AppState {
                         worker_url: url,
                         pairing_token,
                         auto_sync_configs,
+                        projects_root,
                     },
                 };
                 let effect = self.worker_pair_send(&id, command)?;
@@ -346,5 +368,59 @@ impl AppState {
         draft.error = Some(message.to_string());
         draft.sent = None;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roger_core::{CardsAction, UiAction};
+    use roger_protocol::ApiCommand;
+
+    fn sample_pair_card(id: &str, projects_root: Option<&str>) -> WorkerPairCard {
+        WorkerPairCard {
+            id: id.to_string(),
+            name: "Mac Mini".to_string(),
+            worker_url: "http://100.64.1.2:47822".to_string(),
+            has_token: true,
+            projects_root: projects_root.map(str::to_string),
+            auto_sync_configs: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn projects_root_defaults_to_tilde_coding_and_submits_edited_value() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        let default_card = sample_pair_card("wpair-1", None);
+        let custom_card = sample_pair_card("wpair-2", Some("~/work"));
+        state.features.settings.worker_pair_cards =
+            vec![default_card.clone(), custom_card.clone()];
+
+        assert_eq!(state.effective_projects_root(&default_card), "~/coding");
+        assert_eq!(state.effective_projects_root(&custom_card), "~/work");
+
+        state.apply_action(UiAction::InputChanged {
+            id: worker_pair_projects_root_field("wpair-1"),
+            text: "~/repos".to_string(),
+        });
+        assert_eq!(state.effective_projects_root(&default_card), "~/repos");
+
+        let effect = state.apply_action(
+            CardsAction::WorkerPair {
+                card_id: "wpair-1".to_string(),
+                action: WorkerPairCardAction::Pair,
+            }
+            .into(),
+        );
+        let submitted = match effect {
+            Some(BackendEffect::Api(api)) => match *api {
+                ApiCommand::Worker(WorkerCommand::SubmitPairCard { body, .. }) => Some(body),
+                _ => None,
+            },
+            _ => None,
+        };
+        let submitted = submitted.expect("submit pair card effect");
+        assert_eq!(submitted.projects_root.as_deref(), Some("~/repos"));
     }
 }

@@ -1,3 +1,4 @@
+use crate::events::upsert_by_id;
 use crate::logic::integrations::colors::BOT_SWATCHES;
 use crate::logic::threads::ticket_prefix::{
     matching_linear_team_key, normalize_ticket_prefix, suggest_ticket_prefix,
@@ -6,8 +7,9 @@ use crate::logic::threads::ticket_prefix::{
 use crate::{AppState, BackendEffect};
 use roger_core::{NativeAction, ProjectFormAction};
 use roger_protocol::{
-    BaseSyncOutcome, CreateProjectReq, Project, ProjectCommand, ProjectOriginStatus,
-    RunCommandSpec, SetProjectOriginReq, UpdateProjectReq,
+    AddWorkspaceRepoReq, BaseSyncOutcome, CreateProjectReq, GithubReposResponse, Project,
+    ProjectCommand, ProjectOriginStatus, RunCommandSpec, SetProjectOriginReq, UpdateProjectReq,
+    UpdateWorkspaceRepoReq,
 };
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +73,7 @@ pub struct ProjectValues {
     pub name: String,
     pub ticket_prefix: String,
     pub path: String,
+    pub default_branch: String,
     pub description: String,
     pub linear_team_keys: String,
     pub color: String,
@@ -94,6 +97,7 @@ impl ProjectValues {
             name: project.name.clone(),
             ticket_prefix: project.ticket_prefix.clone(),
             path: project.path.clone(),
+            default_branch: text(&project.default_branch),
             description: project.description.clone(),
             linear_team_keys: project.linear_team_keys.join(", "),
             color: project.color.clone(),
@@ -155,10 +159,20 @@ pub struct ProjectForm {
     pub expanded: Vec<u32>,
     pub confirming_remove: bool,
     pub origin_url: String,
+    #[serde(skip)]
+    pub github_repos: Option<GithubReposResponse>,
+    #[serde(skip)]
+    pub github_search: String,
+    #[serde(skip)]
+    pub add_repo_input: String,
     last_run_key: u32,
 }
 
 impl ProjectForm {
+    pub const GITHUB_SEARCH_FIELD: &'static str = "project:github-search";
+    pub const ADD_REPO_FIELD: &'static str = "project:add-repo";
+    pub const DEFAULT_BRANCH_FIELD: &'static str = "project:default-branch";
+
     pub fn is_dirty(&self) -> bool {
         self.values != self.initial
     }
@@ -204,7 +218,7 @@ impl AppState {
             .as_deref()
             .and_then(|id| self.projects.iter().find(|project| project.id == id));
         if id.is_some() && project.is_none() {
-            self.set_error_toast_no_autofix("That repository is no longer in Roger");
+            self.set_error_toast_no_autofix("That workspace is no longer in Roger");
             return;
         }
         let values = ProjectValues::of(project);
@@ -215,6 +229,7 @@ impl AppState {
             .filter(|run| !run.cwd_rel.trim().is_empty() || !run.url.trim().is_empty())
             .map(|run| run.key)
             .collect();
+        let github_repos = self.features.shell.project_form.github_repos.clone();
         self.features.shell.project_form = ProjectForm {
             editing: is_edit,
             project_id: id.clone(),
@@ -225,6 +240,9 @@ impl AppState {
             expanded,
             confirming_remove: false,
             origin_url: String::new(),
+            github_repos,
+            github_search: String::new(),
+            add_repo_input: String::new(),
         };
         self.features.shell.project_editor = Some(id);
         self.repo_popover_open = false;
@@ -248,6 +266,14 @@ impl AppState {
             self.features.shell.project_form.origin_url = text;
             return;
         }
+        if field == "github-search" {
+            self.features.shell.project_form.github_search = text;
+            return;
+        }
+        if field == "add-repo" {
+            self.features.shell.project_form.add_repo_input = text;
+            return;
+        }
         if self.features.shell.project_editor.is_none() {
             return;
         }
@@ -266,6 +292,7 @@ impl AppState {
                 return;
             }
             "path" => values.path = text,
+            "default-branch" => values.default_branch = text,
             "description" => values.description = text,
             "teams" => values.linear_team_keys = text,
             _ => {
@@ -469,6 +496,7 @@ impl AppState {
         let ticket_prefix = normalize_ticket_prefix(&values.ticket_prefix);
         let description = values.description.trim().to_string();
         let path = values.path.trim().to_string();
+        let default_branch = values.default_branch.trim().to_string();
         let color = values.color.clone();
         let command = match self.edited_project_id() {
             Some(project_id) => ProjectCommand::Update {
@@ -479,6 +507,7 @@ impl AppState {
                     description: Some(description),
                     path: Some(path),
                     color: Some(color),
+                    default_branch: Some(default_branch).filter(|b| !b.is_empty()),
                     default_use_worktree: Some(values.default_use_worktree),
                     auto_push_on_merge: Some(values.auto_push_on_merge),
                     linear_team_keys: Some(values.team_keys()),
@@ -588,4 +617,154 @@ impl AppState {
         }
         self.request(command)
     }
+
+    pub(crate) fn on_workspace_selector_opened(&mut self) -> Option<BackendEffect> {
+        self.features.shell.project_form.github_search.clear();
+        self.request(ProjectCommand::GithubRepos {
+            q: None,
+            refresh: false,
+        })
+    }
+
+    pub(crate) fn receive_github_repos(&mut self, repos: GithubReposResponse) {
+        self.features.shell.project_form.github_repos = Some(repos);
+    }
+
+    pub(crate) fn workspace_repos_updated(&mut self, project: Project) {
+        self.features.shell.project_form.add_repo_input.clear();
+        let name = project.name.clone();
+        upsert_by_id(&mut self.projects, project, |p| &p.id);
+        self.set_success_toast(format!("Updated workspace \"{name}\""));
+    }
+
+    pub fn github_repos(&self) -> Option<&GithubReposResponse> {
+        self.features.shell.project_form.github_repos.as_ref()
+    }
+
+    pub fn is_loading_github_repos(&self) -> bool {
+        self.is_loading(ProjectCommand::GithubRepos {
+            q: None,
+            refresh: false,
+        }) || self.is_loading(ProjectCommand::GithubRepos {
+            q: None,
+            refresh: true,
+        })
+    }
+
+    pub fn workspace_search(&self) -> &str {
+        &self.features.shell.project_form.github_search
+    }
+
+    pub fn workspace_search_github_target(&self) -> Option<String> {
+        parse_github_repo(&self.features.shell.project_form.github_search)
+    }
+
+    pub fn workspace_add_repo_input(&self) -> &str {
+        &self.features.shell.project_form.add_repo_input
+    }
+
+    pub fn is_adding_workspace_repo(&self, project_id: &str) -> bool {
+        self.is_loading(ProjectCommand::AddRepo {
+            project_id: project_id.to_string(),
+            body: AddWorkspaceRepoReq::default(),
+        })
+    }
+
+    pub fn is_updating_workspace_repo(&self, project_id: &str, repo_id: &str) -> bool {
+        self.is_loading(ProjectCommand::UpdateRepo {
+            project_id: project_id.to_string(),
+            repo_id: repo_id.to_string(),
+            body: UpdateWorkspaceRepoReq::default(),
+        })
+    }
+
+    pub fn is_deleting_workspace_repo(&self, project_id: &str, repo_id: &str) -> bool {
+        self.is_loading(ProjectCommand::DeleteRepo {
+            project_id: project_id.to_string(),
+            repo_id: repo_id.to_string(),
+        })
+    }
+
+    pub fn has_registered_github_repo(&self, name_with_owner: &str) -> bool {
+        self.projects.iter().any(|project| {
+            project.repos.iter().any(|repo| {
+                repo.github_repo
+                    .as_deref()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(name_with_owner))
+            })
+        })
+    }
+
+    pub fn build_add_repo_req(raw: &str) -> Option<AddWorkspaceRepoReq> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(github) = parse_github_repo(trimmed) {
+            Some(AddWorkspaceRepoReq {
+                github: Some(github),
+                ..AddWorkspaceRepoReq::default()
+            })
+        } else {
+            Some(AddWorkspaceRepoReq {
+                path: Some(trimmed.to_string()),
+                ..AddWorkspaceRepoReq::default()
+            })
+        }
+    }
+
+    pub fn build_create_github_workspace_req(name_with_owner: &str) -> CreateProjectReq {
+        let name = name_with_owner
+            .split_once('/')
+            .map(|(_, repo)| repo)
+            .unwrap_or(name_with_owner)
+            .to_string();
+        CreateProjectReq {
+            name,
+            github: Some(name_with_owner.to_string()),
+            color: DEFAULT_COLOR.to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(true),
+            ..CreateProjectReq::default()
+        }
+    }
+}
+
+fn valid_github_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.len() > 100 || seg.starts_with('-') || seg == "." || seg == ".." {
+        return false;
+    }
+    seg.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn parse_github_repo(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rest = if let Some(s) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| trimmed.strip_prefix("git@github.com:"))
+        .or_else(|| trimmed.strip_prefix("github.com/"))
+    {
+        s
+    } else if trimmed.contains("://") || trimmed.contains('@') || trimmed.contains(':') {
+        return None;
+    } else {
+        trimmed
+    };
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo_raw = parts.next()?.trim();
+    if parts.next().is_some() {
+        return None;
+    }
+    let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
+    if !valid_github_segment(owner) || !valid_github_segment(repo) {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
 }

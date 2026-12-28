@@ -471,6 +471,8 @@ pub struct AppSettings {
     pub node_routing_instructions: String,
     #[serde(default)]
     pub node_routing_excluded_nodes: Vec<String>,
+    #[serde(default)]
+    pub projects_root: String,
 }
 
 pub const MAX_NODE_ROUTING_INSTRUCTIONS_CHARS: usize = 4000;
@@ -622,6 +624,7 @@ impl Default for AppSettings {
             node_routing_mode: NodeRoutingMode::default(),
             node_routing_instructions: String::new(),
             node_routing_excluded_nodes: Vec::new(),
+            projects_root: String::new(),
         }
     }
 }
@@ -697,6 +700,8 @@ pub struct PatchSettingsReq {
     pub node_routing_instructions: Option<String>,
     #[serde(default)]
     pub node_routing_excluded_nodes: Option<Vec<String>>,
+    #[serde(default)]
+    pub projects_root: Option<String>,
 }
 
 // ============================================================================
@@ -950,6 +955,13 @@ pub fn sanitize_run_commands(raw: Vec<RunCommandSpec>) -> Vec<RunCommandSpec> {
     out
 }
 
+pub use roger_protocol::{
+    AddWorkspaceRepoReq, CheckoutFailure, CheckoutState, GithubDiscoveryState, GithubRepoEntry,
+    GithubReposResponse, SetWorkerProjectsRootReq, SetWorkerRepoPathReq, UpdateWorkspaceRepoReq,
+    UpsertWorkerGithubTokenReq, WorkerGithubTokenStatus, WorkerGithubTokenView,
+    WorkerGithubTokensResponse, WorkspaceRepo,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -973,8 +985,23 @@ pub struct Project {
     pub run_commands: Vec<RunCommandSpec>,
     #[serde(default)]
     pub default_node_id: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<WorkspaceRepo>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl Project {
+    pub fn main_repo(&self) -> Option<&WorkspaceRepo> {
+        self.repos
+            .iter()
+            .find(|r| r.is_main)
+            .or_else(|| self.repos.first())
+    }
+
+    pub fn repo_by_id(&self, repo_id: &str) -> Option<&WorkspaceRepo> {
+        self.repos.iter().find(|r| r.repo_id == repo_id)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -984,6 +1011,8 @@ pub struct CreateProjectReq {
     pub description: String,
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default)]
+    pub github: Option<String>,
     #[serde(default = "default_project_color")]
     pub color: String,
     #[serde(default)]

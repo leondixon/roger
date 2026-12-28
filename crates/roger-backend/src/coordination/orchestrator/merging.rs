@@ -1,5 +1,8 @@
 use super::blockers;
 use super::bus::has_remaining_pending_gates;
+use super::checkout_queue::{
+    resolve_task_repo_default_branch, resolve_task_repo_name, resolve_task_repo_path,
+};
 use super::media_snapshot;
 use super::runner::{resolve_task_workspace, spawn_resolution_turn};
 use super::settle::status_without_merge;
@@ -30,9 +33,9 @@ pub(super) fn resolve_task_base_branch_hint(state: &AppState, task: &super::type
     task.project_id
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten())
-        .and_then(|p| p.default_branch)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .and_then(|p| {
+            resolve_task_repo_default_branch(&p, task.repo_id.as_deref()).map(str::to_string)
+        })
 }
 
 
@@ -63,7 +66,7 @@ fn primary_repo_of_worktree(worktree: &str) -> Option<PathBuf> {
 pub(crate) fn resolve_task_primary_repo_dir(state: &AppState, task: &super::types::OrchTask) -> Option<PathBuf> {
     if let Some(pid) = task.project_id.as_deref() {
         if let Ok(Some(proj)) = state.db.get_project(pid) {
-            let trimmed = proj.path.trim();
+            let trimmed = resolve_task_repo_path(&proj, task.repo_id.as_deref());
             if !trimmed.is_empty() {
                 let p = PathBuf::from(trimmed);
                 if p.is_dir() {
@@ -1292,7 +1295,7 @@ pub(super) async fn prepare_merge_worktree(
             .project_id
             .as_deref()
             .and_then(|pid| state.db.get_project(pid).ok().flatten())
-            .map(|p| p.name)
+            .map(|p| resolve_task_repo_name(&p, task.repo_id.as_deref()).to_string())
             .unwrap_or_else(|| {
                 repo_dir
                     .file_name()

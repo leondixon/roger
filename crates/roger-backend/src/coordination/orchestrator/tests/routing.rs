@@ -448,6 +448,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
             name: "roger".into(),
             description: String::new(),
             path: Some(tmp.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,

@@ -30,9 +30,9 @@ use roger_core::{
 use roger_protocol::{
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
-    IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot,
-    OrchRoutingFeedback, ProviderLimitsStatus, RunCommand, SettingsCommand, TaskCommand,
-    TerminalCard, TerminalCardStatus, WorkerCommand, WorkerPairCard, WorkerSyncOutcome,
+    IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
+    ProviderLimitsStatus, RunCommand, SettingsCommand, TaskCommand, TerminalCard,
+    TerminalCardStatus, WorkerCommand, WorkerGithubTokenView, WorkerPairCard, WorkerSyncOutcome,
     WorkspaceTrust,
 };
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,7 @@ pub struct SettingsState {
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
     pub worker_sync_results: Vec<WorkerSyncOutcome>,
+    pub worker_github_tokens: Vec<WorkerGithubTokenView>,
     pub hub: HubState,
     pub draft: SettingsDraft,
     checking_update: bool,
@@ -88,6 +89,7 @@ pub struct SettingsDraft {
     pub selected_preset: Option<String>,
     pub pair_without_sync: bool,
     pub pair_error: Option<String>,
+    pub github_token_error: Option<String>,
     pub revealed: Vec<String>,
     saving_credentials: bool,
     settling_paths: HashMap<String, String>,
@@ -337,7 +339,10 @@ impl AppState {
                 self.enqueue(SettingsCommand::ListAgents {});
                 self.enqueue(TaskCommand::ListRoutingFeedback {});
             }
-            SettingsSection::Workers => self.enqueue(WorkerCommand::List {}),
+            SettingsSection::Workers => {
+                self.enqueue(WorkerCommand::List {});
+                self.enqueue(WorkerCommand::ListGithubTokens {});
+            }
             SettingsSection::Integrations => self.enqueue(SettingsCommand::ExternalStatus {}),
         }
     }
@@ -410,6 +415,16 @@ impl AppState {
     fn poll_settings_window(&mut self) {
         if !self.settings_open {
             return;
+        }
+        if self.settings_section == SettingsSection::Workers
+            && self.features.shell.project_editor.is_none()
+        {
+            if let Some(path) = self.native.picked_directory.take() {
+                self.features
+                    .shell
+                    .fields
+                    .insert(field::PROJECTS_ROOT.to_string(), path);
+            }
         }
         let browser = self.features.settings.external.as_ref();
         if browser.is_some_and(|status| status.browser.installing)
@@ -761,5 +776,94 @@ mod tests {
                 "node_routing_instructions": "Prefer Linux for 3D builds"
             })]
         );
+    }
+
+    #[test]
+    fn opening_workers_section_loads_github_tokens_and_replies_update_state() {
+        use roger_protocol::{
+            ApiResponse, SetWorkerProjectsRootReq, UpsertWorkerGithubTokenReq,
+            WorkerGithubTokenStatus, WorkerGithubTokensResponse, WorkerReply,
+        };
+
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.load_settings_section(SettingsSection::Workers);
+        let commands: Vec<WorkerCommand> = state
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                BackendEffect::Api(api) => match *api {
+                    ApiCommand::Worker(cmd) => Some(cmd),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(commands.iter().any(|c| matches!(c, WorkerCommand::List {})));
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, WorkerCommand::ListGithubTokens {})));
+
+        let token_view = WorkerGithubTokenView {
+            owner: "acme".to_string(),
+            expires_at: Some("2027-01-01T00:00:00Z".to_string()),
+            updated_at: "2026-12-28T00:00:00Z".to_string(),
+            inaccessible_repos: vec!["acme/secret".to_string()],
+            status: WorkerGithubTokenStatus::Valid,
+        };
+        state.features.shell.fields.insert(
+            field::GITHUB_TOKEN_OWNER.to_string(),
+            "acme".to_string(),
+        );
+        state.features.shell.fields.insert(
+            field::GITHUB_TOKEN_VALUE.to_string(),
+            "github_pat_123".to_string(),
+        );
+        state.apply_response(
+            &ApiCommand::Worker(WorkerCommand::UpsertGithubToken {
+                body: UpsertWorkerGithubTokenReq {
+                    owner: Some("acme".to_string()),
+                    token: "github_pat_123".to_string(),
+                },
+            }),
+            ApiResponse::Worker(WorkerReply::UpsertGithubToken(Box::new(
+                WorkerGithubTokensResponse {
+                    tokens: vec![token_view.clone()],
+                },
+            ))),
+        );
+        assert_eq!(state.features.settings.worker_github_tokens, vec![token_view]);
+        assert_eq!(state.field_text(field::GITHUB_TOKEN_OWNER), "");
+        assert_eq!(state.field_text(field::GITHUB_TOKEN_VALUE), "");
+
+        state.apply_response(
+            &ApiCommand::Worker(WorkerCommand::DeleteGithubToken {
+                owner: "acme".to_string(),
+            }),
+            ApiResponse::Worker(WorkerReply::DeleteGithubToken(Box::new(
+                WorkerGithubTokensResponse { tokens: Vec::new() },
+            ))),
+        );
+        assert!(state.features.settings.worker_github_tokens.is_empty());
+
+        let worker_field = field::worker_projects_root("w1");
+        state
+            .features
+            .shell
+            .fields
+            .insert(worker_field.clone(), "~/work".to_string());
+        state.apply_response(
+            &ApiCommand::Worker(WorkerCommand::SetProjectsRoot {
+                id: "w1".to_string(),
+                body: SetWorkerProjectsRootReq {
+                    projects_root: "~/work".to_string(),
+                },
+            }),
+            ApiResponse::Worker(WorkerReply::SetProjectsRoot(Box::new(WorkerNodeView {
+                id: "w1".to_string(),
+                name: "Mac Mini".to_string(),
+                ..Default::default()
+            }))),
+        );
+        assert!(!state.features.shell.fields.contains_key(&worker_field));
     }
 }

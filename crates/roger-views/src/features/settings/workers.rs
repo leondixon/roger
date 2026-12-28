@@ -4,11 +4,13 @@ use roger_core::{
     Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
     SettingsAction, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
+use roger_kit::{divider, label, paragraph, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, TerminalTarget,
-    WorkerCapabilities, WorkerCommand, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus,
+    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
+    TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
+    WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
+    WorkerNodeStatus,
     WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
@@ -19,6 +21,9 @@ use roger_state::features::settings::{
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
 const MANUAL_UPDATE_COMMAND: &str =
     "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh";
+const CREATE_GITHUB_TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new?name=Roger+Workers&description=Clone+and+push+repositories+from+Roger+workers&contents=write";
+const DEFAULT_LOCAL_PROJECTS_ROOT: &str = "~/Documents/coding";
+const DEFAULT_WORKER_PROJECTS_ROOT: &str = "~/coding";
 
 fn short_hash(raw: &str, max_chars: usize) -> String {
     raw.trim().chars().take(max_chars).collect()
@@ -237,6 +242,470 @@ fn heading(view: &View<'_>, id: &str, icon: IconKind, actions: Vec<Element>) -> 
         entry.description,
         actions,
     ))
+}
+
+fn show_workers_extra(view: &View<'_>, keywords: &str) -> bool {
+    if !view.search.searching() {
+        return true;
+    }
+    view.search
+        .terms
+        .iter()
+        .all(|term| keywords.contains(term.as_str()))
+}
+
+fn format_expiry(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.split('T').next().unwrap_or(trimmed)
+}
+
+fn disabled_field(
+    view: &View<'_>,
+    id: &str,
+    title: &str,
+    value: &str,
+    placeholder: &str,
+) -> Element {
+    let input = text_field(
+        view.ctx.ui,
+        id,
+        FieldProps {
+            value: Some(value),
+            placeholder,
+            size: 12.5,
+            lines: 1..=1,
+            ..FieldProps::default()
+        },
+        view.tokens,
+    )
+    .with_label(title)
+    .with_disabled(true);
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .h(30.0)
+                .px(10.0)
+                .min_w(0.0)
+                .grow(1.0)
+                .shrink(1.0)
+                .align(Align::Center),
+        )
+        .with_background(view.tokens.bg_elevated)
+        .with_border(Border::new(1.0, view.tokens.border_subtle))
+        .with_radius(7.0)
+        .with_effects(0.6, 0.0, 0.0)
+        .child(input)
+}
+
+fn github_token_row(view: &View<'_>, token: &WorkerGithubTokenView) -> Element {
+    let tokens = view.tokens;
+    let owner = &token.owner;
+    let (badge_tone, badge_text) = match token.status {
+        WorkerGithubTokenStatus::Valid => (Tone::Success, "Valid"),
+        WorkerGithubTokenStatus::Expired => (Tone::Danger, "Expired"),
+        WorkerGithubTokenStatus::Invalid => (Tone::Danger, "Invalid"),
+        WorkerGithubTokenStatus::Unchecked | WorkerGithubTokenStatus::Unknown => {
+            (Tone::Neutral, "Unchecked")
+        }
+    };
+    let mut header = row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(label(owner, 12.5, FontWeight::SemiBold, tokens.text_strong))
+        .child(
+            view.status_badge(badge_tone, badge_text)
+                .with_test_id(format!("worker-github-token-status-{owner}")),
+        );
+    if let Some(exp) = token
+        .expires_at
+        .as_deref()
+        .map(format_expiry)
+        .filter(|s| !s.is_empty())
+    {
+        header = header.child(
+            label(
+                format!("Expires {exp}"),
+                11.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .with_test_id(format!("worker-github-token-expiry-{owner}")),
+        );
+    }
+    let delete_cmd = WorkerCommand::DeleteGithubToken {
+        owner: owner.clone(),
+    };
+    let deleting = view.state.is_loading(delete_cmd.clone());
+    let remove_btn = if deleting {
+        view.disabled_button_sized(
+            &format!("worker-github-token-remove-{owner}"),
+            "Removing…",
+            ButtonVariant::Secondary,
+            BtnSize::Xs,
+            true,
+        )
+    } else {
+        view.card_button_xs(
+            &format!("worker-github-token-remove-{owner}"),
+            "Remove",
+            ButtonVariant::Secondary,
+            None,
+            run(delete_cmd),
+        )
+    };
+    let replace_btn = view.card_button_xs(
+        &format!("worker-github-token-replace-{owner}"),
+        "Replace",
+        ButtonVariant::Secondary,
+        None,
+        UiAction::InputChanged {
+            id: field::GITHUB_TOKEN_OWNER.to_string(),
+            text: owner.clone(),
+        },
+    );
+    header = header.child(fill(0.0)).child(replace_btn).child(remove_btn);
+
+    let mut block = column(6.0)
+        .with_test_id(format!("worker-github-token-row-{owner}"))
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+        .child(header);
+
+    if matches!(
+        token.status,
+        WorkerGithubTokenStatus::Expired | WorkerGithubTokenStatus::Invalid
+    ) {
+        let notice = if token.status == WorkerGithubTokenStatus::Expired {
+            "This token has expired. Replace it so workers can clone and push."
+        } else {
+            "This token is invalid. Replace it so workers can clone and push."
+        };
+        block = block.child(
+            view.banner_simple(Tone::Warning, notice, None)
+                .with_test_id(format!("worker-github-token-status-warning-{owner}")),
+        );
+    }
+    if !token.inaccessible_repos.is_empty() {
+        let repos = token.inaccessible_repos.join(", ");
+        let msg = format!("Can't open {repos}. Add it to the token on GitHub.");
+        block = block.child(
+            view.banner_simple(Tone::Warning, &msg, None)
+                .with_test_id(format!("worker-github-token-inaccessible-{owner}")),
+        );
+    }
+    block
+}
+
+fn github_tokens(view: &View<'_>) -> Element {
+    let state = view.state;
+    let draft = &state.features.settings.draft;
+    let create_btn = view.card_button_xs(
+        "workers-github-create-token",
+        "Create token on GitHub",
+        ButtonVariant::Secondary,
+        Some(IconKind::ExternalLink),
+        UiAction::Native(NativeAction::OpenExternal(
+            CREATE_GITHUB_TOKEN_URL.to_string(),
+        )),
+    );
+    let mut card = view.card("workers-github-tokens").child(
+        view.card_header_desc(
+            IconKind::KeyRound,
+            "GitHub access for workers",
+            "Every paired worker uses these tokens to clone and push.",
+            vec![create_btn],
+        ),
+    );
+    if let Some(error) = draft
+        .github_token_error
+        .as_deref()
+        .or_else(|| state.load_error(WorkerCommand::ListGithubTokens {}))
+    {
+        card = card.child(view.error(error));
+    }
+
+    let saved = &state.features.settings.worker_github_tokens;
+    if !saved.is_empty() {
+        let mut list = column(8.0).with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        for (idx, token) in saved.iter().enumerate() {
+            if idx > 0 {
+                list = list.child(divider(view.tokens));
+            }
+            list = list.child(github_token_row(view, token));
+        }
+        card = card.child(list).child(divider(view.tokens));
+    }
+
+    let owner_val = state.field_text(field::GITHUB_TOKEN_OWNER).trim().to_string();
+    let token_val = state.field_text(field::GITHUB_TOKEN_VALUE).trim().to_string();
+    let saving = state.is_loading(WorkerCommand::UpsertGithubToken {
+        body: UpsertWorkerGithubTokenReq::default(),
+    });
+    let save_cmd = (!token_val.is_empty()).then(|| {
+        run(WorkerCommand::UpsertGithubToken {
+            body: UpsertWorkerGithubTokenReq {
+                owner: (!owner_val.is_empty()).then_some(owner_val.clone()),
+                token: token_val.clone(),
+            },
+        })
+    });
+    let shown = draft
+        .revealed
+        .iter()
+        .any(|revealed| revealed == field::GITHUB_TOKEN_VALUE);
+    let secrecy = if shown {
+        Secrecy::Private
+    } else {
+        Secrecy::Masked
+    };
+    let verb = if shown { "Hide" } else { "Show" };
+    let mut token_field = Field::new(field::GITHUB_TOKEN_VALUE, "GitHub token", "Paste token")
+        .secrecy(secrecy);
+    if let Some(action) = save_cmd.clone() {
+        token_field = token_field.submit(action);
+    }
+    let save_btn = if saving {
+        view.disabled_button_sized(
+            "worker-github-token-save",
+            "Saving…",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            false,
+        )
+    } else if let Some(action) = save_cmd {
+        view.btn_sized(
+            "worker-github-token-save",
+            "Save",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            None,
+            action,
+            false,
+        )
+    } else {
+        view.disabled_button_sized(
+            "worker-github-token-save",
+            "Save",
+            ButtonVariant::Primary,
+            BtnSize::Sm,
+            false,
+        )
+    };
+    let add_row = row(6.0)
+        .with_test_id("workers-github-token-add-row")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            row(0.0)
+                .with_style(LayoutStyle::row().w(150.0).shrink(0.0))
+                .child(view.field(Field::new(
+                    field::GITHUB_TOKEN_OWNER,
+                    "Owner",
+                    "Owner (optional)",
+                ))),
+        )
+        .child(view.field(token_field))
+        .child(view.surface_icon_button(
+            "reveal-worker-github-token",
+            &format!("{verb} GitHub token"),
+            if shown { IconKind::EyeOff } else { IconKind::Eye },
+            SettingsAction::ToggleReveal(field::GITHUB_TOKEN_VALUE.to_string()),
+        ))
+        .child(save_btn);
+
+    card.child(add_row)
+}
+
+fn projects_folders(view: &View<'_>) -> Element {
+    let state = view.state;
+    let tokens = view.tokens;
+    let mut card = view.card("workers-projects-folders").child(
+        view.card_header_desc(
+            IconKind::Folder,
+            "Projects folders",
+            "Default folder where Roger clones repositories on this Mac and each paired worker.",
+            Vec::new(),
+        ),
+    );
+
+    let local_value = state.settings_field(field::PROJECTS_ROOT).trim().to_string();
+    let local_save_action: UiAction =
+        SettingsAction::Patch(serde_json::json!({ "projects_root": local_value })).into();
+    let local_row = column(6.0)
+        .with_test_id("workers-projects-folder-local")
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+        .child(label(
+            "This Mac",
+            12.5,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(
+            row(6.0)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(view.field(
+                    Field::new(
+                        field::PROJECTS_ROOT,
+                        "This Mac projects folder",
+                        DEFAULT_LOCAL_PROJECTS_ROOT,
+                    )
+                    .submit(local_save_action.clone()),
+                ))
+                .child(view.card_button(
+                    "workers-projects-folder-local-browse",
+                    "Browse",
+                    ButtonVariant::Secondary,
+                    Some(IconKind::FolderOpen),
+                    UiAction::Native(NativeAction::PickDirectory),
+                ))
+                .child(view.btn_sized(
+                    "workers-projects-folder-local-save",
+                    "Save",
+                    ButtonVariant::Primary,
+                    BtnSize::Sm,
+                    None,
+                    local_save_action,
+                    false,
+                )),
+        );
+    card = card.child(local_row);
+
+    for w in &state.workers {
+        let id = &w.id;
+        let field_id = field::worker_projects_root(id);
+        let current = w
+            .capabilities
+            .projects_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_WORKER_PROJECTS_ROOT);
+        let value = state
+            .typed_text(&field_id)
+            .unwrap_or(current)
+            .to_string();
+        let trimmed = value.trim().to_string();
+        let online = w.status == WorkerNodeStatus::Online;
+        let cloned_count = w.capabilities.repo_paths.len();
+        let cloned_label = if cloned_count == 1 {
+            "1 repo cloned".to_string()
+        } else {
+            format!("{cloned_count} repos cloned")
+        };
+        let saving = state.is_loading(WorkerCommand::SetProjectsRoot {
+            id: id.clone(),
+            body: SetWorkerProjectsRootReq {
+                projects_root: String::new(),
+            },
+        });
+        let save_cmd = WorkerCommand::SetProjectsRoot {
+            id: id.clone(),
+            body: SetWorkerProjectsRootReq {
+                projects_root: trimmed.clone(),
+            },
+        };
+        let field_label = format!("{} projects folder", w.name);
+        let input_el = if online {
+            let mut f = Field::new(&field_id, &field_label, DEFAULT_WORKER_PROJECTS_ROOT)
+                .value(value);
+            if !trimmed.is_empty() && !saving {
+                f = f.submit(run(save_cmd.clone()));
+            }
+            view.field(f)
+        } else {
+            disabled_field(
+                view,
+                &field_id,
+                &field_label,
+                &value,
+                DEFAULT_WORKER_PROJECTS_ROOT,
+            )
+        };
+        let save_btn = if !online || trimmed.is_empty() || saving {
+            view.disabled_button_sized(
+                &format!("worker-projects-folder-save-{id}"),
+                if saving { "Saving…" } else { "Save" },
+                ButtonVariant::Primary,
+                BtnSize::Sm,
+                false,
+            )
+        } else {
+            view.btn_sized(
+                &format!("worker-projects-folder-save-{id}"),
+                "Save",
+                ButtonVariant::Primary,
+                BtnSize::Sm,
+                None,
+                run(save_cmd),
+                false,
+            )
+        };
+        let mut worker_block = column(6.0)
+            .with_test_id(format!("workers-projects-folder-{id}"))
+            .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+            .child(
+                row(8.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .gap(8.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(label(&w.name, 12.5, FontWeight::SemiBold, tokens.text_strong))
+                    .child(
+                        label(
+                            cloned_label.clone(),
+                            11.5,
+                            FontWeight::Regular,
+                            tokens.text_muted,
+                        )
+                        .with_test_id(format!("worker-projects-repos-count-{id}"))
+                        .with_label(cloned_label),
+                    ),
+            )
+            .child(
+                row(6.0)
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .gap(6.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(input_el)
+                    .child(save_btn),
+            );
+        if !online {
+            worker_block = worker_block.child(
+                paragraph(
+                    "Offline. You can change this when it is back.",
+                    11.5,
+                    tokens.text_muted,
+                    1.4,
+                )
+                .with_test_id(format!("worker-projects-offline-{id}")),
+            );
+        }
+        card = card.child(divider(tokens)).child(worker_block);
+    }
+
+    card
 }
 
 fn routing(view: &View<'_>) -> Element {
@@ -1559,6 +2028,18 @@ pub(super) fn build(view: &View<'_>) -> Section {
     if view.show("workers-routing") {
         blocks.push(routing(view));
     }
+    if show_workers_extra(
+        view,
+        "github access for workers tokens clone push pat personal access token owner",
+    ) {
+        blocks.push(github_tokens(view));
+    }
+    if show_workers_extra(
+        view,
+        "projects folders root coding documents clone repositories this mac worker",
+    ) {
+        blocks.push(projects_folders(view));
+    }
     if view.show("workers-pair") {
         blocks.push(pair(view));
     }
@@ -2297,5 +2778,160 @@ mod tests {
             .find_by_test_id("worker-hardware-omarchy")
             .expect("worker hardware summary");
         assert_eq!(hardware.label, "RTX 4090 (24GB) · AMD Ryzen 9 7950X");
+    }
+
+    #[test]
+    fn github_tokens_and_projects_folders_sections_render() {
+        use roger_protocol::{
+            WorkerCapabilities, WorkerGithubTokenStatus, WorkerGithubTokenView,
+        };
+        use roger_state::features::settings::field;
+        use std::collections::BTreeMap;
+
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.settings = Some(AppSettings {
+            projects_root: "~/Documents/work".to_string(),
+            ..Default::default()
+        });
+        state.features.settings.worker_github_tokens = vec![
+            WorkerGithubTokenView {
+                owner: "acme".to_string(),
+                expires_at: Some("2027-03-01T00:00:00Z".to_string()),
+                updated_at: "2026-12-28T00:00:00Z".to_string(),
+                inaccessible_repos: vec!["acme/private-app".to_string()],
+                status: WorkerGithubTokenStatus::Valid,
+            },
+            WorkerGithubTokenView {
+                owner: "oldorg".to_string(),
+                expires_at: None,
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+                inaccessible_repos: Vec::new(),
+                status: WorkerGithubTokenStatus::Expired,
+            },
+        ];
+        let mut repo_paths = BTreeMap::new();
+        repo_paths.insert("p1".to_string(), "/Users/dev/coding/app".to_string());
+        repo_paths.insert("p2".to_string(), "/Users/dev/coding/api".to_string());
+        state.workers = vec![
+            WorkerNodeView {
+                id: "mini".to_string(),
+                name: "Mac Mini".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                capabilities: WorkerCapabilities {
+                    projects_root: Some("~/src".to_string()),
+                    repo_paths,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "offline-box".to_string(),
+                name: "Offline Box".to_string(),
+                enabled: true,
+                status: WorkerNodeStatus::Offline,
+                capabilities: WorkerCapabilities::default(),
+                ..Default::default()
+            },
+        ];
+
+        let bundle = TokenBundle::embedded();
+        let tokens = bundle.resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let frame = render_view(
+            &state,
+            &tokens,
+            Size::new(1280.0, 2000.0),
+            ViewMode::Main,
+            0.0,
+            None,
+            None,
+            0,
+            &engine,
+        );
+
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("workers-github-tokens")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("workers-github-create-token")
+            .is_some());
+        let acme_warn = frame
+            .ui_tree
+            .find_by_test_id("worker-github-token-inaccessible-acme")
+            .expect("acme inaccessible repos warning");
+        assert!(acme_warn
+            .label
+            .contains("Can't open acme/private-app. Add it to the token on GitHub."));
+        let expired_warn = frame
+            .ui_tree
+            .find_by_test_id("worker-github-token-status-warning-oldorg")
+            .expect("expired token warning");
+        assert!(expired_warn.label.contains("expired"));
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-github-token-replace-acme")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-github-token-remove-acme")
+            .is_some());
+        let save_token_btn = frame
+            .ui_tree
+            .find_by_test_id("worker-github-token-save")
+            .expect("save token button");
+        assert!(save_token_btn.disabled);
+
+        let local_field = frame
+            .ui_tree
+            .find_by_test_id(field::PROJECTS_ROOT)
+            .expect("local projects root field");
+        assert_eq!(local_field.value.as_deref(), Some("~/Documents/work"));
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("workers-projects-folder-local-browse")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("workers-projects-folder-local-save")
+            .is_some());
+
+        let mini_field = frame
+            .ui_tree
+            .find_by_test_id(&field::worker_projects_root("mini"))
+            .expect("mini projects root field");
+        assert_eq!(mini_field.value.as_deref(), Some("~/src"));
+        assert!(!mini_field.disabled);
+        let mini_save = frame
+            .ui_tree
+            .find_by_test_id("worker-projects-folder-save-mini")
+            .expect("mini save button");
+        assert!(!mini_save.disabled);
+        let mini_count = frame
+            .ui_tree
+            .find_by_test_id("worker-projects-repos-count-mini")
+            .expect("mini repo count");
+        assert_eq!(mini_count.label, "2 repos cloned");
+
+        let offline_field = frame
+            .ui_tree
+            .find_by_test_id(&field::worker_projects_root("offline-box"))
+            .expect("offline projects root field");
+        assert_eq!(offline_field.value.as_deref(), Some("~/coding"));
+        assert!(offline_field.disabled);
+        let offline_save = frame
+            .ui_tree
+            .find_by_test_id("worker-projects-folder-save-offline-box")
+            .expect("offline save button");
+        assert!(offline_save.disabled);
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-projects-offline-offline-box")
+            .is_some());
     }
 }

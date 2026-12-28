@@ -208,6 +208,11 @@ pub enum OrchEvent {
         #[serde(default)]
         workers: Vec<(String, OriginSync)>,
     },
+    RepoCheckoutUpdated {
+        repo_id: String,
+        node_id: String,
+        state: CheckoutState,
+    },
     #[serde(other)]
     Unknown,
 }

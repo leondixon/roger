@@ -161,6 +161,7 @@ for raw in sys.stdin:
             project: None,
             workspace_override: Some(f.tmp.clone()),
             branch: None,
+            extra_dirs: Vec::new(),
             history: Vec::new(),
             context_block: prompt.into(),
             settings: f.state.db.get_settings().unwrap(),
