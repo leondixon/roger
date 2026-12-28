@@ -922,6 +922,26 @@ pub(super) async fn api_merge_task(
                             merge: merge_result.clone(),
                         },
                     );
+                    if merge_result.pushed_to_origin {
+                        if let Some(pid) = updated.project_id.clone() {
+                            let st = bg_state.clone();
+                            let repo_dir = bg_repo_dir.clone();
+                            let base_branch = merge_result.base_branch.clone();
+                            tokio::spawn(async move {
+                                if let Some(origin_url) = git_diff::get_origin_url(&repo_dir).await {
+                                    st.workers
+                                        .notify_workers_repo_sync(
+                                            &st,
+                                            &pid,
+                                            &origin_url,
+                                            &base_branch,
+                                        )
+                                        .await;
+                                }
+                                st.sync.notify_repo_updated(&st, &pid, &base_branch).await;
+                            });
+                        }
+                    }
                     let _ = done_tx.send((updated, merge_result));
                 }
                 Err(err_msg) => {

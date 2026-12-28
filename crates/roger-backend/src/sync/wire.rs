@@ -7,6 +7,7 @@ pub const PULL_ROUTE: &str = "/api/sync/pull";
 pub const PUSH_ROUTE: &str = "/api/sync/push";
 pub const RUN_ROUTE: &str = "/api/sync/run";
 pub const FILES_ROUTE: &str = "/api/sync/files";
+pub const REPO_UPDATED_ROUTE: &str = "/api/sync/repo-updated";
 pub const REQUEST_HEADER: &str = "x-roger-synced-request";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,7 +27,25 @@ pub struct PullAsk {
     #[serde(default)]
     pub asks_seen: String,
     #[serde(default)]
+    pub repo_updates_since: u64,
+    #[serde(default)]
     pub wait: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoUpdatedSignal {
+    pub seq: u64,
+    pub project_id: String,
+    pub base_branch: String,
+    pub from_machine: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RepoUpdatedAsk {
+    #[serde(flatten)]
+    pub caller: Caller,
+    pub project_id: String,
+    pub base_branch: String,
 }
 
 /// why: proof that the hub's database still holds what it last told this Mac.
@@ -74,6 +93,10 @@ pub struct PullReply {
     pub asks: Asks,
     pub asks_mark: String,
     pub machines: Vec<MachineSeen>,
+    #[serde(default)]
+    pub repo_updates_seq: u64,
+    #[serde(default)]
+    pub repo_updates: Vec<RepoUpdatedSignal>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

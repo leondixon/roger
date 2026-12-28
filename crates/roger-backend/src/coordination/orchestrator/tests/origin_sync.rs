@@ -1070,3 +1070,247 @@ async fn remote_merge_conflict_then_rebase_and_merge_leaves_no_remote_merge_work
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn spawn_origin_sync_poller_is_deduplicated_and_respects_active_gate() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let repo_dir = tmp.join("hub-repo");
+    init_temp_git_repo(&repo_dir);
+    let origin_url = bare_dir.to_string_lossy().to_string();
+    git_sync(&repo_dir, &["remote", "add", "origin", &origin_url]);
+    git_sync(&repo_dir, &["push", "-u", "origin", "main"]);
+
+    let peer_dir = tmp.join("peer-repo");
+    git_sync(
+        &tmp,
+        &["clone", &origin_url, peer_dir.to_str().unwrap()],
+    );
+    git_sync(&peer_dir, &["config", "user.name", "Peer"]);
+    git_sync(&peer_dir, &["config", "user.email", "peer@example.com"]);
+    std::fs::write(peer_dir.join("polled.txt"), "from peer\n").unwrap();
+    git_sync(&peer_dir, &["add", "-A"]);
+    git_sync(&peer_dir, &["commit", "-m", "peer commit"]);
+    git_sync(&peer_dir, &["push", "origin", "main"]);
+    let expected_sha = git_stdout(&peer_dir, &["rev-parse", "HEAD"]);
+
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "Polled".to_string(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+
+    assert!(!crate::coordination::orchestrator::origin_sync::should_poll_origin(&state));
+    assert!(
+        crate::coordination::orchestrator::origin_sync::spawn_origin_sync_poller_with_interval(
+            state.clone(),
+            std::time::Duration::from_millis(50),
+        )
+    );
+    assert!(
+        !crate::coordination::orchestrator::origin_sync::spawn_origin_sync_poller(state.clone())
+    );
+    assert!(
+        !crate::coordination::orchestrator::origin_sync::spawn_origin_sync_poller_with_interval(
+            state.clone(),
+            std::time::Duration::from_millis(50),
+        )
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert_ne!(
+        git_stdout(&repo_dir, &["rev-parse", "HEAD"]),
+        expected_sha
+    );
+
+    insert_online_worker(&state, "node_poller", "http://127.0.0.1:1");
+    assert!(crate::coordination::orchestrator::origin_sync::should_poll_origin(&state));
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if git_stdout(&repo_dir, &["rev-parse", "HEAD"]) == expected_sha {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(git_stdout(&repo_dir, &["rev-parse", "HEAD"]), expected_sha);
+
+    let cached = crate::coordination::orchestrator::origin_sync::list_origin_statuses(&state).await;
+    let entry = cached.iter().find(|s| s.project_id == project.id).unwrap();
+    assert!(matches!(
+        entry.hub,
+        BaseSyncOutcome::FastForwarded { .. } | BaseSyncOutcome::UpToDate
+    ));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+async fn mock_worker_ws(
+    ws: axum::extract::WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(|mut socket| async move {
+        while let Some(Ok(_)) = futures_util::StreamExt::next(&mut socket).await {}
+    })
+}
+
+#[tokio::test]
+async fn worker_reconnect_triggers_immediate_repo_sync_and_surfaces_auth_failed() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let repo_dir = tmp.join("hub-repo");
+    init_temp_git_repo(&repo_dir);
+    let origin_url = bare_dir.to_string_lossy().to_string();
+    git_sync(&repo_dir, &["remote", "add", "origin", &origin_url]);
+    git_sync(&repo_dir, &["push", "-u", "origin", "main"]);
+    let base_sha = git_stdout(&repo_dir, &["rev-parse", "refs/heads/main"]);
+
+    let mock_state = MockWorkerState {
+        sync_origin_hits: Arc::new(AtomicUsize::new(0)),
+        seed_origin_hits: Arc::new(AtomicUsize::new(0)),
+        bundle_hits: Arc::new(AtomicUsize::new(0)),
+        last_sync_req: Arc::new(Mutex::new(None)),
+        sync_origin_mode: Arc::new(Mutex::new(MockSyncMode::Success {
+            refs: BTreeMap::from([("refs/heads/main".to_string(), base_sha.clone())]),
+            origin: OriginSync::FastForwarded {
+                from: "0000000".to_string(),
+                to: base_sha.clone(),
+            },
+        })),
+    };
+
+    let worker_app = Router::new()
+        .route("/worker/session", get(mock_worker_ws))
+        .route("/worker/repos/{id}/sync-origin", post(mock_sync_origin))
+        .with_state(mock_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        axum::serve(listener, worker_app).await.unwrap();
+    });
+
+    insert_online_worker(&state, "node_reconn", &format!("http://{worker_addr}"));
+
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "ReconnectSync".to_string(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+        })
+        .unwrap();
+
+    let mut events_rx = state.events.subscribe();
+    state
+        .workers
+        .ensure_connection(state.clone(), "node_reconn".to_string())
+        .await;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if mock_state.sync_origin_hits.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(mock_state.sync_origin_hits.load(Ordering::SeqCst), 1);
+
+    let mut saw_fast_forwarded = false;
+    while let Ok(Ok(ev)) =
+        tokio::time::timeout(std::time::Duration::from_millis(500), events_rx.recv()).await
+    {
+        if let crate::events::ServerEvent::OrchestratorEvent(
+            crate::coordination::orchestrator::OrchEvent::ProjectOriginStatus {
+                project_id,
+                workers,
+                ..
+            },
+        ) = ev
+        {
+            if project_id == project.id
+                && workers.iter().any(|(id, o)| {
+                    id == "node_reconn" && matches!(o, OriginSync::FastForwarded { .. })
+                })
+            {
+                saw_fast_forwarded = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_fast_forwarded);
+
+    *mock_state.sync_origin_mode.lock().unwrap() = MockSyncMode::Success {
+        refs: BTreeMap::new(),
+        origin: OriginSync::AuthFailed {
+            error: "ssh key rejected".to_string(),
+        },
+    };
+    state.workers.disconnect_node("node_reconn").await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    state
+        .workers
+        .ensure_connection(state.clone(), "node_reconn".to_string())
+        .await;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if mock_state.sync_origin_hits.load(Ordering::SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(mock_state.sync_origin_hits.load(Ordering::SeqCst), 2);
+
+    let mut saw_auth_failed = false;
+    while let Ok(Ok(ev)) =
+        tokio::time::timeout(std::time::Duration::from_millis(500), events_rx.recv()).await
+    {
+        if let crate::events::ServerEvent::OrchestratorEvent(
+            crate::coordination::orchestrator::OrchEvent::ProjectOriginStatus {
+                project_id,
+                workers,
+                ..
+            },
+        ) = ev
+        {
+            if project_id == project.id
+                && workers.iter().any(|(id, o)| {
+                    id == "node_reconn"
+                        && matches!(o, OriginSync::AuthFailed { error } if error == "ssh key rejected")
+                })
+            {
+                saw_auth_failed = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_auth_failed);
+
+    state.workers.disconnect_node("node_reconn").await;
+    worker_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -8,7 +8,84 @@ use roger_protocol::{BaseSyncOutcome, OriginSync, ProjectOriginStatus};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const ORIGIN_SYNC_POLL_INTERVAL: Duration = Duration::from_secs(600);
+const DEFAULT_ORIGIN_SYNC_POLL_SECS: u64 = 60;
+const MIN_ORIGIN_SYNC_POLL_SECS: u64 = 5;
+
+pub fn origin_sync_poll_interval() -> Duration {
+    let secs = std::env::var("ROGER_ORIGIN_SYNC_POLL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.max(MIN_ORIGIN_SYNC_POLL_SECS))
+        .unwrap_or(DEFAULT_ORIGIN_SYNC_POLL_SECS);
+    Duration::from_secs(secs)
+}
+
+async fn resolve_base_branch(
+    default_branch: Option<&str>,
+    repo_path: &Path,
+    branch_hint: Option<&str>,
+) -> String {
+    branch_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            default_branch
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or(git_diff::current_git_branch(repo_path).await)
+        .unwrap_or_else(|| "main".to_string())
+}
+
+async fn sync_single_worker_origin(
+    state: &AppState,
+    node: &crate::worker::protocol::WorkerNodeRecord,
+    project_id: &str,
+    origin_url: &str,
+    base_branch: &str,
+) -> OriginSync {
+    let token = match state.workers.load_node_token(state, node) {
+        Ok(t) => t,
+        Err(error) => return OriginSync::Unreachable { error },
+    };
+    let sync_url = format!(
+        "{}/worker/repos/{}/sync-origin",
+        node.tailscale_url.trim_end_matches('/'),
+        project_id
+    );
+    let req = WorkerRepoSyncReq {
+        origin_url: origin_url.to_string(),
+        base_branch: base_branch.to_string(),
+    };
+    match state
+        .workers
+        .http_client()
+        .post(&sync_url)
+        .bearer_auth(&token)
+        .json(&req)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => match resp.json::<WorkerRepoSyncResp>().await {
+            Ok(parsed) => parsed.origin,
+            Err(e) => OriginSync::Unreachable {
+                error: format!("Invalid worker sync-origin response: {e}"),
+            },
+        },
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            OriginSync::Unreachable {
+                error: format!("Worker sync-origin failed ({status}): {body}"),
+            }
+        }
+        Err(e) => OriginSync::Unreachable {
+            error: format!("Failed to reach worker sync-origin endpoint: {e}"),
+        },
+    }
+}
 
 pub async fn record_and_emit_status(state: &AppState, status: ProjectOriginStatus) {
     state.workers.record_origin_status(status.clone()).await;
@@ -60,6 +137,14 @@ pub async fn sync_project_origin_now(
     state: &AppState,
     project_id: &str,
 ) -> Result<ProjectOriginStatus, String> {
+    sync_project_origin_for_branch(state, project_id, None).await
+}
+
+pub async fn sync_project_origin_for_branch(
+    state: &AppState,
+    project_id: &str,
+    base_branch_hint: Option<&str>,
+) -> Result<ProjectOriginStatus, String> {
     let project = state
         .db
         .get_project(project_id)?
@@ -73,14 +158,8 @@ pub async fn sync_project_origin_now(
         return Err(format!("Project folder not found: {}", repo_path.display()));
     }
 
-    let base_branch = project
-        .default_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or(git_diff::current_git_branch(&repo_path).await)
-        .unwrap_or_else(|| "main".to_string());
+    let base_branch =
+        resolve_base_branch(project.default_branch.as_deref(), &repo_path, base_branch_hint).await;
 
     let hub = git_diff::sync_primary_base_with_origin(&repo_path, &base_branch).await;
     let origin_url = git_diff::get_origin_url(&repo_path).await;
@@ -97,50 +176,8 @@ pub async fn sync_project_origin_now(
             {
                 continue;
             }
-            let token = match state.workers.load_node_token(state, &node) {
-                Ok(t) => t,
-                Err(error) => {
-                    workers.push((node.id, OriginSync::Unreachable { error }));
-                    continue;
-                }
-            };
-            let sync_url = format!(
-                "{}/worker/repos/{}/sync-origin",
-                node.tailscale_url.trim_end_matches('/'),
-                project.id
-            );
-            let req = WorkerRepoSyncReq {
-                origin_url: url.clone(),
-                base_branch: base_branch.clone(),
-            };
-            let outcome = match state
-                .workers
-                .http_client()
-                .post(&sync_url)
-                .bearer_auth(&token)
-                .json(&req)
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.json::<WorkerRepoSyncResp>().await {
-                        Ok(parsed) => parsed.origin,
-                        Err(e) => OriginSync::Unreachable {
-                            error: format!("Invalid worker sync-origin response: {e}"),
-                        },
-                    }
-                }
-                Ok(resp) => {
-                    let status = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
-                    OriginSync::Unreachable {
-                        error: format!("Worker sync-origin failed ({status}): {body}"),
-                    }
-                }
-                Err(e) => OriginSync::Unreachable {
-                    error: format!("Failed to reach worker sync-origin endpoint: {e}"),
-                },
-            };
+            let outcome =
+                sync_single_worker_origin(state, &node, &project.id, url, &base_branch).await;
             workers.push((node.id, outcome));
         }
     }
@@ -153,6 +190,46 @@ pub async fn sync_project_origin_now(
     };
     record_and_emit_status(state, status.clone()).await;
     Ok(status)
+}
+
+pub async fn sync_worker_projects_origin(state: &AppState, node_id: &str) {
+    let Ok(Some(node)) = state.db.get_worker_node(node_id) else {
+        return;
+    };
+    if !node.enabled {
+        return;
+    }
+    let projects = state.db.list_projects().unwrap_or_default();
+    for project in projects {
+        let path = project.path.trim();
+        if path.is_empty() || !Path::new(path).is_dir() {
+            continue;
+        }
+        let repo_path = Path::new(path);
+        let Some(origin_url) = git_diff::get_origin_url(repo_path).await else {
+            continue;
+        };
+        let base_branch =
+            resolve_base_branch(project.default_branch.as_deref(), repo_path, None).await;
+        let outcome =
+            sync_single_worker_origin(state, &node, &project.id, &origin_url, &base_branch).await;
+        let cached = state.workers.list_cached_origin_statuses().await;
+        let mut status = cached.get(&project.id).cloned().unwrap_or_else(|| {
+            ProjectOriginStatus {
+                project_id: project.id.clone(),
+                origin_url: Some(origin_url.clone()),
+                hub: BaseSyncOutcome::UpToDate,
+                workers: Vec::new(),
+            }
+        });
+        status.origin_url = Some(origin_url);
+        if let Some(existing) = status.workers.iter_mut().find(|(id, _)| id == node_id) {
+            existing.1 = outcome;
+        } else {
+            status.workers.push((node_id.to_string(), outcome));
+        }
+        record_and_emit_status(state, status).await;
+    }
 }
 
 pub async fn set_project_origin(
@@ -176,19 +253,33 @@ pub async fn set_project_origin(
     sync_project_origin_now(state, project_id).await
 }
 
-pub fn spawn_origin_sync_poller(state: AppState) {
+pub(crate) fn should_poll_origin(state: &AppState) -> bool {
+    let has_workers = state
+        .db
+        .list_worker_nodes()
+        .map(|nodes| nodes.iter().any(|n| n.enabled))
+        .unwrap_or(false);
+    has_workers || state.sync.has_active_peers(state.hub_identity.hub)
+}
+
+pub fn spawn_origin_sync_poller(state: AppState) -> bool {
+    spawn_origin_sync_poller_with_interval(state, origin_sync_poll_interval())
+}
+
+pub(crate) fn spawn_origin_sync_poller_with_interval(
+    state: AppState,
+    poll_interval: Duration,
+) -> bool {
+    if !state.workers.claim_origin_sync_poller() {
+        return false;
+    }
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(ORIGIN_SYNC_POLL_INTERVAL);
+        let mut interval = tokio::time::interval(poll_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
         loop {
             interval.tick().await;
-            let has_workers = state
-                .db
-                .list_worker_nodes()
-                .map(|nodes| nodes.iter().any(|n| n.enabled))
-                .unwrap_or(false);
-            if !has_workers {
+            if !should_poll_origin(&state) {
                 continue;
             }
             let projects = state.db.list_projects().unwrap_or_default();
@@ -209,4 +300,5 @@ pub fn spawn_origin_sync_poller(state: AppState) {
             }
         }
     });
+    true
 }
