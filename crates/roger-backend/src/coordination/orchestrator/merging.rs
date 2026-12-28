@@ -103,6 +103,31 @@ pub(super) fn task_feature_branch<'a>(
 
 
 pub(crate) async fn capture_task_git_diff(state: &AppState, task: &super::types::OrchTask) -> GitDiffResponse {
+    if task
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+        && task
+            .worktree_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        return GitDiffResponse {
+            available: false,
+            repo_root: None,
+            branch: None,
+            files: Vec::new(),
+            raw_diff: String::new(),
+            truncated: false,
+            summary: "Not a git repository".to_string(),
+            error: None,
+            commits_ahead: 0,
+        };
+    }
     let base_hint = resolve_task_base_branch_hint(state, task);
     if let Some(node_id) = task
         .node_id

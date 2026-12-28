@@ -1,7 +1,7 @@
 use crate::db::{Database, PersistedAcpSession};
 use crate::events::{EventHub, ServerEvent};
 use crate::mcp::registry::McpRegistry;
-use crate::models::{ChatMessage, PermissionDecisionReq, Project};
+use crate::models::{ChatMessage, GitDiffResponse, PermissionDecisionReq, Project};
 use crate::runtime::acp_manager::{
     AcpSessionManager, AcpStreamEvent, AcpTurnRequest, SessionTokenStore,
 };
@@ -481,9 +481,11 @@ async fn push_branch_handler(
     Json(req): Json<WorkerPushBranchReq>,
 ) -> Response {
     let _writing = state.repo_writes.lock().await;
-    if let Some((_, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
-        if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
-            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
+    if let Some((kp, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
+        if !kp.is_empty() {
+            if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
+                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
+            }
         }
     }
     match git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await {
@@ -550,15 +552,24 @@ async fn export_bundle_handler(
     };
 
     let known = state.task_worktrees.lock().await.get(&task_id).cloned();
-    let project_id = req
-        .project_id
-        .or_else(|| known.as_ref().map(|(kp, _, _, _)| kp.clone()));
-    let branch = req
-        .branch
-        .or_else(|| known.as_ref().map(|(_, _, kb, _)| kb.clone()));
-    let repo_slug = req
-        .repo_slug
-        .or_else(|| known.as_ref().map(|(_, kr, _, _)| kr.clone()));
+    let project_id = req.project_id.or_else(|| {
+        known
+            .as_ref()
+            .map(|(kp, _, _, _)| kp.clone())
+            .filter(|s| !s.is_empty())
+    });
+    let branch = req.branch.or_else(|| {
+        known
+            .as_ref()
+            .map(|(_, _, kb, _)| kb.clone())
+            .filter(|s| !s.is_empty())
+    });
+    let repo_slug = req.repo_slug.or_else(|| {
+        known
+            .as_ref()
+            .map(|(_, kr, _, _)| kr.clone())
+            .filter(|s| !s.is_empty())
+    });
 
     let outcome_res = match (project_id, branch) {
         (Some(p), Some(b)) => {
@@ -766,14 +777,26 @@ async fn handle_hub_frame(
             task_id,
             base_branch,
         } => {
-            let wt = state
-                .task_worktrees
-                .lock()
-                .await
-                .get(&task_id)
-                .map(|(_, _, _, p)| p.clone());
-            let frame = match wt {
-                Some(path) => {
+            let entry = state.task_worktrees.lock().await.get(&task_id).cloned();
+            let frame = match entry {
+                Some((project_id, _, _, _)) if project_id.is_empty() => {
+                    WorkerToHubFrame::TaskDiffResponse {
+                        req_id,
+                        diff: Some(GitDiffResponse {
+                            available: false,
+                            repo_root: None,
+                            branch: None,
+                            files: Vec::new(),
+                            raw_diff: String::new(),
+                            truncated: false,
+                            summary: "Not a git repository".to_string(),
+                            error: None,
+                            commits_ahead: 0,
+                        }),
+                        error: None,
+                    }
+                }
+                Some((_, _, _, path)) => {
                     let diff = capture_worktree_diff(&path, base_branch.as_deref()).await;
                     WorkerToHubFrame::TaskDiffResponse {
                         req_id,
@@ -968,7 +991,10 @@ async fn run_remote_turn(
         let _ = cancel.send(());
     }
     let _one_turn = turn_lock.lock().await;
-    let branch = if dispatch.use_worktree {
+    let is_repoless = dispatch.project_id.trim().is_empty();
+    let branch = if is_repoless {
+        String::new()
+    } else if dispatch.use_worktree {
         dispatch.branch.clone()
     } else {
         dispatch.base_branch.clone()
@@ -978,7 +1004,9 @@ async fn run_remote_turn(
         .mcp_proxy
         .register_task_token(&task_id, &dispatch.session_token);
 
-    let made = {
+    let made = if is_repoless {
+        git_sync::ensure_task_scratch_dir(&state.data_dir, &task_id)
+    } else {
         let _writing = state.repo_writes.lock().await;
         git_sync::ensure_task_worktree(
             &state.data_dir,
@@ -1045,7 +1073,7 @@ async fn run_remote_turn(
         settings.skip_permission_prompts();
     }
     let now = Utc::now().to_rfc3339();
-    let project = Project {
+    let project = (!is_repoless).then(|| Project {
         id: dispatch.project_id.clone(),
         name: dispatch.repo_slug.clone(),
         description: String::new(),
@@ -1061,7 +1089,7 @@ async fn run_remote_turn(
         default_node_id: None,
         created_at: now.clone(),
         updated_at: now.clone(),
-    };
+    });
     let history = vec![ChatMessage {
         id: run_id.clone(),
         chat_id: task_id.clone(),
@@ -1080,9 +1108,9 @@ async fn run_remote_turn(
         chat_id: task_id.clone(),
         agent_id: dispatch.agent_id.clone(),
         model: dispatch.model.clone(),
-        project: Some(project),
+        project,
         workspace_override: Some(wt_path.clone()),
-        branch: Some(branch.clone()),
+        branch: (!is_repoless).then(|| branch.clone()),
         history,
         context_block: dispatch.context_block.clone(),
         settings,
@@ -1143,10 +1171,11 @@ async fn run_remote_turn(
                             });
                         }
                         Some(AcpStreamEvent::ToolCall(tc)) => {
-                            let files_changed = matches!(
-                                tc.kind.as_str(),
-                                "edit" | "write" | "delete" | "execute"
-                            );
+                            let files_changed = !is_repoless
+                                && matches!(
+                                    tc.kind.as_str(),
+                                    "edit" | "write" | "delete" | "execute"
+                                );
                             let pending_delta = (!delta_buf.is_empty()).then(|| {
                                 last_flush = Instant::now();
                                 std::mem::take(&mut delta_buf)
@@ -1201,7 +1230,11 @@ async fn run_remote_turn(
     let stream_err = forwarder.await.ok().flatten();
     state.active_tasks.lock().await.remove(&task_id);
 
-    let (head_sha, dirty) = git_sync::worktree_head_and_dirty(&wt_path).await;
+    let (head_sha, dirty) = if is_repoless {
+        (None, false)
+    } else {
+        git_sync::worktree_head_and_dirty(&wt_path).await
+    };
     let acp_session_id = state
         .db
         .get_acp_session(&task_id, &dispatch.agent_id, &cwd_str)

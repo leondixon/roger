@@ -2100,89 +2100,126 @@ impl WorkerNodeManager {
         acp_tx: mpsc::Sender<AcpStreamEvent>,
         mut cancel_rx: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        let pid = task
+        let project = match task
             .project_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Remote execution requires a project on the task".to_string())?;
-        let project = state
-            .db
-            .get_project(pid)?
-            .ok_or_else(|| format!("Project '{pid}' not found"))?;
-        let repo_dir = PathBuf::from(project.path.trim());
-        if git_diff::get_origin_url(&repo_dir).await.is_none() {
-            super::origin_sync::record_and_emit_status(
-                &state,
-                ProjectOriginStatus {
-                    project_id: project.id.clone(),
-                    origin_url: None,
-                    hub: BaseSyncOutcome::NoOrigin,
-                    workers: Vec::new(),
-                },
-            )
-            .await;
-            return Err(
-                "Project has no origin remote configured; add an origin remote to run on a paired machine."
-                    .to_string(),
-            );
-        }
-        let base_branch = task
-            .base_branch
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                project
-                    .default_branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
-            .or(git_diff::current_git_branch(&repo_dir).await)
-            .unwrap_or_else(|| "main".to_string());
-
-        let branch = match task.branch.as_deref().map(str::trim) {
-            Some(b) if !b.is_empty() && git_diff::is_thread_branch(b) => b.to_string(),
-            _ => {
-                let slug = slugify_branch_hint(&task.title);
-                let short_id: String = task
-                    .id
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .take(8)
-                    .collect();
-                format!("roger/{slug}-{short_id}")
-            }
-        };
-
-        let base_sha = match self
-            .sync_project_to_worker(&state, &node_id, &project, &base_branch)
-            .await
         {
-            Ok(sha) => sha,
-            Err(e) => return Err(self.offline_if_unreachable(&state, &node_id, e).await),
+            Some(pid) => Some(
+                state
+                    .db
+                    .get_project(pid)?
+                    .ok_or_else(|| format!("Project '{pid}' not found"))?,
+            ),
+            None => None,
         };
 
-        let _ = store::update_task(
-            &state.db,
-            &task.id,
-            UpdateOrchTaskParams {
-                node_id: Some(Some(node_id.clone())),
-                branch: Some(Some(branch.clone())),
-                base_branch: Some(Some(base_branch.clone())),
-                ..Default::default()
-            },
-        );
+        let (repo_dir, base_branch, branch, base_sha, session_cwd) = if let Some(ref project) =
+            project
+        {
+            let repo_dir = PathBuf::from(project.path.trim());
+            if git_diff::get_origin_url(&repo_dir).await.is_none() {
+                super::origin_sync::record_and_emit_status(
+                    &state,
+                    ProjectOriginStatus {
+                        project_id: project.id.clone(),
+                        origin_url: None,
+                        hub: BaseSyncOutcome::NoOrigin,
+                        workers: Vec::new(),
+                    },
+                )
+                .await;
+                return Err(
+                    "Project has no origin remote configured; add an origin remote to run on a paired machine."
+                        .to_string(),
+                );
+            }
+            let base_branch = task
+                .base_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    project
+                        .default_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or(git_diff::current_git_branch(&repo_dir).await)
+                .unwrap_or_else(|| "main".to_string());
+
+            let branch = match task.branch.as_deref().map(str::trim) {
+                Some(b) if !b.is_empty() && git_diff::is_thread_branch(b) => b.to_string(),
+                _ => {
+                    let slug = slugify_branch_hint(&task.title);
+                    let short_id: String = task
+                        .id
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .take(8)
+                        .collect();
+                    format!("roger/{slug}-{short_id}")
+                }
+            };
+
+            let base_sha = match self
+                .sync_project_to_worker(&state, &node_id, project, &base_branch)
+                .await
+            {
+                Ok(sha) => sha,
+                Err(e) => return Err(self.offline_if_unreachable(&state, &node_id, e).await),
+            };
+
+            let _ = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    node_id: Some(Some(node_id.clone())),
+                    branch: Some(Some(branch.clone())),
+                    base_branch: Some(Some(base_branch.clone())),
+                    ..Default::default()
+                },
+            );
+
+            (
+                Some(repo_dir),
+                base_branch,
+                branch,
+                base_sha,
+                project.path.clone(),
+            )
+        } else {
+            let _ = store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    node_id: Some(Some(node_id.clone())),
+                    ..Default::default()
+                },
+            );
+            let settings = state.db.get_settings().unwrap_or_default();
+            let scratch_cwd = super::runner::resolve_task_workspace(&state, &task, &settings)
+                .to_string_lossy()
+                .to_string();
+            (
+                None,
+                String::new(),
+                String::new(),
+                String::new(),
+                scratch_cwd,
+            )
+        };
 
         let minted = state
             .session_tokens
-            .mint(&task.id, &task.agent_id, &project.path);
+            .mint(&task.id, &task.agent_id, &session_cwd);
         let acp_session_id = state
             .db
-            .get_acp_session(&task.id, &task.agent_id, &project.path)
+            .get_acp_session(&task.id, &task.agent_id, &session_cwd)
             .ok()
             .flatten()
             .map(|s| s.session_id);
@@ -2200,12 +2237,15 @@ impl WorkerNodeManager {
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
-            project_id: project.id.clone(),
-            repo_slug: slugify_branch_hint(&project.name),
+            project_id: project.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+            repo_slug: project
+                .as_ref()
+                .map(|p| slugify_branch_hint(&p.name))
+                .unwrap_or_default(),
             branch: branch.clone(),
             base_branch,
             base_sha: base_sha.clone(),
-            use_worktree: project.default_use_worktree,
+            use_worktree: project.as_ref().is_some_and(|p| p.default_use_worktree),
             agent_id: task.agent_id.clone(),
             model: Some(task.model.clone()),
             effort: None,
@@ -2254,9 +2294,11 @@ impl WorkerNodeManager {
                             let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
                         }
                         Some(RemoteTurnEvent::FilesChanged) => {
-                            if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
-                                if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
-                                    state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                            if project.is_some() {
+                                if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
+                                    if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                                        state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                                    }
                                 }
                             }
                         }
@@ -2272,34 +2314,43 @@ impl WorkerNodeManager {
                                 let _ = state.db.upsert_acp_session(&crate::db::PersistedAcpSession {
                                     chat_id: task.id.clone(),
                                     agent_id: task.agent_id.clone(),
-                                    cwd: project.path.clone(),
+                                    cwd: session_cwd.clone(),
                                     session_id: sid,
                                     sent_message_ids: Vec::new(),
                                     model: task.model.clone(),
                                     last_context_size: None,
                                 });
                             }
-                            let clean_head_sha = head_sha.filter(|s| !s.trim().is_empty());
-                            if dirty || clean_head_sha.as_deref().is_some_and(|s| s != base_sha) {
-                                if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
-                                    if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
-                                        state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                            if project.is_some() {
+                                let clean_head_sha = head_sha.filter(|s| !s.trim().is_empty());
+                                if dirty || clean_head_sha.as_deref().is_some_and(|s| s != base_sha) {
+                                    if let Ok(true) = store::mark_files_changed(&state.db, &task.id) {
+                                        if let Ok(Some(updated)) = store::get_task(&state.db, &task.id) {
+                                            state.orchestrator.publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                                        }
                                     }
                                 }
-                            }
-                            if let Some(sha) = clean_head_sha {
-                                worker_head_sha = Some(sha.clone());
-                                let _ = store::update_task(
-                                    &state.db,
-                                    &task.id,
-                                    UpdateOrchTaskParams {
-                                        remote_branch_sha: Some(Some(sha)),
-                                        ..Default::default()
-                                    },
-                                );
+                                if let Some(sha) = clean_head_sha {
+                                    worker_head_sha = Some(sha.clone());
+                                    let _ = store::update_task(
+                                        &state.db,
+                                        &task.id,
+                                        UpdateOrchTaskParams {
+                                            remote_branch_sha: Some(Some(sha)),
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
                             }
                             if let Some(err) = error {
-                                outcome_res = Err(err);
+                                outcome_res = if project.is_none() && err.contains("Invalid project id") {
+                                    Err(
+                                        "This paired worker needs to be updated before it can run tasks without a project."
+                                            .to_string(),
+                                    )
+                                } else {
+                                    Err(err)
+                                };
                             } else if outcome.eq_ignore_ascii_case("error")
                                 || outcome.eq_ignore_ascii_case("failed")
                             {
@@ -2322,32 +2373,34 @@ impl WorkerNodeManager {
 
         self.active_runs.lock().await.remove(&task.id);
         state.session_tokens.revoke_for_chat(&task.id);
-        if worker_finished
-            && project.default_use_worktree
-            && (outcome_res.is_ok() || worker_head_sha.is_some())
-        {
-            if git_diff::get_origin_url(&repo_dir).await.is_some() {
-                if let Err(err) = self
-                    .push_remote_branch(&state, &node_id, &task.id, &project.id, &branch)
+        if let (Some(project), Some(repo_dir)) = (project.as_ref(), repo_dir.as_ref()) {
+            if worker_finished
+                && project.default_use_worktree
+                && (outcome_res.is_ok() || worker_head_sha.is_some())
+            {
+                if git_diff::get_origin_url(repo_dir).await.is_some() {
+                    if let Err(err) = self
+                        .push_remote_branch(&state, &node_id, &task.id, &project.id, &branch)
+                        .await
+                    {
+                        eprintln!(
+                            "[orchestrator] remote branch push to origin failed for task {}: {err}",
+                            task.id
+                        );
+                    }
+                }
+                if let Err(e) = self
+                    .bring_branch_home(&state, &task.id, project, Some(&base_sha))
                     .await
                 {
-                    eprintln!(
-                        "[orchestrator] remote branch push to origin failed for task {}: {err}",
-                        task.id
-                    );
-                }
-            }
-            if let Err(e) = self
-                .bring_branch_home(&state, &task.id, &project, Some(&base_sha))
-                .await
-            {
-                if outcome_res.is_ok() {
-                    outcome_res = Err(e);
-                } else {
-                    eprintln!(
-                        "[worker] branch export failed after failed turn for {}: {e}",
-                        task.id
-                    );
+                    if outcome_res.is_ok() {
+                        outcome_res = Err(e);
+                    } else {
+                        eprintln!(
+                            "[worker] branch export failed after failed turn for {}: {e}",
+                            task.id
+                        );
+                    }
                 }
             }
         }
@@ -4494,6 +4547,180 @@ mod tests {
         assert!(exported);
         let hub_file = run_git(&repo_dir, &["show", "roger/detached-export:plan.txt"]);
         assert_eq!(hub_file, "saved before detach");
+
+        state.workers.disconnect_node(&paired.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn remote_turn_runs_projectless_task_in_worker_scratch_dir() {
+        let base = std::env::temp_dir().join(format!("roger-repoless-remote-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+
+        let token = "rgw_test_repoless_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), true)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Repoless Test".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token,
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut connected = false;
+        for _ in 0..50 {
+            if state
+                .workers
+                .send_frame(
+                    &paired.id,
+                    HubToWorkerFrame::TaskCancel {
+                        task_id: "probe".to_string(),
+                        run_id: "probe".to_string(),
+                        reason: "probe".to_string(),
+                    },
+                )
+                .await
+                .is_ok()
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "worker WS session did not connect");
+
+        let auto_task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Auto repoless check".to_string(),
+                goal: "Verify auto stays local".to_string(),
+                project_id: None,
+                branch: None,
+                base_branch: None,
+                worktree_path: None,
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            WorkerNodeManager::select_node_for_task(&state, &auto_task, None, None),
+            NodePlacement::Local
+        );
+
+        let task = store::create_task(
+            &state.db,
+            store::CreateOrchTaskParams {
+                title: "Audit Mac Mini disk bloat".to_string(),
+                goal: "Run without a project on remote worker".to_string(),
+                project_id: None,
+                branch: None,
+                base_branch: None,
+                worktree_path: None,
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                work_key: None,
+                allow_duplicate_work_key: true,
+                parent_task_id: None,
+                source_task_ids: Vec::new(),
+                requested_node_id: Some(paired.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            WorkerNodeManager::select_node_for_task(&state, &task, None, None),
+            NodePlacement::Remote(paired.id.clone())
+        );
+
+        let (acp_tx, mut acp_rx) = mpsc::channel(64);
+        let (_cancel_tx, cancel_rx) = oneshot::channel();
+        state
+            .workers
+            .execute_remote_turn(
+                state.clone(),
+                task.clone(),
+                "run_repoless_1".to_string(),
+                paired.id.clone(),
+                "Check disk usage on this machine".to_string(),
+                String::new(),
+                acp_tx,
+                cancel_rx,
+            )
+            .await
+            .unwrap();
+
+        let mut output = String::new();
+        while let Ok(ev) = acp_rx.try_recv() {
+            if let AcpStreamEvent::Delta(chunk) = ev {
+                output.push_str(&chunk);
+            }
+        }
+        assert!(!output.trim().is_empty(), "expected streamed mock response");
+
+        let scratch_dir = worker_dir.join("research-scratch").join(&task.id);
+        assert!(scratch_dir.is_dir(), "expected scratch dir at {}", scratch_dir.display());
+        assert!(!worker_dir.join("repos").exists());
+        assert!(
+            std::fs::read_dir(worker_dir.join("worktrees"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "expected no git worktrees to be created for project-less remote task"
+        );
+
+        let persisted = store::get_task(&state.db, &task.id).unwrap().unwrap();
+        assert_eq!(persisted.node_id.as_deref(), Some(paired.id.as_str()));
+        assert_eq!(persisted.branch, None);
+        assert_eq!(persisted.base_branch, None);
+        assert_eq!(persisted.remote_branch_sha, None);
+        assert!(!persisted.changed_code);
+
+        let hub_diff = super::super::merging::capture_task_git_diff(&state, &persisted).await;
+        assert!(!hub_diff.available);
+        assert_eq!(hub_diff.error, None);
+
+        let worker_diff = state
+            .workers
+            .fetch_remote_diff(&paired.id, &task.id, None)
+            .await
+            .unwrap();
+        assert!(!worker_diff.available);
+        assert_eq!(worker_diff.error, None);
+
+        std::fs::write(scratch_dir.join("report.txt"), "disk report\n").unwrap();
+        let fetched = state
+            .workers
+            .fetch_remote_file(&paired.id, &task.id, "report.txt".to_string())
+            .await
+            .unwrap();
+        assert_eq!(fetched, "disk report\n");
 
         state.workers.disconnect_node(&paired.id).await;
         worker_handle.abort();
