@@ -438,22 +438,29 @@ impl Scrolls {
     }
 }
 
+fn dragged_thumb(tokens: &ResolvedTokens) -> roger_core::Color {
+    match tokens.theme {
+        ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.22),
+        ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.28),
+    }
+}
+
+fn resting_thumb(tokens: &ResolvedTokens, fade: f32) -> roger_core::Color {
+    match tokens.theme {
+        ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.14 * fade),
+        ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.18 * fade),
+    }
+}
+
 /// why: it only scrolls when its style bounds the height.
 pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Element {
     let state = ui.scroll.get(id);
     let dragging = ui.is_scroll_active(id);
     let reveal = state.map_or(0.0, |s| s.reveal);
     let ink = if dragging {
-        match tokens.theme {
-            ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.22),
-            ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.28),
-        }
+        dragged_thumb(tokens)
     } else if reveal > 0.0 {
-        let fade = (reveal / THUMB_FADE_SECS).clamp(0.0, 1.0);
-        match tokens.theme {
-            ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.14 * fade),
-            ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.18 * fade),
-        }
+        resting_thumb(tokens, (reveal / THUMB_FADE_SECS).clamp(0.0, 1.0))
     } else {
         roger_core::Color::TRANSPARENT
     };
@@ -480,6 +487,16 @@ pub fn quiet_scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) ->
     if !active {
         spec_mut(&mut area).thumb = roger_core::Color::TRANSPARENT;
     }
+    area
+}
+
+pub fn steady_scrollbar(mut area: Element, ui: &Interaction, tokens: &ResolvedTokens) -> Element {
+    let id = area.test_id.clone().unwrap_or_default();
+    spec_mut(&mut area).thumb = if ui.is_scroll_active(&id) {
+        dragged_thumb(tokens)
+    } else {
+        resting_thumb(tokens, 1.0)
+    };
     area
 }
 

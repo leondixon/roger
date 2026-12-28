@@ -1053,7 +1053,7 @@ pub async fn handle_orchestrator_mcp(
                     Err(e) => ToolOutput::err(e),
                 };
             }
-            execute_tool(&state, &auth, role, &name, args).await
+            Box::pin(execute_tool(&state, &auth, role, &name, args)).await
         })
     })
     .await

@@ -60,8 +60,8 @@ pub struct AppState {
     pub workers: Arc<crate::coordination::orchestrator::nodes::WorkerNodeManager>,
     pub worker_pair_cards: WorkerPairCards,
     pub terminal_cards: TerminalCards,
-    pub vault: VaultBroker,
-    pub vault_cards: VaultCardStore,
+    pub vault: Arc<VaultBroker>,
+    pub vault_cards: Arc<VaultCardStore>,
     pub data_dir: PathBuf,
     pub port: u16,
     pub hub_identity: HubIdentity,
@@ -97,8 +97,8 @@ impl AppState {
         let mcp_setups = McpSetups::open(&data_dir, mcp.clone(), mcp_oauth.clone());
         let worker_pair_cards = WorkerPairCards::open(&data_dir, mcp.secrets().clone());
         let terminal_cards = TerminalCards::open(&data_dir, crate::sandbox_mode::enabled());
-        let vault = VaultBroker::open(&data_dir, mcp.secrets().clone());
-        let vault_cards = VaultCardStore::open(&data_dir);
+        let vault = Arc::new(VaultBroker::open(&data_dir, mcp.secrets().clone()));
+        let vault_cards = Arc::new(VaultCardStore::open(&data_dir));
         let external = ExternalIntegrations::with_data_dir_and_urls(
             data_dir.clone(),
             crate::sandbox_mode::integration_urls(),

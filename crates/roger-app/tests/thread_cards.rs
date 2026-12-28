@@ -1261,3 +1261,77 @@ fn terminal_card_renders_states_handover_and_dispatches_commands() {
     assert!(!passed_tree.contains("no other chat"));
     shots(&mut passed_app, "terminal-card-passed");
 }
+
+fn deck_of(cards: i64) -> AppState {
+    let mut state = live();
+    state.tasks = (0..cards)
+        .map(|n| OrchTask {
+            ticket_number: 400 + n,
+            ..thread(
+                &format!("otask_{n}"),
+                "Choose a store",
+                OrchTaskStatus::NeedsDecision,
+            )
+        })
+        .collect();
+    state.decisions = (0..cards)
+        .map(|n| OrchDecision {
+            id: format!("d{n}"),
+            task_id: format!("otask_{n}"),
+            kind: "decision".into(),
+            title: "Which store?".into(),
+            status: "pending".into(),
+            created_at: format!("2026-12-26T09:{n:02}:00Z"),
+            ..Default::default()
+        })
+        .collect();
+    state
+}
+
+#[test]
+fn the_card_tabs_get_a_scrollbar_only_when_they_overflow() {
+    let strip = |app: &mut TestHarness<_>| {
+        let frame = app.render_frame().unwrap();
+        frame.interaction.scroll("deck-pills").unwrap().clone()
+    };
+
+    let mut few = harness(deck_of(2));
+    few.set_viewport(Size::new(1280.0, 820.0));
+    assert_eq!(strip(&mut few).thumb_h, None);
+    shots(&mut few, "deck-tabs-fit");
+
+    let mut many = harness(deck_of(14));
+    many.set_viewport(Size::new(640.0, 820.0));
+    let start = strip(&mut many);
+    let thumb = start.thumb_h.expect("a scrollbar under the overflowing tabs");
+    let tab = many.render_frame().unwrap().ui_tree.find_by_test_id("deck-tab-0").unwrap().bounds;
+    assert!(thumb.y >= tab.bottom(), "{thumb:?} covers the labels {tab:?}");
+    shots(&mut many, "deck-tabs-overflow");
+
+    many.scroll("deck-pills", 0.0, 120.0).unwrap();
+    let wheeled = strip(&mut many);
+    assert!(wheeled.offset.x > 0.0);
+    assert!(wheeled.thumb_h.unwrap().x > thumb.x);
+
+    many.scroll("deck-pills", -60.0, 0.0).unwrap();
+    let swiped = strip(&mut many);
+    assert!(swiped.offset.x < wheeled.offset.x);
+
+    let grab = swiped.thumb_h.unwrap().center();
+    for event in [
+        InputEvent::PointerMove(grab),
+        InputEvent::PointerDown {
+            point: grab,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+        },
+        InputEvent::PointerMove(Point::new(grab.x + 40.0, grab.y)),
+        InputEvent::PointerUp {
+            point: Point::new(grab.x + 40.0, grab.y),
+            button: PointerButton::Primary,
+        },
+    ] {
+        many.send(event).unwrap();
+    }
+    assert!(strip(&mut many).offset.x > swiped.offset.x);
+}

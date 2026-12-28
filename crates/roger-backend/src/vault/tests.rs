@@ -288,7 +288,11 @@ async fn blind_secret_card_e2e_bypasses_acp_and_sqlite() {
     let db = Database::open(&tmp).unwrap();
     let agents = AgentRegistry::open(&tmp).unwrap();
     let mut state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
-    state.vault = VaultBroker::open_with_bws(&tmp, state.mcp.secrets().clone(), Some(mock_bws));
+    state.vault = Arc::new(VaultBroker::open_with_bws(
+        &tmp,
+        state.mcp.secrets().clone(),
+        Some(mock_bws),
+    ));
     state
         .vault
         .save_config(VaultConfigUpdateReq {
@@ -424,7 +428,11 @@ async fn drop_file_capture_approve_dismiss_and_security_guards() {
     let db = Database::open(&tmp).unwrap();
     let agents = AgentRegistry::open(&tmp).unwrap();
     let mut state = AppState::new_with_data_dir(db, agents, tmp.clone(), 0);
-    state.vault = VaultBroker::open_with_bws(&tmp, state.mcp.secrets().clone(), Some(mock_bws));
+    state.vault = Arc::new(VaultBroker::open_with_bws(
+        &tmp,
+        state.mcp.secrets().clone(),
+        Some(mock_bws),
+    ));
     state
         .vault
         .save_config(VaultConfigUpdateReq {
@@ -588,7 +596,11 @@ fn vault_state(tmp: &Path) -> (AppState, PathBuf) {
     let db = Database::open(tmp).unwrap();
     let agents = AgentRegistry::open(tmp).unwrap();
     let mut state = AppState::new_with_data_dir(db, agents, tmp.to_path_buf(), 0);
-    state.vault = VaultBroker::open_with_bws(tmp, state.mcp.secrets().clone(), Some(mock_bws));
+    state.vault = Arc::new(VaultBroker::open_with_bws(
+        tmp,
+        state.mcp.secrets().clone(),
+        Some(mock_bws),
+    ));
     state
         .vault
         .save_config(VaultConfigUpdateReq {
