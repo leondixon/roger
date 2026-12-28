@@ -53,6 +53,10 @@ fn worker_has_build_info(cap: &WorkerCapabilities) -> bool {
         .is_some_and(|s| !s.trim().is_empty())
         || cap.commit.as_deref().is_some_and(|s| !s.trim().is_empty())
         || cap
+            .build_profile
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || cap
             .build_id
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
@@ -70,6 +74,14 @@ fn format_worker_descriptor(
     }
     if let Some(commit) = cap.commit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(short_hash(commit, 7));
+    }
+    if let Some(profile) = cap
+        .build_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(profile.to_string());
     }
     match cap
         .build_id
@@ -103,6 +115,14 @@ fn format_hub_descriptor(hub: &WorkerHubBuildInfo) -> String {
     }
     if let Some(commit) = hub.commit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(short_hash(commit, 7));
+    }
+    if let Some(profile) = hub
+        .build_profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(profile.to_string());
     }
     match hub
         .build_id
@@ -702,6 +722,21 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
         .map(|b| format!(" (target build {})", short_hash(b, 8)))
         .unwrap_or_default();
     let (tone, text) = match worker.update_status.state {
+        WorkerUpdateState::Idle => match worker.mismatch {
+            Some(WorkerMismatchKind::WorkerNewer) => (
+                Tone::Warning,
+                "Worker is running a newer Roger build than this hub. Auto-update is paused to avoid downgrading; click Match Hub Build to replace it.".to_string(),
+            ),
+            Some(WorkerMismatchKind::DifferentProfile) => (
+                Tone::Warning,
+                "Worker is running a different build profile at the same commit. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+            ),
+            Some(WorkerMismatchKind::DifferentBuild) => (
+                Tone::Warning,
+                "Worker is running a different Roger build with ambiguous provenance. Auto-update is paused; click Match Hub Build to replace it.".to_string(),
+            ),
+            _ => return None,
+        },
         WorkerUpdateState::WaitingForIdle => (
             Tone::Warning,
             format!(
@@ -877,6 +912,21 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         Some(WorkerMismatchKind::MissingBuildId) => {
             badges.push(view.status_badge(Tone::Warning, "Unverified build"));
         }
+        Some(WorkerMismatchKind::WorkerNewer) => {
+            if worker.update_status.state == WorkerUpdateState::Idle {
+                badges.push(view.status_badge(Tone::Warning, "Newer Roger"));
+            }
+        }
+        Some(WorkerMismatchKind::DifferentProfile) => {
+            if worker.update_status.state == WorkerUpdateState::Idle {
+                badges.push(view.status_badge(Tone::Warning, "Different profile"));
+            }
+        }
+        Some(WorkerMismatchKind::DifferentBuild) => {
+            if worker.update_status.state == WorkerUpdateState::Idle {
+                badges.push(view.status_badge(Tone::Warning, "Different build"));
+            }
+        }
         Some(WorkerMismatchKind::BuildMismatch) => {
             if worker.update_status.state == WorkerUpdateState::Idle {
                 badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
@@ -1012,10 +1062,18 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             ));
         }
         _ if needs_update && !is_manual_only => {
+            let label = if worker
+                .mismatch
+                .is_some_and(WorkerMismatchKind::is_protected_manual_build)
+            {
+                "Match Hub Build"
+            } else {
+                "Update Roger"
+            };
             actions = actions.child(busy_button(
                 view,
                 &format!("worker-upgrade-{id}"),
-                "Update Roger",
+                label,
                 IconKind::Refresh,
                 WorkerCommand::Upgrade { id: id.clone() },
                 true,
@@ -1511,6 +1569,7 @@ mod tests {
             protocol_version: 2,
             os: "macos".into(),
             arch: "aarch64".into(),
+            ..Default::default()
         };
 
         let mut state = AppState::empty_live("http://127.0.0.1:47821", false);

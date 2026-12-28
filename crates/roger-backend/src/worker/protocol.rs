@@ -146,7 +146,8 @@ impl WorkerNodeView {
         };
         let hub_build = super::self_update::hub_build_info();
         let mismatch = super::self_update::classify_mismatch(&rec.capabilities, &hub_build);
-        let update_available = mismatch.is_some();
+        let update_available = mismatch.is_some_and(WorkerMismatchKind::allows_auto_update)
+            || mismatch == Some(WorkerMismatchKind::PlatformMismatch);
         if update_available
             && update_status.state == WorkerUpdateState::Idle
             && !super::self_update::can_push_binary(&rec.capabilities, &hub_build)
