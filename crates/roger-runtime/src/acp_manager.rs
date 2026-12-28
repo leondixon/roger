@@ -9,8 +9,9 @@ use roger_backend_models::models::{
 };
 use crate::process_tree::{self, ProcessSnapshot};
 use crate::acp_transport::{
-    extract_content_text, read_u64_field, AcpClientInitOptions, AcpSessionOpenRequest,
-    AcpTransport, ChatMcpProfile, McpServerProvider, CONTROL_TIMEOUT_SECS, HANDSHAKE_TIMEOUT_SECS,
+    extract_content_text, is_forbidden_injected_env_key, read_u64_field, AcpClientInitOptions,
+    AcpSessionOpenRequest, AcpTransport, ChatMcpProfile, McpServerProvider, CONTROL_TIMEOUT_SECS,
+    HANDSHAKE_TIMEOUT_SECS,
 };
 use crate::agent_registry::AgentRegistry;
 use crate::build_team::{self, ClaudeBuilder};
@@ -20,10 +21,12 @@ use crate::providers;
 use roger_workspace::skills::{self, SkillInfo, SkillsResponse};
 use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
 use chrono::Utc;
+use ring::digest::{Context as DigestContext, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, RwLock};
@@ -129,7 +132,7 @@ pub enum AcpStreamEvent {
     Error(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AcpTurnRequest {
     pub chat_id: String,
     pub agent_id: String,
@@ -141,6 +144,38 @@ pub struct AcpTurnRequest {
     pub context_block: String,
     pub settings: AppSettings,
     pub attachments_dir: PathBuf,
+    pub env_overrides: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for AcpTurnRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let env_keys: Vec<&str> = self.env_overrides.keys().map(String::as_str).collect();
+        f.debug_struct("AcpTurnRequest")
+            .field("chat_id", &self.chat_id)
+            .field("agent_id", &self.agent_id)
+            .field("model", &self.model)
+            .field("workspace_override", &self.workspace_override)
+            .field("branch", &self.branch)
+            .field("env_override_keys", &env_keys)
+            .finish_non_exhaustive()
+    }
+}
+
+fn compute_env_fingerprint(env_overrides: &BTreeMap<String, String>) -> [u8; 32] {
+    let mut ctx = DigestContext::new(&SHA256);
+    for (k, v) in env_overrides {
+        if is_forbidden_injected_env_key(k) {
+            continue;
+        }
+        ctx.update(k.as_bytes());
+        ctx.update(&[0]);
+        ctx.update(v.as_bytes());
+        ctx.update(&[0]);
+    }
+    let digest = ctx.finish();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 // ============================================================================
@@ -307,6 +342,7 @@ struct LiveAcpSession {
     last_context_size: Option<u64>,
     mcp_version: u64,
     mcp_profile: ChatMcpProfile,
+    env_fingerprint: [u8; 32],
     builder: ClaudeBuilder,
     mcp_notices: McpNoticeState,
     token: String,
@@ -1279,6 +1315,7 @@ impl AcpSessionManager {
 
         let current_mcp_version = self.mcp.version();
         let desired_mcp_profile = self.resolve_chat_mcp_profile(&req.chat_id);
+        let desired_env_fingerprint = compute_env_fingerprint(&req.env_overrides);
         let mut final_turn_result: Result<(), String> = Ok(());
         let mut final_quota_error: Option<Value> = None;
 
@@ -1296,11 +1333,13 @@ impl AcpSessionManager {
                         let profile_matches = guard.mcp_profile == desired_mcp_profile;
                         let builder_matches =
                             build_team::builder_allows_reuse(&team_model, &guard.builder);
+                        let env_matches = guard.env_fingerprint == desired_env_fingerprint;
                         if alive
                             && flag_matches
                             && mcp_matches
                             && profile_matches
                             && builder_matches
+                            && env_matches
                         {
                             true
                         } else {
@@ -1327,6 +1366,7 @@ impl AcpSessionManager {
                             desired_mcp_profile,
                             is_orchestration,
                             builder.clone(),
+                            &req.env_overrides,
                         )
                         .await?;
                     if let (Some(pid), Ok(mut pids)) = (spawned.child.id(), self.child_pids.lock())
@@ -2042,6 +2082,7 @@ impl AcpSessionManager {
         mcp_profile: ChatMcpProfile,
         is_orchestration: bool,
         builder: ClaudeBuilder,
+        env_overrides: &BTreeMap<String, String>,
     ) -> Result<LiveAcpSession, String> {
         let bin = AgentRegistry::resolve_command(agent_cfg, settings)
             .ok_or_else(|| engine_errors::missing_command_error(agent_cfg, settings))?;
@@ -2086,6 +2127,11 @@ impl AcpSessionManager {
         for (k, v) in &agent_cfg.env {
             cmd.env(k, v);
         }
+        for (k, v) in env_overrides {
+            if !is_forbidden_injected_env_key(k) {
+                cmd.env(k, v);
+            }
+        }
 
         let mut child = cmd.spawn().map_err(|e| {
             format!(
@@ -2127,6 +2173,7 @@ impl AcpSessionManager {
             last_context_size: None,
             mcp_version: self.mcp.version(),
             mcp_profile,
+            env_fingerprint: compute_env_fingerprint(env_overrides),
             builder,
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,

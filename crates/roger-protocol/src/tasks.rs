@@ -291,6 +291,8 @@ pub struct OrchTask {
     #[serde(default)]
     pub node_name: Option<String>,
     #[serde(default)]
+    pub vault_secret_keys: Vec<String>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,

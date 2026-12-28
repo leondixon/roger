@@ -21,6 +21,7 @@ mod standalone_chats;
 mod tasks;
 mod thread_proposals;
 mod tool_activity;
+mod vault;
 mod workers;
 
 pub use artifacts::*;
@@ -46,4 +47,5 @@ pub use standalone_chats::*;
 pub use tasks::*;
 pub use thread_proposals::*;
 pub use tool_activity::*;
+pub use vault::*;
 pub use workers::*;

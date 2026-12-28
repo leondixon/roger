@@ -946,6 +946,10 @@ pub struct Project {
     pub run_commands: Vec<RunCommandSpec>,
     #[serde(default)]
     pub default_node_id: Option<String>,
+    #[serde(default)]
+    pub vault_secret_keys: Vec<String>,
+    #[serde(default)]
+    pub vault_project_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -973,6 +977,10 @@ pub struct CreateProjectReq {
     pub run_commands: Option<Vec<RunCommandSpec>>,
     #[serde(default)]
     pub default_node_id: Option<String>,
+    #[serde(default)]
+    pub vault_secret_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub vault_project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -992,6 +1000,10 @@ pub struct UpdateProjectReq {
     pub run_commands: Option<Vec<RunCommandSpec>>,
     #[serde(default)]
     pub default_node_id: Option<String>,
+    #[serde(default)]
+    pub vault_secret_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub vault_project_id: Option<String>,
 }
 
 // ============================================================================

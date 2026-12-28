@@ -187,6 +187,10 @@ pub enum OrchEvent {
         #[serde(flatten)]
         update: WorkerPairCardUpdate,
     },
+    VaultCardUpdated {
+        #[serde(flatten)]
+        update: VaultCardUpdate,
+    },
     WakeupStatus {
         #[serde(default)]
         text: String,

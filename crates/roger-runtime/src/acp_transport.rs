@@ -69,12 +69,14 @@ use tokio::process::{ChildStdin, ChildStdout};
 pub const BACKEND_AUTH_TOKEN_ENV: &str = "ROGER_AUTH_TOKEN";
 
 /// The app's own credentials, which no agent process may inherit.
-const INTEGRATION_CREDENTIAL_ENV_VARS: [&str; 5] = [
+const INTEGRATION_CREDENTIAL_ENV_VARS: [&str; 7] = [
     BACKEND_AUTH_TOKEN_ENV,
     "LINEAR_API_KEY",
     "SLACK_BOT_TOKEN",
     "SLACK_USER_TOKEN",
     "SLACK_APP_TOKEN",
+    "BWS_ACCESS_TOKEN",
+    "BW_SESSION",
 ];
 
 pub fn strip_integration_credentials(cmd: &mut std::process::Command) {
@@ -83,15 +85,38 @@ pub fn strip_integration_credentials(cmd: &mut std::process::Command) {
     }
 }
 
-pub const STRIPPED_CREDENTIAL_ENV_VARS: [&str; 7] = [
+pub const STRIPPED_CREDENTIAL_ENV_VARS: [&str; 9] = [
     BACKEND_AUTH_TOKEN_ENV,
     "LINEAR_API_KEY",
     "SLACK_BOT_TOKEN",
     "SLACK_USER_TOKEN",
     "SLACK_APP_TOKEN",
+    "BWS_ACCESS_TOKEN",
+    "BW_SESSION",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
 ];
+
+pub fn is_forbidden_injected_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if STRIPPED_CREDENTIAL_ENV_VARS
+        .iter()
+        .any(|blocked| upper == *blocked)
+    {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "PATH" | "HOME" | "USER" | "SHELL" | "TMPDIR" | "XDG_CONFIG_HOME"
+    ) || upper.starts_with("ROGER_")
+        || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+        || upper.starts_with("CLAUDE_CODE_")
+}
 
 /// Approval-gated MCP calls stay open until the user answers, but Claude Code aborts HTTP tool calls
 /// after 60s per request and 5 minutes idle. Its ACP adapter drops per-server timeouts, so these

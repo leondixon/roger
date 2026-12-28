@@ -50,6 +50,7 @@ fn normal_chats_are_deleted_once_and_everything_else_is_kept() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
         for id in [&launcher.id, &old_launcher.id, &open.id, &archived.id] {
@@ -161,6 +162,7 @@ fn legacy_projects_default_use_worktree_migration_runs_once_and_respects_opt_out
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(new_default.default_use_worktree);
@@ -179,6 +181,7 @@ fn legacy_projects_default_use_worktree_migration_runs_once_and_respects_opt_out
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert!(!new_in_place.default_use_worktree);
