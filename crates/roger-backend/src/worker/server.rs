@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 const MAX_BUNDLE_BODY_BYTES: usize = 256 * 1024 * 1024;
+const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
@@ -102,7 +103,7 @@ impl WorkerServerState {
         let session_tokens = SessionTokenStore::new();
         let events = EventHub::new();
         let compute = Arc::new(ComputeMonitor::new());
-        let mcp_proxy = WorkerMcpProxy::new(session_tokens.clone());
+        let mcp_proxy = WorkerMcpProxy::with_data_dir(session_tokens.clone(), cfg.data_dir.clone());
         let (proxy_port, proxy_handle) = mcp_proxy.spawn().await?;
         let acp_manager = AcpSessionManager::new(
             db.clone(),
@@ -220,7 +221,7 @@ impl WorkerServerState {
             max_concurrent_tasks: self.max_concurrent_tasks,
             max_heavy_commands: self.max_heavy_commands,
             cached_project_ids,
-            supports_browser_capture: false,
+            supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
             worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname),
             os: Some(std::env::consts::OS.to_string()),
@@ -359,6 +360,7 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             "/worker/tasks/{task_id}/push-branch",
             post(push_branch_handler),
         )
+        .route("/worker/tasks/{task_id}/media", get(task_media_handler))
         .route("/worker/config/sync", post(config_sync_handler))
         .route(
             "/worker/update",
@@ -656,6 +658,116 @@ async fn export_bundle_handler(
         }
         Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskMediaQuery {
+    path: String,
+}
+
+async fn task_media_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(task_id): AxumPath<String>,
+    Query(q): Query<TaskMediaQuery>,
+) -> Response {
+    let raw_path = q.path.trim();
+    if raw_path.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing path query parameter" })),
+        )
+            .into_response();
+    }
+
+    let canon_path = match tokio::fs::canonicalize(raw_path).await {
+        Ok(p) => p,
+        Err(_) => {
+            let status = if raw_path.contains("..") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            return (
+                status,
+                Json(json!({ "error": "Requested media file not accessible" })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut allowed_roots = Vec::new();
+    if let Ok(wt_root) = tokio::fs::canonicalize(state.data_dir.join("worktrees")).await {
+        allowed_roots.push(wt_root);
+    }
+    if let Some((_, _, _, task_wt)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
+        if let Ok(canon_wt) = tokio::fs::canonicalize(task_wt).await {
+            allowed_roots.push(canon_wt);
+        }
+    }
+    if let Ok(tmp_root) = tokio::fs::canonicalize(std::env::temp_dir()).await {
+        allowed_roots.push(tmp_root);
+    }
+
+    if !allowed_roots.iter().any(|root| canon_path.starts_with(root)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Path is outside allowed worker directories" })),
+        )
+            .into_response();
+    }
+
+    let meta = match tokio::fs::metadata(&canon_path).await {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Requested path is not a regular file" })),
+            )
+                .into_response();
+        }
+    };
+
+    if meta.len() > MAX_PULL_MEDIA_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Requested media file exceeds 512 MiB limit" })),
+        )
+            .into_response();
+    }
+
+    let file = match tokio::fs::File::open(&canon_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to open media file: {e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let stream = futures_util::stream::try_unfold(file, |mut file| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            buf.truncate(n);
+            Ok(Some((Bytes::from(buf), file)))
+        }
+    });
+
+    let mut resp = Response::new(axum::body::Body::from_stream(stream));
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(len_val) = HeaderValue::from_str(&meta.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, len_val);
+    }
+    resp
 }
 
 async fn config_sync_handler(

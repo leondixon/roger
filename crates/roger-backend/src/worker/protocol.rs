@@ -272,7 +272,14 @@ pub struct WorkerConfigSyncResult {
 pub struct StagedMediaFile {
     pub worker_path: String,
     pub filename: String,
+    #[serde(default)]
     pub content_b64: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

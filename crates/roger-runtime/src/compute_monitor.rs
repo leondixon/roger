@@ -629,9 +629,90 @@ async fn sample_gpu() -> (Option<f32>, Option<u64>) {
     parse_ioaccelerator_stats(&text)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+async fn sample_gpu() -> (Option<f32>, Option<u64>) {
+    if roger_backend_models::sandbox_env::sandbox_enabled() {
+        return (None, None);
+    }
+    if let Ok(Ok(output)) = tokio::time::timeout(
+        Duration::from_millis(1500),
+        tokio::process::Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=utilization.gpu",
+                "--format=csv,noheader,nounits",
+            ])
+            .output(),
+    )
+    .await
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(pct) = parse_nvidia_smi_gpu_pct(&text) {
+                return (Some(pct), None);
+            }
+        }
+    }
+
+    if let Some(pct) = sample_linux_sysfs_gpu_pct() {
+        return (Some(pct), None);
+    }
+    (None, None)
+}
+
+#[cfg(target_os = "linux")]
+fn sample_linux_sysfs_gpu_pct() -> Option<f32> {
+    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
+    let mut best: Option<f32> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("card") {
+            continue;
+        }
+        let busy_path = entry.path().join("device").join("gpu_busy_percent");
+        if let Ok(contents) = std::fs::read_to_string(&busy_path) {
+            if let Some(pct) = parse_sysfs_gpu_busy_percent(&contents) {
+                best = Some(best.map_or(pct, |cur| cur.max(pct)));
+            }
+        }
+    }
+    best
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 async fn sample_gpu() -> (Option<f32>, Option<u64>) {
     (None, None)
+}
+
+pub fn parse_nvidia_smi_gpu_pct(output: &str) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = trimmed.parse::<f32>() {
+            if val.is_finite() {
+                let pct = val.clamp(0.0, 100.0);
+                best = Some(best.map_or(pct, |cur| cur.max(pct)));
+            }
+        }
+    }
+    best
+}
+
+pub fn parse_sysfs_gpu_busy_percent(contents: &str) -> Option<f32> {
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = trimmed.parse::<f32>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(val.clamp(0.0, 100.0))
 }
 
 pub fn parse_ioaccelerator_stats(output: &str) -> (Option<f32>, Option<u64>) {
@@ -718,4 +799,31 @@ fn extract_numeric_field(block: &str, key: &str) -> Option<f64> {
         return None;
     }
     val_str[..end].parse::<f64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_nvidia_smi_gpu_pct, parse_sysfs_gpu_busy_percent};
+
+    #[test]
+    fn parse_nvidia_smi_single_and_multi_gpu() {
+        assert_eq!(parse_nvidia_smi_gpu_pct("37\n"), Some(37.0));
+        assert_eq!(parse_nvidia_smi_gpu_pct(" 12 \n 88 \n 45 \n"), Some(88.0));
+        assert_eq!(parse_nvidia_smi_gpu_pct("150\n"), Some(100.0));
+        assert_eq!(parse_nvidia_smi_gpu_pct("-5\n"), Some(0.0));
+        assert_eq!(parse_nvidia_smi_gpu_pct("[N/A]\n42\n"), Some(42.0));
+        assert_eq!(parse_nvidia_smi_gpu_pct("[N/A]\n\n"), None);
+        assert_eq!(parse_nvidia_smi_gpu_pct(""), None);
+    }
+
+    #[test]
+    fn parse_sysfs_gpu_busy_percent_values() {
+        assert_eq!(parse_sysfs_gpu_busy_percent("0\n"), Some(0.0));
+        assert_eq!(parse_sysfs_gpu_busy_percent("64\n"), Some(64.0));
+        assert_eq!(parse_sysfs_gpu_busy_percent("  100  \n"), Some(100.0));
+        assert_eq!(parse_sysfs_gpu_busy_percent("140\n"), Some(100.0));
+        assert_eq!(parse_sysfs_gpu_busy_percent("-3\n"), Some(0.0));
+        assert_eq!(parse_sysfs_gpu_busy_percent(""), None);
+        assert_eq!(parse_sysfs_gpu_busy_percent("N/A\n"), None);
+    }
 }

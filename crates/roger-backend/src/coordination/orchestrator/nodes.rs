@@ -1032,6 +1032,97 @@ impl WorkerNodeManager {
         }
     }
 
+    async fn pull_staged_media_file(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+        worker_path: &str,
+        expected_sha256: &str,
+        dest: &Path,
+    ) -> Result<(), String> {
+        const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Unknown worker node '{node_id}'"))?;
+        let token = self.load_node_token(state, &node)?;
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/worker/tasks/{task_id}/media",
+            node.tailscale_url
+        ))
+        .map_err(|e| format!("Invalid worker media URL: {e}"))?;
+        url.query_pairs_mut().append_pair("path", worker_path);
+
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to pull staged media from worker: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Worker media pull returned HTTP {}", resp.status()));
+        }
+
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("Failed to create artifact media directory: {e}"))?;
+        }
+        let mut out_file = tokio::fs::File::create(dest)
+            .await
+            .map_err(|e| format!("Failed to create staged media file: {e}"))?;
+
+        let mut stream = resp.bytes_stream();
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut written: u64 = 0;
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(out_file);
+                    let _ = tokio::fs::remove_file(dest).await;
+                    return Err(format!("Error streaming media from worker: {e}"));
+                }
+            };
+            written = written.saturating_add(chunk.len() as u64);
+            if written > MAX_PULL_MEDIA_BYTES {
+                drop(out_file);
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err("Worker media file exceeds 512 MiB limit".to_string());
+            }
+            ctx.update(&chunk);
+            if let Err(e) = out_file.write_all(&chunk).await {
+                drop(out_file);
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err(format!("Failed writing staged media file: {e}"));
+            }
+        }
+        if let Err(e) = out_file.flush().await {
+            drop(out_file);
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err(format!("Failed flushing staged media file: {e}"));
+        }
+        drop(out_file);
+
+        let digest = ctx.finish();
+        let mut actual_sha = String::with_capacity(digest.as_ref().len() * 2);
+        for b in digest.as_ref() {
+            use std::fmt::Write;
+            let _ = write!(&mut actual_sha, "{b:02x}");
+        }
+        if !actual_sha.eq_ignore_ascii_case(expected_sha256.trim()) {
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err(format!(
+                "SHA-256 mismatch for staged media '{worker_path}': expected {expected_sha256}, got {actual_sha}"
+            ));
+        }
+        Ok(())
+    }
+
     #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     async fn handle_tunneled_mcp_request(
         &self,
@@ -1044,25 +1135,6 @@ impl WorkerNodeManager {
         body: String,
         staged_files: Vec<StagedMediaFile>,
     ) {
-        let rewritten_body = if staged_files.is_empty() {
-            body
-        } else {
-            let mut replacements = HashMap::new();
-            for file in staged_files {
-                let sanitized = sanitize_staged_filename(&file.filename);
-                let dest = state
-                    .db
-                    .artifact_media_dir
-                    .join(format!("worker-{}-{sanitized}", Uuid::new_v4()));
-                if let Ok(bytes) = B64_STANDARD.decode(file.content_b64.trim()) {
-                    if std::fs::write(&dest, bytes).is_ok() {
-                        replacements.insert(file.worker_path, dest.to_string_lossy().to_string());
-                    }
-                }
-            }
-            rewrite_json_paths(&body, &replacements)
-        };
-
         let Some(token_info) = state.session_tokens.lookup(&bearer_token) else {
             let _ = self
                 .send_frame(
@@ -1077,6 +1149,57 @@ impl WorkerNodeManager {
                 )
                 .await;
             return;
+        };
+
+        let rewritten_body = if staged_files.is_empty() {
+            body
+        } else {
+            let mut replacements = HashMap::new();
+            for file in staged_files {
+                let sanitized = sanitize_staged_filename(&file.filename);
+                let dest = state
+                    .db
+                    .artifact_media_dir
+                    .join(format!("worker-{}-{sanitized}", Uuid::new_v4()));
+                if !file.content_b64.trim().is_empty() {
+                    if let Ok(bytes) = B64_STANDARD.decode(file.content_b64.trim()) {
+                        if std::fs::write(&dest, bytes).is_ok() {
+                            replacements
+                                .insert(file.worker_path, dest.to_string_lossy().to_string());
+                        }
+                    }
+                } else if let Some(expected_sha) =
+                    file.sha256.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    let pull_task_id = file.task_id.as_deref().unwrap_or(&token_info.chat_id);
+                    if let Err(err) = self
+                        .pull_staged_media_file(
+                            &state,
+                            &node_id,
+                            pull_task_id,
+                            &file.worker_path,
+                            expected_sha,
+                            &dest,
+                        )
+                        .await
+                    {
+                        let _ = self
+                            .send_frame(
+                                &node_id,
+                                HubToWorkerFrame::McpHttpResponse {
+                                    req_id,
+                                    status: StatusCode::BAD_GATEWAY.as_u16(),
+                                    headers: json_content_type_headers(),
+                                    body: serde_json::json!({ "error": err }).to_string(),
+                                },
+                            )
+                            .await;
+                        return;
+                    }
+                    replacements.insert(file.worker_path, dest.to_string_lossy().to_string());
+                }
+            }
+            rewrite_json_paths(&body, &replacements)
         };
 
         let (path, query) = match path_and_query.split_once('?') {
