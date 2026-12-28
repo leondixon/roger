@@ -91,7 +91,9 @@ if [ -n "$missing" ]; then
 fi
 
 if [ -z "${ROGER_GIT_COMMIT:-}" ]; then
-    ROGER_GIT_COMMIT=$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+    inputs=$(grep -v '^[[:space:]]*$' "$root/crates/roger-backend/build-inputs.txt" | tr '\n' ' ')
+    ROGER_GIT_COMMIT=$(git -C "$root" log -1 --format=%H -- $inputs 2>/dev/null | cut -c1-12)
+    ROGER_GIT_COMMIT=${ROGER_GIT_COMMIT:-unknown}
 fi
 export ROGER_GIT_COMMIT
 
