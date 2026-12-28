@@ -94,6 +94,13 @@ pub(super) struct SetTaskAutonomyBody {
 
 
 #[derive(Debug, Deserialize)]
+pub(super) struct SetTaskNodeBody {
+    #[serde(default)]
+    requested_node_id: Option<String>,
+}
+
+
+#[derive(Debug, Deserialize)]
 pub(super) struct SetTaskLoopBody {
     config: Option<OrchLoopConfig>,
 }
@@ -651,6 +658,59 @@ pub(super) async fn api_set_task_autonomy(
         "task": final_task,
         "auto_resolved_decision_ids": resolved_ids
     })))
+}
+
+
+fn normalize_requested_node_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if trimmed.eq_ignore_ascii_case("auto") {
+        None
+    } else if trimmed.eq_ignore_ascii_case("local") {
+        Some("local".to_string())
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+
+pub(super) async fn api_set_task_node(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SetTaskNodeBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let task = store::get_task(&state.db, &id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Task '{id}' not found")))?;
+    if task.status == OrchTaskStatus::Cancelled {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Task '{id}' is cancelled and cannot change execution machine"),
+        ));
+    }
+    let normalized = normalize_requested_node_id(body.requested_node_id.as_deref());
+    let clear_assigned_node = if task.status == OrchTaskStatus::Running {
+        None
+    } else {
+        Some(None)
+    };
+    let updated = store::update_task(
+        &state.db,
+        &id,
+        UpdateOrchTaskParams {
+            node_id: clear_assigned_node,
+            requested_node_id: Some(normalized),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Task '{id}' not found")))?;
+    state.orchestrator.publish_event(
+        &state,
+        OrchEvent::TaskUpdated {
+            task: updated.clone(),
+        },
+    );
+    Ok(Json(json!({ "task": updated })))
 }
 
 

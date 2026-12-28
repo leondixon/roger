@@ -71,7 +71,8 @@ use self::routing_feedback::{
 use self::tasks::{
     api_block_task, api_cancel_task, api_delete_task, api_delete_queued_message,
     api_drain_queued_messages, api_get_task, api_get_ticket_waves, api_list_tasks, api_resume_task,
-    api_send_task_message, api_set_task_autonomy, api_set_task_loop, api_spawn_followup_task,
+    api_send_task_message, api_set_task_autonomy, api_set_task_loop, api_set_task_node,
+    api_spawn_followup_task,
     api_spawn_ticket_batch, api_start_task_now, api_stop_task, api_stop_task_loop,
     api_task_activity_summary, api_task_catch_up, api_task_get_test_run, api_task_run_targets,
     api_task_start_test_run, api_task_stop_test_run, api_task_stop_test_run_by_id,
@@ -186,6 +187,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route(
             "/api/orchestrator/tasks/{id}/autonomy",
             post(api_set_task_autonomy),
+        )
+        .route(
+            "/api/orchestrator/tasks/{id}/node",
+            post(api_set_task_node),
         )
         .route(
             "/api/orchestrator/tasks/{id}/loop",

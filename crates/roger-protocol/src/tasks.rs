@@ -561,6 +561,12 @@ pub struct SetTaskAutonomyBody {
     pub autonomy_mode: AutonomyMode,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SetTaskNodeBody {
+    #[serde(default)]
+    pub requested_node_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct UnblockTaskBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,6 +640,8 @@ pub struct SpawnFollowupTaskBody {
     pub routing_slot: Option<RoutingSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
 }

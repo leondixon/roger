@@ -10,7 +10,7 @@ use uuid::Uuid;
 const MAX_PROPOSAL_TITLE_CHARS: usize = 120;
 const MAX_PROPOSAL_PROMPT_CHARS: usize = 8_000;
 
-const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at";
+const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at";
 
 fn parse_kind(raw: &str) -> ThreadProposalKind {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -37,8 +37,8 @@ fn parse_status(raw: &str) -> ThreadProposalStatus {
 
 fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
     let kind_raw: String = r.get(4)?;
-    let delivery_raw: Option<String> = r.get(11)?;
-    let status_raw: String = r.get(12)?;
+    let delivery_raw: Option<String> = r.get(12)?;
+    let status_raw: String = r.get(13)?;
     Ok(OrchThreadProposal {
         id: r.get(0)?,
         chat_kind: r.get(1)?,
@@ -50,13 +50,14 @@ fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
         project_id: r.get(7)?,
         work_type: r.get(8)?,
         work_key: r.get(9)?,
-        target_task_id: r.get(10)?,
+        requested_node_id: r.get(10)?,
+        target_task_id: r.get(11)?,
         delivery_outcome: delivery_raw.as_deref().and_then(parse_delivery_outcome),
         status: parse_status(&status_raw),
-        spawned_task_id: r.get(13)?,
-        position: r.get(14)?,
-        created_at: r.get(15)?,
-        updated_at: r.get(16)?,
+        spawned_task_id: r.get(14)?,
+        position: r.get(15)?,
+        created_at: r.get(16)?,
+        updated_at: r.get(17)?,
     })
 }
 
@@ -171,42 +172,52 @@ pub fn list_thread_proposals_for_chat(
     })
 }
 
+#[derive(Default)]
+pub struct UpdateThreadProposalParams<'a> {
+    pub title: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    pub project_id: Option<Option<&'a str>>,
+    pub work_type: Option<&'a str>,
+    pub work_key: Option<Option<&'a str>>,
+    pub requested_node_id: Option<Option<&'a str>>,
+}
+
 pub fn update_thread_proposal(
     db: &Database,
     id: &str,
-    title: Option<&str>,
-    prompt: Option<&str>,
-    project_id: Option<Option<&str>>,
-    work_type: Option<&str>,
-    work_key: Option<Option<&str>>,
+    p: UpdateThreadProposalParams<'_>,
 ) -> Result<Option<OrchThreadProposal>, String> {
     let Some(existing) = get_thread_proposal(db, id)? else {
         return Ok(None);
     };
-    let next_title = match title.map(str::trim).filter(|s| !s.is_empty()) {
+    let next_title = match p.title.map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) => cap_text(t, MAX_PROPOSAL_TITLE_CHARS),
         None => existing.title,
     };
-    let next_prompt = match prompt.map(str::trim).filter(|s| !s.is_empty()) {
+    let next_prompt = match p.prompt.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => cap_text(p, MAX_PROPOSAL_PROMPT_CHARS),
         None => existing.prompt,
     };
-    let next_project_id = match project_id {
+    let next_project_id = match p.project_id {
         Some(p) => opt_trimmed(p),
         None => existing.project_id,
     };
-    let next_work_type = match work_type.map(str::trim).filter(|s| !s.is_empty()) {
+    let next_work_type = match p.work_type.map(str::trim).filter(|s| !s.is_empty()) {
         Some(w) => w.to_string(),
         None => existing.work_type,
     };
-    let next_work_key = match work_key {
+    let next_work_key = match p.work_key {
         Some(k) => opt_trimmed(k),
         None => existing.work_key,
+    };
+    let next_requested_node_id = match p.requested_node_id {
+        Some(n) => opt_trimmed(n),
+        None => existing.requested_node_id,
     };
     let updated = db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_thread_proposals
-             SET title = ?2, prompt = ?3, project_id = ?4, work_type = ?5, work_key = ?6, updated_at = ?7
+             SET title = ?2, prompt = ?3, project_id = ?4, work_type = ?5, work_key = ?6, requested_node_id = ?7, updated_at = ?8
              WHERE id = ?1",
             params![
                 id,
@@ -215,6 +226,7 @@ pub fn update_thread_proposal(
                 next_project_id,
                 next_work_type,
                 next_work_key,
+                next_requested_node_id,
                 now_rfc3339()
             ],
         )

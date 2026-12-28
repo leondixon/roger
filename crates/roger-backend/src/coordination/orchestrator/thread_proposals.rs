@@ -530,11 +530,11 @@ fn apply_proposal_patch(
         return store::update_thread_proposal(
             db,
             &existing.id,
-            body.title.as_deref(),
-            body.prompt.as_deref(),
-            None,
-            None,
-            None,
+            store::UpdateThreadProposalParams {
+                title: body.title.as_deref(),
+                prompt: body.prompt.as_deref(),
+                ..Default::default()
+            },
         )
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e));
     }
@@ -582,14 +582,32 @@ fn apply_proposal_patch(
         None => None,
     };
 
+    let requested_node_patch: Option<Option<String>> = match body.requested_node_id.as_ref() {
+        Some(None) => Some(None),
+        Some(Some(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                Some(None)
+            } else if trimmed.eq_ignore_ascii_case("local") {
+                Some(Some("local".to_string()))
+            } else {
+                Some(Some(trimmed.to_string()))
+            }
+        }
+        None => None,
+    };
+
     store::update_thread_proposal(
         db,
         &existing.id,
-        body.title.as_deref(),
-        body.prompt.as_deref(),
-        project_patch.as_ref().map(|o| o.as_deref()),
-        work_type_patch.as_deref(),
-        work_key_patch.as_ref().map(|o| o.as_deref()),
+        store::UpdateThreadProposalParams {
+            title: body.title.as_deref(),
+            prompt: body.prompt.as_deref(),
+            project_id: project_patch.as_ref().map(|o| o.as_deref()),
+            work_type: work_type_patch.as_deref(),
+            work_key: work_key_patch.as_ref().map(|o| o.as_deref()),
+            requested_node_id: requested_node_patch.as_ref().map(|o| o.as_deref()),
+        },
     )
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
@@ -693,7 +711,8 @@ pub(super) async fn api_start_thread_proposal(
         || patch_body.prompt.is_some()
         || patch_body.project_id.is_some()
         || patch_body.work_type.is_some()
-        || patch_body.work_key.is_some();
+        || patch_body.work_key.is_some()
+        || patch_body.requested_node_id.is_some();
     if has_patch {
         if let Err((status, msg)) = apply_proposal_patch(&state.db, &existing, &patch_body) {
             return err_resp(status, msg);
@@ -773,6 +792,7 @@ pub(super) async fn api_start_thread_proposal(
         project_id: claimed.project_id.clone(),
         work_type: Some(claimed.work_type.clone()),
         work_key: claimed.work_key.clone(),
+        requested_node_id: claimed.requested_node_id.clone(),
         consume_pending_launcher_node: false,
         start: true,
         ..Default::default()
@@ -1113,7 +1133,8 @@ mod tests {
                 "prompt": "Update JWT validation and add regression tests",
                 "project_id": "beta-repo",
                 "work_type": "bounded_feature",
-                "work_key": "eng-99"
+                "work_key": "eng-99",
+                "requested_node_id": "worker_omarchy"
             }))
             .send()
             .await
@@ -1125,6 +1146,7 @@ mod tests {
         assert_eq!(patched["proposal"]["project_id"], project.id);
         assert_eq!(patched["proposal"]["work_type"], "bounded_feature");
         assert_eq!(patched["proposal"]["work_key"], "ENG-99");
+        assert_eq!(patched["proposal"]["requested_node_id"], "worker_omarchy");
 
         let started_resp = client
             .post(format!(
@@ -1143,6 +1165,7 @@ mod tests {
         assert!(task_id.starts_with("otask_"));
         assert_eq!(started["task"]["title"], "Final auth fix title");
         assert_eq!(started["task"]["work_key"], "ENG-99");
+        assert_eq!(started["task"]["requested_node_id"], "worker_omarchy");
         assert_eq!(started["task"]["source_task_ids"], json!([source_task.id]));
         assert_eq!(started["proposal"]["status"], "started");
         assert_eq!(started["proposal"]["spawned_task_id"], task_id);

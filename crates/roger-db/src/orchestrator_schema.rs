@@ -309,6 +309,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
             work_type TEXT NOT NULL DEFAULT 'bounded_feature',
             work_key TEXT,
+            requested_node_id TEXT,
             target_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
             delivery_outcome TEXT,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -850,6 +851,10 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         (
             "delivery_outcome",
             "ALTER TABLE orch_thread_proposals ADD COLUMN delivery_outcome TEXT",
+        ),
+        (
+            "requested_node_id",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN requested_node_id TEXT",
         ),
     ] {
         if !prop_cols.iter().any(|c| c == col) {

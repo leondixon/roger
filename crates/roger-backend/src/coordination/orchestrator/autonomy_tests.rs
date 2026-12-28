@@ -454,3 +454,84 @@ async fn worker_context_includes_autonomy_section_only_when_full() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn set_task_node_endpoint_updates_requested_node_and_rejects_cancelled() {
+    within_deadline(async {
+        let f = fixture().await;
+
+        let missing = f
+            .client
+            .post(format!("{}/api/orchestrator/tasks/missing/node", f.base))
+            .json(&json!({ "requested_node_id": "local" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let task = f.bare_thread("Node Switchable", None);
+        store::update_task(
+            &f.state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::NeedsDecision),
+                node_id: Some(Some("worker_old".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let worker_resp = f
+            .client
+            .post(format!("{}/api/orchestrator/tasks/{}/node", f.base, task.id))
+            .json(&json!({ "requested_node_id": "worker_omarchy" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(worker_resp.status(), StatusCode::OK);
+        let worker_body: Value = worker_resp.json().await.unwrap();
+        assert_eq!(worker_body["task"]["requested_node_id"], "worker_omarchy");
+        assert!(worker_body["task"]["node_id"].is_null());
+
+        let local_resp = f
+            .client
+            .post(format!("{}/api/orchestrator/tasks/{}/node", f.base, task.id))
+            .json(&json!({ "requested_node_id": "LOCAL" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local_resp.status(), StatusCode::OK);
+        let local_body: Value = local_resp.json().await.unwrap();
+        assert_eq!(local_body["task"]["requested_node_id"], "local");
+
+        let auto_resp = f
+            .client
+            .post(format!("{}/api/orchestrator/tasks/{}/node", f.base, task.id))
+            .json(&json!({ "requested_node_id": "auto" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auto_resp.status(), StatusCode::OK);
+        let auto_body: Value = auto_resp.json().await.unwrap();
+        assert!(auto_body["task"]["requested_node_id"].is_null());
+
+        store::update_task(
+            &f.state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Cancelled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cancelled = f
+            .client
+            .post(format!("{}/api/orchestrator/tasks/{}/node", f.base, task.id))
+            .json(&json!({ "requested_node_id": "local" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cancelled.status(), StatusCode::CONFLICT);
+    })
+    .await;
+}

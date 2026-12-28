@@ -80,6 +80,8 @@ pub struct OrchThreadProposal {
     #[serde(default)]
     pub work_key: Option<String>,
     #[serde(default)]
+    pub requested_node_id: Option<String>,
+    #[serde(default)]
     pub target_task_id: Option<String>,
     #[serde(default)]
     pub delivery_outcome: Option<ThreadProposalDeliveryOutcome>,
@@ -115,6 +117,12 @@ pub struct PatchThreadProposalBody {
         deserialize_with = "double_option"
     )]
     pub work_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub requested_node_id: Option<Option<String>>,
 }
 
 fn default_true() -> bool {

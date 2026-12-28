@@ -11,6 +11,7 @@ api_commands! { TaskCommand, TaskReply;
     read CatchUp { task_id: String, body: ThreadCatchUpRequest } Post route!("/api/orchestrator/tasks/{}/catch-up", task_id), json_body(body) => ThreadCatchUp, "catch up on this thread";
     read Define { body: DefineRequest } Post "/api/orchestrator/define", json_body(body) => DefineResponse, "define this selection";
     write SetAutonomy { task_id: String, autonomy_mode: AutonomyMode } Post route!("/api/orchestrator/tasks/{}/autonomy", task_id), json_body(&SetTaskAutonomyBody { autonomy_mode: *autonomy_mode }) => SetTaskAutonomyResponse, "change autonomous mode";
+    write SetNode { task_id: String, requested_node_id: Option<String> } Post route!("/api/orchestrator/tasks/{}/node", task_id), json_body(&SetTaskNodeBody { requested_node_id: requested_node_id.clone() }) => TaskResponse, "change execution machine";
     write SetLoop { task_id: String, config: Option<OrchLoopConfig> } Post route!("/api/orchestrator/tasks/{}/loop", task_id), json_body(&json!({ "config": config })) => TaskResponse, "change the loop";
     write StopLoop { task_id: String, graceful: bool } Post route!("/api/orchestrator/tasks/{}/loop/stop", task_id), json_body(&json!({ "graceful": graceful })) => TaskResponse, "stop the loop";
     write Cancel { task_id: String } Post route!("/api/orchestrator/tasks/{}/cancel", task_id) => OrchTask, "cancel this thread";
