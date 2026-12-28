@@ -305,6 +305,11 @@ fn a_dev_reload_swaps_the_backend_and_counts_resumed_threads() {
         "[package]\nname = \"roger-backend\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    std::fs::write(
+        scratch.0.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"roger-backend\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
     std::fs::write(crate_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
 
     let port = free_port();
@@ -371,6 +376,124 @@ fn restarting_the_app_keeps_its_backend_and_what_it_held() {
     assert_eq!(runs[1], format!("{first} {}", 1 << 20));
     assert_eq!(scratch.pids().len(), 1);
     assert!(!listening(port));
+}
+
+#[test]
+fn backend_is_current_skips_restarting_the_backend_process() {
+    let scratch = Scratch::new("backend_current");
+    let binary = scratch.fake_backend();
+    let crate_dir = scratch.0.join("crates/roger-backend");
+    std::fs::create_dir_all(crate_dir.join("src")).unwrap();
+    std::fs::write(
+        scratch.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/roger-backend\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        crate_dir.join("Cargo.toml"),
+        "[package]\nname = \"roger-backend\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.0.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"roger-backend\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(crate_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &binary)
+    })
+    .unwrap();
+    let mut state = AppState::demo();
+    backend.reload_dev(DevBuildTarget::Backend);
+    wait_until("first backend reload", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.last_reloaded_at.is_some()
+    });
+    assert_eq!(scratch.pids().len(), 2);
+
+    backend.reload_dev(DevBuildTarget::Backend);
+    wait_until("no-op backend build to settle", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.state == DevBackendState::Clean
+    });
+    assert_eq!(scratch.pids().len(), 2);
+    assert!(listening(port));
+}
+
+#[test]
+fn safe_point_ready_triggers_app_restart_after_app_build() {
+    let scratch = Scratch::new("safe_point");
+    let binary = scratch.fake_backend();
+    let port = free_port();
+    let backend = BackendHandle::start(BackendOptions {
+        dev_root: Some(scratch.0.clone()),
+        ..options(port, &binary)
+    })
+    .unwrap();
+
+    backend
+        .messages
+        .send(Message::Built(DevBuildTarget::App, Ok(Built::App)))
+        .unwrap();
+
+    let mut saw_apply_ready = false;
+    wait_until("ApplyReady event", || {
+        while let Some(event) = backend.try_event() {
+            if matches!(event, BackendEvent::ApplyReady) {
+                saw_apply_ready = true;
+            }
+        }
+        saw_apply_ready
+    });
+
+    backend.set_waiting_reason(Some("Typing".into()));
+    let mut state = AppState::demo();
+    wait_until("WaitingSafePoint reason", || {
+        while let Some(event) = backend.try_event() {
+            event.apply(&mut state);
+        }
+        state.dev_backend_status.state == DevBackendState::WaitingSafePoint
+            && state.dev_backend_status.waiting_reason.as_deref() == Some("Typing")
+    });
+
+    backend.safe_point_ready();
+    let mut saw_restart = false;
+    wait_until("RestartApp event", || {
+        while let Some(event) = backend.try_event() {
+            if matches!(event, BackendEvent::RestartApp) {
+                saw_restart = true;
+            }
+        }
+        saw_restart
+    });
+}
+
+#[test]
+fn restart_guard_detects_rapid_and_same_binary_loops() {
+    let fresh = RestartGuard::default();
+    assert!(!should_trip_restart_guard(&fresh, 1000, Some(42)));
+
+    let first = next_restart_guard(&fresh, true, 1000, Some(42));
+    assert_eq!(first.consecutive_auto_restarts, 1);
+    assert!(!should_trip_restart_guard(&first, 1005, Some(99)));
+    assert!(should_trip_restart_guard(&first, 1005, Some(42)));
+
+    let second = next_restart_guard(&first, true, 1010, Some(99));
+    assert_eq!(second.consecutive_auto_restarts, 2);
+    assert!(should_trip_restart_guard(&second, 1020, Some(123)));
+    assert!(!should_trip_restart_guard(&second, 1030, Some(123)));
+
+    let after_cooldown = next_restart_guard(&second, true, 1030, Some(123));
+    assert_eq!(after_cooldown.consecutive_auto_restarts, 1);
+    assert!(!should_trip_restart_guard(&after_cooldown, 1035, Some(456)));
 }
 
 /// why: run by hand, as it starts the real backend on throwaway data.

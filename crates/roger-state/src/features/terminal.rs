@@ -158,7 +158,7 @@ impl TerminalSession {
 #[serde(default)]
 pub struct TerminalState {
     pub sessions: HashMap<String, TerminalSession>,
-    pressed: Option<String>,
+    pub(crate) pressed: Option<String>,
     last_click: Option<(f64, Point, u32)>,
 }
 

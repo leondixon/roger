@@ -23,7 +23,7 @@ pub struct CanvasState {
     #[serde(default)]
     pub orbit_parallax: [f32; 2],
     #[serde(skip)]
-    orbit_drag: Option<(i32, f32)>,
+    pub(crate) orbit_drag: Option<(i32, f32)>,
     #[serde(skip)]
     pub(crate) window_height: f32,
     #[serde(skip)]

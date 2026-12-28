@@ -252,7 +252,7 @@ impl AppState {
                 match self.dev_backend_status {
                     DevBackendStatus {
                         target: DevBuildTarget::App,
-                        state: DevBackendState::Stale,
+                        state: DevBackendState::Stale | DevBackendState::WaitingSafePoint,
                         backend_also_stale: true,
                         ..
                     } => {
@@ -262,7 +262,7 @@ impl AppState {
                     }
                     DevBackendStatus {
                         target: DevBuildTarget::App,
-                        state: DevBackendState::Stale,
+                        state: DevBackendState::Stale | DevBackendState::WaitingSafePoint,
                         ..
                     } => {
                         self.dev_backend_status.state = DevBackendState::Reloading;
@@ -271,8 +271,15 @@ impl AppState {
                         self.dev_backend_status.state = DevBackendState::Building;
                     }
                 }
+                self.dev_backend_status.waiting_reason = None;
                 self.dev_backend_status.error = None;
                 Some(BackendEffect::ReloadDevBackend)
+            }
+            UiAction::ToggleDevAutoSync => {
+                let next = !self.dev_backend_status.auto_sync_enabled;
+                self.dev_backend_status.auto_sync_enabled = next;
+                self.edit_prefs(|prefs| prefs.dev_auto_sync = Some(next));
+                Some(BackendEffect::SetDevAutoSync(next))
             }
             UiAction::ComposerInput(text) => {
                 self.composer_text = text;

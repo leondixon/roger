@@ -140,7 +140,7 @@ impl Part {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DevProgress {
     backend: Part,
     views: Part,
@@ -151,6 +151,25 @@ pub struct DevProgress {
     restart_files: Option<Vec<String>>,
     restart_app_after_backend: bool,
     last_reloaded_at: Option<u64>,
+    auto_sync_enabled: bool,
+    waiting_reason: Option<String>,
+}
+
+impl Default for DevProgress {
+    fn default() -> Self {
+        Self {
+            backend: Part::default(),
+            views: Part::default(),
+            app: Part::default(),
+            busy: None,
+            is_app_outdated: false,
+            restart_files: None,
+            restart_app_after_backend: false,
+            last_reloaded_at: None,
+            auto_sync_enabled: true,
+            waiting_reason: None,
+        }
+    }
 }
 
 impl DevProgress {
@@ -162,15 +181,56 @@ impl DevProgress {
         }
     }
 
+    pub fn auto_sync_enabled(&self) -> bool {
+        self.auto_sync_enabled
+    }
+
+    pub fn set_auto_sync(&mut self, enabled: bool) {
+        self.auto_sync_enabled = enabled;
+        self.waiting_reason = None;
+        if enabled {
+            if !self.backend.changed.is_empty() {
+                self.backend.wants_build = true;
+            }
+            if !self.app.changed.is_empty() {
+                self.app.wants_build = true;
+            }
+            if !self.views.changed.is_empty() {
+                self.views.wants_build = true;
+            }
+        }
+    }
+
+    pub fn set_waiting_safe_point(&mut self, reason: Option<String>) {
+        if self.restart_files.is_some()
+            && !self.is_backend_stale()
+            && self.busy.is_none()
+            && self.app.changed.is_empty()
+        {
+            self.waiting_reason = reason;
+        } else {
+            self.waiting_reason = None;
+        }
+    }
+
     pub fn status(&self) -> DevBackendStatus {
         let error = |part: &Part| part.error.is_some();
         let (target, state) = match self.busy {
             Some(busy) => busy,
             None if error(&self.app) => (App, DevBackendState::Error),
             None if error(&self.views) => (Views, DevBackendState::Error),
+            None if self.auto_sync_enabled
+                && self.restart_files.is_some()
+                && !self.is_backend_stale()
+                && self.app.changed.is_empty() =>
+            {
+                (App, DevBackendState::WaitingSafePoint)
+            }
             None if self.restart_files.is_some() => (App, DevBackendState::Stale),
             None if error(&self.backend) => (Backend, DevBackendState::Error),
             None if self.is_backend_stale() => (Backend, DevBackendState::Stale),
+            None if !self.app.changed.is_empty() => (App, DevBackendState::Stale),
+            None if !self.views.changed.is_empty() => (Views, DevBackendState::Stale),
             None => (Backend, DevBackendState::Clean),
         };
         let part = match target {
@@ -178,10 +238,14 @@ impl DevProgress {
             Views => &self.views,
             App => &self.app,
         };
+        let is_app_ready = matches!(
+            (target, state),
+            (App, DevBackendState::Stale | DevBackendState::WaitingSafePoint)
+        );
         let backend_also_stale =
             (target, state) == (App, DevBackendState::Stale) && self.is_backend_stale();
         let files = match &self.restart_files {
-            Some(files) if (target, state) == (App, DevBackendState::Stale) => {
+            Some(files) if is_app_ready => {
                 let mut combined = files.clone();
                 if backend_also_stale {
                     for name in self.backend.files() {
@@ -196,8 +260,12 @@ impl DevProgress {
         };
         DevBackendStatus {
             enabled: true,
+            auto_sync_enabled: self.auto_sync_enabled,
             target,
             state,
+            waiting_reason: (state == DevBackendState::WaitingSafePoint)
+                .then(|| self.waiting_reason.clone())
+                .flatten(),
             changed_files: files.into_iter().take(MAX_LISTED_FILES).collect(),
             error: part.error.clone(),
             last_reloaded_at: self.last_reloaded_at,
@@ -209,22 +277,39 @@ impl DevProgress {
         !self.backend.changed.is_empty()
     }
 
+    pub fn has_newer_backend_edits(&self) -> bool {
+        !self.backend.changed.is_empty()
+    }
+
     pub fn stale_backend_files(&self) -> Vec<String> {
         self.backend.files()
     }
 
     pub fn files_changed(&mut self, changes: Vec<Change>) {
+        let auto_sync = self.auto_sync_enabled;
         for (target, name) in changes {
             self.is_app_outdated |= target == App;
             let part = self.part(target);
             part.add(name);
-            // why: swapping the backend interrupts running threads, so that build waits for a click.
-            part.wants_build |= target != Backend;
+            if auto_sync {
+                part.wants_build = true;
+            }
+        }
+        if !self.can_auto_restart_app() {
+            self.waiting_reason = None;
         }
     }
 
     pub fn request_build(&mut self, target: DevBuildTarget) {
         self.part(target).wants_build = true;
+    }
+
+    pub fn coalesce_backend(&mut self) {
+        let prev = self.finish(Backend);
+        for name in prev {
+            self.backend.add(name);
+        }
+        self.backend.wants_build = true;
     }
 
     pub fn request_restart_with_backend(&mut self) {
@@ -238,7 +323,21 @@ impl DevProgress {
 
     pub fn can_restart_app(&self) -> bool {
         let status = self.status();
-        (status.target, status.state) == (App, DevBackendState::Stale)
+        self.restart_files.is_some()
+            && self.app.changed.is_empty()
+            && matches!(
+                (status.target, status.state),
+                (App, DevBackendState::Stale | DevBackendState::WaitingSafePoint)
+            )
+    }
+
+    pub fn can_auto_restart_app(&self) -> bool {
+        self.auto_sync_enabled
+            && self.restart_files.is_some()
+            && !self.is_backend_stale()
+            && self.busy.is_none()
+            && self.app.changed.is_empty()
+            && self.views.changed.is_empty()
     }
 
     /// why: nothing is due while a build runs or during a restart.
@@ -259,21 +358,25 @@ impl DevProgress {
         } else {
             return None;
         };
+        self.waiting_reason = None;
         self.part(target).start();
         self.busy = Some((target, DevBackendState::Building));
         Some(target)
     }
 
     pub fn reloading_backend(&mut self) {
+        self.waiting_reason = None;
         self.busy = Some((Backend, DevBackendState::Reloading));
     }
 
     pub fn restarting_app(&mut self) {
+        self.waiting_reason = None;
         self.restart_app_after_backend = false;
         self.busy = Some((App, DevBackendState::Reloading));
     }
 
     pub fn failed(&mut self, target: DevBuildTarget, error: String) {
+        self.waiting_reason = None;
         self.busy = None;
         if target == Backend {
             self.restart_app_after_backend = false;
@@ -304,6 +407,7 @@ impl DevProgress {
     }
 
     pub fn app_is_current(&mut self) {
+        self.waiting_reason = None;
         self.finish(App);
         self.is_app_outdated = self.app.wants_build;
     }
@@ -316,6 +420,7 @@ impl DevProgress {
 
 pub enum Built {
     Backend,
+    BackendIsCurrent,
     Views,
     /// why: the app's sources changed too, so the running app is not given this dylib.
     ViewsNeedNewApp(Vec<Change>),
@@ -329,12 +434,18 @@ pub struct DevBuild {
     home: PathBuf,
     exe: PathBuf,
     exe_built_at: SystemTime,
+    backend_binary: Option<PathBuf>,
+    backend_built_at: Option<SystemTime>,
     pub sources: SourceTimes,
     pub views_dylib: PathBuf,
 }
 
 impl DevBuild {
-    pub fn of_running_app(root: PathBuf, home: PathBuf) -> Result<Self> {
+    pub fn of_running_app(
+        root: PathBuf,
+        home: PathBuf,
+        backend_binary: Option<PathBuf>,
+    ) -> Result<Self> {
         let exe = std::env::current_exe().context("failed to locate the running app")?;
         // why: cargo writes its own output file even when the result does not fit the running app.
         let views_dylib = std::env::temp_dir().join(format!(
@@ -345,8 +456,13 @@ impl DevBuild {
             std::fs::remove_file(&views_dylib)
                 .with_context(|| format!("failed to remove {}", views_dylib.display()))?;
         }
+        let backend_built_at = backend_binary
+            .as_deref()
+            .and_then(|p| modified(p).ok());
         Ok(Self {
             exe_built_at: modified(&exe)?,
+            backend_binary,
+            backend_built_at,
             sources: source_times(&root),
             root,
             home,
@@ -355,14 +471,43 @@ impl DevBuild {
         })
     }
 
+    pub fn app_exe_mtime_nanos(&self) -> Option<u128> {
+        self.exe_built_at
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_nanos())
+    }
+
+    pub fn mark_backend_reloaded(&mut self) {
+        self.backend_built_at = self
+            .backend_binary
+            .as_deref()
+            .and_then(|p| modified(p).ok());
+    }
+
     /// why: covers edits made after the build and before the app was watching.
     pub fn changes_since_build(&self) -> Vec<Change> {
-        let newer = self.sources.iter().filter(|(path, time)| {
+        let backend_built_at = self.backend_built_at.unwrap_or(self.exe_built_at);
+        let mut changes = Vec::new();
+        for (path, time) in &self.sources {
             // why: cargo compares manifests by content, so a newer one alone means nothing.
-            path.extension().is_some_and(|ext| ext == "rs") && **time > self.exe_built_at
-        });
-        let mut changes = changes_of(&self.root, newer.map(|(path, _)| path));
-        changes.retain(|(target, _)| *target != Backend);
+            if !path.extension().is_some_and(|ext| ext == "rs") {
+                continue;
+            }
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let name = name.to_string_lossy();
+            for target in targets_of(&self.root, path) {
+                let built_at = match target {
+                    Backend => backend_built_at,
+                    Views | App => self.exe_built_at,
+                };
+                if *time > built_at {
+                    changes.push((*target, name.to_string()));
+                }
+            }
+        }
         changes
     }
 
@@ -370,12 +515,32 @@ impl DevBuild {
         match target {
             Backend => {
                 let profile_dir = self.exe.parent().context("the app has no folder")?;
+                let built_binary = if !build_profile_args(profile_dir).is_empty() {
+                    profile_dir.join("roger-backend")
+                } else {
+                    self.root.join("target/debug/roger-backend")
+                };
+                let before_backend = self
+                    .backend_binary
+                    .as_deref()
+                    .and_then(|p| modified(p).ok());
+                let before_built = modified(&built_binary).ok();
                 if !build_profile_args(profile_dir).is_empty() {
                     self.build_beside_app("roger-backend").await?;
                 } else {
                     cargo_build(&self.root, &self.home, "roger-backend", &[]).await?;
                 }
-                Ok(Built::Backend)
+                let after_backend = self
+                    .backend_binary
+                    .as_deref()
+                    .and_then(|p| modified(p).ok());
+                let after_built = modified(&built_binary).ok();
+                let changed = before_backend != after_backend || before_built != after_built;
+                Ok(if changed {
+                    Built::Backend
+                } else {
+                    Built::BackendIsCurrent
+                })
             }
             Views => self.build_views().await,
             App => {
@@ -659,8 +824,9 @@ mod tests {
     }
 
     #[test]
-    fn the_backend_is_built_on_request_and_stays_stale_after_edits_during_the_build() {
+    fn the_backend_is_built_on_request_when_auto_sync_is_paused_and_stays_stale_after_edits_during_the_build() {
         let mut dev = DevProgress::default();
+        dev.set_auto_sync(false);
         edit(&mut dev, Backend, "a.rs");
         edit(&mut dev, Backend, "a.rs");
         assert_eq!(dev.next_build(), None);
@@ -681,6 +847,83 @@ mod tests {
         dev.next_build();
         dev.backend_reloaded();
         assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
+    }
+
+    #[test]
+    fn auto_sync_builds_backend_before_app_and_waits_for_safe_point() {
+        let mut dev = DevProgress::default();
+        assert!(dev.auto_sync_enabled());
+        edit(&mut dev, App, "state.rs");
+        edit(&mut dev, Backend, "chats.rs");
+
+        assert_eq!(dev.next_build(), Some(Backend));
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Building));
+        dev.reloading_backend();
+        dev.backend_reloaded();
+
+        assert_eq!(dev.next_build(), Some(App));
+        assert_eq!(shown(&dev), (App, DevBackendState::Building));
+        dev.app_built();
+        assert_eq!(dev.next_build(), None);
+        assert!(dev.can_auto_restart_app());
+        assert!(dev.can_restart_app());
+        assert_eq!(shown(&dev), (App, DevBackendState::WaitingSafePoint));
+
+        dev.set_waiting_safe_point(Some("Active IME composition".into()));
+        let status = dev.status();
+        assert_eq!(status.state, DevBackendState::WaitingSafePoint);
+        assert_eq!(
+            status.waiting_reason.as_deref(),
+            Some("Active IME composition")
+        );
+        assert!(status.auto_sync_enabled);
+    }
+
+    #[test]
+    fn backend_coalescing_rebuilds_when_newer_edits_arrive_during_build() {
+        let mut dev = DevProgress::default();
+        edit(&mut dev, Backend, "a.rs");
+        assert_eq!(dev.next_build(), Some(Backend));
+        assert!(!dev.has_newer_backend_edits());
+
+        edit(&mut dev, Backend, "b.rs");
+        assert!(dev.has_newer_backend_edits());
+        dev.coalesce_backend();
+        assert_eq!(dev.next_build(), Some(Backend));
+        assert!(!dev.has_newer_backend_edits());
+        assert_eq!(dev.status().changed_files, ["b.rs", "a.rs"]);
+
+        dev.reloading_backend();
+        dev.backend_reloaded();
+        assert_eq!(shown(&dev), (Backend, DevBackendState::Clean));
+    }
+
+    #[test]
+    fn pause_and_resume_auto_sync_toggles_scheduling_and_waiting_state() {
+        let mut dev = DevProgress::default();
+        dev.set_auto_sync(false);
+        assert!(!dev.status().auto_sync_enabled);
+
+        edit(&mut dev, Backend, "chats.rs");
+        edit(&mut dev, App, "state.rs");
+        assert_eq!(dev.next_build(), None);
+        assert!(!dev.can_auto_restart_app());
+
+        dev.set_auto_sync(true);
+        assert!(dev.status().auto_sync_enabled);
+        assert_eq!(dev.next_build(), Some(Backend));
+        dev.backend_reloaded();
+        assert_eq!(dev.next_build(), Some(App));
+        dev.app_built();
+        dev.set_waiting_safe_point(Some("Dragging".into()));
+        assert_eq!(shown(&dev), (App, DevBackendState::WaitingSafePoint));
+
+        dev.set_auto_sync(false);
+        let paused = dev.status();
+        assert_eq!((paused.target, paused.state), (App, DevBackendState::Stale));
+        assert_eq!(paused.waiting_reason, None);
+        assert!(!dev.can_auto_restart_app());
+        assert!(dev.can_restart_app());
     }
 
     #[test]
@@ -707,9 +950,13 @@ mod tests {
     #[test]
     fn views_are_only_built_into_the_app_once_the_running_one_is_outdated() {
         let mut dev = DevProgress::default();
+        dev.set_auto_sync(false);
         edit(&mut dev, Backend, "backend.rs");
+        dev.set_auto_sync(true);
         edit(&mut dev, Views, "view.rs");
         edit(&mut dev, App, "state.rs");
+        assert_eq!(dev.next_build(), Some(Backend));
+        dev.backend_reloaded();
         assert_eq!(dev.next_build(), Some(App));
         assert_eq!(dev.status().changed_files, ["state.rs", "view.rs"]);
         dev.app_built();
@@ -724,8 +971,15 @@ mod tests {
         edit(&mut dev, Views, "other.rs");
         assert_eq!(dev.next_build(), Some(App));
         dev.app_built();
+        assert_eq!(shown(&dev), (App, DevBackendState::WaitingSafePoint));
+
+        dev.set_auto_sync(false);
+        edit(&mut dev, Backend, "backend.rs");
         assert!(dev.status().backend_also_stale);
-        assert_eq!(dev.status().changed_files, ["state.rs", "view.rs", "other.rs", "backend.rs"]);
+        assert_eq!(
+            dev.status().changed_files,
+            ["state.rs", "view.rs", "other.rs", "backend.rs"]
+        );
 
         dev.restarting_app();
         edit(&mut dev, Views, "late.rs");
@@ -747,8 +1001,10 @@ mod tests {
     #[test]
     fn restarting_when_both_app_and_backend_are_stale_reloads_backend_first() {
         let mut dev = DevProgress::default();
+        dev.set_auto_sync(false);
         edit(&mut dev, Backend, "chats.rs");
         edit(&mut dev, App, "state.rs");
+        dev.request_build(App);
         assert_eq!(dev.next_build(), Some(App));
         dev.app_built();
         assert!(dev.can_restart_app());
@@ -779,8 +1035,10 @@ mod tests {
     #[test]
     fn backend_build_failure_clears_pending_app_restart() {
         let mut dev = DevProgress::default();
+        dev.set_auto_sync(false);
         edit(&mut dev, Backend, "chats.rs");
         edit(&mut dev, App, "state.rs");
+        dev.request_build(App);
         dev.next_build();
         dev.app_built();
         dev.request_restart_with_backend();

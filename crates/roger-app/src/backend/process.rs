@@ -140,12 +140,21 @@ impl Captured {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RestartGuard {
+    pub consecutive_auto_restarts: u32,
+    pub last_auto_restart_unix: u64,
+    pub last_app_mtime_nanos: Option<u128>,
+}
+
 pub struct Handover {
     pub token: String,
     pub stale_backend_files: Vec<String>,
     pub ui: Option<String>,
     /// why: absent when someone else started the backend.
     pub running: Option<Running>,
+    pub guard: RestartGuard,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,6 +163,8 @@ struct Message {
     stale_backend_files: Vec<String>,
     ui: Option<String>,
     process: Option<InheritedFds>,
+    #[serde(default)]
+    guard: RestartGuard,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +188,7 @@ impl Handover {
             stale_backend_files: self.stale_backend_files,
             ui: self.ui,
             process,
+            guard: self.guard,
         })?;
         let reader = hold(&message)?;
         set_inheritable(reader.as_raw_fd(), true)?;
@@ -239,6 +251,10 @@ impl ReceivedHandover {
         self.0.ui.as_deref()
     }
 
+    pub fn guard(&self) -> &RestartGuard {
+        &self.0.guard
+    }
+
     /// why: needs a Tokio runtime for the backend's output.
     pub fn accept(self, log: &BackendLog) -> Result<Handover> {
         let running = match self.0.process {
@@ -266,6 +282,7 @@ impl ReceivedHandover {
             stale_backend_files: self.0.stale_backend_files,
             ui: None,
             running,
+            guard: self.0.guard,
         })
     }
 }
