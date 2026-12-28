@@ -5,12 +5,21 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-alacritty_terminal.workspace = true
 roger-core.workspace = true
 roger-layout.workspace = true
 roger-text.workspace = true
 serde.workspace = true
 unicode-segmentation.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+alacritty_terminal.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+vt100.workspace = true
+
+[dev-dependencies]
+vt100.workspace = true
 
 [lints]
 workspace = true

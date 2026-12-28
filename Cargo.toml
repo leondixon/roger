@@ -106,6 +106,7 @@ web-sys = "0.3"
 web-time = "1"
 vt100 = "0.16"
 console_error_panic_hook = "0.1"
+gloo-timers = { version = "0.3", features = ["futures"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
