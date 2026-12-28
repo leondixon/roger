@@ -22,9 +22,10 @@ use crate::logic::threads::threads_hud::{
     select_threads_hud_state, thread_timestamp_ms, ThreadDockSection, ThreadStep,
     ThreadsHudOptions, ThreadsHudSelection,
 };
+use crate::deck::is_actively_working;
 use crate::{AppState, BackendEffect, DeckCard, DeckCardKind};
 use roger_core::{
-    CanvasMode, ComposerAction, DockAction, PerfDisplayStyle, PerfSample,
+    CanvasMode, ComposerAction, DockAction, InspectorTab, PerfDisplayStyle, PerfSample,
     ThreadsDockView, UiAction, UiCommand,
 };
 use roger_protocol::{
@@ -362,20 +363,33 @@ impl AppState {
     pub(crate) fn open_thread_card(&mut self, task_id: String) -> Option<BackendEffect> {
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
-        if self.inspector_open() {
-            self.apply_action_inner(UiAction::CloseInspector);
-        }
+        let working = is_actively_working(task);
         if let Some(index) = self
             .deck_cards()
             .iter()
             .position(|card| card.task_ids().any(|id| id == task_id))
         {
+            if self.inspector_open() {
+                self.apply_action_inner(UiAction::CloseInspector);
+            }
             self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             return self.apply_action_inner(UiAction::SelectDeckIndex(index));
         }
         if blocked {
+            if self.inspector_open() {
+                self.apply_action_inner(UiAction::CloseInspector);
+            }
             self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
             return self.apply_action_inner(UiAction::OpenBlockedCard(task_id));
+        }
+        if working {
+            return self.apply_action_inner(UiAction::OpenInspector {
+                task_id,
+                tab: InspectorTab::Activity,
+            });
+        }
+        if self.inspector_open() {
+            self.apply_action_inner(UiAction::CloseInspector);
         }
         self.thread_card_task_id = Some(task_id.clone());
         self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
@@ -429,6 +443,7 @@ impl AppState {
     ) -> Option<BackendEffect> {
         if self.connection.is_demo() {
             self.edit_task(&task_id, demo_edit);
+            self.clamp_deck_selection();
             self.announce_thread_action(&task_id, awaited);
             return None;
         }

@@ -833,3 +833,60 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
     );
     assert_eq!(app.state().inspector_task_id.as_deref(), Some("t4"));
 }
+
+#[test]
+fn actively_building_threads_stay_out_of_card_deck_and_open_inspector() {
+    let mut state = loaded();
+    state.failed_tasks[0].acknowledged_at = Some(RECENT.into());
+    let mut app = harness(state);
+    requests(&mut app);
+
+    assert!(
+        !app.state()
+            .deck_cards()
+            .iter()
+            .any(|card| card.task_id == "t1")
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-t1" },
+            { "op": "assert_node", "test_id": "inspector-close" },
+            { "op": "assert_absent", "test_id": "thread-card" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
+    assert_eq!(app.state().thread_card_task_id, None);
+    assert!(
+        !app.state()
+            .deck_cards()
+            .iter()
+            .any(|card| card.task_id == "t1")
+    );
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-close" },
+            { "op": "click", "test_id": "task-row-t3" },
+            { "op": "assert_node", "test_id": "thread-card" }
+        ]),
+    );
+    assert_eq!(app.state().thread_card_task_id.as_deref(), Some("t3"));
+
+    let mut resumed = app.state().task_by_id("t3").unwrap().clone();
+    resumed.status = OrchTaskStatus::Running;
+    app.state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskUpdated {
+            task: resumed,
+        }));
+    run(&mut app, json!([{ "op": "assert_absent", "test_id": "thread-card" }]));
+    assert_eq!(app.state().thread_card_task_id, None);
+    assert!(
+        !app.state()
+            .deck_cards()
+            .iter()
+            .any(|card| card.task_id == "t3")
+    );
+}

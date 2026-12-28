@@ -3,7 +3,7 @@ use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
 use crate::logic::threads::failed_cards::{dismiss_timestamp, failed_deck_candidates};
-use crate::logic::threads::subthreads::parent_of;
+use crate::logic::threads::subthreads::{is_waiting_on_subthreads, parent_of};
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
@@ -13,6 +13,13 @@ use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
 use std::collections::{HashMap, HashSet};
 
 pub const CHAT_CARD_ID: &str = "standalone_chat";
+
+pub(crate) fn is_actively_working(task: &OrchTask) -> bool {
+    task.status.is_live()
+        || is_waiting_on_subthreads(task)
+        || task.merge_queued
+        || task.merge_in_progress
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeckCardKind {
@@ -407,7 +414,7 @@ impl AppState {
                             card_id,
                             card,
                         ));
-                    } else {
+                    } else if !is_actively_working(task) {
                         let card_id = format!("thread:{}", task.id);
                         let status = describe_thread_status(task);
                         let card = DeckCard {
