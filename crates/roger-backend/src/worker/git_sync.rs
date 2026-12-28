@@ -186,13 +186,13 @@ async fn run_git_with_stdin(
     }
 }
 
-async fn existing_commits(bare: &Path, candidates: &[String]) -> Vec<String> {
+async fn existing_commits(repo: &Path, candidates: &[String]) -> Vec<String> {
     if candidates.is_empty() {
         return Vec::new();
     }
     let mut cmd = Command::new("git");
     cmd.args(["cat-file", "--batch-check=%(objecttype)"])
-        .current_dir(bare)
+        .current_dir(repo)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdin(Stdio::piped())
@@ -1230,16 +1230,12 @@ pub async fn commit_dirty_worktree(wt_path: &Path) -> Result<(), String> {
 }
 
 pub async fn export_task_bundle_at_path(
-    data_dir: &Path,
-    project_id: &str,
     wt_path: &Path,
     branch: &str,
     base_sha: Option<&str>,
     known_shas: &[String],
 ) -> Result<ExportBundleOutcome, String> {
-    let id = validate_project_id(project_id)?;
     let valid_branch = validate_branch_name(branch)?;
-    let bare = repo_dir(data_dir, &id)?;
     if !wt_path.is_dir() {
         return Err(format!("Task worktree not found: {}", wt_path.display()));
     }
@@ -1274,12 +1270,13 @@ pub async fn export_task_bundle_at_path(
         });
     }
 
-    let present_bases = existing_commits(&bare, &candidates).await;
+    // why: a worktree made from a linked checkout keeps its branch there, not in the bare mirror.
+    let present_bases = existing_commits(wt_path, &candidates).await;
     if !present_bases.is_empty() {
         let mut count_args: Vec<&str> = Vec::with_capacity(present_bases.len() + 4);
         count_args.extend(["rev-list", "--count", &branch_ref, "--not"]);
         count_args.extend(present_bases.iter().map(String::as_str));
-        let ahead = run_git_cmd(Some(&bare), &count_args, 10)
+        let ahead = run_git_cmd(Some(wt_path), &count_args, 10)
             .await
             .unwrap_or_default();
         if ahead.trim() == "0" {
@@ -1298,7 +1295,7 @@ pub async fn export_task_bundle_at_path(
         bundle_args.push("--not");
         bundle_args.extend(present_bases.iter().map(String::as_str));
     }
-    let bundle_bytes = match run_git_bytes(Some(&bare), &bundle_args, GIT_TRANSFER_TIMEOUT_SECS).await
+    let bundle_bytes = match run_git_bytes(Some(wt_path), &bundle_args, GIT_TRANSFER_TIMEOUT_SECS).await
     {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -1323,7 +1320,6 @@ pub async fn export_task_bundle_at_path(
 #[cfg(test)]
 pub async fn export_task_bundle(
     data_dir: &Path,
-    project_id: &str,
     repo_slug: &str,
     branch: &str,
     base_sha: Option<&str>,
@@ -1332,8 +1328,6 @@ pub async fn export_task_bundle(
     let valid_branch = validate_branch_name(branch)?;
     let wt_path = worktree_path(data_dir, repo_slug, valid_branch)?;
     export_task_bundle_at_path(
-        data_dir,
-        project_id,
         &wt_path,
         valid_branch,
         base_sha,
@@ -1571,7 +1565,6 @@ mod tests {
 
         let unchanged = export_task_bundle(
             &worker_data,
-            "proj1",
             "hub",
             "roger/task-1",
             Some(&base_sha),
@@ -1585,7 +1578,6 @@ mod tests {
         fs::write(wt.join("worker.txt"), "from worker\n").unwrap();
         let exported = export_task_bundle(
             &worker_data,
-            "proj1",
             "hub",
             "roger/task-1",
             Some(&base_sha),
@@ -2237,7 +2229,6 @@ mod tests {
         let missing_sha = "1111111111111111111111111111111111111111".to_string();
         let exported = export_task_bundle(
             &worker_data,
-            "proj1",
             "hub",
             "roger/task-inc",
             Some(&missing_sha),
