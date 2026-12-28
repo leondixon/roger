@@ -444,6 +444,25 @@ async fn repo_refs_handler(
     }
 }
 
+fn git_sync_error_status(err: &str) -> StatusCode {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("no space left on device")
+        || lower.contains("os error 28")
+        || lower.contains("enospc")
+    {
+        StatusCode::INSUFFICIENT_STORAGE
+    } else if err.starts_with("Invalid ")
+        || err.starts_with("Base commit ")
+        || err.starts_with("Unknown task worktree")
+        || lower.contains("does not look like a v2 or v3 bundle")
+        || lower.contains("lacks these prerequisite commits")
+    {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
 async fn repo_seed_origin_handler(
     State(state): State<WorkerServerState>,
     AxumPath(project_id): AxumPath<String>,
@@ -452,7 +471,7 @@ async fn repo_seed_origin_handler(
     let _writing = state.repo_writes.lock().await;
     match git_sync::seed_from_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -464,14 +483,7 @@ async fn repo_sync_origin_handler(
     let _writing = state.repo_writes.lock().await;
     match git_sync::sync_origin(&state.data_dir, &project_id, req).await {
         Ok(resp) => Json(resp).into_response(),
-        Err(e) => {
-            let status = if e.starts_with("Invalid ") {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-            (status, Json(json!({ "error": e }))).into_response()
-        }
+        Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -517,7 +529,7 @@ async fn repo_bundle_handler(
     .await
     {
         Ok(resp) => Json(resp).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
     }
 }
 
@@ -630,7 +642,7 @@ async fn export_bundle_handler(
             );
             resp
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => (git_sync_error_status(&e), Json(json!({ "error": e }))).into_response(),
     }
 }
 

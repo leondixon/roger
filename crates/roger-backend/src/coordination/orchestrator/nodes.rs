@@ -23,11 +23,13 @@ use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1695,47 +1697,58 @@ impl WorkerNodeManager {
             .get(&base_ref_key)
             .is_some_and(|s| s == &base_sha);
         if !already_has_sha {
-            let bundle_path = std::env::temp_dir().join(format!(
-                "roger-sync-{}-{}.bundle",
-                project.id,
-                Uuid::new_v4().simple()
-            ));
-            let known_sha = find_common_known_sha(repo_dir, &refs.refs).await;
-            let bundle_res = create_git_bundle(
-                repo_dir,
-                &bundle_path,
-                base_branch,
-                known_sha.as_deref(),
-            )
-            .await;
-            if let Err(err) = bundle_res {
-                let _ = std::fs::remove_file(&bundle_path);
-                return Err(err);
-            }
-            let bytes = std::fs::read(&bundle_path).map_err(|e| {
-                let _ = std::fs::remove_file(&bundle_path);
-                format!("Failed to read git bundle: {e}")
-            })?;
-            let _ = std::fs::remove_file(&bundle_path);
+            let known_shas = find_common_known_shas(repo_dir, &refs.refs, base_branch).await;
+            let bytes =
+                create_git_bundle_bytes(repo_dir, base_branch, &base_sha, &known_shas).await?;
 
             let bundle_url = format!(
                 "{}/worker/repos/{}/bundle",
                 node.tailscale_url.trim_end_matches('/'),
                 project.id
             );
-            let resp = self
+            let mut resp = self
                 .http
                 .post(&bundle_url)
                 .bearer_auth(&token)
                 .query(&[("base_branch", base_branch), ("base_sha", base_sha.as_str())])
                 .header("content-type", "application/octet-stream")
-                .body(bytes)
+                .body(bytes.clone())
                 .send()
                 .await
                 .map_err(|e| format!("Failed to upload git bundle to worker: {e}"))?;
             if !resp.status().is_success() {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let mut status = resp.status();
+                let mut body = resp.text().await.unwrap_or_default();
+                if bytes.is_empty() && body.contains("not found in bare repo after applying bundle")
+                {
+                    let full_bytes =
+                        create_git_bundle_bytes(repo_dir, base_branch, &base_sha, &[]).await?;
+                    resp = self
+                        .http
+                        .post(&bundle_url)
+                        .bearer_auth(&token)
+                        .query(&[("base_branch", base_branch), ("base_sha", base_sha.as_str())])
+                        .header("content-type", "application/octet-stream")
+                        .body(full_bytes)
+                        .send()
+                        .await
+                        .map_err(|e| format!("Failed to upload git bundle to worker: {e}"))?;
+                    if resp.status().is_success() {
+                        return Ok(base_sha);
+                    }
+                    status = resp.status();
+                    body = resp.text().await.unwrap_or_default();
+                }
+                let lower = body.to_ascii_lowercase();
+                if status == reqwest::StatusCode::INSUFFICIENT_STORAGE
+                    || lower.contains("no space left on device")
+                    || lower.contains("os error 28")
+                {
+                    return Err(format!(
+                        "Worker '{}' has no space left on device while syncing git bundle ({status}): {body}",
+                        node.name
+                    ));
+                }
                 return Err(format!("Worker rejected git bundle ({status}): {body}"));
             }
         }
@@ -3022,7 +3035,7 @@ async fn fetch_branch_from_source(
     Ok(())
 }
 
-async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
+async fn run_git_bytes(repo_dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo_dir)
@@ -3034,7 +3047,12 @@ async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, Strin
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("git {:?} failed: {stderr}", args));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
+}
+
+async fn run_git_capture(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
+    let stdout = run_git_bytes(repo_dir, args).await?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
 async fn collect_hub_known_shas(
@@ -3113,33 +3131,106 @@ async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<St
     run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
 }
 
-async fn find_common_known_sha(
+async fn find_common_known_shas(
     repo_dir: &Path,
     worker_refs: &BTreeMap<String, String>,
-) -> Option<String> {
-    for sha in worker_refs.values() {
-        if sha.trim().is_empty() {
-            continue;
+    base_branch: &str,
+) -> Vec<String> {
+    const MAX_CANDIDATES: usize = 256;
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    let mut push_sha = |raw: &str| {
+        if candidates.len() >= MAX_CANDIDATES {
+            return;
         }
-        if run_git_capture(repo_dir, &["cat-file", "-e", &format!("{sha}^{{commit}}")])
-            .await
-            .is_ok()
+        let sha = raw.trim();
+        if !sha.is_empty()
+            && !sha.starts_with('-')
+            && sha.len() <= 128
+            && sha.chars().all(|c| c.is_ascii_hexdigit())
+            && seen.insert(sha.to_string())
         {
-            return Some(sha.clone());
+            candidates.push(sha.to_string());
+        }
+    };
+
+    let trimmed = base_branch.trim();
+    if !trimmed.is_empty() {
+        for key in [
+            format!("refs/heads/{trimmed}"),
+            format!("refs/remotes/origin/{trimmed}"),
+        ] {
+            if let Some(sha) = worker_refs.get(&key) {
+                push_sha(sha);
+            }
         }
     }
-    None
+    for (name, sha) in worker_refs {
+        if name.starts_with("refs/heads/") {
+            push_sha(sha);
+        }
+    }
+    for (name, sha) in worker_refs {
+        if name.starts_with("refs/remotes/") {
+            push_sha(sha);
+        }
+    }
+    for sha in worker_refs.values() {
+        push_sha(sha);
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo_dir)
+        .args(["cat-file", "--batch-check=%(objecttype)"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+    let mut input = String::new();
+    for sha in &candidates {
+        input.push_str(sha);
+        input.push('\n');
+    }
+    let stdin_opt = child.stdin.take();
+    let write_fut = async move {
+        if let Some(mut stdin) = stdin_opt {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    };
+    let Ok((_, Ok(out))) = tokio::time::timeout(
+        Duration::from_secs(30),
+        async { tokio::join!(write_fut, child.wait_with_output()) },
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    candidates
+        .into_iter()
+        .zip(stdout.lines())
+        .filter(|(_, kind)| kind.trim() == "commit")
+        .map(|(sha, _)| sha)
+        .collect()
 }
 
-async fn create_git_bundle(
+async fn create_git_bundle_bytes(
     repo_dir: &Path,
-    bundle_path: &Path,
     base_branch: &str,
-    known_sha: Option<&str>,
-) -> Result<(), String> {
-    let bundle_str = bundle_path
-        .to_str()
-        .ok_or_else(|| "Invalid temp bundle path".to_string())?;
+    base_sha: &str,
+    known_shas: &[String],
+) -> Result<Vec<u8>, String> {
     let trimmed = base_branch.trim();
     let ref_name = if trimmed.is_empty() {
         "HEAD".to_string()
@@ -3162,17 +3253,33 @@ async fn create_git_bundle(
         }
         resolved.unwrap_or_else(|| "HEAD".to_string())
     };
-    if let Some(known) = known_sha {
-        let range = format!("{known}..{ref_name}");
-        if run_git_capture(repo_dir, &["bundle", "create", bundle_str, &range])
-            .await
-            .is_ok()
-        {
-            return Ok(());
+
+    if !known_shas.is_empty() {
+        if known_shas.iter().any(|sha| sha == base_sha) {
+            return Ok(Vec::new());
+        }
+        let mut count_args: Vec<&str> = Vec::with_capacity(known_shas.len() + 4);
+        count_args.extend(["rev-list", "--count", &ref_name, "--not"]);
+        count_args.extend(known_shas.iter().map(String::as_str));
+        if let Ok(ahead) = run_git_capture(repo_dir, &count_args).await {
+            if ahead.trim() == "0" {
+                return Ok(Vec::new());
+            }
+        }
+
+        let mut bundle_args: Vec<&str> = Vec::with_capacity(known_shas.len() + 6);
+        bundle_args.extend(["bundle", "create", "--quiet", "-", &ref_name, "--not"]);
+        bundle_args.extend(known_shas.iter().map(String::as_str));
+        match run_git_bytes(repo_dir, &bundle_args).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) if err.to_ascii_lowercase().contains("empty bundle") => {
+                return Ok(Vec::new());
+            }
+            Err(_) => {}
         }
     }
-    run_git_capture(repo_dir, &["bundle", "create", bundle_str, &ref_name]).await?;
-    Ok(())
+
+    run_git_bytes(repo_dir, &["bundle", "create", "--quiet", "-", &ref_name]).await
 }
 
 #[cfg(test)]
@@ -4237,7 +4344,7 @@ mod tests {
             raw_bundle.len()
         );
 
-        let _ = std::fs::remove_dir_all(worker_dir.join("tmp"));
+        assert!(!worker_dir.join("tmp").exists());
         let exported = state
             .workers
             .export_remote_branch_to_hub(&state, &task, &project)
@@ -4721,6 +4828,187 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fetched, "disk report\n");
+
+        state.workers.disconnect_node(&paired.id).await;
+        worker_handle.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn sync_project_to_worker_streams_incremental_and_empty_bundles_without_worker_tmp_files()
+    {
+        let base = std::env::temp_dir().join(format!("roger-sync-stream-{}", Uuid::new_v4()));
+        let hub_dir = base.join("hub");
+        let worker_dir = base.join("worker");
+        let repo_dir = base.join("repo");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        run_git(&repo_dir, &["init", "-b", "main"]);
+        run_git(&repo_dir, &["config", "user.email", "test@roger.local"]);
+        run_git(&repo_dir, &["config", "user.name", "Test User"]);
+        std::fs::write(repo_dir.join("README.md"), "initial\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "c0"]);
+        let c0 = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+        run_git(&repo_dir, &["branch", "a-ancient", &c0]);
+
+        let mut blob = vec![0u8; 512 * 1024];
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for b in &mut blob {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x & 0xff) as u8;
+        }
+        std::fs::write(repo_dir.join("large.bin"), &blob).unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "c1 large"]);
+        let c1 = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+
+        let token = "rgw_test_stream_bundle_token_123456".to_string();
+        let (worker_addr, worker_handle) =
+            crate::worker::server::spawn_worker_server_for_test(worker_dir.clone(), token.clone(), false)
+                .await
+                .unwrap();
+
+        let hub_db = Database::open(&hub_dir).unwrap();
+        let hub_agents = AgentRegistry::open(&hub_dir).unwrap();
+        let state = AppState::new_with_data_dir(hub_db, hub_agents, hub_dir.clone(), 0);
+
+        let paired = state
+            .workers
+            .pair_node(
+                &state,
+                WorkerPairReq {
+                    name: "Mini Stream Test".to_string(),
+                    tailscale_url: format!("http://{worker_addr}"),
+                    pairing_token: token.clone(),
+                    auto_sync_configs: false,
+                    routing_priority: Some(50),
+                    max_slots_override: Some(2),
+                },
+            )
+            .await
+            .unwrap();
+
+        let project = state
+            .db
+            .create_project(crate::models::CreateProjectReq {
+                name: "StreamRepo".to_string(),
+                description: String::new(),
+                path: Some(repo_dir.to_string_lossy().to_string()),
+                color: "#1884fc".to_string(),
+                default_use_worktree: Some(true),
+                auto_push_on_merge: Some(false),
+                linear_team_keys: None,
+                linear_project_ids: None,
+                ticket_prefix: Some("STR".to_string()),
+                run_commands: None,
+                default_node_id: Some(paired.id.clone()),
+            })
+            .unwrap();
+
+        let synced_c1 = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+        assert_eq!(synced_c1, c1);
+        assert!(!worker_dir.join("tmp").exists());
+
+        let worker_bare = crate::worker::git_sync::repo_dir(&worker_dir, &project.id).unwrap();
+        run_git(&worker_bare, &["update-ref", "refs/heads/a-ancient", &c0]);
+
+        std::fs::write(repo_dir.join("small.txt"), "tiny delta\n").unwrap();
+        run_git(&repo_dir, &["add", "."]);
+        run_git(&repo_dir, &["commit", "-m", "c2 small"]);
+        let c2 = run_git(&repo_dir, &["rev-parse", "HEAD"]);
+
+        let worker_refs = crate::worker::git_sync::list_project_refs(&worker_dir, &project.id)
+            .await
+            .unwrap();
+        let known_before_c2 = find_common_known_shas(&repo_dir, &worker_refs.refs, "main").await;
+        let inc_bundle = create_git_bundle_bytes(&repo_dir, "main", &c2, &known_before_c2)
+            .await
+            .unwrap();
+        assert!(
+            !inc_bundle.is_empty() && inc_bundle.len() < 32 * 1024,
+            "expected small incremental bundle despite a-ancient ref, got {} bytes",
+            inc_bundle.len()
+        );
+
+        let synced_c2 = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+        assert_eq!(synced_c2, c2);
+        assert!(!worker_dir.join("tmp").exists());
+        assert_eq!(
+            run_git(&worker_bare, &["rev-parse", "refs/heads/main"]),
+            c2
+        );
+
+        run_git(&repo_dir, &["reset", "--hard", &c1]);
+        let worker_refs_ahead =
+            crate::worker::git_sync::list_project_refs(&worker_dir, &project.id)
+                .await
+                .unwrap();
+        let known_when_ahead =
+            find_common_known_shas(&repo_dir, &worker_refs_ahead.refs, "main").await;
+        let empty_bundle = create_git_bundle_bytes(&repo_dir, "main", &c1, &known_when_ahead)
+            .await
+            .unwrap();
+        assert!(
+            empty_bundle.is_empty(),
+            "expected empty bundle when worker already has base commit, got {} bytes",
+            empty_bundle.len()
+        );
+
+        let synced_back = state
+            .workers
+            .sync_project_to_worker(&state, &paired.id, &project, "main")
+            .await
+            .unwrap();
+        assert_eq!(synced_back, c1);
+        assert!(!worker_dir.join("tmp").exists());
+        assert_eq!(
+            run_git(&worker_bare, &["rev-parse", "refs/heads/main"]),
+            c1
+        );
+
+        let bad_resp = state
+            .workers
+            .http
+            .post(format!(
+                "http://{worker_addr}/worker/repos/{}/bundle",
+                project.id
+            ))
+            .bearer_auth(&token)
+            .query(&[("base_branch", "main"), ("base_sha", c1.as_str())])
+            .header("content-type", "application/octet-stream")
+            .body(b"not-a-valid-bundle".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), reqwest::StatusCode::BAD_REQUEST);
 
         state.workers.disconnect_node(&paired.id).await;
         worker_handle.abort();
