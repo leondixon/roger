@@ -18,6 +18,7 @@ pub struct OffscreenRenderer {
 }
 
 impl OffscreenRenderer {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<Self> {
         let gpu = GpuDevice::new_headless()?;
         let renderer = UiRenderer::new(&gpu.device, &gpu.queue);
