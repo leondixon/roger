@@ -60,6 +60,30 @@ pub fn is_worker_offline_error(err: &str) -> bool {
     err.starts_with(WORKER_OFFLINE_ERR_PREFIX)
 }
 
+fn format_ws_disconnect_reason(err: &tokio_tungstenite::tungstenite::Error) -> String {
+    use tokio_tungstenite::tungstenite::error::ProtocolError;
+    use tokio_tungstenite::tungstenite::Error;
+    match err {
+        Error::ConnectionClosed
+        | Error::AlreadyClosed
+        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
+            "Worker disconnected".to_string()
+        }
+        Error::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            "Worker disconnected".to_string()
+        }
+        other => format!("Worker WS error: {other}"),
+    }
+}
+
 pub fn worker_token_secret_key(node_id: &str) -> String {
     format!("{WORKER_SECRET_PREFIX}{node_id}/token")
 }
@@ -621,17 +645,24 @@ impl WorkerNodeManager {
                                 break Some(msg);
                             }
                             Some(Ok(_)) => {}
-                            Some(Err(err)) => break Some(format!("Worker WS error: {err}")),
+                            Some(Err(err)) => break Some(format_ws_disconnect_reason(&err)),
                             None => break Some("Worker disconnected".to_string()),
                         }
                     }
                 }
             };
 
-            writer_task.abort();
             if *stop_rx.borrow() {
+                let mut writer_task = writer_task;
+                tokio::select! {
+                    _ = &mut writer_task => {}
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                        writer_task.abort();
+                    }
+                }
                 break;
             }
+            writer_task.abort();
             if let Some(reason) = disconnect_reason {
                 self.mark_node_offline(&state, &node_id, &reason).await;
             }
@@ -684,17 +715,7 @@ impl WorkerNodeManager {
     }
 
     async fn mark_node_offline(&self, state: &AppState, node_id: &str, reason: &str) {
-        let _ = state.db.update_worker_node_runtime(
-            node_id,
-            WorkerNodeStatus::Offline,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Some(reason)),
-        );
-        {
+        let is_restarting = {
             let mut guard = self
                 .update_trackers
                 .lock()
@@ -704,16 +725,35 @@ impl WorkerNodeManager {
                     WorkerUpdateState::Restarting => {
                         tracker.saw_disconnect_while_restarting = true;
                         tracker.updated_at = Utc::now().to_rfc3339();
+                        true
                     }
                     WorkerUpdateState::WaitingForIdle => {
                         tracker.state = WorkerUpdateState::Idle;
                         tracker.error = None;
                         tracker.updated_at = Utc::now().to_rfc3339();
+                        false
                     }
-                    _ => {}
+                    _ => false,
                 }
+            } else {
+                false
             }
-        }
+        };
+        let persisted_error = if is_restarting {
+            Some(None)
+        } else {
+            Some(Some(reason))
+        };
+        let _ = state.db.update_worker_node_runtime(
+            node_id,
+            WorkerNodeStatus::Offline,
+            None,
+            None,
+            None,
+            None,
+            None,
+            persisted_error,
+        );
         self.publish_views(state);
 
         let affected_runs: Vec<mpsc::Sender<RemoteTurnEvent>> = {
@@ -6020,6 +6060,7 @@ mod tests {
             during_offline.update_status.state,
             WorkerUpdateState::Restarting
         );
+        assert_eq!(during_offline.last_error, None);
 
         state.workers.on_worker_reconnected(&state, "node_life");
         let after_reconnect = state
@@ -6861,6 +6902,73 @@ mod tests {
         wait_for_update_state(&state, "node_legacy_auto", WorkerUpdateState::Restarting).await;
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn abrupt_worker_ws_reset_marks_disconnected_without_protocol_error() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
+                    let hb = WorkerToHubFrame::WorkerHeartbeat(Box::new(make_test_heartbeat(
+                        "node_reset",
+                        0,
+                        self_update::build_id(),
+                        WORKER_PROTOCOL_VERSION,
+                        Some(true),
+                    )));
+                    let text = serde_json::to_string(&hb).unwrap();
+                    let _ = ws.send(Message::Text(text.into())).await;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    let mut raw = ws.into_inner();
+                    let _ = raw.shutdown().await;
+                    drop(raw);
+                }
+            }
+        });
+
+        insert_worker_in_db(
+            &state,
+            "node_reset",
+            "Reset Mini",
+            &format!("http://{addr}"),
+            "tok",
+            false,
+        );
+        let mut events_rx = state.events.subscribe();
+        state
+            .workers
+            .ensure_connection(state.clone(), "node_reset".to_string())
+            .await;
+
+        let offline_err = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events_rx.recv().await {
+                    Ok(ServerEvent::WorkersUpdated(views)) => {
+                        if let Some(view) = views.into_iter().find(|v| v.id == "node_reset") {
+                            if view.status == WorkerNodeStatus::Offline && view.last_error.is_some()
+                            {
+                                return view.last_error;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => return None,
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for offline event");
+
+        assert_eq!(offline_err.as_deref(), Some("Worker disconnected"));
+
+        state.workers.disconnect_node("node_reset").await;
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
