@@ -3378,75 +3378,6 @@ impl WorkerNodeManager {
         )
     }
 
-    pub fn select_node_for_preview(
-        state: &AppState,
-        project: Option<&Project>,
-        agent_id: &str,
-        work_type: &str,
-    ) -> NodePlacement {
-        let task = OrchTask {
-            vault_secret_keys: Vec::new(),
-            ticket_number: 0,
-            blocked_by: Vec::new(),
-            block_note: None,
-            changed_code: false,
-            id: String::new(),
-            title: String::new(),
-            goal: String::new(),
-            status: OrchTaskStatus::Queued,
-            project_id: project.map(|p| p.id.clone()),
-            repo_id: None,
-            branch: None,
-            base_branch: None,
-            worktree_path: None,
-            agent_id: agent_id.to_string(),
-            model: String::new(),
-            work_type: Some(work_type.to_string()),
-            routing_slot: None,
-            base_routing_slot: None,
-            slot_escalation_reason: None,
-            verification_failures_on_slot: 0,
-            is_writer: false,
-            preferred_agent_id: None,
-            preferred_model: None,
-            latest_summary: String::new(),
-            current_activity: None,
-            error: None,
-            suggested_actions: Vec::new(),
-            run_targets: Vec::new(),
-            work_key: None,
-            work_stage: "build".to_string(),
-            merge_queued: false,
-            merge_queued_strategy: None,
-            merge_in_progress: false,
-            merged_at: None,
-            acknowledged_at: None,
-            merge_push_error: None,
-            auto_resumed_at: None,
-            auto_resume_count: 0,
-            merge_blocker: None,
-            conflict_resolution: None,
-            autofix_link: None,
-            queue_reason: None,
-            compute_paused_at: None,
-            parent_task_id: None,
-            source_task_ids: Vec::new(),
-            unfinished_subthreads: 0,
-            waits_held: false,
-            queued_messages: Vec::new(),
-            autonomy_mode: super::types::AutonomyMode::Off,
-            loop_config: None,
-            loop_state: None,
-            node_id: None,
-            requested_node_id: None,
-            remote_branch_sha: None,
-            node_name: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-        };
-        Self::select_node_for_task(state, &task, project, None)
-    }
-
     #[cfg(test)]
     pub async fn sync_project_to_worker(
         &self,
@@ -5292,7 +5223,7 @@ struct AutoRoutingPolicy<'a> {
     excluded_nodes: &'a [String],
 }
 
-fn is_node_excluded_from_auto(excluded_nodes: &[String], node_id: &str) -> bool {
+pub(super) fn is_node_excluded_from_auto(excluded_nodes: &[String], node_id: &str) -> bool {
     excluded_nodes
         .iter()
         .any(|id| id.trim().eq_ignore_ascii_case(node_id))

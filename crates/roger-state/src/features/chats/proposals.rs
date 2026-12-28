@@ -349,19 +349,7 @@ impl AppState {
             return None;
         }
 
-        let existing = self.find_thread_proposal(&proposal_id).cloned();
-        let body = if !self.workers.is_empty() {
-            existing
-                .as_ref()
-                .filter(|p| !p.kind.is_send_message() && p.requested_node_id.is_none())
-                .map(|p| PatchThreadProposalBody {
-                    requested_node_id: Some(Some(self.resolved_proposal_node(p))),
-                    ..Default::default()
-                })
-                .unwrap_or_default()
-        } else {
-            PatchThreadProposalBody::default()
-        };
+        let body = PatchThreadProposalBody::default();
 
         let effect = self.request(ChatCommand::StartThreadProposal {
             proposal_id: proposal_id.clone(),
@@ -430,11 +418,10 @@ impl AppState {
                     .max()
                     .unwrap_or(0)
                     + 1;
-                let resolved_node = if proposal.requested_node_id.is_some() || !self.workers.is_empty() {
-                    Some(self.resolved_proposal_node(&proposal))
-                } else {
-                    None
-                };
+                let resolved_node = (proposal.requested_node_id.is_some()
+                    || !self.workers.is_empty())
+                .then(|| self.resolved_proposal_node(&proposal))
+                .filter(|id| id != "auto");
                 let node_name = resolved_node
                     .as_deref()
                     .filter(|id| *id != "local")
