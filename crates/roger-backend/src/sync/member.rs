@@ -158,7 +158,7 @@ async fn pull_once(state: &AppState, link: &Link, wait: bool) -> Result<bool, Li
                     let applied =
                         journal.apply_from_hub(conn, &reply.hub, &reply.page, &Arrivals)?;
                     journal.keep_mark(conn, Mark::Pull, &reply.mark)?;
-                    finish_joining(conn)?;
+                    finish_joining(conn, true)?;
                     Ok(applied)
                 })
                 .map_err(|e| e.to_string())

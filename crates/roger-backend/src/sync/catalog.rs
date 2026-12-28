@@ -36,6 +36,12 @@ pub const CATALOG: Catalog = Catalog {
             home: Home::Shared,
             local: &[("path", "''"), ("default_node_id", "NULL")],
         },
+        Table {
+            name: "workspace_repos",
+            key: &["project_id", "repo_id"],
+            home: Home::Shared,
+            local: &[("path", "''")],
+        },
         homed("orch_tasks", &[]),
         child("orch_task_messages", ID, "orch_tasks", "task_id"),
         child("orch_queued_messages", ID, "orch_tasks", "task_id"),
@@ -107,7 +113,10 @@ pub fn init_tables(conn: &Connection) -> Result<(), String> {
             theirs TEXT NOT NULL DEFAULT '', mine TEXT NOT NULL DEFAULT '',
             combined TEXT, chosen TEXT, created_at TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_adopted(
-            project_id TEXT PRIMARY KEY, path TEXT NOT NULL, default_node_id TEXT);",
+            project_id TEXT PRIMARY KEY, path TEXT NOT NULL, default_node_id TEXT);
+         CREATE TABLE IF NOT EXISTS sync_adopted_repos(
+            project_id TEXT NOT NULL, repo_id TEXT NOT NULL, path TEXT NOT NULL,
+            PRIMARY KEY (project_id, repo_id));",
     )
     .map_err(|e| format!("init sync tables: {e}"))?;
     Ok(())

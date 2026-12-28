@@ -232,7 +232,7 @@ async fn push(
                     &Arrivals,
                 )?;
                 let mark = journal.issue_mark(conn, &ask.caller.machine, Mark::Push)?;
-                finish_joining(conn)?;
+                finish_joining(conn, false)?;
                 Ok((accepted, mark))
             })
             .map_err(|e| e.to_string())

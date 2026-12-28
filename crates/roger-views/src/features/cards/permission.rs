@@ -373,7 +373,7 @@ fn scope_note(ctx: &RenderCtx<'_>, project: Option<&str>) -> Element {
         return Element::rich_text(RichText::new(
             &base,
             vec![
-                TextSpan::new("No project is set here, so ", &base),
+                TextSpan::new("No workspace is set here, so ", &base),
                 TextSpan::new("Always allow", &strong),
                 TextSpan::new(" only lasts for this session.", &base),
             ],

@@ -137,6 +137,7 @@ pub struct AcpTurnRequest {
     pub project: Option<Project>,
     pub workspace_override: Option<PathBuf>,
     pub branch: Option<String>,
+    pub extra_dirs: Vec<String>,
     pub history: Vec<ChatMessage>,
     pub context_block: String,
     pub settings: AppSettings,
@@ -308,6 +309,7 @@ struct LiveAcpSession {
     mcp_version: u64,
     mcp_profile: ChatMcpProfile,
     builder: ClaudeBuilder,
+    extra_dirs: Vec<String>,
     mcp_notices: McpNoticeState,
     token: String,
     resumable: bool,
@@ -1279,6 +1281,7 @@ impl AcpSessionManager {
 
         let current_mcp_version = self.mcp.version();
         let desired_mcp_profile = self.resolve_chat_mcp_profile(&req.chat_id);
+        let normalized_extra_dirs = normalize_extra_dirs(&req.extra_dirs);
         let mut final_turn_result: Result<(), String> = Ok(());
         let mut final_quota_error: Option<Value> = None;
 
@@ -1296,11 +1299,13 @@ impl AcpSessionManager {
                         let profile_matches = guard.mcp_profile == desired_mcp_profile;
                         let builder_matches =
                             build_team::builder_allows_reuse(&team_model, &guard.builder);
+                        let extra_dirs_matches = guard.extra_dirs == normalized_extra_dirs;
                         if alive
                             && flag_matches
                             && mcp_matches
                             && profile_matches
                             && builder_matches
+                            && extra_dirs_matches
                         {
                             true
                         } else {
@@ -1327,6 +1332,7 @@ impl AcpSessionManager {
                             desired_mcp_profile,
                             is_orchestration,
                             builder.clone(),
+                            &normalized_extra_dirs,
                         )
                         .await?;
                     if let (Some(pid), Ok(mut pids)) = (spawned.child.id(), self.child_pids.lock())
@@ -2042,6 +2048,7 @@ impl AcpSessionManager {
         mcp_profile: ChatMcpProfile,
         is_orchestration: bool,
         builder: ClaudeBuilder,
+        extra_dirs: &[String],
     ) -> Result<LiveAcpSession, String> {
         let bin = AgentRegistry::resolve_command(agent_cfg, settings)
             .ok_or_else(|| engine_errors::missing_command_error(agent_cfg, settings))?;
@@ -2054,14 +2061,19 @@ impl AcpSessionManager {
         let (effective_mode, is_bypass) = resolve_effective_permission_mode(agent_cfg, settings);
 
         let mut cmd = AgentRegistry::command_for(agent_cfg, settings, &bin);
-        if agent_cfg.id == "agy"
-            && is_bypass
-            && !agent_cfg
-                .args
-                .iter()
-                .any(|a| a == "--dangerously-skip-permissions")
-        {
-            cmd.arg("--dangerously-skip-permissions");
+        if agent_cfg.id == "agy" {
+            if is_bypass
+                && !agent_cfg
+                    .args
+                    .iter()
+                    .any(|a| a == "--dangerously-skip-permissions")
+            {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            for dir in extra_dirs {
+                cmd.arg("--add-dir");
+                cmd.arg(dir);
+            }
         }
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
@@ -2077,7 +2089,11 @@ impl AcpSessionManager {
         // present from the start, not only once Orchestrator (Opus) is picked.
         let delegates_to_builders =
             agent_cfg.id == "claude" && (is_orchestration || chat_id.starts_with("otask_"));
-        let session_meta = delegates_to_builders.then(|| claude_builder_session_meta(&builder));
+        let session_meta = if agent_cfg.id == "claude" {
+            claude_session_meta(delegates_to_builders.then_some(&builder), extra_dirs)
+        } else {
+            None
+        };
         if delegates_to_builders {
             cmd.env("CLAUDE_CODE_SUBAGENT_MODEL", &builder.model);
         }
@@ -2128,6 +2144,7 @@ impl AcpSessionManager {
             mcp_version: self.mcp.version(),
             mcp_profile,
             builder,
+            extra_dirs: extra_dirs.to_vec(),
             mcp_notices: McpNoticeState::default(),
             token: token_info.token,
             resumable: false,
@@ -2448,7 +2465,7 @@ impl AcpSessionManager {
         let resolved_model = resolved_model.as_str();
         let model_opt = (!resolved_model.is_empty()).then_some(resolved_model);
         let cwd_str = cwd.to_string_lossy().to_string();
-        let extra_dirs: Vec<String> = Vec::new();
+        let extra_dirs = normalize_extra_dirs(&req.extra_dirs);
         let session_req = providers::ClaudeSessionRequest {
             scope: format!("chat:{}", req.chat_id),
             history_turns: turns,
@@ -2559,6 +2576,39 @@ pub fn format_agy_subagent_model_name(sub_model: &str) -> String {
         (Some(f), None) => format!("{f} (High)"),
         _ => sub_model.trim().to_string(),
     }
+}
+
+fn normalize_extra_dirs(extra_dirs: &[String]) -> Vec<String> {
+    let mut dirs: Vec<String> = extra_dirs
+        .iter()
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .map(str::to_string)
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+fn claude_session_meta(builder: Option<&ClaudeBuilder>, extra_dirs: &[String]) -> Option<Value> {
+    if builder.is_none() && extra_dirs.is_empty() {
+        return None;
+    }
+    let mut options = serde_json::Map::new();
+    if let Some(builder) = builder {
+        let builder_meta = claude_builder_session_meta(builder);
+        if let Some(agents) = builder_meta.pointer("/claudeCode/options/agents") {
+            options.insert("agents".to_string(), agents.clone());
+        }
+    }
+    if !extra_dirs.is_empty() {
+        options.insert("additionalDirectories".to_string(), json!(extra_dirs));
+    }
+    Some(json!({
+        "claudeCode": {
+            "options": Value::Object(options)
+        }
+    }))
 }
 
 pub const CLAUDE_BUILDER_AGENT: &str = "builder";
@@ -3623,5 +3673,34 @@ mod tests {
         assert!(!is_readonly_permission_request("read", "Read and edit src/main.rs"));
         assert!(!is_readonly_permission_request("search", "Run command rg foo"));
         assert!(!is_readonly_permission_request("", "Read file"));
+    }
+
+    #[test]
+    fn extra_dirs_normalization_and_claude_session_meta() {
+        let normalized = normalize_extra_dirs(&[
+            "  /tmp/b  ".to_string(),
+            String::new(),
+            "/tmp/a".to_string(),
+            "/tmp/b".to_string(),
+        ]);
+        assert_eq!(normalized, vec!["/tmp/a".to_string(), "/tmp/b".to_string()]);
+
+        assert!(claude_session_meta(None, &[]).is_none());
+
+        let only_dirs = claude_session_meta(None, &normalized).unwrap();
+        assert_eq!(
+            only_dirs["claudeCode"]["options"]["additionalDirectories"],
+            json!(["/tmp/a", "/tmp/b"])
+        );
+        assert!(only_dirs["claudeCode"]["options"].get("agents").is_none());
+
+        let with_builder = claude_session_meta(Some(&ClaudeBuilder::default()), &normalized).unwrap();
+        assert_eq!(
+            with_builder["claudeCode"]["options"]["additionalDirectories"],
+            json!(["/tmp/a", "/tmp/b"])
+        );
+        assert!(
+            with_builder["claudeCode"]["options"]["agents"][CLAUDE_BUILDER_AGENT].is_object()
+        );
     }
 }

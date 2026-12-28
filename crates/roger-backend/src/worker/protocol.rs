@@ -16,7 +16,7 @@ pub use roger_backend_models::worker_types::{
     WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry,
     WorkerUpdateState, WorkerUpdateStatus,
 };
-pub use roger_protocol::OriginSync;
+pub use roger_protocol::{CheckoutState, OriginSync};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerHeartbeat {
@@ -279,6 +279,8 @@ pub struct WorkerConfigSyncBundle {
     pub mcp_servers: Vec<McpServerConfig>,
     #[serde(default)]
     pub mcp_secrets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub git_credentials: BTreeMap<String, String>,
     pub agents: Vec<AgentConfig>,
     pub settings: WorkerSyncedSettings,
 }
@@ -306,11 +308,28 @@ pub struct StagedMediaFile {
     pub task_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemoteExtraRepo {
+    pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_sha: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteTurnDispatch {
     pub task_id: String,
     pub run_id: String,
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub extra_repos: Vec<RemoteExtraRepo>,
     pub repo_slug: String,
     pub branch: String,
     pub base_branch: String,
@@ -501,6 +520,11 @@ pub enum WorkerToHubFrame {
         #[serde(default)]
         staged_files: Vec<StagedMediaFile>,
     },
+    #[serde(rename = "repo:checkout_updated")]
+    CheckoutUpdated {
+        repo_id: String,
+        state: CheckoutState,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -514,6 +538,33 @@ pub struct WorkerPairReq {
     pub routing_priority: Option<i32>,
     #[serde(default)]
     pub max_slots_override: Option<u32>,
+    #[serde(default)]
+    pub projects_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerCheckoutReq {
+    pub github_repo: String,
+    pub remote_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerCheckoutResp {
+    pub state: CheckoutState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerSetProjectsRootReq {
+    pub projects_root: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerSetRepoPathReq {
+    pub path: String,
 }
 
 fn default_true_bool() -> bool {
@@ -653,6 +704,7 @@ pub fn validate_worker_bind_ip(ip: IpAddr, allow_non_tailscale: bool) -> Result<
 pub fn compute_config_hash(
     mcp_servers: &[McpServerConfig],
     mcp_secrets: &BTreeMap<String, String>,
+    git_credentials: &BTreeMap<String, String>,
     agents: &[AgentConfig],
     settings: &WorkerSyncedSettings,
 ) -> String {
@@ -663,6 +715,7 @@ pub fn compute_config_hash(
     let payload = serde_json::json!({
         "mcp_servers": sorted_servers,
         "mcp_secrets": mcp_secrets,
+        "git_credentials": git_credentials,
         "agents": sorted_agents,
         "settings": settings,
     });

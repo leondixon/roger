@@ -194,6 +194,8 @@ pub struct OrchTask {
     pub status: OrchTaskStatus,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
     #[serde(default)]
@@ -628,6 +630,8 @@ pub struct SpawnFollowupTaskBody {
         deserialize_with = "double_option"
     )]
     pub project_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_task_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

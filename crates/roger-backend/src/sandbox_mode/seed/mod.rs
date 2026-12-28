@@ -116,6 +116,7 @@ async fn fill(state: &AppState) -> Result<(), String> {
         name: "Pixel Fruit Shop".to_string(),
         description: "A tiny online greengrocer for fruit made of pixels".to_string(),
         path: Some(repo_dir.to_string_lossy().into_owned()),
+        github: None,
         color: "#e5484d".to_string(),
         default_use_worktree: Some(true),
         auto_push_on_merge: Some(true),

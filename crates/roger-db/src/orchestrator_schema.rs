@@ -9,6 +9,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             goal TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'queued',
             project_id TEXT,
+            repo_id TEXT,
             branch TEXT,
             base_branch TEXT,
             worktree_path TEXT,
@@ -448,6 +449,10 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
     if !task_cols.iter().any(|c| c == "base_branch") {
         conn.execute("ALTER TABLE orch_tasks ADD COLUMN base_branch TEXT", [])
             .map_err(|e| format!("migrate orch_tasks.base_branch: {e}"))?;
+    }
+    if !task_cols.iter().any(|c| c == "repo_id") {
+        conn.execute("ALTER TABLE orch_tasks ADD COLUMN repo_id TEXT", [])
+            .map_err(|e| format!("migrate orch_tasks.repo_id: {e}"))?;
     }
     if !task_cols.iter().any(|c| c == "suggested_actions_json") {
         conn.execute(

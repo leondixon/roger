@@ -18,4 +18,9 @@ api_commands! { WorkerCommand, WorkerReply;
     write ProbePairCard { id: String, body: WorkerPairProbeReq } Post route!("/api/workers/pair-cards/{}/probe", id), json_body(body) => WorkerPairCard, "check the worker connection";
     write SubmitPairCard { id: String, body: WorkerPairSubmitReq } Post route!("/api/workers/pair-cards/{}/pair", id), json_body(body) => WorkerPairCard, "pair the worker";
     write DismissPairCard { id: String } Post route!("/api/workers/pair-cards/{}/dismiss", id) => Ack, "dismiss the pairing card";
+    write SetProjectsRoot { id: String, body: SetWorkerProjectsRootReq } Put route!("/api/workers/{}/projects-root", id), json_body(body) => WorkerNodeView, "save the projects folder";
+    write SetRepoPath { id: String, repo_id: String, body: SetWorkerRepoPathReq } Put route!("/api/workers/{}/repos/{}/path", id, repo_id), json_body(body) => WorkerNodeView, "save the repository folder";
+    read ListGithubTokens {} Get "/api/workers/github-tokens" => WorkerGithubTokensResponse, "load GitHub tokens";
+    write UpsertGithubToken { body: UpsertWorkerGithubTokenReq } Post "/api/workers/github-tokens", json_body(body) => WorkerGithubTokensResponse, "save the GitHub token";
+    write DeleteGithubToken { owner: String } Delete route!("/api/workers/github-tokens/{}", owner) => WorkerGithubTokensResponse, "remove the GitHub token";
 }

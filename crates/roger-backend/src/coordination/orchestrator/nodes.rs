@@ -1,3 +1,7 @@
+use super::checkout_queue::{
+    resolve_task_repo, resolve_task_repo_default_branch, resolve_task_repo_name,
+    resolve_task_repo_path,
+};
 use super::store::{self, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskMessage, OrchTaskStatus};
@@ -7,19 +11,19 @@ use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
 use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
-    compute_config_hash, normalize_tailscale_url, Admission, HubToWorkerFrame, LoadCaps, LoadStage,
-    PatchWorkerReq,
-    RemoteTurnDispatch, StagedMediaFile, WorkerCapabilities, WorkerConfigSyncBundle,
+    compute_config_hash, normalize_tailscale_url, Admission, CheckoutState, HubToWorkerFrame,
+    LoadCaps, LoadStage, PatchWorkerReq, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
+    WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp, WorkerConfigSyncBundle,
     WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeRecord, WorkerNodeStatus, WorkerNodeView, WorkerPairReq, WorkerProbeResponse,
     WorkerPushBranchReq, WorkerPushBranchResp, WorkerRefsResponse, WorkerRepoSyncReq,
-    WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSyncedSettings, WorkerToHubFrame,
-    WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus, TURN_OUTCOME_PAUSED_FOR_LOAD,
-    WORKER_PROTOCOL_VERSION,
+    WorkerRepoSyncResp, WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSyncedSettings,
+    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateState, WorkerUpdateStatus,
+    TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
-use roger_protocol::{BaseSyncOutcome, OriginSync, ProjectOriginStatus};
+use roger_protocol::{BaseSyncOutcome, CheckoutFailure, OriginSync, ProjectOriginStatus};
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
@@ -35,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot, watch, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, RwLock};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
@@ -257,6 +261,8 @@ pub struct WorkerNodeManager {
     active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
     remote_permissions: Arc<Mutex<HashMap<String, RemotePermissionEntry>>>,
     pending_launcher_node: Arc<std::sync::Mutex<Option<String>>>,
+    pending_launcher_repo: Arc<std::sync::Mutex<Option<String>>>,
+    checkout_updates: broadcast::Sender<(String, String, CheckoutState)>,
     http: reqwest::Client,
     supervisor_started: Arc<AtomicBool>,
     origin_sync_poller_started: Arc<AtomicBool>,
@@ -282,12 +288,15 @@ impl WorkerNodeManager {
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let (checkout_updates, _) = broadcast::channel(128);
         Self {
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             remote_permissions: Arc::new(Mutex::new(HashMap::new())),
             pending_launcher_node: Arc::new(std::sync::Mutex::new(None)),
+            pending_launcher_repo: Arc::new(std::sync::Mutex::new(None)),
+            checkout_updates,
             http,
             supervisor_started: Arc::new(AtomicBool::new(false)),
             origin_sync_poller_started: Arc::new(AtomicBool::new(false)),
@@ -443,6 +452,172 @@ impl WorkerNodeManager {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
+    }
+
+    pub fn set_pending_launcher_repo(&self, repo_id: Option<String>) {
+        if let Ok(mut guard) = self.pending_launcher_repo.lock() {
+            *guard = repo_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+    }
+
+    pub fn take_pending_launcher_repo(&self) -> Option<String> {
+        self.pending_launcher_repo
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
+    fn record_worker_repo_path(&self, state: &AppState, node_id: &str, repo_id: &str, path: &str) {
+        if let Ok(Some(mut node)) = state.db.get_worker_node(node_id) {
+            if node.capabilities.repo_paths.get(repo_id).map(String::as_str) != Some(path) {
+                node.capabilities
+                    .repo_paths
+                    .insert(repo_id.to_string(), path.to_string());
+                let _ = state.db.update_worker_node_runtime(
+                    node_id,
+                    node.status,
+                    Some(&node.capabilities),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                self.publish_views(state);
+            }
+        }
+    }
+
+    pub async fn ensure_worker_repo_checkout(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        repo_id: &str,
+        github_repo: &str,
+        remote_url: &str,
+        base_branch: Option<&str>,
+    ) -> CheckoutState {
+        let node = match state.db.get_worker_node(node_id) {
+            Ok(Some(n)) => n,
+            Ok(None) => {
+                return CheckoutState::Failed {
+                    reason: CheckoutFailure::Unreachable,
+                    message: format!("Worker '{node_id}' not found"),
+                };
+            }
+            Err(err) => {
+                return CheckoutState::Failed {
+                    reason: CheckoutFailure::Unknown,
+                    message: err,
+                };
+            }
+        };
+        let token = match self.load_node_token(state, &node) {
+            Ok(t) => t,
+            Err(err) => {
+                return CheckoutState::Failed {
+                    reason: CheckoutFailure::NoAccess,
+                    message: err,
+                };
+            }
+        };
+
+        let mut rx = self.checkout_updates.subscribe();
+        let url = format!(
+            "{}/worker/repos/{}/checkout",
+            node.tailscale_url.trim_end_matches('/'),
+            repo_id
+        );
+        let req = WorkerCheckoutReq {
+            github_repo: github_repo.to_string(),
+            remote_url: remote_url.to_string(),
+            base_branch: base_branch.map(str::to_string),
+            saved_path: None,
+        };
+        let resp = match self
+            .http
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&req)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                return CheckoutState::Failed {
+                    reason: CheckoutFailure::Unreachable,
+                    message: format!("Failed to reach worker checkout endpoint: {err}"),
+                };
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::OK {
+            return match resp.json::<WorkerCheckoutResp>().await {
+                Ok(parsed) => {
+                    if let CheckoutState::Ready { ref path, .. } = parsed.state {
+                        self.record_worker_repo_path(state, node_id, repo_id, path);
+                    }
+                    state.orchestrator.publish_event(
+                        state,
+                        OrchEvent::RepoCheckoutUpdated {
+                            repo_id: repo_id.to_string(),
+                            node_id: node_id.to_string(),
+                            state: parsed.state.clone(),
+                        },
+                    );
+                    parsed.state
+                }
+                Err(err) => CheckoutState::Failed {
+                    reason: CheckoutFailure::Unknown,
+                    message: format!("Invalid worker checkout response: {err}"),
+                },
+            };
+        }
+
+        if status != reqwest::StatusCode::ACCEPTED {
+            let body = resp.text().await.unwrap_or_default();
+            return CheckoutState::Failed {
+                reason: CheckoutFailure::Unreachable,
+                message: format!("Worker checkout request failed ({status}): {body}"),
+            };
+        }
+
+        let wait_fut = async {
+            loop {
+                match rx.recv().await {
+                    Ok((nid, rid, co_state)) if nid == node_id && rid == repo_id => match co_state
+                    {
+                        CheckoutState::Ready { .. } | CheckoutState::Failed { .. } => {
+                            return co_state;
+                        }
+                        CheckoutState::Cloning { .. }
+                        | CheckoutState::Missing
+                        | CheckoutState::Unknown => {}
+                    },
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return CheckoutState::Failed {
+                            reason: CheckoutFailure::Unreachable,
+                            message: "Worker checkout notification channel closed".to_string(),
+                        };
+                    }
+                }
+            }
+        };
+
+        match tokio::time::timeout(Duration::from_secs(900), wait_fut).await {
+            Ok(final_state) => final_state,
+            Err(_) => CheckoutState::Failed {
+                reason: CheckoutFailure::Unreachable,
+                message: format!("Timed out waiting for worker to clone {github_repo}"),
+            },
+        }
     }
 
     pub fn on_hub_config_changed(self: &Arc<Self>, state: AppState) {
@@ -734,8 +909,7 @@ impl WorkerNodeManager {
             });
 
             if node.auto_sync_configs {
-                let hub_hash =
-                    Self::hub_config_hash_for_worker(&state, node.capabilities.os.as_deref());
+                let hub_hash = Self::hub_config_hash_for_node(&state, &node);
                 if node.synced_config_hash.as_deref() != Some(hub_hash.as_str()) {
                     let mgr = self.clone();
                     let st = state.clone();
@@ -1162,6 +1336,25 @@ impl WorkerNodeManager {
                         .await;
                 });
             }
+            WorkerToHubFrame::CheckoutUpdated {
+                repo_id,
+                state: checkout_state,
+            } => {
+                if let CheckoutState::Ready { ref path, .. } = checkout_state {
+                    self.record_worker_repo_path(state, node_id, &repo_id, path);
+                }
+                state.orchestrator.publish_event(
+                    state,
+                    OrchEvent::RepoCheckoutUpdated {
+                        repo_id: repo_id.clone(),
+                        node_id: node_id.to_string(),
+                        state: checkout_state.clone(),
+                    },
+                );
+                let _ = self
+                    .checkout_updates
+                    .send((node_id.to_string(), repo_id, checkout_state));
+            }
         }
     }
 
@@ -1560,17 +1753,43 @@ impl WorkerNodeManager {
             .map_err(|_| "Worker connection channel closed".to_string())
     }
 
+    #[cfg(test)]
     pub fn build_hub_config_bundle(
         state: &AppState,
         include_mcp_secrets: bool,
     ) -> Result<WorkerConfigSyncBundle, String> {
-        Self::build_hub_config_bundle_for_worker(state, include_mcp_secrets, None)
+        Self::build_hub_config_bundle_with_options(state, include_mcp_secrets, None, false)
     }
 
+    #[cfg(test)]
     pub fn build_hub_config_bundle_for_worker(
         state: &AppState,
         include_mcp_secrets: bool,
         worker_os: Option<&str>,
+    ) -> Result<WorkerConfigSyncBundle, String> {
+        Self::build_hub_config_bundle_with_options(state, include_mcp_secrets, worker_os, false)
+    }
+
+    pub fn build_hub_config_bundle_for_node(
+        state: &AppState,
+        include_mcp_secrets: bool,
+        node: &WorkerNodeRecord,
+    ) -> Result<WorkerConfigSyncBundle, String> {
+        let include_git_credentials = node.auto_sync_configs
+            && crate::worker::github_tokens::is_safe_worker_credential_url(&node.tailscale_url);
+        Self::build_hub_config_bundle_with_options(
+            state,
+            include_mcp_secrets,
+            node.capabilities.os.as_deref(),
+            include_git_credentials,
+        )
+    }
+
+    fn build_hub_config_bundle_with_options(
+        state: &AppState,
+        include_mcp_secrets: bool,
+        worker_os: Option<&str>,
+        include_git_credentials: bool,
     ) -> Result<WorkerConfigSyncBundle, String> {
         let mcp_servers = state.mcp.list();
         let mcp_secrets = if include_mcp_secrets {
@@ -1585,31 +1804,37 @@ impl WorkerNodeManager {
             settings.claude_cli_path.clear();
             settings.antigravity_cli_path.clear();
         }
-        let config_hash = compute_config_hash(&mcp_servers, &mcp_secrets, &agents, &settings);
+        let git_credentials = if include_git_credentials {
+            crate::worker::github_tokens::collect_worker_git_credentials(&state.data_dir)
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let config_hash = compute_config_hash(
+            &mcp_servers,
+            &mcp_secrets,
+            &git_credentials,
+            &agents,
+            &settings,
+        );
         Ok(WorkerConfigSyncBundle {
             config_hash,
             synced_at: Utc::now().to_rfc3339(),
             mcp_servers,
             mcp_secrets,
+            git_credentials,
             agents,
             settings,
         })
     }
 
-    pub fn hub_config_hash(state: &AppState) -> String {
-        Self::build_hub_config_bundle(state, true)
-            .map(|b| b.config_hash)
-            .unwrap_or_default()
-    }
-
-    pub fn hub_config_hash_for_worker(state: &AppState, worker_os: Option<&str>) -> String {
-        Self::build_hub_config_bundle_for_worker(state, true, worker_os)
+    pub fn hub_config_hash_for_node(state: &AppState, node: &WorkerNodeRecord) -> String {
+        Self::build_hub_config_bundle_for_node(state, true, node)
             .map(|b| b.config_hash)
             .unwrap_or_default()
     }
 
     pub fn view_for_record(&self, state: &AppState, rec: WorkerNodeRecord) -> WorkerNodeView {
-        let hub_hash = Self::hub_config_hash_for_worker(state, rec.capabilities.os.as_deref());
+        let hub_hash = Self::hub_config_hash_for_node(state, &rec);
         let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
         self.view_for_record_with_hash(rec, hub_hash_opt)
     }
@@ -1630,26 +1855,12 @@ impl WorkerNodeManager {
     }
 
     pub fn list_views(&self, state: &AppState) -> Result<Vec<WorkerNodeView>, String> {
-        let same_os_hash = Self::hub_config_hash(state);
-        let same_os_opt = (!same_os_hash.is_empty()).then_some(same_os_hash);
-        let mut cross_os_opt: Option<Option<String>> = None;
         let records = state.db.list_worker_nodes()?;
         Ok(records
             .into_iter()
             .map(|r| {
-                let hash_opt = if is_cross_os(r.capabilities.os.as_deref()) {
-                    cross_os_opt
-                        .get_or_insert_with(|| {
-                            let h = Self::hub_config_hash_for_worker(
-                                state,
-                                r.capabilities.os.as_deref(),
-                            );
-                            (!h.is_empty()).then_some(h)
-                        })
-                        .clone()
-                } else {
-                    same_os_opt.clone()
-                };
+                let hash = Self::hub_config_hash_for_node(state, &r);
+                let hash_opt = (!hash.is_empty()).then_some(hash);
                 self.view_for_record_with_hash(r, hash_opt)
             })
             .collect())
@@ -1712,7 +1923,55 @@ impl WorkerNodeManager {
         let secret_key = worker_token_secret_key(&node_id);
         state.mcp.secrets().set(&secret_key, &token)?;
 
-        let normalized_caps = probe.normalized_capabilities();
+        let mut normalized_caps = probe.normalized_capabilities();
+        if let Some(root) = req
+            .projects_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let root_url = format!(
+                "{}/worker/projects-root",
+                normalized_url.trim_end_matches('/')
+            );
+            let root_req = WorkerSetProjectsRootReq {
+                projects_root: root.to_string(),
+            };
+            match self
+                .http
+                .put(&root_url)
+                .bearer_auth(&token)
+                .json(&root_req)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(parsed) = resp.json::<serde_json::Value>().await {
+                        if let Some(resolved) = parsed
+                            .get("projects_root")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            normalized_caps.projects_root = Some(resolved.to_string());
+                        }
+                    }
+                }
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {}
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    let _ = state.mcp.secrets().remove(&secret_key);
+                    return Err(format!(
+                        "Failed to set worker projects folder ({status}): {body}"
+                    ));
+                }
+                Err(err) => {
+                    let _ = state.mcp.secrets().remove(&secret_key);
+                    return Err(format!("Failed to set worker projects folder: {err}"));
+                }
+            }
+        }
         let now = Utc::now().to_rfc3339();
         let rec = WorkerNodeRecord {
             id: node_id.clone(),
@@ -2666,11 +2925,8 @@ impl WorkerNodeManager {
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        let bundle = Self::build_hub_config_bundle_for_worker(
-            state,
-            include_mcp_secrets,
-            node.capabilities.os.as_deref(),
-        )?;
+        let bundle =
+            Self::build_hub_config_bundle_for_node(state, include_mcp_secrets, &node)?;
         let ws_result = self.sync_config_via_ws(node_id, bundle.clone()).await;
         let result = match ws_result {
             Ok(res) => res,
@@ -2796,7 +3052,11 @@ impl WorkerNodeManager {
         let target = placement_target(task, project);
         if target.eq_ignore_ascii_case("auto")
             && project.is_some_and(|p| {
-                let path = Path::new(p.path.trim());
+                let target_repo = resolve_task_repo(p, task.repo_id.as_deref());
+                if target_repo.is_some_and(|r| r.github_repo.is_some()) {
+                    return false;
+                }
+                let path = Path::new(resolve_task_repo_path(p, task.repo_id.as_deref()));
                 !path.is_dir() || !has_origin_remote_sync(path)
             })
         {
@@ -2852,6 +3112,7 @@ impl WorkerNodeManager {
             goal: String::new(),
             status: OrchTaskStatus::Queued,
             project_id: project.map(|p| p.id.clone()),
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,
@@ -2903,6 +3164,7 @@ impl WorkerNodeManager {
         Self::select_node_for_task(state, &task, project, None)
     }
 
+    #[cfg(test)]
     pub async fn sync_project_to_worker(
         &self,
         state: &AppState,
@@ -2910,12 +3172,24 @@ impl WorkerNodeManager {
         project: &Project,
         base_branch: &str,
     ) -> Result<String, String> {
+        self.sync_repo_to_worker(state, node_id, project, None, base_branch)
+            .await
+    }
+
+    pub async fn sync_repo_to_worker(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        project: &Project,
+        repo_id: Option<&str>,
+        base_branch: &str,
+    ) -> Result<String, String> {
         let node = state
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         let token = self.load_node_token(state, &node)?;
-        let repo_dir = Path::new(project.path.trim());
+        let repo_dir = Path::new(resolve_task_repo_path(project, repo_id));
         if !repo_dir.is_dir() {
             return Err(format!("Project folder not found: {}", repo_dir.display()));
         }
@@ -3185,7 +3459,7 @@ impl WorkerNodeManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "Remote task has no branch name".to_string())?;
-        let repo_dir = Path::new(project.path.trim());
+        let repo_dir = Path::new(resolve_task_repo_path(project, task.repo_id.as_deref()));
         if !repo_dir.is_dir() {
             return Err(format!("Project folder not found: {}", repo_dir.display()));
         }
@@ -3254,7 +3528,7 @@ impl WorkerNodeManager {
         );
         let payload = serde_json::json!({
             "project_id": project.id,
-            "repo_slug": slugify_branch_hint(&project.name),
+            "repo_slug": slugify_branch_hint(resolve_task_repo_name(project, task.repo_id.as_deref())),
             "branch": branch,
             "base_sha": held,
             "known_shas": known_shas,
@@ -3587,7 +3861,8 @@ impl WorkerNodeManager {
         let (repo_dir, base_branch, branch, base_sha, session_cwd) = if let Some(ref project) =
             project
         {
-            let repo_dir = PathBuf::from(project.path.trim());
+            let resolved_path = resolve_task_repo_path(project, task.repo_id.as_deref());
+            let repo_dir = PathBuf::from(resolved_path);
             if git_diff::get_origin_url(&repo_dir).await.is_none() {
                 super::origin_sync::record_and_emit_status(
                     &state,
@@ -3611,11 +3886,7 @@ impl WorkerNodeManager {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .or_else(|| {
-                    project
-                        .default_branch
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    resolve_task_repo_default_branch(project, task.repo_id.as_deref())
                         .map(str::to_string)
                 })
                 .or(git_diff::current_git_branch(&repo_dir).await)
@@ -3636,7 +3907,13 @@ impl WorkerNodeManager {
             };
 
             let base_sha = match self
-                .sync_project_to_worker(&state, &node_id, project, &base_branch)
+                .sync_repo_to_worker(
+                    &state,
+                    &node_id,
+                    project,
+                    task.repo_id.as_deref(),
+                    &base_branch,
+                )
                 .await
             {
                 Ok(sha) => sha,
@@ -3659,7 +3936,7 @@ impl WorkerNodeManager {
                 base_branch,
                 branch,
                 base_sha,
-                project.path.clone(),
+                resolved_path.to_string(),
             )
         } else {
             if let Some(node) = state.db.get_worker_node(&node_id)? {
@@ -3712,13 +3989,37 @@ impl WorkerNodeManager {
         let recap = build_remote_recap(&task, &messages, acp_session_id.is_some());
         let may_pause = !state.orchestrator.is_task_compute_pinned(&task.id).await;
 
+        let resolved_repo_id = project
+            .as_ref()
+            .and_then(|p| resolve_task_repo(p, task.repo_id.as_deref()))
+            .map(|r| r.repo_id.clone())
+            .or_else(|| task.repo_id.clone());
+        let extra_repos = project
+            .as_ref()
+            .map(|p| {
+                p.repos
+                    .iter()
+                    .filter(|r| Some(r.repo_id.as_str()) != resolved_repo_id.as_deref())
+                    .map(|r| RemoteExtraRepo {
+                        repo_id: r.repo_id.clone(),
+                        github_repo: r.github_repo.clone(),
+                        remote_url: r.remote_url.clone(),
+                        base_branch: r.default_branch.clone(),
+                        base_sha: None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         let dispatch = RemoteTurnDispatch {
             task_id: task.id.clone(),
             run_id: run_id.clone(),
             project_id: project.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+            repo_id: resolved_repo_id,
+            extra_repos,
             repo_slug: project
                 .as_ref()
-                .map(|p| slugify_branch_hint(&p.name))
+                .map(|p| slugify_branch_hint(resolve_task_repo_name(p, task.repo_id.as_deref())))
                 .unwrap_or_default(),
             branch: branch.clone(),
             base_branch,
@@ -5441,6 +5742,7 @@ mod tests {
             goal: "G".into(),
             status: OrchTaskStatus::Queued,
             project_id: project_id.map(str::to_string),
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,
@@ -5506,6 +5808,7 @@ mod tests {
             ticket_prefix: String::new(),
             run_commands: Vec::new(),
             default_node_id: None,
+            repos: Vec::new(),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }
@@ -6059,6 +6362,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: None,
                     max_slots_override: None,
+                    projects_root: None,
                 },
             )
             .await
@@ -6172,6 +6476,7 @@ mod tests {
                     auto_sync_configs: true,
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
+                    projects_root: None,
                 },
             )
             .await
@@ -6196,6 +6501,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6331,6 +6637,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(4),
+                    projects_root: None,
                 },
             )
             .await
@@ -6342,6 +6649,7 @@ mod tests {
                 name: "Assets".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6510,6 +6818,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6543,6 +6852,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6664,6 +6974,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6675,6 +6986,7 @@ mod tests {
                 name: "Demo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -6782,6 +7094,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -6969,6 +7282,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -7130,6 +7444,7 @@ mod tests {
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: Some(2),
+                    projects_root: None,
                 },
             )
             .await
@@ -7141,6 +7456,7 @@ mod tests {
                 name: "StreamRepo".to_string(),
                 description: String::new(),
                 path: Some(repo_dir.to_string_lossy().to_string()),
+                github: None,
                 color: "#1884fc".to_string(),
                 default_use_worktree: Some(true),
                 auto_push_on_merge: Some(false),
@@ -9451,6 +9767,7 @@ for raw in sys.stdin:
                     auto_sync_configs: false,
                     routing_priority: Some(50),
                     max_slots_override: None,
+                    projects_root: None,
                 },
             )
             .await

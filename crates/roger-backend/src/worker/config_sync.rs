@@ -29,9 +29,14 @@ pub fn apply_config_bundle(
     bundle: &WorkerConfigSyncBundle,
 ) -> Result<WorkerConfigSyncResult, String> {
     let mcp_server_count = mcp.replace_all_from_sync(bundle.mcp_servers.clone())?;
-    let secret_count = mcp
+    let mcp_secret_count = mcp
         .secrets()
         .replace_prefix("mcp/", &bundle.mcp_secrets)?;
+    let git_cred_count = crate::worker::github_tokens::replace_worker_git_credentials(
+        mcp.secrets(),
+        &bundle.git_credentials,
+    )?;
+    let secret_count = mcp_secret_count + git_cred_count;
     let agent_count = agents.replace_all_from_sync(bundle.agents.clone())?;
 
     let mut app_settings = db.get_settings()?;
@@ -102,6 +107,7 @@ mod tests {
                 added_at: None,
             }],
             mcp_secrets: secrets,
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![AgentConfig {
                 id: "custom".to_string(),
                 name: "Custom".to_string(),
@@ -161,6 +167,7 @@ mod tests {
             synced_at: "2026-12-28T00:00:00Z".to_string(),
             mcp_servers: vec![],
             mcp_secrets: BTreeMap::new(),
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![],
             settings: incoming,
         };
@@ -170,6 +177,92 @@ mod tests {
         assert_eq!(saved.claude_cli_path, "/usr/local/bin/claude");
         assert_eq!(saved.antigravity_cli_path, "/home/worker/.local/bin/agy");
         assert_eq!(saved.claude_model, "sonnet");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn applies_replaces_and_removes_git_credentials_in_secret_store() {
+        let dir = std::env::temp_dir().join(format!("roger-cfg-git-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        let mcp = McpRegistry::open(&dir).unwrap();
+        let agents = AgentRegistry::open(&dir).unwrap();
+
+        let mut mcp_secrets = BTreeMap::new();
+        mcp_secrets.insert(
+            "mcp/demo/header/Authorization".to_string(),
+            "Bearer mcp-keep".to_string(),
+        );
+
+        let mut creds_v1 = BTreeMap::new();
+        creds_v1.insert("Acme".to_string(), "ghp_acme_v1".to_string());
+        creds_v1.insert("beta".to_string(), "ghp_beta_v1".to_string());
+
+        let bundle_v1 = WorkerConfigSyncBundle {
+            config_hash: "git-v1".to_string(),
+            synced_at: "2026-12-28T00:00:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets: mcp_secrets.clone(),
+            git_credentials: creds_v1,
+            agents: vec![],
+            settings: WorkerSyncedSettings::from_app_settings(&AppSettings::default()),
+        };
+
+        let res1 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v1).unwrap();
+        assert_eq!(res1.secret_count, 3);
+        let collected1 = crate::worker::github_tokens::collect_worker_git_credentials(&dir);
+        assert_eq!(collected1.len(), 2);
+        assert_eq!(collected1.get("acme").map(String::as_str), Some("ghp_acme_v1"));
+        assert_eq!(collected1.get("beta").map(String::as_str), Some("ghp_beta_v1"));
+        assert_eq!(
+            mcp.secrets()
+                .get("mcp/demo/header/Authorization")
+                .unwrap()
+                .as_deref(),
+            Some("Bearer mcp-keep")
+        );
+
+        let mut creds_v2 = BTreeMap::new();
+        creds_v2.insert("acme".to_string(), "ghp_acme_v2".to_string());
+
+        let bundle_v2 = WorkerConfigSyncBundle {
+            config_hash: "git-v2".to_string(),
+            synced_at: "2026-12-28T00:01:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets: mcp_secrets.clone(),
+            git_credentials: creds_v2,
+            agents: vec![],
+            settings: WorkerSyncedSettings::from_app_settings(&AppSettings::default()),
+        };
+
+        let res2 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v2).unwrap();
+        assert_eq!(res2.secret_count, 2);
+        let collected2 = crate::worker::github_tokens::collect_worker_git_credentials(&dir);
+        assert_eq!(collected2.len(), 1);
+        assert_eq!(collected2.get("acme").map(String::as_str), Some("ghp_acme_v2"));
+        assert!(!collected2.contains_key("beta"));
+
+        let bundle_v3 = WorkerConfigSyncBundle {
+            config_hash: "git-v3".to_string(),
+            synced_at: "2026-12-28T00:02:00Z".to_string(),
+            mcp_servers: vec![],
+            mcp_secrets,
+            git_credentials: BTreeMap::new(),
+            agents: vec![],
+            settings: WorkerSyncedSettings::from_app_settings(&AppSettings::default()),
+        };
+
+        let res3 = apply_config_bundle(&db, &mcp, &agents, &dir, &bundle_v3).unwrap();
+        assert_eq!(res3.secret_count, 1);
+        assert!(crate::worker::github_tokens::collect_worker_git_credentials(&dir).is_empty());
+        assert_eq!(
+            mcp.secrets()
+                .get("mcp/demo/header/Authorization")
+                .unwrap()
+                .as_deref(),
+            Some("Bearer mcp-keep")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

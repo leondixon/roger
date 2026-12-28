@@ -294,6 +294,12 @@ pub(super) async fn api_resume_task(
         .unwrap_or(DEFAULT_RESUME_PROMPT)
         .to_string();
 
+    match super::super::ticket_manager::retry_checkout_for_resume(&state, &id, &prompt).await {
+        Ok(Some(queued)) => return Json(queued).into_response(),
+        Ok(None) => {}
+        Err(e) => return err_resp(turn_start_error_status(&e), e),
+    }
+
     match continue_task_turn(state, id, prompt, Vec::new()).await {
         Ok(updated) => Json(updated).into_response(),
         Err(e) => err_resp(turn_start_error_status(&e), e),

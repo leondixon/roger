@@ -1,12 +1,16 @@
 use crate::app::AppState;
 use crate::http::err_resp;
-use crate::worker::protocol::{PatchWorkerReq, WorkerPairReq, WorkerSyncConfigReq};
+use crate::worker::protocol::{
+    PatchWorkerReq, WorkerNodeStatus, WorkerPairReq, WorkerSetProjectsRootReq,
+    WorkerSetRepoPathReq, WorkerSyncConfigReq,
+};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::json;
+use std::time::Duration;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -22,6 +26,14 @@ pub fn router() -> Router<AppState> {
         .route("/api/workers/{id}/test", post(api_test_worker))
         .route("/api/workers/{id}/update", post(api_update_worker))
         .route("/api/workers/{id}/sync-config", post(api_sync_worker_config))
+        .route(
+            "/api/workers/{id}/projects-root",
+            put(api_set_worker_projects_root),
+        )
+        .route(
+            "/api/workers/{id}/repos/{repo_id}/path",
+            put(api_set_worker_repo_path),
+        )
 }
 
 async fn api_list_workers(State(state): State<AppState>) -> Response {
@@ -156,4 +168,92 @@ async fn api_sync_all_workers(
         .collect();
     let workers = state.workers.list_views(&state).unwrap_or_default();
     Json(json!({ "results": items, "workers": workers })).into_response()
+}
+
+async fn forward_worker_put<T: serde::Serialize>(
+    state: &AppState,
+    id: &str,
+    path_suffix: &str,
+    body: &T,
+) -> Response {
+    let node = match state.db.get_worker_node(id) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, format!("Worker '{id}' not found")),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if node.status == WorkerNodeStatus::Offline {
+        return err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("Worker '{}' is offline", node.name),
+        );
+    }
+    let token = match state.mcp.secrets().get(&node.token_secret_key) {
+        Ok(Some(t)) if !t.trim().is_empty() => t,
+        _ => {
+            return err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Missing pairing token for worker '{}'", node.name),
+            )
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let url = format!("{}{}", node.tailscale_url.trim_end_matches('/'), path_suffix);
+    let resp = match client.put(&url).bearer_auth(&token).json(body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("Worker '{}' is unreachable: {e}", node.name),
+            )
+        }
+    };
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if text.trim().is_empty() {
+                    format!("Worker rejected request ({status})")
+                } else {
+                    text
+                }
+            });
+        let mapped = if status.is_client_error() {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        return err_resp(mapped, message);
+    }
+
+    match state.workers.test_node(state, id).await {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => err_resp(StatusCode::SERVICE_UNAVAILABLE, e),
+    }
+}
+
+async fn api_set_worker_projects_root(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<WorkerSetProjectsRootReq>,
+) -> Response {
+    forward_worker_put(&state, &id, "/worker/projects-root", &req).await
+}
+
+async fn api_set_worker_repo_path(
+    State(state): State<AppState>,
+    Path((id, repo_id)): Path<(String, String)>,
+    Json(req): Json<WorkerSetRepoPathReq>,
+) -> Response {
+    let suffix = format!("/worker/repos/{repo_id}/path");
+    forward_worker_put(&state, &id, &suffix, &req).await
 }

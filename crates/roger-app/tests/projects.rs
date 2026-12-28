@@ -80,7 +80,7 @@ fn a_repository_is_added_from_the_launcher() {
         json!([
             { "op": "click", "test_id": "repo-chip" },
             { "op": "click", "test_id": "repo-add-project" },
-            { "op": "assert_node", "test_id": "project-card", "label_contains": "Add Repo Folder" },
+            { "op": "assert_node", "test_id": "project-card", "label_contains": "Add workspace" },
             { "op": "assert_absent", "test_id": "project-remove" },
         ]),
     );
@@ -119,7 +119,7 @@ fn a_repository_is_added_from_the_launcher() {
     );
     assert_eq!(
         app.state().status_toast.as_deref(),
-        Some("Added repo \"Harbour\"")
+        Some("Added workspace \"Harbour\"")
     );
     assert_eq!(app.state().selected_project.as_deref(), Some("p2"));
 }
@@ -132,7 +132,7 @@ fn unsaved_changes_are_asked_about_before_the_dialog_closes() {
         json!([
             { "op": "click", "test_id": "repo-chip" },
             { "op": "click", "test_id": "repo-edit-p1" },
-            { "op": "assert_node", "test_id": "project-card", "label_contains": "Edit Repo Folder" },
+            { "op": "assert_node", "test_id": "project-card", "label_contains": "Edit workspace" },
         ]),
     );
     shots(&mut app, "project-edit");

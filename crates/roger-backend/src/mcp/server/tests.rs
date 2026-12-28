@@ -962,6 +962,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
         .create_project(CreateProjectReq {
             name: "demo-repo".into(),
             path: Some(ws.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             description: String::new(),
             default_use_worktree: None,
@@ -1485,6 +1486,7 @@ async fn test_acp_auto_injection_for_side_question_orchestrator_and_task_worker(
                         project: None,
                         workspace_override: None,
                         branch: None,
+                        extra_dirs: Vec::new(),
                         history: vec![mock_user_message(&msg_id, &chat_id, "echo-mcp")],
                         context_block: String::new(),
                         settings,

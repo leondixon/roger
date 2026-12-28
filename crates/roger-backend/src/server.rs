@@ -265,6 +265,10 @@ pub(crate) async fn serve(config: ServeConfig) {
         providers::spawn_acp_prewarm(initial_settings);
     }
     spawn_media_snapshot_backfill(startup_state.db.clone());
+    let link_state = startup_state.clone();
+    tokio::spawn(async move {
+        http::projects::link_existing_github_projects(&link_state).await;
+    });
     spawn_startup_recovery(startup_state, startup_recovery);
     axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown(shutdown_state, exit_with_launcher))

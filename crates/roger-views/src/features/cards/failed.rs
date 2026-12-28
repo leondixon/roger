@@ -1,5 +1,5 @@
 use super::model_flag;
-use super::shell::{body, footer, head, heading, prose, CardButton};
+use super::shell::{body, checkout_progress_section, footer, head, heading, prose, CardButton};
 use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
@@ -130,6 +130,7 @@ pub fn build_failed_card(
             &error_text,
             banner_actions,
         ))
+        .children(checkout_progress_section(ctx, task))
         .children(
             task.autofix_link
                 .as_ref()

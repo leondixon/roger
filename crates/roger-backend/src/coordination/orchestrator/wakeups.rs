@@ -243,6 +243,7 @@ async fn run_wakeup_turn(
         project,
         workspace_override: Some(resolve_chat_workspace(&state.db, &chat, &settings)),
         branch: chat.branch.clone(),
+        extra_dirs: Vec::new(),
         history: vec![prompt],
         context_block: build_orchestrator_context_block(state).await,
         settings,

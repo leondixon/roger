@@ -27,6 +27,7 @@ pub struct CreateOrchTaskParams {
     pub title: String,
     pub goal: String,
     pub project_id: Option<String>,
+    pub repo_id: Option<String>,
     pub branch: Option<String>,
     pub base_branch: Option<String>,
     pub worktree_path: Option<String>,
@@ -171,7 +172,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
        AND w.rule = 'autofix_merged'
        AND (w.released_at IS NULL OR w.outcome = 'merged_pending_reload')
      ORDER BY w.created_at DESC, w.rowid DESC
-     LIMIT 1)");
+     LIMIT 1),
+    repo_id");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -204,6 +206,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         goal: r.get(2)?,
         status,
         project_id: r.get(4)?,
+        repo_id: r.get(56)?,
         branch: r.get(5)?,
         base_branch: r.get(6)?,
         worktree_path: r.get(7)?,
@@ -697,6 +700,7 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
         }
     };
     let project_id = opt_trimmed(p.project_id.as_deref());
+    let repo_id = opt_trimmed(p.repo_id.as_deref());
     let branch = opt_trimmed(p.branch.as_deref());
     let base_branch = opt_trimmed(p.base_branch.as_deref());
     let worktree_path = opt_trimmed(p.worktree_path.as_deref());
@@ -732,8 +736,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
             }
         }
         conn.execute(
-            "INSERT INTO orch_tasks (id, title, goal, status, project_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            "INSERT INTO orch_tasks (id, title, goal, status, project_id, repo_id, branch, base_branch, worktree_path, agent_id, model, work_type, routing_slot, base_routing_slot, slot_escalation_reason, verification_failures_on_slot, is_writer, latest_summary, current_activity, error, suggested_actions_json, created_at, updated_at, work_key, parent_task_id, preferred_agent_id, preferred_model, requested_node_id, source_task_ids_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?23, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, '', NULL, NULL, '[]', ?16, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 id,
                 title,
@@ -756,7 +760,8 @@ pub fn create_task(db: &Database, p: CreateOrchTaskParams) -> Result<OrchTask, S
                 preferred_agent_id,
                 preferred_model,
                 requested_node_id,
-                source_task_ids_json
+                source_task_ids_json,
+                repo_id
             ],
         )
         .map_err(|e| e.to_string())?;

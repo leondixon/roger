@@ -9,7 +9,7 @@ use crate::ticket_prefix::generate_ticket_prefix;
 use roger_sync::{Applied, Change, Hooks, Journal, Refusal, RefusalReason, SyncError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub struct Arrivals;
 
@@ -119,6 +119,11 @@ fn join_projects(conn: &Connection, mine: &str, theirs: &str) -> Step<()> {
         "INSERT OR REPLACE INTO sync_adopted SELECT ?2, path, default_node_id FROM projects WHERE id=?1",
         [mine, theirs],
     )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_adopted_repos(project_id, repo_id, path)
+         SELECT ?2, repo_id, path FROM workspace_repos WHERE project_id=?1 AND path<>''",
+        [mine, theirs],
+    )?;
     for table in [
         "orch_tasks",
         "chats",
@@ -135,11 +140,98 @@ fn join_projects(conn: &Connection, mine: &str, theirs: &str) -> Step<()> {
     Ok(())
 }
 
-pub fn finish_joining(conn: &Connection) -> Step<()> {
+fn join_single_github_projects(conn: &Connection, prefer_remote: bool) -> Step<()> {
+    let mut stmt = conn.prepare(
+        "SELECT r.project_id, lower(trim(r.github_repo)), COALESCE(s.source, '')
+         FROM workspace_repos r
+         LEFT JOIN sync_rows s ON s.tbl='projects' AND s.row_id=r.project_id AND s.deleted=0
+         WHERE r.github_repo IS NOT NULL
+           AND trim(r.github_repo) <> ''
+           AND (SELECT COUNT(*) FROM workspace_repos r2 WHERE r2.project_id = r.project_id) = 1
+         ORDER BY r.project_id ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (project_id, gh_lower, source) in rows {
+        groups
+            .entry(gh_lower)
+            .or_default()
+            .push((project_id, source));
+    }
+
+    for members in groups.into_values() {
+        if members.len() < 2 {
+            continue;
+        }
+        let keeper_idx = if prefer_remote {
+            let Some(idx) = members.iter().position(|(_, src)| !src.is_empty()) else {
+                continue;
+            };
+            idx
+        } else {
+            members
+                .iter()
+                .position(|(_, src)| src.is_empty())
+                .unwrap_or(0)
+        };
+        let keeper = members[keeper_idx].0.clone();
+        for (idx, (project_id, source)) in members.into_iter().enumerate() {
+            if idx == keeper_idx {
+                continue;
+            }
+            if prefer_remote && !source.is_empty() {
+                continue;
+            }
+            join_projects(conn, &project_id, &keeper)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn finish_joining(conn: &Connection, prefer_remote: bool) -> Step<()> {
+    join_single_github_projects(conn, prefer_remote)?;
     conn.execute_batch(
-        "UPDATE projects SET path=a.path, default_node_id=a.default_node_id
+        "UPDATE projects
+         SET path = CASE WHEN a.path <> '' THEN a.path ELSE projects.path END,
+             default_node_id = COALESCE(a.default_node_id, projects.default_node_id)
          FROM sync_adopted a WHERE a.project_id=projects.id;
-         DELETE FROM sync_adopted WHERE project_id IN (SELECT id FROM projects);",
+         DELETE FROM sync_adopted WHERE project_id IN (SELECT id FROM projects);
+         UPDATE workspace_repos
+         SET path = a.path
+         FROM sync_adopted_repos a
+         WHERE a.project_id = workspace_repos.project_id
+           AND a.repo_id = workspace_repos.repo_id
+           AND a.path <> '';
+         DELETE FROM sync_adopted_repos
+         WHERE EXISTS (
+             SELECT 1 FROM workspace_repos r
+             WHERE r.project_id = sync_adopted_repos.project_id
+               AND r.repo_id = sync_adopted_repos.repo_id
+         );
+         UPDATE workspace_repos
+         SET path = (SELECT p.path FROM projects p WHERE p.id = workspace_repos.project_id)
+         WHERE is_main = 1
+           AND path = ''
+           AND EXISTS (
+               SELECT 1 FROM projects p
+               WHERE p.id = workspace_repos.project_id AND p.path <> ''
+           );
+         DELETE FROM sync_adopted_repos
+         WHERE repo_id LIKE 'local-%'
+           AND EXISTS (
+               SELECT 1 FROM workspace_repos r
+               WHERE r.project_id = sync_adopted_repos.project_id AND r.is_main = 1
+           );",
     )?;
     raise_ticket_counter(conn).map_err(domain)
 }

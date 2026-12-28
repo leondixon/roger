@@ -1453,6 +1453,7 @@ async fn stream_detached_side_chat_turn(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from),
         branch: task.branch.clone(),
+        extra_dirs: Vec::new(),
         history,
         context_block,
         settings,
@@ -1965,6 +1966,7 @@ pub(super) async fn api_stream_side_chat(
             project,
             workspace_override,
             branch: task_clone.branch.clone(),
+            extra_dirs: Vec::new(),
             history,
             context_block,
             settings,
@@ -3316,6 +3318,7 @@ mod tests {
             goal: "Refine contracts".into(),
             status: crate::coordination::orchestrator::types::OrchTaskStatus::NeedsDecision,
             project_id: None,
+            repo_id: None,
             branch: None,
             base_branch: None,
             worktree_path: None,

@@ -973,6 +973,7 @@ async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
             name: "TwoWayRepo".to_string(),
             description: String::new(),
             path: Some(hub_repo.to_string_lossy().to_string()),
+            github: None,
             color: "#1884fc".to_string(),
             default_use_worktree: Some(true),
             auto_push_on_merge: Some(true),
@@ -1110,4 +1111,109 @@ async fn repo_updated_signal_propagates_two_way_with_safe_ff_only() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_github_repo_on_two_macs_joins_and_keeps_each_local_path() {
+    let (hub, book) = pair().await;
+    let hub_proj = hub
+        .state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "Mini Billing".to_string(),
+            path: Some("/mini/billing".to_string()),
+            github: Some("acme/billing".to_string()),
+            ticket_prefix: Some("MB".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let book_proj = book
+        .state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "Book Billing".to_string(),
+            path: Some("/book/billing".to_string()),
+            github: Some("Acme/Billing".to_string()),
+            ticket_prefix: Some("BB".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let here = book.thread("On the book", Some(&book_proj.id));
+
+    book.connect(&hub).await;
+    until("the book's thread on the mini", || async {
+        store::get_task(&hub.state.db, &here).unwrap().is_some()
+    })
+    .await;
+    book.in_step().await;
+
+    for (mac, expected_path) in [(&hub, "/mini/billing"), (&book, "/book/billing")] {
+        assert_eq!(mac.count("SELECT count(*) FROM projects"), 1);
+        assert_eq!(mac.count("SELECT count(*) FROM workspace_repos"), 1);
+        let project = mac.state.db.get_project(&hub_proj.id).unwrap().unwrap();
+        assert_eq!(project.path, expected_path);
+        assert_eq!(project.repos.len(), 1);
+        assert_eq!(project.repos[0].path, expected_path);
+        assert_eq!(
+            project.repos[0].github_repo.as_deref(),
+            Some("acme/billing")
+        );
+        let task = store::get_task(&mac.state.db, &here).unwrap().unwrap();
+        assert_eq!(task.project_id.as_deref(), Some(hub_proj.id.as_str()));
+    }
+
+    let extra_repo_id = roger_workspace::github::repo_id_for_github("acme/api");
+    hub.state
+        .db
+        .add_workspace_repo(
+            &hub_proj.id,
+            roger_protocol::WorkspaceRepo {
+                project_id: hub_proj.id.clone(),
+                repo_id: extra_repo_id.clone(),
+                github_repo: Some("acme/api".to_string()),
+                remote_url: Some("https://github.com/acme/api.git".to_string()),
+                default_branch: Some("main".to_string()),
+                is_main: false,
+                position: 1,
+                path: "/mini/api".to_string(),
+            },
+        )
+        .unwrap();
+    until("second repo synced to book without overwriting path", || async {
+        book.state
+            .db
+            .get_workspace_repo(&hub_proj.id, &extra_repo_id)
+            .unwrap()
+            .is_some()
+    })
+    .await;
+    let book_extra = book
+        .state
+        .db
+        .get_workspace_repo(&hub_proj.id, &extra_repo_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(book_extra.path, "");
+    assert_eq!(book_extra.github_repo.as_deref(), Some("acme/api"));
+
+    book.state
+        .db
+        .update_workspace_repo(
+            &hub_proj.id,
+            &extra_repo_id,
+            None,
+            Some("/book/api".to_string()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    book.in_step().await;
+    let hub_extra = hub
+        .state
+        .db
+        .get_workspace_repo(&hub_proj.id, &extra_repo_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hub_extra.path, "/mini/api");
 }

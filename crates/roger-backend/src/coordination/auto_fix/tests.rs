@@ -247,6 +247,7 @@ async fn fixture(setup: Setup) -> Fixture {
                 name: "Roger".into(),
                 description: String::new(),
                 path: Some(repo.to_string_lossy().to_string()),
+                github: None,
                 color: String::new(),
                 default_use_worktree: Some(false),
                 auto_push_on_merge: None,

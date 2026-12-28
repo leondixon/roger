@@ -13,13 +13,15 @@ use crate::runtime::process_tree::ProcessSnapshot;
 use crate::runtime::providers;
 use crate::worker::config_sync;
 use crate::worker::git_sync;
+use crate::worker::github_tokens;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
 use crate::worker::protocol::{
-    HubToWorkerFrame, LoadStage, OriginSync, RemoteTurnDispatch, WorkerAgentCapability,
-    WorkerCapabilities, WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus,
-    WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq,
-    WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp,
-    TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
+    CheckoutState, HubToWorkerFrame, LoadStage, OriginSync, RemoteTurnDispatch,
+    WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp,
+    WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
+    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerSetProjectsRootReq,
+    WorkerSetRepoPathReq, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
+    WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
 use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
@@ -31,18 +33,23 @@ use axum::{
     http::{header, HeaderValue, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use crate::worker::self_update::{self, UpdateTarget};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use roger_workspace::checkout::{
+    ensure_checkout, expand_projects_root, validate_and_prepare_projects_root, CheckoutFailure,
+    CheckoutProgressCallback, CheckoutRequest, DEFAULT_WORKER_PROJECTS_ROOT,
+};
+use roger_workspace::github::github_owner;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
@@ -83,6 +90,8 @@ pub struct WorkerServerConfig {
     pub register_mock_agent: bool,
     pub update_target: Option<UpdateTarget>,
     pub source_dir: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub projects_root: Option<String>,
 }
 
 type TaskWorktreeEntry = (String, String, String, PathBuf);
@@ -133,6 +142,8 @@ pub struct WorkerServerState {
     pub proxy_port: u16,
     update_target: Option<UpdateTarget>,
     source_dir: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    projects_root: Arc<RwLock<PathBuf>>,
     can_git_update: bool,
     git_update_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, ActiveTurn>>>,
@@ -153,6 +164,23 @@ impl WorkerServerState {
     pub async fn new(cfg: WorkerServerConfig) -> Result<(Self, tokio::task::JoinHandle<()>), String> {
         git_sync::cleanup_stale_temp_bundles(&cfg.data_dir);
         let db = Database::open(&cfg.data_dir)?;
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS repo_checkouts (
+                    repo_id TEXT PRIMARY KEY,
+                    path TEXT NOT NULL,
+                    reused INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );",
+            )
+            .map_err(|e| format!("init repo_checkouts table: {e}"))
+        })?;
+        let resolved_projects_root = cfg
+            .projects_root
+            .as_deref()
+            .and_then(|raw| expand_projects_root(raw).ok())
+            .or_else(|| expand_projects_root(DEFAULT_WORKER_PROJECTS_ROOT).ok())
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_WORKER_PROJECTS_ROOT));
         let agents = AgentRegistry::open(&cfg.data_dir)?;
         if cfg.register_mock_agent {
             register_mock_agent(&agents)?;
@@ -191,6 +219,8 @@ impl WorkerServerState {
             proxy_port,
             update_target: cfg.update_target,
             source_dir: cfg.source_dir,
+            config_path: cfg.config_path,
+            projects_root: Arc::new(RwLock::new(resolved_projects_root)),
             can_git_update,
             git_update_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
@@ -214,6 +244,100 @@ impl WorkerServerState {
             .filter(|s| !s.trim().is_empty())
             .or_else(sysinfo::System::host_name)
             .unwrap_or_else(|| "roger-worker".to_string())
+    }
+
+    fn projects_root_path(&self) -> PathBuf {
+        self.projects_root
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    fn projects_root_string(&self) -> String {
+        self.projects_root_path().to_string_lossy().to_string()
+    }
+
+    fn send_ws_frame(&self, frame: WorkerToHubFrame) {
+        if let Some(tx) = self.ws_outbound.read().ok().and_then(|guard| guard.clone()) {
+            let _ = tx.send(frame);
+        }
+    }
+
+    fn upsert_repo_checkout(
+        &self,
+        repo_id: &str,
+        path: &str,
+        reused: bool,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let reused_int: i64 = if reused { 1 } else { 0 };
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO repo_checkouts (repo_id, path, reused, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(repo_id) DO UPDATE SET
+                   path = excluded.path,
+                   reused = excluded.reused",
+                rusqlite::params![repo_id, path, reused_int, now],
+            )
+            .map_err(|e| format!("save repo_checkout: {e}"))?;
+            Ok(())
+        })
+    }
+
+    fn get_repo_checkout(&self, repo_id: &str) -> Result<Option<(String, bool)>, String> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT path, reused FROM repo_checkouts WHERE repo_id = ?1")
+                .map_err(|e| format!("query repo_checkout: {e}"))?;
+            let mut rows = stmt
+                .query(rusqlite::params![repo_id])
+                .map_err(|e| format!("query repo_checkout: {e}"))?;
+            if let Some(row) = rows
+                .next()
+                .map_err(|e| format!("read repo_checkout: {e}"))?
+            {
+                let path: String = row.get(0).map_err(|e| format!("read path: {e}"))?;
+                let reused: i64 = row.get(1).map_err(|e| format!("read reused: {e}"))?;
+                Ok(Some((path, reused != 0)))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn list_repo_checkouts(&self) -> BTreeMap<String, String> {
+        self.db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT repo_id, path FROM repo_checkouts ORDER BY repo_id")
+                    .map_err(|e| format!("list repo_checkouts: {e}"))?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(|e| format!("list repo_checkouts: {e}"))?;
+                let mut map = BTreeMap::new();
+                for pair in rows.flatten() {
+                    map.insert(pair.0, pair.1);
+                }
+                Ok(map)
+            })
+            .unwrap_or_default()
+    }
+
+    fn resolve_checkout_path_for_keys(&self, keys: &[&str]) -> Option<PathBuf> {
+        for key in keys {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(Some((path, _))) = self.get_repo_checkout(trimmed) {
+                let p = PathBuf::from(path);
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+        }
+        None
     }
 
     fn invalidate_agent_caps_cache(&self) {
@@ -596,6 +720,8 @@ impl WorkerServerState {
             cpu_model: hw.cpu_model.clone(),
             gpu_model: hw.gpu_model.clone(),
             gpu_vram_mb: hw.gpu_vram_mb,
+            projects_root: Some(self.projects_root_string()),
+            repo_paths: self.list_repo_checkouts(),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -730,6 +856,12 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
         .route("/worker/health", get(health_handler))
         .route("/worker/probe", get(probe_handler))
         .route("/worker/session", get(session_ws_handler))
+        .route("/worker/projects-root", put(set_projects_root_handler))
+        .route("/worker/repos/{repo_id}/path", put(set_repo_path_handler))
+        .route(
+            "/worker/repos/{repo_id}/checkout",
+            post(repo_checkout_handler),
+        )
         .route("/worker/repos/{project_id}/refs", get(repo_refs_handler))
         .route(
             "/worker/repos/{project_id}/seed-origin",
@@ -924,6 +1056,181 @@ async fn repo_refs_handler(
     }
 }
 
+async fn set_projects_root_handler(
+    State(state): State<WorkerServerState>,
+    Json(req): Json<WorkerSetProjectsRootReq>,
+) -> Response {
+    let prepared = match validate_and_prepare_projects_root(&req.projects_root) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    let resolved_str = prepared.to_string_lossy().to_string();
+    if let Some(ref config_path) = state.config_path {
+        if let Err(e) = crate::worker::cli::update_config_projects_root(config_path, &resolved_str)
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+                .into_response();
+        }
+    }
+    {
+        let mut guard = state
+            .projects_root
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = prepared;
+    }
+    state.push_heartbeat_if_connected().await;
+    Json(json!({ "projects_root": resolved_str })).into_response()
+}
+
+async fn set_repo_path_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<WorkerSetRepoPathReq>,
+) -> Response {
+    let trimmed_id = repo_id.trim();
+    if trimmed_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "repo_id is required" })),
+        )
+            .into_response();
+    }
+    let expanded = match expand_projects_root(&req.path) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    if !expanded.is_dir() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("Directory '{}' does not exist", expanded.display())
+            })),
+        )
+            .into_response();
+    }
+    let path_str = expanded.to_string_lossy().to_string();
+    if let Err(e) = state.upsert_repo_checkout(trimmed_id, &path_str, true) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response();
+    }
+    state.push_heartbeat_if_connected().await;
+    Json(json!({ "repo_id": trimmed_id, "path": path_str })).into_response()
+}
+
+fn lookup_owner_token(data_dir: &Path, github_repo: &str) -> Option<String> {
+    let owner = github_owner(github_repo)?;
+    let creds = github_tokens::collect_worker_git_credentials(data_dir);
+    creds
+        .get(owner)
+        .or_else(|| {
+            creds
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(owner))
+                .map(|(_, v)| v)
+        })
+        .cloned()
+}
+
+async fn repo_checkout_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(repo_id): AxumPath<String>,
+    Json(req): Json<WorkerCheckoutReq>,
+) -> Response {
+    let trimmed_id = repo_id.trim().to_string();
+    if trimmed_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "repo_id is required" })),
+        )
+            .into_response();
+    }
+
+    let existing = state.get_repo_checkout(&trimmed_id).ok().flatten();
+    if let Some((ref existing_path, reused)) = existing {
+        let p = Path::new(existing_path);
+        if p.is_dir() && p.join(".git").exists() {
+            let ready = CheckoutState::Ready {
+                path: existing_path.clone(),
+                reused,
+            };
+            return (StatusCode::OK, Json(WorkerCheckoutResp { state: ready })).into_response();
+        }
+    }
+
+    let saved_path = req
+        .saved_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| existing.map(|(p, _)| PathBuf::from(p)));
+
+    let github_token = lookup_owner_token(&state.data_dir, &req.github_repo);
+    let checkout_req = CheckoutRequest {
+        repo_id: trimmed_id.clone(),
+        github_repo: req.github_repo,
+        remote_url: req.remote_url,
+        base_branch: req.base_branch,
+        projects_root: state.projects_root_path(),
+        saved_path,
+        github_token,
+        allow_reclone_missing_saved: false,
+    };
+
+    let initial_state = CheckoutState::Cloning {
+        phase: "Starting clone".to_string(),
+        percent: Some(0),
+    };
+    let bg_state = state.clone();
+    let bg_repo_id = trimmed_id.clone();
+    tokio::spawn(async move {
+        let cb_state = bg_state.clone();
+        let cb_repo_id = bg_repo_id.clone();
+        let on_progress: CheckoutProgressCallback = Arc::new(move |st| {
+            cb_state.send_ws_frame(WorkerToHubFrame::CheckoutUpdated {
+                repo_id: cb_repo_id.clone(),
+                state: st,
+            });
+        });
+        match ensure_checkout(checkout_req, Some(on_progress)).await {
+            Ok(final_state) => {
+                if let CheckoutState::Ready { ref path, reused } = final_state {
+                    let _ = bg_state.upsert_repo_checkout(&bg_repo_id, path, reused);
+                    bg_state.push_heartbeat_if_connected().await;
+                }
+                bg_state.send_ws_frame(WorkerToHubFrame::CheckoutUpdated {
+                    repo_id: bg_repo_id,
+                    state: final_state,
+                });
+            }
+            Err(message) => {
+                bg_state.send_ws_frame(WorkerToHubFrame::CheckoutUpdated {
+                    repo_id: bg_repo_id,
+                    state: CheckoutState::Failed {
+                        reason: CheckoutFailure::Unknown,
+                        message,
+                    },
+                });
+            }
+        }
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(WorkerCheckoutResp {
+            state: initial_state,
+        }),
+    )
+        .into_response()
+}
+
 fn git_sync_error_status(err: &str) -> StatusCode {
     let lower = err.to_ascii_lowercase();
     if lower.contains("no space left on device")
@@ -980,7 +1287,14 @@ async fn push_branch_handler(
             }
         }
     }
-    match git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await {
+    let push_res = if let Some(checkout_path) =
+        state.resolve_checkout_path_for_keys(&[&req.project_id])
+    {
+        git_sync::push_branch_to_origin_in_repo(&checkout_path, &req.branch).await
+    } else {
+        git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await
+    };
+    match push_res {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
@@ -1519,13 +1833,19 @@ async fn handle_hub_frame(
                 state.turn_locks.lock().await.remove(&task_id);
                 state.mcp_proxy.clear_task_token(&task_id);
                 state.session_tokens.revoke_for_chat(&task_id);
-                let frame = match git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id) {
-                    Ok(()) => WorkerToHubFrame::TaskCleanupResponse {
+                let ro_res = cleanup_readonly_worktrees_for_task(
+                    &state.data_dir.join("worktrees"),
+                    &task_id,
+                )
+                .await;
+                let scratch_res = git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id);
+                let frame = match (ro_res, scratch_res) {
+                    (Ok(()), Ok(())) => WorkerToHubFrame::TaskCleanupResponse {
                         req_id,
                         ok: true,
                         error: None,
                     },
-                    Err(e) => WorkerToHubFrame::TaskCleanupResponse {
+                    (Err(e), _) | (_, Err(e)) => WorkerToHubFrame::TaskCleanupResponse {
                         req_id,
                         ok: false,
                         error: Some(e),
@@ -1542,7 +1862,14 @@ async fn handle_hub_frame(
             tokio::spawn(async move {
                 let res = {
                     let _writing = state.repo_writes.lock().await;
-                    git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await
+                    if let Some(checkout_path) =
+                        state.resolve_checkout_path_for_keys(&[&project_id])
+                    {
+                        git_sync::cleanup_worktree_in_repo(&state.data_dir, &checkout_path, &branch)
+                            .await
+                    } else {
+                        git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await
+                    }
                 };
                 if res.is_ok() {
                     let removed_ids: Vec<String> = {
@@ -1717,14 +2044,33 @@ async fn run_remote_turn(
         git_sync::ensure_task_scratch_dir(&state.data_dir, &task_id)
     } else {
         let _writing = state.repo_writes.lock().await;
-        git_sync::ensure_task_worktree(
-            &state.data_dir,
-            &dispatch.project_id,
-            &dispatch.repo_slug,
-            &branch,
-            &dispatch.base_sha,
-        )
-        .await
+        let lookup_keys: Vec<&str> = dispatch
+            .repo_id
+            .as_deref()
+            .into_iter()
+            .chain(std::iter::once(dispatch.project_id.as_str()))
+            .collect();
+        if let Some(checkout_path) = state.resolve_checkout_path_for_keys(&lookup_keys) {
+            git_sync::ensure_task_worktree_from_checkout(
+                &state.data_dir,
+                &checkout_path,
+                &dispatch.repo_slug,
+                &branch,
+                Some(&dispatch.base_branch),
+                &dispatch.base_sha,
+                None,
+            )
+            .await
+        } else {
+            git_sync::ensure_task_worktree(
+                &state.data_dir,
+                &dispatch.project_id,
+                &dispatch.repo_slug,
+                &branch,
+                &dispatch.base_sha,
+            )
+            .await
+        }
     };
     let wt_path = match made {
         Ok(p) => p,
@@ -1796,6 +2142,7 @@ async fn run_remote_turn(
         linear_project_ids: Vec::new(),
         run_commands: Vec::new(),
         default_node_id: None,
+        repos: Vec::new(),
         created_at: now.clone(),
         updated_at: now.clone(),
     });
@@ -1813,6 +2160,60 @@ async fn run_remote_turn(
         hidden: false,
         created_at: now,
     }];
+    let worker_worktrees_dir = state.data_dir.join("worktrees");
+    let mut readonly_companions = Vec::new();
+    for extra in &dispatch.extra_repos {
+        let Some(checkout_path) = state.resolve_checkout_path_for_keys(&[&extra.repo_id]) else {
+            continue;
+        };
+        match ensure_readonly_worktree(
+            &checkout_path,
+            &worker_worktrees_dir,
+            &task_id,
+            &extra.repo_id,
+            extra.base_branch.as_deref(),
+            extra.base_sha.as_deref(),
+        )
+        .await
+        {
+            Ok(ro_path) => {
+                let name = extra
+                    .github_repo
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        checkout_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                    })
+                    .unwrap_or_else(|| extra.repo_id.clone());
+                readonly_companions.push(ReadonlyWorktree {
+                    name,
+                    path: ro_path,
+                });
+            }
+            Err(e) => {
+                eprintln!(
+                    "[worker] failed to prepare readonly worktree for '{}' ({}): {e}",
+                    extra.repo_id, task_id
+                );
+            }
+        }
+    }
+    let extra_dirs: Vec<String> = readonly_companions
+        .iter()
+        .map(|c| c.path.to_string_lossy().to_string())
+        .collect();
+    let mut context_block = dispatch.context_block.clone();
+    if let Some(ro_note) = format_readonly_repos_context_note(&readonly_companions) {
+        if !context_block.trim().is_empty() {
+            context_block.push_str("\n\n");
+        }
+        context_block.push_str(&ro_note);
+    }
+
     let req = AcpTurnRequest {
         chat_id: task_id.clone(),
         agent_id: dispatch.agent_id.clone(),
@@ -1820,8 +2221,9 @@ async fn run_remote_turn(
         project,
         workspace_override: Some(wt_path.clone()),
         branch: (!is_repoless).then(|| branch.clone()),
+        extra_dirs,
         history,
-        context_block: dispatch.context_block.clone(),
+        context_block,
         settings,
         attachments_dir: state.data_dir.join("attachments"),
     };
@@ -1973,6 +2375,18 @@ async fn run_remote_turn(
         }
     }
 
+    let dirty_readonly = check_and_reset_readonly_worktrees(&readonly_companions).await;
+    if let Some(note) = format_dirty_readonly_note(&dirty_readonly) {
+        let _ = tx.send(WorkerToHubFrame::TaskProgress {
+            task_id: task_id.clone(),
+            run_id: run_id.clone(),
+            delta: Some(format!("\n\n{note}")),
+            thought: None,
+            tool_call: None,
+            files_changed: false,
+        });
+    }
+
     let (head_sha, dirty) = if is_repoless {
         (None, false)
     } else {
@@ -2005,6 +2419,241 @@ async fn run_remote_turn(
         dirty,
         error,
     });
+}
+
+pub(crate) const READONLY_WORKTREES_DIR: &str = "readonly";
+const READONLY_GIT_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReadonlyWorktree {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+fn valid_readonly_segment(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "" | "." | "..")
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("Invalid readonly worktree segment '{raw}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn readonly_task_dir(worktrees_dir: &Path, task_id: &str) -> Result<PathBuf, String> {
+    let tid = valid_readonly_segment(task_id)?;
+    Ok(worktrees_dir.join(READONLY_WORKTREES_DIR).join(tid))
+}
+
+pub(crate) fn readonly_worktree_path(
+    worktrees_dir: &Path,
+    task_id: &str,
+    repo_id: &str,
+) -> Result<PathBuf, String> {
+    let rid = valid_readonly_segment(repo_id)?;
+    Ok(readonly_task_dir(worktrees_dir, task_id)?.join(rid))
+}
+
+async fn resolve_readonly_commit(
+    repo_path: &Path,
+    base_branch: Option<&str>,
+    base_sha: Option<&str>,
+) -> Result<String, String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(sha) = base_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(format!("{sha}^{{commit}}"));
+    }
+    if let Some(branch) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(format!("refs/remotes/origin/{branch}^{{commit}}"));
+        candidates.push(format!("refs/heads/{branch}^{{commit}}"));
+    }
+    candidates.push("refs/remotes/origin/HEAD^{commit}".to_string());
+    candidates.push("HEAD^{commit}".to_string());
+
+    for spec in candidates {
+        if let Ok(out) = crate::workspace::git_diff::run_git_with_timeout(
+            repo_path,
+            &["rev-parse", "--verify", "--quiet", &spec],
+            READONLY_GIT_TIMEOUT_SECS,
+        )
+        .await
+        {
+            let sha = out.trim();
+            if !sha.is_empty() {
+                return Ok(sha.to_string());
+            }
+        }
+    }
+    Err(format!(
+        "Could not resolve base commit for '{}'",
+        repo_path.display()
+    ))
+}
+
+pub(crate) async fn ensure_readonly_worktree(
+    repo_path: &Path,
+    worktrees_dir: &Path,
+    task_id: &str,
+    repo_id: &str,
+    base_branch: Option<&str>,
+    base_sha: Option<&str>,
+) -> Result<PathBuf, String> {
+    if !repo_path.is_dir() || !repo_path.join(".git").exists() {
+        return Err(format!(
+            "Repository path '{}' is not a git checkout",
+            repo_path.display()
+        ));
+    }
+    let ro_path = readonly_worktree_path(worktrees_dir, task_id, repo_id)?;
+    if ro_path.join(".git").exists() {
+        return Ok(ro_path);
+    }
+    if ro_path.exists() {
+        let _ = std::fs::remove_dir_all(&ro_path);
+    }
+    if let Some(parent) = ro_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let commit = resolve_readonly_commit(repo_path, base_branch, base_sha).await?;
+    let ro_str = ro_path.to_string_lossy().to_string();
+    crate::workspace::git_diff::run_git_with_timeout(
+        repo_path,
+        &["worktree", "add", "--detach", &ro_str, &commit],
+        READONLY_GIT_TIMEOUT_SECS,
+    )
+    .await?;
+    Ok(ro_path)
+}
+
+pub(crate) fn format_readonly_repos_context_note(
+    companions: &[ReadonlyWorktree],
+) -> Option<String> {
+    if companions.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "### Companion workspace repositories (read-only)\n\
+         The following companion repositories in this workspace are mounted as detached read-only worktrees for reference. Do not edit them; any changes made there are not kept:",
+    );
+    for c in companions {
+        out.push_str(&format!("\n- `{}`: `{}`", c.name, c.path.display()));
+    }
+    Some(out)
+}
+
+pub(crate) async fn check_and_reset_readonly_worktrees(
+    companions: &[ReadonlyWorktree],
+) -> Vec<String> {
+    let mut dirty_repos = Vec::new();
+    for companion in companions {
+        if !companion.path.is_dir() {
+            continue;
+        }
+        let Ok(status) = crate::workspace::git_diff::run_git_with_timeout(
+            &companion.path,
+            &["status", "--porcelain"],
+            READONLY_GIT_TIMEOUT_SECS,
+        )
+        .await
+        else {
+            continue;
+        };
+        if !status.trim().is_empty() {
+            dirty_repos.push(companion.name.clone());
+            let _ = crate::workspace::git_diff::run_git_with_timeout(
+                &companion.path,
+                &["reset", "--hard"],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+            let _ = crate::workspace::git_diff::run_git_with_timeout(
+                &companion.path,
+                &["clean", "-fd"],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+        }
+    }
+    dirty_repos
+}
+
+pub(crate) fn format_dirty_readonly_note(dirty_repos: &[String]) -> Option<String> {
+    if dirty_repos.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Note: Edits in read-only companion repo(s) ({}) were not kept.",
+        dirty_repos.join(", ")
+    ))
+}
+
+fn readonly_worktree_parent_repo(worktree: &Path) -> Option<PathBuf> {
+    let gitlink = worktree.join(".git");
+    let link = std::fs::read_to_string(&gitlink).ok()?;
+    let admin = std::fs::canonicalize(
+        worktree.join(link.trim().strip_prefix("gitdir:")?.trim()),
+    )
+    .ok()?;
+    let admins = admin.parent()?;
+    let common = admins.parent()?;
+    if admins.file_name()? != "worktrees" || common.file_name()? != ".git" {
+        return None;
+    }
+    Some(common.parent()?.to_path_buf())
+}
+
+pub(crate) async fn cleanup_readonly_worktrees_for_task(
+    worktrees_dir: &Path,
+    task_id: &str,
+) -> Result<(), String> {
+    let task_dir = readonly_task_dir(worktrees_dir, task_id)?;
+    if !task_dir.exists() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&task_dir)
+        .map_err(|e| format!("read {}: {e}", task_dir.display()))?;
+    for entry in entries.flatten() {
+        let ro_path = entry.path();
+        if !ro_path.is_dir() {
+            continue;
+        }
+        let parent_repo = readonly_worktree_parent_repo(&ro_path);
+        if let Some(repo) = parent_repo.as_deref() {
+            let ro_str = ro_path.to_string_lossy().to_string();
+            let removed = crate::workspace::git_diff::run_git_with_timeout(
+                repo,
+                &["worktree", "remove", "--force", &ro_str],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+            if removed.is_err() {
+                let _ = std::fs::remove_dir_all(&ro_path);
+                let _ = crate::workspace::git_diff::run_git_with_timeout(
+                    repo,
+                    &["worktree", "prune"],
+                    READONLY_GIT_TIMEOUT_SECS,
+                )
+                .await;
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(&ro_path);
+        }
+    }
+    if task_dir.exists() {
+        std::fs::remove_dir_all(&task_dir)
+            .map_err(|e| format!("remove {}: {e}", task_dir.display()))?;
+    }
+    let ro_root = worktrees_dir.join(READONLY_WORKTREES_DIR);
+    if ro_root.is_dir()
+        && std::fs::read_dir(&ro_root).is_ok_and(|mut it| it.next().is_none())
+    {
+        let _ = std::fs::remove_dir(&ro_root);
+    }
+    Ok(())
 }
 
 async fn worker_shutdown_signal() {
@@ -2076,6 +2725,8 @@ pub async fn spawn_worker_with_state_for_test(
         register_mock_agent,
         update_target: None,
         source_dir: None,
+        config_path: None,
+        projects_root: None,
     };
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let app = build_worker_router(state.clone());
@@ -2120,6 +2771,8 @@ pub async fn spawn_updatable_worker_for_test(
         register_mock_agent,
         update_target,
         source_dir: None,
+        config_path: None,
+        projects_root: None,
     };
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let app = build_worker_router(state);
@@ -2198,6 +2851,7 @@ mod tests {
             synced_at: "2026-12-26T00:00:00Z".to_string(),
             mcp_servers: vec![],
             mcp_secrets: BTreeMap::new(),
+            git_credentials: std::collections::BTreeMap::new(),
             agents: vec![],
             settings: WorkerSyncedSettings::from_app_settings(&crate::models::AppSettings::default()),
         };
@@ -2327,6 +2981,8 @@ mod tests {
             register_mock_agent: false,
             update_target: None,
             source_dir: None,
+            config_path: None,
+            projects_root: None,
         }
     }
 
@@ -2577,6 +3233,8 @@ for raw in sys.stdin:
                     task_id: task_id.clone(),
                     run_id: format!("run_{task_id}"),
                     project_id: String::new(),
+                    repo_id: None,
+                    extra_repos: Vec::new(),
                     repo_slug: String::new(),
                     branch: String::new(),
                     base_branch: String::new(),
@@ -2709,5 +3367,158 @@ for raw in sys.stdin:
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worker_projects_root_repo_path_and_checkout_routes_work_end_to_end() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let root = std::env::temp_dir().join(format!("roger-worker-co-{}", uuid::Uuid::new_v4()));
+        let data_dir = root.join("data");
+        let projects_root = root.join("projects");
+        let manual_dir = root.join("manual-repo");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&manual_dir).unwrap();
+
+        let origin_bare = root.join("origin.git");
+        let origin_str = origin_bare.to_string_lossy().to_string();
+        let src_dir = root.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let run_git = |cwd: Option<&Path>, args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(args);
+            if let Some(d) = cwd {
+                cmd.current_dir(d);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(None, &["init", "--bare", "-b", "main", &origin_str]);
+        run_git(Some(&src_dir), &["init", "-b", "main"]);
+        run_git(Some(&src_dir), &["config", "user.name", "Test"]);
+        run_git(Some(&src_dir), &["config", "user.email", "test@example.com"]);
+        std::fs::write(src_dir.join("README.md"), "hello\n").unwrap();
+        run_git(Some(&src_dir), &["add", "-A"]);
+        run_git(Some(&src_dir), &["commit", "-m", "init"]);
+        run_git(Some(&src_dir), &["remote", "add", "origin", &origin_str]);
+        run_git(Some(&src_dir), &["push", "-u", "origin", "main"]);
+
+        let token = "rgw_checkout_test_token".to_string();
+        let (addr, handle) = spawn_worker_server_for_test(data_dir.clone(), token.clone(), false)
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let set_root = client
+            .put(format!("{base}/worker/projects-root"))
+            .bearer_auth(&token)
+            .json(&WorkerSetProjectsRootReq {
+                projects_root: projects_root.to_string_lossy().to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_root.status(), StatusCode::OK);
+        assert!(projects_root.is_dir());
+
+        let set_path = client
+            .put(format!("{base}/worker/repos/gh-manual/path"))
+            .bearer_auth(&token)
+            .json(&WorkerSetRepoPathReq {
+                path: manual_dir.to_string_lossy().to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(set_path.status(), StatusCode::OK);
+
+        let probe: WorkerProbeResponse = client
+            .get(format!("{base}/worker/probe"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            probe.capabilities.projects_root.as_deref(),
+            Some(projects_root.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            probe.capabilities.repo_paths.get("gh-manual").map(String::as_str),
+            Some(manual_dir.to_string_lossy().as_ref())
+        );
+
+        let mut ws_req = format!("ws://{addr}/worker/session")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+        let checkout_resp = client
+            .post(format!("{base}/worker/repos/gh-demo/checkout"))
+            .bearer_auth(&token)
+            .json(&WorkerCheckoutReq {
+                github_repo: "acme/demo".to_string(),
+                remote_url: origin_str.clone(),
+                base_branch: Some("main".to_string()),
+                saved_path: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(checkout_resp.status(), StatusCode::ACCEPTED);
+
+        let ready_path = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(Ok(WsMessage::Text(text))) = ws_stream.next().await {
+                if let Ok(WorkerToHubFrame::CheckoutUpdated {
+                    repo_id,
+                    state: CheckoutState::Ready { path, .. },
+                }) = serde_json::from_str::<WorkerToHubFrame>(&text)
+                {
+                    if repo_id == "gh-demo" {
+                        return path;
+                    }
+                }
+            }
+            panic!("ws closed before checkout became ready");
+        })
+        .await
+        .expect("timed out waiting for CheckoutUpdated::Ready");
+        assert_eq!(
+            ready_path,
+            projects_root.join("demo").to_string_lossy().to_string()
+        );
+        assert!(Path::new(&ready_path).join("README.md").is_file());
+
+        let second_resp = client
+            .post(format!("{base}/worker/repos/gh-demo/checkout"))
+            .bearer_auth(&token)
+            .json(&WorkerCheckoutReq {
+                github_repo: "acme/demo".to_string(),
+                remote_url: origin_str,
+                base_branch: Some("main".to_string()),
+                saved_path: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second_resp.status(), StatusCode::OK);
+        let second_body: WorkerCheckoutResp = second_resp.json().await.unwrap();
+        assert!(matches!(second_body.state, CheckoutState::Ready { .. }));
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

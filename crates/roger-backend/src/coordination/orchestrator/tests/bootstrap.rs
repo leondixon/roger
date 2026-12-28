@@ -564,6 +564,7 @@ async fn attached_thread_context_hydrates_live_sqlite_telemetry_and_fallback() {
             name: "roger".into(),
             description: String::new(),
             path: Some(tmp.to_string_lossy().to_string()),
+            github: None,
             color: String::new(),
             default_use_worktree: None,
             auto_push_on_merge: None,
