@@ -1059,9 +1059,11 @@ impl Editors {
             .collect()
     }
 
-    pub fn apply_caret_snapshot(&mut self, snap: &HashMap<String, EditorCaretSnapshot>) {
+    pub fn apply_caret_snapshot(&mut self, snap: &HashMap<String, EditorCaretSnapshot>) -> usize {
+        let mut remaining = 0;
         for (id, saved) in snap {
             let Some(state) = self.0.get_mut(id) else {
+                remaining += 1;
                 continue;
             };
             let len = state.text.len();
@@ -1078,6 +1080,7 @@ impl Editors {
             state.goal_x = None;
             state.reveal = true;
         }
+        remaining
     }
 
     pub fn text(&self, id: &str) -> &str {

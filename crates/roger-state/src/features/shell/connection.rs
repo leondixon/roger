@@ -27,6 +27,10 @@ impl AppState {
         failed.or(load.waiting.then_some(FirstLoad::Waiting))
     }
 
+    pub fn is_loaded(&self) -> bool {
+        !self.connection.is_live() || self.features.shell.load.done
+    }
+
     pub fn begin_load(&mut self) {
         self.features.shell.load.waiting = true;
     }

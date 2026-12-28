@@ -113,7 +113,7 @@ impl CachedJson {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentState {
-    modes: HashMap<String, DocMode>,
+    pub(crate) modes: HashMap<String, DocMode>,
     bases: HashMap<String, Base>,
     conflicts: HashMap<String, Conflict>,
     checking: Option<String>,
@@ -123,7 +123,7 @@ pub struct DocumentState {
     #[serde(skip)]
     json_cache: HashMap<String, CachedJson>,
     pub restoring: bool,
-    comments_toggled: HashMap<String, bool>,
+    pub(crate) comments_toggled: HashMap<String, bool>,
     pub selected_comment: Option<String>,
     pub comment_filter: CommentFilter,
     pub quote: Option<PassageQuote>,
@@ -131,8 +131,8 @@ pub struct DocumentState {
     adding_comment: Option<String>,
     sent_comments: Option<SentComments>,
     sent_side_chat_prompt: Option<String>,
-    side_chat: HashMap<String, String>,
-    history_open: HashMap<String, bool>,
+    pub(crate) side_chat: HashMap<String, String>,
+    pub(crate) history_open: HashMap<String, bool>,
     resolve_prompt_for: Option<String>,
     pub quotes: HashMap<String, Vec<OrchSideChatQuote>>,
     pub view_base: bool,

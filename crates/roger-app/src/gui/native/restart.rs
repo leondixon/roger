@@ -241,7 +241,7 @@ impl NativeApp {
             let Some(session) = sessions.get_mut(id) else {
                 return false;
             };
-            if !session.is_ready_for_messages() {
+            if !session.is_ready_for_restore() {
                 return true;
             }
             session.restore_screen(&window.state);
@@ -274,10 +274,11 @@ impl NativeApp {
             let mut remaining = 0usize;
             if let Some(kit) = &item.kit {
                 if !item.applied_focus {
-                    session.input.ui.restore_focus_and_carets(kit);
+                    session.input.ui.restore_focus(kit);
                     item.applied_focus = true;
                 }
-                remaining = session.input.ui.apply_scroll_snapshot(kit);
+                remaining = session.input.ui.apply_scroll_snapshot(kit)
+                    + session.input.ui.apply_caret_snapshot(kit);
             }
             session.mark_dirty();
             remaining > 0 && now < item.deadline

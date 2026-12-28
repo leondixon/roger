@@ -11,11 +11,11 @@ use crate::features::inspector::OpenFile;
 use crate::logic::threads::navigation_history::NavHistory;
 use crate::{AppState, StickToBottomState};
 use roger_core::{
-    ArtifactViewMode, CommentFilter, DesignViewport, FileBackdrop, InlinePlanViewMode,
-    InspectorTab, SearchFilter, SettingsSection, SetupStep, SidePlanView, TaskFilter,
-    TextInputTarget, ThreadsDockView, UiAction,
+    ArtifactViewMode, ArtifactsAction, CanvasMode, CommentFilter, DesignViewport, DocMode,
+    FileBackdrop, InlinePlanViewMode, InspectorTab, SearchFilter, SettingsSection, SetupStep,
+    SidePlanView, TaskFilter, TextInputTarget, ThreadsDockView, UiAction,
 };
-use roger_protocol::{OrchLoopConfig, OrchSideChatQuote};
+use roger_protocol::{ArtifactCommand, OrchLoopConfig, OrchSideChatQuote};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +38,7 @@ pub struct RestartState {
 struct Unsent {
     launcher: String,
     discussion: String,
+    settings_search: String,
     fields: HashMap<String, String>,
     chats: HashMap<String, String>,
     threads: HashMap<String, String>,
@@ -59,8 +60,10 @@ struct Unsent {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Screen {
+    canvas_mode: Option<CanvasMode>,
     project: Option<String>,
     card: Option<String>,
+    selected_task_id: Option<String>,
     inspector: Option<(String, InspectorTab)>,
     artifact: Option<String>,
     settings: Option<SettingsSection>,
@@ -84,6 +87,7 @@ struct CardsSnapshot {
     card_autonomy_overrides: HashMap<String, bool>,
     dismissed_deck_keys: Vec<String>,
     blocked_card_task_id: Option<String>,
+    thread_card_task_id: Option<String>,
     decision_discuss_open: bool,
     expanded_previews: HashSet<String>,
     inline_plan_view: HashMap<String, InlinePlanViewMode>,
@@ -110,10 +114,14 @@ struct DesignSnapshot {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct ArtifactDocumentSnapshot {
+    modes: HashMap<String, DocMode>,
+    comments_toggled: HashMap<String, bool>,
     selected_comment: Option<String>,
     comment_filter: CommentFilter,
     quote: Option<PassageQuote>,
     editing_comment: Option<String>,
+    side_chat: HashMap<String, String>,
+    history_open: HashMap<String, bool>,
     quotes: HashMap<String, Vec<OrchSideChatQuote>>,
     view_base: bool,
 }
@@ -122,6 +130,7 @@ struct ArtifactDocumentSnapshot {
 #[serde(default)]
 struct ArtifactsSnapshot {
     rail: bool,
+    zoom: Option<u16>,
     artifact_view_mode: ArtifactViewMode,
     design: DesignSnapshot,
     documents: ArtifactDocumentSnapshot,
@@ -206,6 +215,11 @@ impl AppState {
         let unsent = Unsent {
             launcher: self.composer_text.clone(),
             discussion: self.discuss_input_text.clone(),
+            settings_search: if self.settings_search_text.is_empty() {
+                self.settings_search.clone()
+            } else {
+                self.settings_search_text.clone()
+            },
             fields: self.features.shell.fields.clone(),
             chats: self.features.chats.drafts.clone(),
             threads: self.features.inspector.drafts.clone(),
@@ -224,11 +238,13 @@ impl AppState {
         };
         let shell = &self.features.shell;
         let screen = Screen {
+            canvas_mode: Some(self.canvas_mode),
             project: self.selected_project.clone(),
             card: self
                 .deck_cards()
                 .get(self.selected_deck_index)
                 .map(|card| card.id.clone()),
+            selected_task_id: self.selected_task_id.clone(),
             inspector: self
                 .inspector_task_id
                 .clone()
@@ -256,6 +272,7 @@ impl AppState {
             card_autonomy_overrides: self.card_autonomy_overrides.clone(),
             dismissed_deck_keys: self.dismissed_deck_keys.clone(),
             blocked_card_task_id: self.blocked_card_task_id.clone(),
+            thread_card_task_id: self.thread_card_task_id.clone(),
             decision_discuss_open: self.decision_discuss_open,
             expanded_previews: cards_state.expanded_previews.clone(),
             inline_plan_view: cards_state.inline_plan_view.clone(),
@@ -271,6 +288,7 @@ impl AppState {
         let artifacts_state = &self.features.artifacts;
         let artifacts = ArtifactsSnapshot {
             rail: artifacts_state.rail,
+            zoom: artifacts_state.zoom,
             artifact_view_mode: self.artifact_view_mode,
             design: DesignSnapshot {
                 artifact_id: artifacts_state.design.artifact_id.clone(),
@@ -280,10 +298,14 @@ impl AppState {
                 variant: artifacts_state.design.variant.clone(),
             },
             documents: ArtifactDocumentSnapshot {
+                modes: artifacts_state.documents.modes.clone(),
+                comments_toggled: artifacts_state.documents.comments_toggled.clone(),
                 selected_comment: artifacts_state.documents.selected_comment.clone(),
                 comment_filter: artifacts_state.documents.comment_filter,
                 quote: artifacts_state.documents.quote.clone(),
                 editing_comment: artifacts_state.documents.editing_comment.clone(),
+                side_chat: artifacts_state.documents.side_chat.clone(),
+                history_open: artifacts_state.documents.history_open.clone(),
                 quotes: artifacts_state.documents.quotes.clone(),
                 view_base: artifacts_state.documents.view_base,
             },
@@ -355,6 +377,8 @@ impl AppState {
         };
         self.composer_text = text.launcher;
         self.discuss_input_text = text.discussion;
+        self.settings_search = text.settings_search.clone();
+        self.settings_search_text = text.settings_search;
         self.features.shell.fields.extend(text.fields);
         self.features.chats.drafts.extend(text.chats);
         self.features.inspector.drafts.extend(text.threads);
@@ -388,7 +412,34 @@ impl AppState {
     }
 
     pub fn restore_screen(&mut self, restart: &RestartState) {
+        let mut restored_plan_step = None;
+        if let Some(cards) = decode_section::<CardsSnapshot>(restart.cards.as_ref(), "cards") {
+            restored_plan_step = Some(cards.plan_step);
+            self.plan_step = cards.plan_step;
+            self.selected_options = cards.selected_options;
+            self.selected_audit_suggestions = cards.selected_audit_suggestions;
+            self.audit_target_project_override = cards.audit_target_project_override;
+            self.card_autonomy_overrides = cards.card_autonomy_overrides;
+            self.dismissed_deck_keys = cards.dismissed_deck_keys;
+            self.blocked_card_task_id = cards.blocked_card_task_id;
+            self.thread_card_task_id = cards.thread_card_task_id;
+            self.decision_discuss_open = cards.decision_discuss_open;
+            let cards_state = &mut self.features.cards;
+            cards_state.expanded_previews = cards.expanded_previews;
+            cards_state.inline_plan_view = cards.inline_plan_view;
+            cards_state.expanded_diff_blocks = cards.expanded_diff_blocks;
+            cards_state.open_plan_reply = cards.open_plan_reply;
+            cards_state.side_plan = cards.side_plan;
+            cards_state.plan_edit = cards.plan_edit;
+            cards_state.results.picks = cards.results_picks;
+            cards_state.results.comparing = cards.results_comparing;
+            self.features.chats.active_plan_side_chat = cards.active_plan_side_chat;
+            self.features.chats.active_artifact_side_chat = cards.active_artifact_side_chat;
+        }
         if let Some(screen) = decode_section::<Screen>(restart.screen.as_ref(), "screen") {
+            if let Some(mode) = screen.canvas_mode {
+                self.canvas_mode = mode;
+            }
             self.selected_project = screen.project;
             self.features.chats.standalone_open = screen.standalone;
             let cards = self.deck_cards();
@@ -398,9 +449,13 @@ impl AppState {
             {
                 self.selected_deck_index = index;
             }
+            self.selected_task_id = screen
+                .selected_task_id
+                .filter(|id| self.task_by_id(id).is_some())
+                .or_else(|| self.selected_deck_card().map(|c| c.task_id))
+                .or_else(|| self.tasks.first().map(|t| t.id.clone()));
             match screen.inspector {
                 Some((task_id, tab)) if self.task_by_id(&task_id).is_some() => {
-                    self.features.artifacts.open = screen.artifact;
                     self.restore_action(UiAction::OpenInspector { task_id, tab });
                 }
                 _ => self.restore_action(UiAction::CloseInspector),
@@ -418,34 +473,19 @@ impl AppState {
             if let Some(chat_id) = screen.standalone_chat.filter(|_| screen.standalone) {
                 self.restore_action(UiAction::SelectStandaloneChat(chat_id));
             }
+            if let Some(step) = restored_plan_step {
+                self.plan_step = step;
+            }
             self.linear_pane_open = screen.linear;
             self.slack_panel_open = screen.slack;
             if let Some(query) = screen.search {
                 self.open_search();
                 self.set_search_query(query);
             }
+            if let Some(artifact_id) = screen.artifact {
+                self.restore_action(ArtifactsAction::Open(artifact_id).into());
+            }
             self.active_input = screen.typing_in;
-        }
-        if let Some(cards) = decode_section::<CardsSnapshot>(restart.cards.as_ref(), "cards") {
-            self.plan_step = cards.plan_step;
-            self.selected_options = cards.selected_options;
-            self.selected_audit_suggestions = cards.selected_audit_suggestions;
-            self.audit_target_project_override = cards.audit_target_project_override;
-            self.card_autonomy_overrides = cards.card_autonomy_overrides;
-            self.dismissed_deck_keys = cards.dismissed_deck_keys;
-            self.blocked_card_task_id = cards.blocked_card_task_id;
-            self.decision_discuss_open = cards.decision_discuss_open;
-            let cards_state = &mut self.features.cards;
-            cards_state.expanded_previews = cards.expanded_previews;
-            cards_state.inline_plan_view = cards.inline_plan_view;
-            cards_state.expanded_diff_blocks = cards.expanded_diff_blocks;
-            cards_state.open_plan_reply = cards.open_plan_reply;
-            cards_state.side_plan = cards.side_plan;
-            cards_state.plan_edit = cards.plan_edit;
-            cards_state.results.picks = cards.results_picks;
-            cards_state.results.comparing = cards.results_comparing;
-            self.features.chats.active_plan_side_chat = cards.active_plan_side_chat;
-            self.features.chats.active_artifact_side_chat = cards.active_artifact_side_chat;
         }
         if let Some(artifacts) =
             decode_section::<ArtifactsSnapshot>(restart.artifacts.as_ref(), "artifacts")
@@ -453,21 +493,41 @@ impl AppState {
             self.artifact_view_mode = artifacts.artifact_view_mode;
             let artifacts_state = &mut self.features.artifacts;
             artifacts_state.rail = artifacts.rail;
+            artifacts_state.zoom = artifacts.zoom;
             artifacts_state.design.artifact_id = artifacts.design.artifact_id;
             artifacts_state.design.viewport = artifacts.design.viewport;
             artifacts_state.design.annotate = artifacts.design.annotate;
             artifacts_state.design.live_edit = artifacts.design.live_edit;
             artifacts_state.design.variant = artifacts.design.variant;
             artifacts_state.design.ready = false;
+            artifacts_state.documents.modes = artifacts.documents.modes;
+            artifacts_state.documents.comments_toggled = artifacts.documents.comments_toggled;
             artifacts_state.documents.selected_comment = artifacts.documents.selected_comment;
             artifacts_state.documents.comment_filter = artifacts.documents.comment_filter;
             artifacts_state.documents.quote = artifacts.documents.quote;
             artifacts_state.documents.editing_comment = artifacts.documents.editing_comment;
+            artifacts_state.documents.side_chat = artifacts.documents.side_chat;
+            artifacts_state.documents.history_open = artifacts.documents.history_open;
             artifacts_state.documents.quotes = artifacts.documents.quotes;
             artifacts_state.documents.view_base = artifacts.documents.view_base;
             artifacts_state.image_compare = artifacts.image_compare;
             artifacts_state.test_results = artifacts.test_results;
             self.features.shell.lightbox = artifacts.lightbox;
+            if self.connection.is_live() {
+                let open_id = self.features.artifacts.open.clone();
+                let side_chat_artifacts: Vec<String> = self
+                    .features
+                    .artifacts
+                    .documents
+                    .side_chat
+                    .keys()
+                    .filter(|id| open_id.as_deref() != Some(id.as_str()))
+                    .cloned()
+                    .collect();
+                for artifact_id in side_chat_artifacts {
+                    self.enqueue(ArtifactCommand::ListSideChats { artifact_id });
+                }
+            }
         }
         if let Some(workspace) =
             decode_section::<WorkspaceSnapshot>(restart.workspace.as_ref(), "workspace")
@@ -480,6 +540,10 @@ impl AppState {
                 line_end: file.line_end,
                 file: None,
             });
+            if self.features.inspector.open_file.is_some() {
+                let effect = self.read_linked_file();
+                self.pending_effects.extend(effect);
+            }
             self.inspector_dialogue_expanded = workspace.inspector_dialogue_expanded;
             self.features.inspector.loop_output_open = workspace.loop_output_open;
             self.features.diff = workspace.diff;
@@ -525,6 +589,14 @@ impl AppState {
             self.features.slack.open = nav.slack_open;
             self.features.slack.watch_open = nav.slack_watch_open;
             self.orbit_focused_planet = nav.orbit_focused_planet;
+        }
+        self.features.cards.viewed_card = None;
+        self.card_inputs_for = None;
+        self.inspector_input_for = None;
+        self.reconcile_card_inputs();
+        if self.decision_discuss_open {
+            let effect = self.load_discussion();
+            self.pending_effects.extend(effect);
         }
         self.drain_queue();
         self.bump_rev();
