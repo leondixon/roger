@@ -103,6 +103,7 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         }
         DeckCardKind::McpSetup
         | DeckCardKind::WorkerPair
+        | DeckCardKind::VaultSecret
         | DeckCardKind::Permission
         | DeckCardKind::Approval
         | DeckCardKind::Failed

@@ -30,7 +30,7 @@ pub use artifacts::{
 pub use canvas::CanvasAction;
 pub use cards::{
     ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, McpCardAction, McpEditing,
-    PermissionTier, ResultsAction, SidePlanView, WorkerPairCardAction,
+    PermissionTier, ResultsAction, SidePlanView, VaultCardAction, WorkerPairCardAction,
 };
 pub use chats::{ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;

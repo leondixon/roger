@@ -59,6 +59,8 @@ const ENTRIES: &[Entry] = &[
     entry!("workers-install", Workers, "Quick install on macOS (Tailscale)", "Install roger-backend on a remote Apple Silicon Mac with one command and initialize it as a worker.", "workers install curl script macos apple silicon arm64 tailscale init"),
     entry!("linear-key", Integrations, "Linear API key", "Lets agents search, comment on, and update issues (approval gated).", "linear api key token credentials secret"),
     entry!("slack-token", Integrations, "Slack user token", "Lets agents read your channels and DMs, and post as you (approval gated).", "slack user bot token xoxp xoxb credentials secret"),
+    entry!("vault-token", Integrations, "Bitwarden access token", "Machine account access token for Bitwarden Secrets Manager (bws). Stored locally and never exposed to agents.", "bitwarden vault bws access token secret credentials"),
+    entry!("vault-project", Integrations, "Default Bitwarden project ID", "Default Bitwarden Secrets Manager project UUID used when storing new secrets.", "bitwarden vault bws project id uuid default"),
     entry!("integration-status", Integrations, "Integration status", "Whether Linear, Slack, and the browser tool are ready to use.", "linear slack browser playwright configured connected screenshot"),
 ];
 

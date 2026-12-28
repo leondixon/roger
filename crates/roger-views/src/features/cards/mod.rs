@@ -26,6 +26,7 @@ mod thread;
 mod thumbnails;
 mod ticket;
 mod unblocked;
+mod vault;
 mod worker_pair;
 
 pub(crate) use deck::{active_card_max_width, build_card_deck_stage};

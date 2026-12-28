@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 mod hold;
 mod mcp;
 mod results;
+mod vault;
 mod worker_pair;
 pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
+pub use vault::VaultCardAction;
 pub use worker_pair::WorkerPairCardAction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +154,10 @@ pub enum CardsAction {
     WorkerPair {
         card_id: String,
         action: WorkerPairCardAction,
+    },
+    Vault {
+        card_id: String,
+        action: VaultCardAction,
     },
     UpdatePlan(String),
     SetBuildModel {
