@@ -603,6 +603,7 @@ impl AppState {
                 };
                 self.selected_task_id = Some(task_id.clone());
                 self.inspector_task_id = Some(task_id.clone());
+                self.paused_card_task_id = None;
                 self.inspector_tab = effective_tab;
                 self.inspector_dialogue_expanded = false;
                 self.active_input = TextInputTarget::Inspector;
@@ -853,6 +854,8 @@ impl AppState {
                     self.active_input = TextInputTarget::Launcher;
                     self.edit_prefs(|prefs| prefs.setup_seen = true);
                     return self.complete_onboarding();
+                } else if self.paused_card_task().is_some() {
+                    self.paused_card_task_id = None;
                 } else if self.inspector_open() {
                     self.features.inspector.open_file = None;
                     self.inspector_task_id = None;
