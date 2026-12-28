@@ -1,7 +1,7 @@
 use super::artifacts::build_plan_artifact_stage_content;
 use super::catch_up::catch_up_block;
 use super::deck::{
-    build_card_head, card_relations, deck_insets, deck_max_width, plan_side_chat,
+    build_card_head, card_relations, plan_side_chat, side_chat_fit,
     short_ticket_label,
 };
 use super::hold::hold_buttons;
@@ -380,9 +380,7 @@ pub(super) fn build_plan_card(
     let Some(chat) = side else {
         return base;
     };
-    let (_, right, canvas_w) = deck_insets(ctx, true);
-    let width = deck_max_width(ctx, false, true).min(canvas_w - right * 2.0);
-    beside_side_chat(ctx, base, above_plan, chat, width)
+    beside_side_chat(ctx, base, above_plan, chat, &side_chat_fit(ctx, chat))
 }
 
 fn plan_question_discuss_button(

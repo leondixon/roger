@@ -10,7 +10,7 @@ use super::mcp::build_mcp_setup_card;
 use super::note::make_card_text_selectable;
 use super::permission::build_permission_card;
 use super::plan::build_plan_card;
-use super::plan_side_chats::shown_side_chat;
+use super::plan_side_chats::{shown_side_chat, side_chat_content_width, STACK_BELOW};
 use super::reply::build_reply_card;
 use super::results::build_results_card;
 use super::review::build_review_card;
@@ -48,8 +48,15 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
     };
     let active_card = cards.get(active_idx);
     let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
-    let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
-    let target_width = deck_max_width(ctx, wide, compare_wide);
+    let fit = active_card
+        .and_then(|card| plan_side_chat(ctx, card))
+        .map(|chat| side_chat_fit(ctx, chat));
+    let (left_inset, right_inset, canvas_w) = fit
+        .as_ref()
+        .map_or_else(|| deck_insets(ctx, compare_wide), |fit| fit.insets);
+    let target_width = fit
+        .as_ref()
+        .map_or_else(|| deck_max_width(ctx, wide, compare_wide), |fit| fit.card_w);
     let animated_width = ctx.ui.motion.value("deck-shell-width", target_width);
     let mut deck_shell_style = LayoutStyle::column()
         .w_full()
@@ -129,7 +136,56 @@ pub(crate) fn active_card_max_width(ctx: &RenderCtx<'_>) -> f32 {
         .min(max_w)
 }
 
+const SIDE_PLAN_MIN: f32 = 480.0;
+const SIDE_CHAT_MIN: f32 = 350.0;
+const SIDE_CHAT_RESTING_MAX: f32 = 450.0;
+
+pub(super) struct SideChatFit {
+    pub card_w: f32,
+    pub side_w: f32,
+    pub stacked: bool,
+    insets: (f32, f32, f32),
+}
+
+pub(super) fn side_chat_fit(ctx: &RenderCtx<'_>, chat: &OrchPlanSideChat) -> SideChatFit {
+    let cap = deck_max_width(ctx, false, true);
+    let resting_insets = deck_insets(ctx, true);
+    let room = |(left, right, canvas_w): (f32, f32, f32)| (canvas_w - left - right).max(280.0);
+    let resting_card = room(resting_insets).min(cap);
+    let stacked = resting_card <= STACK_BELOW;
+    let resting_side = if stacked {
+        resting_card
+    } else {
+        (resting_card * 0.38).clamp(SIDE_CHAT_MIN, SIDE_CHAT_RESTING_MAX)
+    };
+    let need = side_chat_content_width(ctx, chat);
+    let (mut card_w, mut insets) = (resting_card, resting_insets);
+    if need > resting_side {
+        let wanted = resting_card + need - resting_side;
+        let grown_insets = insets_around(ctx, wanted);
+        let grown = room(grown_insets).min(wanted);
+        if grown > resting_card {
+            (card_w, insets) = (grown, grown_insets);
+        }
+    }
+    let side_w = if stacked {
+        card_w
+    } else {
+        need.min(card_w - SIDE_PLAN_MIN - 1.0).max(resting_side)
+    };
+    SideChatFit {
+        card_w,
+        side_w,
+        stacked,
+        insets,
+    }
+}
+
 pub(super) fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
+    insets_around(ctx, if compare_wide { 1240.0 } else { 680.0 })
+}
+
+fn insets_around(ctx: &RenderCtx<'_>, card_max_w: f32) -> (f32, f32, f32) {
     let canvas_w = (ctx.viewport.width - 12.0).max(320.0);
     let dock_open = crate::features::dock::is_expanded(ctx);
     let elevated_dock = ctx.state.threads_dock_view != ThreadsDockView::Recent;
@@ -162,7 +218,6 @@ pub(super) fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32,
     };
     let right_clear = dock_clearance(right_dock_w);
     let left_clear = dock_clearance(left_dock_w);
-    let card_max_w = if compare_wide { 1240.0 } else { 680.0 };
     let mirror = |side: f32, other: f32| -> f32 {
         side.max(other.min((canvas_w - card_max_w - other).floor()))
     };

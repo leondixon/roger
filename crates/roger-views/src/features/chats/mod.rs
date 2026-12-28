@@ -12,3 +12,4 @@ pub use thread_proposal::thread_proposal_list;
 pub use toolbar::{card_passage_region, quote_actions, selection_toolbar, INSPECTOR_PASSAGE};
 pub(crate) use transcript::interrupted;
 pub use transcript::{transcript, Entry, Kind, Transcript};
+pub(crate) use transcript::TRANSCRIPT_SIDE;
