@@ -801,11 +801,15 @@ fn resolve_npm_binary(cfg: Option<&AgentConfig>, settings: &AppSettings) -> Opti
             }
         }
     }
-    let mut fallbacks = vec![
-        PathBuf::from("/opt/homebrew/bin/npm"),
-        PathBuf::from("/usr/local/bin/npm"),
-    ];
+    let mut fallbacks = Vec::new();
+    #[cfg(target_os = "macos")]
+    fallbacks.push(PathBuf::from("/opt/homebrew/bin/npm"));
+    fallbacks.push(PathBuf::from("/usr/local/bin/npm"));
+    fallbacks.push(PathBuf::from("/usr/bin/npm"));
     if let Some(home) = dirs::home_dir() {
+        fallbacks.push(home.join(".local/bin/npm"));
+        fallbacks.push(home.join(".bun/bin/npm"));
+        fallbacks.push(home.join(".cargo/bin/npm"));
         fallbacks.push(home.join(".nvm/current/bin/npm"));
         fallbacks.push(home.join(".volta/bin/npm"));
     }

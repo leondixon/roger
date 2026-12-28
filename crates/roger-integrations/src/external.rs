@@ -12,12 +12,16 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use uuid::Uuid;
 
 const PLAYWRIGHT_READY_MARKER: &str = ".chromium-ready";
+const BROWSER_CAPTURE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+static BROWSER_CAPTURE_AVAILABILITY_CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> =
+    OnceLock::new();
 
 pub use roger_protocol::{
     ExternalServiceStatus, LinearComment, LinearIssueAssignee, LinearIssueRelation,
@@ -507,6 +511,148 @@ fn managed_playwright_binary(data_dir: &Path) -> PathBuf {
         .join("node_modules")
         .join(".bin")
         .join("playwright")
+}
+
+fn find_system_chromium() -> Option<PathBuf> {
+    for candidate in ["chromium", "chromium-browser", "google-chrome"] {
+        if let Some(path) = find_executable_in_augmented_path(candidate) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+async fn playwright_screenshot_with_executable(
+    pw: &Path,
+    chromium_path: &Path,
+    url: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    let runtime = find_executable_in_augmented_path("node")
+        .or_else(|| find_executable_in_augmented_path("bun"))
+        .ok_or_else(|| "Neither node nor bun found on PATH".to_string())?;
+    let script = r#"
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.ROGER_CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage();
+    await page.goto(process.env.ROGER_CAPTURE_URL, { waitUntil: 'load' });
+    await page.screenshot({ path: process.env.ROGER_CAPTURE_DEST });
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+    let mut cmd = Command::new(&runtime);
+    cmd.arg("-e")
+        .arg(script)
+        .env("PATH", augmented_path_os())
+        .env("ROGER_CHROMIUM_PATH", chromium_path)
+        .env("ROGER_CAPTURE_URL", url)
+        .env("ROGER_CAPTURE_DEST", dest)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(node_modules) = pw.parent().and_then(Path::parent) {
+        if node_modules.file_name().and_then(|n| n.to_str()) == Some("node_modules") {
+            let node_path = match env::var_os("NODE_PATH") {
+                Some(existing) if !existing.is_empty() => {
+                    let mut combined = node_modules.as_os_str().to_os_string();
+                    combined.push(":");
+                    combined.push(existing);
+                    combined
+                }
+                _ => node_modules.as_os_str().to_os_string(),
+            };
+            cmd.env("NODE_PATH", node_path);
+        }
+    }
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "system chromium screenshot timed out after 30s".to_string())?
+        .map_err(|e| format!("failed to launch system chromium via playwright: {e}"))?;
+    if out.status.success() && dest.is_file() {
+        Ok(())
+    } else {
+        Err(summarize_command_error("playwright system chromium", &out))
+    }
+}
+
+fn has_bundled_playwright_chromium(data_dirs: &[PathBuf]) -> bool {
+    for dir in data_dirs {
+        if managed_playwright_dir(dir).join(PLAYWRIGHT_READY_MARKER).is_file() {
+            return true;
+        }
+    }
+    let mut cache_dirs = Vec::new();
+    if let Some(custom) = env_non_empty("PLAYWRIGHT_BROWSERS_PATH") {
+        cache_dirs.push(PathBuf::from(custom));
+    }
+    if let Some(cache) = dirs::cache_dir() {
+        cache_dirs.push(cache.join("ms-playwright"));
+    }
+    if let Some(home) = dirs::home_dir() {
+        cache_dirs.push(home.join(".cache").join("ms-playwright"));
+        cache_dirs.push(home.join("Library").join("Caches").join("ms-playwright"));
+    }
+    for dir in cache_dirs {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("chromium"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn check_browser_capture_available() -> bool {
+    let has_js_runtime = find_executable_in_augmented_path("node").is_some()
+        || find_executable_in_augmented_path("bun").is_some();
+    if !has_js_runtime {
+        return false;
+    }
+
+    let mut data_dirs = Vec::new();
+    if let Some(base) = dirs::data_dir() {
+        data_dirs.push(base.join("Clankers"));
+        data_dirs.push(base.join("roger-worker"));
+    }
+    let has_playwright = data_dirs
+        .iter()
+        .any(|dir| find_playwright_binary(Some(dir)).is_some())
+        || find_playwright_binary(None).is_some();
+    if !has_playwright {
+        return false;
+    }
+
+    has_bundled_playwright_chromium(&data_dirs) || find_system_chromium().is_some()
+}
+
+pub fn is_browser_capture_available() -> bool {
+    let cache = BROWSER_CAPTURE_AVAILABILITY_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((captured_at, available)) = *guard {
+            if captured_at.elapsed() < BROWSER_CAPTURE_CACHE_TTL {
+                return available;
+            }
+        }
+    }
+    let available = check_browser_capture_available();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), available));
+    }
+    available
 }
 
 fn find_playwright_binary(data_dir: Option<&Path>) -> Option<PathBuf> {
@@ -1407,10 +1553,21 @@ impl ExternalIntegrations {
             .map_err(|_| "playwright screenshot timed out after 30s".to_string())?
             .map_err(|e| format!("failed to start playwright ({}): {e}", pw.display()))?;
         if out.status.success() && dest.is_file() {
-            Ok(())
-        } else {
-            Err(summarize_command_error("playwright screenshot", &out))
+            return Ok(());
         }
+        let primary_err = summarize_command_error("playwright screenshot", &out);
+
+        #[cfg(target_os = "linux")]
+        if let Some(chromium_path) = find_system_chromium() {
+            if playwright_screenshot_with_executable(&pw, &chromium_path, url, dest)
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
+        Err(primary_err)
     }
 
     pub async fn capture_browser_screenshot(

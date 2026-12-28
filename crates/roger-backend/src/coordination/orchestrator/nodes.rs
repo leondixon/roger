@@ -615,7 +615,8 @@ impl WorkerNodeManager {
             });
 
             if node.auto_sync_configs {
-                let hub_hash = Self::hub_config_hash(&state);
+                let hub_hash =
+                    Self::hub_config_hash_for_worker(&state, node.capabilities.os.as_deref());
                 if node.synced_config_hash.as_deref() != Some(hub_hash.as_str()) {
                     let mgr = self.clone();
                     let st = state.clone();
@@ -1072,6 +1073,97 @@ impl WorkerNodeManager {
         }
     }
 
+    async fn pull_staged_media_file(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        task_id: &str,
+        worker_path: &str,
+        expected_sha256: &str,
+        dest: &Path,
+    ) -> Result<(), String> {
+        const MAX_PULL_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Unknown worker node '{node_id}'"))?;
+        let token = self.load_node_token(state, &node)?;
+        let mut url = reqwest::Url::parse(&format!(
+            "{}/worker/tasks/{task_id}/media",
+            node.tailscale_url
+        ))
+        .map_err(|e| format!("Invalid worker media URL: {e}"))?;
+        url.query_pairs_mut().append_pair("path", worker_path);
+
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to pull staged media from worker: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Worker media pull returned HTTP {}", resp.status()));
+        }
+
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("Failed to create artifact media directory: {e}"))?;
+        }
+        let mut out_file = tokio::fs::File::create(dest)
+            .await
+            .map_err(|e| format!("Failed to create staged media file: {e}"))?;
+
+        let mut stream = resp.bytes_stream();
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut written: u64 = 0;
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(out_file);
+                    let _ = tokio::fs::remove_file(dest).await;
+                    return Err(format!("Error streaming media from worker: {e}"));
+                }
+            };
+            written = written.saturating_add(chunk.len() as u64);
+            if written > MAX_PULL_MEDIA_BYTES {
+                drop(out_file);
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err("Worker media file exceeds 512 MiB limit".to_string());
+            }
+            ctx.update(&chunk);
+            if let Err(e) = out_file.write_all(&chunk).await {
+                drop(out_file);
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err(format!("Failed writing staged media file: {e}"));
+            }
+        }
+        if let Err(e) = out_file.flush().await {
+            drop(out_file);
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err(format!("Failed flushing staged media file: {e}"));
+        }
+        drop(out_file);
+
+        let digest = ctx.finish();
+        let mut actual_sha = String::with_capacity(digest.as_ref().len() * 2);
+        for b in digest.as_ref() {
+            use std::fmt::Write;
+            let _ = write!(&mut actual_sha, "{b:02x}");
+        }
+        if !actual_sha.eq_ignore_ascii_case(expected_sha256.trim()) {
+            let _ = tokio::fs::remove_file(dest).await;
+            return Err(format!(
+                "SHA-256 mismatch for staged media '{worker_path}': expected {expected_sha256}, got {actual_sha}"
+            ));
+        }
+        Ok(())
+    }
+
     #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     async fn handle_tunneled_mcp_request(
         &self,
@@ -1084,25 +1176,6 @@ impl WorkerNodeManager {
         body: String,
         staged_files: Vec<StagedMediaFile>,
     ) {
-        let rewritten_body = if staged_files.is_empty() {
-            body
-        } else {
-            let mut replacements = HashMap::new();
-            for file in staged_files {
-                let sanitized = sanitize_staged_filename(&file.filename);
-                let dest = state
-                    .db
-                    .artifact_media_dir
-                    .join(format!("worker-{}-{sanitized}", Uuid::new_v4()));
-                if let Ok(bytes) = B64_STANDARD.decode(file.content_b64.trim()) {
-                    if std::fs::write(&dest, bytes).is_ok() {
-                        replacements.insert(file.worker_path, dest.to_string_lossy().to_string());
-                    }
-                }
-            }
-            rewrite_json_paths(&body, &replacements)
-        };
-
         let Some(token_info) = state.session_tokens.lookup(&bearer_token) else {
             let _ = self
                 .send_frame(
@@ -1117,6 +1190,57 @@ impl WorkerNodeManager {
                 )
                 .await;
             return;
+        };
+
+        let rewritten_body = if staged_files.is_empty() {
+            body
+        } else {
+            let mut replacements = HashMap::new();
+            for file in staged_files {
+                let sanitized = sanitize_staged_filename(&file.filename);
+                let dest = state
+                    .db
+                    .artifact_media_dir
+                    .join(format!("worker-{}-{sanitized}", Uuid::new_v4()));
+                if !file.content_b64.trim().is_empty() {
+                    if let Ok(bytes) = B64_STANDARD.decode(file.content_b64.trim()) {
+                        if std::fs::write(&dest, bytes).is_ok() {
+                            replacements
+                                .insert(file.worker_path, dest.to_string_lossy().to_string());
+                        }
+                    }
+                } else if let Some(expected_sha) =
+                    file.sha256.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    let pull_task_id = file.task_id.as_deref().unwrap_or(&token_info.chat_id);
+                    if let Err(err) = self
+                        .pull_staged_media_file(
+                            &state,
+                            &node_id,
+                            pull_task_id,
+                            &file.worker_path,
+                            expected_sha,
+                            &dest,
+                        )
+                        .await
+                    {
+                        let _ = self
+                            .send_frame(
+                                &node_id,
+                                HubToWorkerFrame::McpHttpResponse {
+                                    req_id,
+                                    status: StatusCode::BAD_GATEWAY.as_u16(),
+                                    headers: json_content_type_headers(),
+                                    body: serde_json::json!({ "error": err }).to_string(),
+                                },
+                            )
+                            .await;
+                        return;
+                    }
+                    replacements.insert(file.worker_path, dest.to_string_lossy().to_string());
+                }
+            }
+            rewrite_json_paths(&body, &replacements)
         };
 
         let (path, query) = match path_and_query.split_once('?') {
@@ -1235,6 +1359,14 @@ impl WorkerNodeManager {
         state: &AppState,
         include_mcp_secrets: bool,
     ) -> Result<WorkerConfigSyncBundle, String> {
+        Self::build_hub_config_bundle_for_worker(state, include_mcp_secrets, None)
+    }
+
+    pub fn build_hub_config_bundle_for_worker(
+        state: &AppState,
+        include_mcp_secrets: bool,
+        worker_os: Option<&str>,
+    ) -> Result<WorkerConfigSyncBundle, String> {
         let mcp_servers = state.mcp.list();
         let mcp_secrets = if include_mcp_secrets {
             state.mcp.secrets().export_prefix(MCP_SECRET_PREFIX)?
@@ -1243,7 +1375,11 @@ impl WorkerNodeManager {
         };
         let agents = state.agents.list();
         let app_settings = state.db.get_settings().unwrap_or_default();
-        let settings = WorkerSyncedSettings::from_app_settings(&app_settings);
+        let mut settings = WorkerSyncedSettings::from_app_settings(&app_settings);
+        if is_cross_os(worker_os) {
+            settings.claude_cli_path.clear();
+            settings.antigravity_cli_path.clear();
+        }
         let config_hash = compute_config_hash(&mcp_servers, &mcp_secrets, &agents, &settings);
         Ok(WorkerConfigSyncBundle {
             config_hash,
@@ -1261,8 +1397,14 @@ impl WorkerNodeManager {
             .unwrap_or_default()
     }
 
+    pub fn hub_config_hash_for_worker(state: &AppState, worker_os: Option<&str>) -> String {
+        Self::build_hub_config_bundle_for_worker(state, true, worker_os)
+            .map(|b| b.config_hash)
+            .unwrap_or_default()
+    }
+
     pub fn view_for_record(&self, state: &AppState, rec: WorkerNodeRecord) -> WorkerNodeView {
-        let hub_hash = Self::hub_config_hash(state);
+        let hub_hash = Self::hub_config_hash_for_worker(state, rec.capabilities.os.as_deref());
         let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
         self.view_for_record_with_hash(rec, hub_hash_opt)
     }
@@ -1283,12 +1425,28 @@ impl WorkerNodeManager {
     }
 
     pub fn list_views(&self, state: &AppState) -> Result<Vec<WorkerNodeView>, String> {
-        let hub_hash = Self::hub_config_hash(state);
-        let hub_hash_opt = (!hub_hash.is_empty()).then_some(hub_hash);
+        let same_os_hash = Self::hub_config_hash(state);
+        let same_os_opt = (!same_os_hash.is_empty()).then_some(same_os_hash);
+        let mut cross_os_opt: Option<Option<String>> = None;
         let records = state.db.list_worker_nodes()?;
         Ok(records
             .into_iter()
-            .map(|r| self.view_for_record_with_hash(r, hub_hash_opt.clone()))
+            .map(|r| {
+                let hash_opt = if is_cross_os(r.capabilities.os.as_deref()) {
+                    cross_os_opt
+                        .get_or_insert_with(|| {
+                            let h = Self::hub_config_hash_for_worker(
+                                state,
+                                r.capabilities.os.as_deref(),
+                            );
+                            (!h.is_empty()).then_some(h)
+                        })
+                        .clone()
+                } else {
+                    same_os_opt.clone()
+                };
+                self.view_for_record_with_hash(r, hash_opt)
+            })
             .collect())
     }
 
@@ -1602,7 +1760,8 @@ impl WorkerNodeManager {
         hub_build: &WorkerHubBuildInfo,
         mismatch: WorkerMismatchKind,
     ) -> bool {
-        let target_build = hub_build.build_id.as_deref();
+        let wanted_build = self_update::wanted_build_id(&rec.capabilities, hub_build);
+        let target_build = wanted_build.as_deref();
         let can_push = self_update::can_push_binary(&rec.capabilities, hub_build);
         let is_busy = self.is_busy(rec).await;
 
@@ -1697,7 +1856,7 @@ impl WorkerNodeManager {
                 tracker.error = None;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
-                tracker.target_build_id = hub_build.build_id.clone();
+                tracker.target_build_id = wanted_build.clone();
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
@@ -1727,7 +1886,10 @@ impl WorkerNodeManager {
         }
     }
 
-    async fn read_build_for_update(&self) -> Result<(Vec<u8>, String), String> {
+    async fn read_build_for_update(
+        &self,
+        caps: &WorkerCapabilities,
+    ) -> Result<(Vec<u8>, String), String> {
         #[cfg(test)]
         {
             if let Some(reader) = self
@@ -1739,7 +1901,8 @@ impl WorkerNodeManager {
                 return reader();
             }
         }
-        tokio::task::spawn_blocking(self_update::read_own_build)
+        let caps = caps.clone();
+        tokio::task::spawn_blocking(move || self_update::read_build_for_worker(&caps))
             .await
             .map_err(|e| format!("Reading this build failed: {e}"))?
     }
@@ -1773,6 +1936,7 @@ impl WorkerNodeManager {
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         let hub_build = self_update::hub_build_info();
+        let wanted_build = self_update::wanted_build_id(&node.capabilities, &hub_build);
 
         if manual {
             {
@@ -1781,7 +1945,7 @@ impl WorkerNodeManager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let (tracker, _) =
-                    ensure_tracker_for_build(&mut guard, node_id, hub_build.build_id.as_deref());
+                    ensure_tracker_for_build(&mut guard, node_id, wanted_build.as_deref());
                 if tracker.state == WorkerUpdateState::Uploading {
                     return Err(format!("An update is already uploading to {}.", node.name));
                 }
@@ -1803,7 +1967,7 @@ impl WorkerNodeManager {
                     let (tracker, _) = ensure_tracker_for_build(
                         &mut guard,
                         node_id,
-                        hub_build.build_id.as_deref(),
+                        wanted_build.as_deref(),
                     );
                     tracker.state = WorkerUpdateState::Unsupported;
                     tracker.error = Some(reason.clone());
@@ -1819,7 +1983,7 @@ impl WorkerNodeManager {
                 self.record_waiting_for_idle(
                     state,
                     node_id,
-                    hub_build.build_id.as_deref(),
+                    wanted_build.as_deref(),
                     node.auto_sync_configs,
                 );
                 return Err(format!(
@@ -1834,7 +1998,7 @@ impl WorkerNodeManager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let (tracker, _) =
-                    ensure_tracker_for_build(&mut guard, node_id, hub_build.build_id.as_deref());
+                    ensure_tracker_for_build(&mut guard, node_id, wanted_build.as_deref());
                 if tracker.state == WorkerUpdateState::Uploading {
                     return Err(format!("An update is already uploading to {}.", node.name));
                 }
@@ -1842,7 +2006,7 @@ impl WorkerNodeManager {
                 tracker.error = None;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
-                tracker.target_build_id = hub_build.build_id.clone();
+                tracker.target_build_id = wanted_build.clone();
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
@@ -1850,14 +2014,14 @@ impl WorkerNodeManager {
             self.publish_views(state);
         }
 
-        let (bytes, build) = match self.read_build_for_update().await {
+        let (bytes, build) = match self.read_build_for_update(&node.capabilities).await {
             Ok(pair) => pair,
             Err(err) => {
                 let schedule_retry = err != self_update::HUB_REBUILT_ERR;
                 self.record_update_failure(
                     state,
                     node_id,
-                    hub_build.build_id.as_deref(),
+                    wanted_build.as_deref(),
                     err.clone(),
                     schedule_retry,
                 );
@@ -2055,7 +2219,11 @@ impl WorkerNodeManager {
             .db
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
-        let bundle = Self::build_hub_config_bundle(state, include_mcp_secrets)?;
+        let bundle = Self::build_hub_config_bundle_for_worker(
+            state,
+            include_mcp_secrets,
+            node.capabilities.os.as_deref(),
+        )?;
         let ws_result = self.sync_config_via_ws(node_id, bundle.clone()).await;
         let result = match ws_result {
             Ok(res) => res,
@@ -3159,7 +3327,17 @@ fn ensure_tracker_for_build<'a>(
     (entry, changed)
 }
 
+fn is_cross_os(worker_os: Option<&str>) -> bool {
+    worker_os
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|os| !os.eq_ignore_ascii_case(std::env::consts::OS))
+}
+
 fn unsupported_reason(caps: &WorkerCapabilities, hub: &WorkerHubBuildInfo) -> String {
+    if let Some(msg) = self_update::missing_build_message(caps, hub) {
+        return msg;
+    }
     let worker_os = caps.os.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let worker_arch = caps
         .arch
@@ -4160,6 +4338,7 @@ mod tests {
                 hostname: Some(name.to_string()),
                 os: Some("macos".to_string()),
                 arch: Some("arm64".to_string()),
+                target: None,
             },
             telemetry: WorkerTelemetry {
                 cpu_pct,
@@ -5918,6 +6097,7 @@ mod tests {
             hostname: "mini-host".to_string(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
+            target: Some(crate::worker::builds::current_target_triple().to_string()),
             build_id: build_id.map(str::to_string),
             commit: Some("abc1234".to_string()),
             can_self_update,
@@ -6727,6 +6907,104 @@ mod tests {
             )
             .await;
         assert!(state.workers.has_eligible_capacity(&state));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cross_target_missing_linux_build_marks_unsupported_with_message() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
+        insert_worker_in_db(
+            &state,
+            "node_linux",
+            "Linux Box",
+            "http://127.0.0.1:9",
+            "tok",
+            true,
+        );
+
+        let mut hb = make_test_heartbeat(
+            "node_linux",
+            0,
+            Some("linux_old_sha"),
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        hb.os = "linux".to_string();
+        hb.arch = "x86_64".to_string();
+        hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_linux", hb)
+            .await;
+
+        let rec = state.db.get_worker_node("node_linux").unwrap().unwrap();
+        assert_eq!(rec.capabilities.os.as_deref(), Some("linux"));
+        assert_eq!(rec.capabilities.arch.as_deref(), Some("x86_64"));
+        assert_eq!(
+            rec.capabilities.target.as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
+
+        let view = state.workers.view_for_record(&state, rec.clone());
+        assert!(view.update_available);
+        assert_eq!(view.mismatch, Some(WorkerMismatchKind::PlatformMismatch));
+        assert_eq!(view.update_status.state, WorkerUpdateState::Unsupported);
+        assert_eq!(
+            view.update_status.error.as_deref(),
+            Some("This Roger has no Linux build.")
+        );
+
+        let fresh_view = WorkerNodeView::from_record(rec, None);
+        assert_eq!(
+            fresh_view.update_status.state,
+            WorkerUpdateState::Unsupported
+        );
+        assert_eq!(
+            fresh_view.update_status.error.as_deref(),
+            Some("This Roger has no Linux build.")
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cross_os_config_bundle_strips_cli_paths_and_same_os_preserves_them() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(20), Duration::from_millis(100));
+        let mut settings = state.db.get_settings().unwrap();
+        settings.claude_cli_path = "/opt/homebrew/bin/claude".to_string();
+        settings.antigravity_cli_path = "/Users/dev/.local/bin/agy".to_string();
+        state.db.save_settings(&settings).unwrap();
+
+        let same_os = WorkerNodeManager::build_hub_config_bundle_for_worker(
+            &state,
+            false,
+            Some(std::env::consts::OS),
+        )
+        .unwrap();
+        assert_eq!(same_os.settings.claude_cli_path, "/opt/homebrew/bin/claude");
+        assert_eq!(
+            same_os.settings.antigravity_cli_path,
+            "/Users/dev/.local/bin/agy"
+        );
+
+        let other_os = if std::env::consts::OS == "linux" {
+            "macos"
+        } else {
+            "linux"
+        };
+        let cross_os = WorkerNodeManager::build_hub_config_bundle_for_worker(
+            &state,
+            false,
+            Some(other_os),
+        )
+        .unwrap();
+        assert!(cross_os.settings.claude_cli_path.is_empty());
+        assert!(cross_os.settings.antigravity_cli_path.is_empty());
+        assert_ne!(same_os.config_hash, cross_os.config_hash);
 
         let _ = std::fs::remove_dir_all(dir);
     }

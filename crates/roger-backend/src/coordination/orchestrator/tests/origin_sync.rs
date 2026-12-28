@@ -66,6 +66,7 @@ fn insert_online_worker(state: &AppState, id: &str, url: &str) {
             hostname: Some("mock-worker".to_string()),
             os: Some("macos".to_string()),
             arch: Some("arm64".to_string()),
+            target: None,
             commit: None,
             build_profile: None,
             commit_epoch: None,

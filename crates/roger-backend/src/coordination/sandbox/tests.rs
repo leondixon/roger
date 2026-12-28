@@ -4,7 +4,9 @@
 use super::egress::EgressProxy;
 use super::preview::{content_security_policy, inject_client};
 use super::*;
+#[cfg(target_os = "macos")]
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -12,11 +14,13 @@ use tokio::net::{TcpListener, TcpStream};
 
 /// A temp folder for sandbox roots, and a stand-in home folder outside it. The home must not be
 /// under the temp folder, which the profile closes anyway, or blocking it would prove nothing.
+#[cfg(target_os = "macos")]
 struct Scratch {
     dir: PathBuf,
     home: PathBuf,
 }
 
+#[cfg(target_os = "macos")]
 impl Scratch {
     fn new() -> Self {
         let unique = uuid::Uuid::new_v4().simple().to_string();
@@ -68,6 +72,7 @@ impl Scratch {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Scratch {
     fn drop(&mut self) {
         for dir in [&self.dir, &self.home] {
@@ -78,6 +83,7 @@ impl Drop for Scratch {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn built_backend() -> PathBuf {
     std::env::current_exe()
         .unwrap()
@@ -97,6 +103,7 @@ async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
+#[cfg(target_os = "macos")]
 async fn settled(manager: &SandboxManager, id: &str) -> Sandbox {
     eventually("the sandbox has started or failed", || {
         manager
@@ -107,6 +114,7 @@ async fn settled(manager: &SandboxManager, id: &str) -> Sandbox {
     manager.get(id).expect("the sandbox is gone")
 }
 
+#[cfg(target_os = "macos")]
 async fn start(manager: &SandboxManager, artifact_id: &str) -> Sandbox {
     let (sandbox, created) = manager
         .create(artifact_id, AppSettings::default())
@@ -116,6 +124,7 @@ async fn start(manager: &SandboxManager, artifact_id: &str) -> Sandbox {
     sandbox
 }
 
+#[cfg(target_os = "macos")]
 async fn start_ready(manager: &SandboxManager, artifact_id: &str) -> (String, SandboxConnection) {
     let id = start(manager, artifact_id).await.id;
     let sandbox = settled(manager, &id).await;
@@ -124,20 +133,24 @@ async fn start_ready(manager: &SandboxManager, artifact_id: &str) -> (String, Sa
     (id, connection)
 }
 
+#[cfg(target_os = "macos")]
 fn recorded_pid(root: &Path) -> Option<i32> {
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("sandbox.json")).ok()?).ok()?;
     record["pid"].as_i64()?.try_into().ok()
 }
 
+#[cfg(target_os = "macos")]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
 /// A process in a session of its own, so no tree walk or group signal from the sandbox reaches it.
+#[cfg(target_os = "macos")]
 struct Detached(std::process::Child);
 
+#[cfg(target_os = "macos")]
 impl Detached {
     fn sleep_in(dir: &Path) -> Self {
         use std::os::unix::process::CommandExt;
@@ -165,6 +178,7 @@ impl Detached {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Detached {
     fn drop(&mut self) {
         // Already gone unless a test failed.
@@ -315,6 +329,18 @@ async fn the_proxy_reaches_the_model_api_and_nothing_else() {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
     })
     .await;
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn sandboxes_report_unsupported_outside_macos() {
+    let manager = SandboxManager::new();
+    assert_eq!(manager.unsupported_reason(), Some("Sandboxes need macOS."));
+    let result = manager.create("oart_1", AppSettings::default()).await;
+    assert_eq!(
+        result.unwrap_err(),
+        SandboxError::Unsupported("Sandboxes need macOS.")
+    );
 }
 
 #[cfg(target_os = "macos")]

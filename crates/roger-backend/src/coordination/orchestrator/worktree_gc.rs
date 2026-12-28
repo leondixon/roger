@@ -8,17 +8,17 @@ use crate::workspace::git_diff::{self, is_thread_branch, run_git_with_timeout};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(5 * 60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const UNOWNED_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const GIT_TIMEOUT_SECS: u64 = 60;
+#[cfg(not(target_os = "linux"))]
 const LSOF_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(target_os = "macos")]
 const LSOF: &str = "/usr/sbin/lsof";
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const LSOF: &str = "lsof";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -745,14 +745,45 @@ async fn merged_branch(
     }))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn has_live_process_procfs(proc_root: &Path, worktree: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let is_pid = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+        if !is_pid {
+            continue;
+        }
+        if let Ok(cwd) = std::fs::read_link(entry.path().join("cwd")) {
+            if cwd.starts_with(worktree) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+async fn has_live_process(worktree: &Path) -> bool {
+    let worktree = worktree.to_path_buf();
+    tokio::task::spawn_blocking(move || has_live_process_procfs(Path::new("/proc"), &worktree))
+        .await
+        .unwrap_or(true)
+}
+
+#[cfg(not(target_os = "linux"))]
 async fn has_live_process(worktree: &Path) -> bool {
     let mut command = tokio::process::Command::new(LSOF);
     command
         .args(["-a", "-d", "cwd", "-w", "-F", "pn"])
         // why: in other locales lsof escapes non-ASCII paths, which would then not match.
         .env("LC_ALL", "en_US.UTF-8")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let output = match tokio::time::timeout(LSOF_TIMEOUT, command.output()).await {
         Ok(Ok(output)) => output,
@@ -1267,6 +1298,30 @@ mod tests {
         assert!(task_wt.is_dir());
         assert!(chat_wt.is_dir());
         assert!(!orphan_wt.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn procfs_live_process_detects_cwd_inside_worktree() {
+        let tmp = std::env::temp_dir().join(format!("roger-procfs-{}", Uuid::new_v4()));
+        let proc_root = tmp.join("proc");
+        let worktree = tmp.join("wt");
+        let subdir = worktree.join("nested");
+        let other = tmp.join("other");
+        std::fs::create_dir_all(proc_root.join("1234")).unwrap();
+        std::fs::create_dir_all(proc_root.join("self")).unwrap();
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, proc_root.join("1234/cwd")).unwrap();
+        std::os::unix::fs::symlink(&subdir, proc_root.join("self/cwd")).unwrap();
+
+        assert!(!has_live_process_procfs(&proc_root, &worktree));
+
+        std::fs::create_dir_all(proc_root.join("5678")).unwrap();
+        std::os::unix::fs::symlink(&subdir, proc_root.join("5678/cwd")).unwrap();
+        assert!(has_live_process_procfs(&proc_root, &worktree));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

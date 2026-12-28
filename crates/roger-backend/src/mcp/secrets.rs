@@ -323,20 +323,141 @@ mod key_store {
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
+fn resolve_linux_key_path(xdg_config_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(xdg) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(xdg).join("roger").join("mcp_secrets.key"));
+    }
+    home.map(|h| h.join(".config").join("roger").join("mcp_secrets.key"))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn create_file_key(key_path: &Path, key: &str) -> Result<(), String> {
+    if let Some(parent) = key_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("write {}: {e}", key_path.display()))?;
+    }
+    create_private(key_path, key.as_bytes())
+        .map_err(|e| format!("write {}: {e}", key_path.display()))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn load_file_key_with_migration(key_path: &Path, legacy_path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(key_path) {
+        Ok(key) => Ok(Some(key)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if legacy_path == key_path {
+                return Ok(None);
+            }
+            let legacy_key = match std::fs::read_to_string(legacy_path) {
+                Ok(key) => key,
+                Err(le) if le.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(le) => return Err(format!("read {}: {le}", legacy_path.display())),
+            };
+            if let Some(parent) = key_path.parent() {
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    eprintln!(
+                        "[mcp_secrets] failed to create {} during key migration: {err}",
+                        parent.display()
+                    );
+                    return Ok(Some(legacy_key));
+                }
+            }
+            match create_private(key_path, legacy_key.as_bytes()) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(legacy_path);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => {
+                    eprintln!(
+                        "[mcp_secrets] failed to migrate key to {}: {err}",
+                        key_path.display()
+                    );
+                }
+            }
+            Ok(Some(legacy_key))
+        }
+        Err(e) => Err(format!("read {}: {e}", key_path.display())),
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+mod key_store {
+    use std::path::{Path, PathBuf};
+
+    fn key_path(data_dir: &Path) -> PathBuf {
+        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = dirs::home_dir();
+        super::resolve_linux_key_path(xdg.as_deref(), home.as_deref())
+            .unwrap_or_else(|| data_dir.join("mcp_secrets.key"))
+    }
+
+    pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
+        let target = key_path(data_dir);
+        let legacy = data_dir.join("mcp_secrets.key");
+        super::load_file_key_with_migration(&target, &legacy)
+    }
+
+    pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
+        let target = key_path(data_dir);
+        super::create_file_key(&target, key)
+    }
+}
+
+#[cfg(test)]
 mod key_store {
     use std::path::Path;
 
     pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(data_dir.join("mcp_secrets.key")) {
-            Ok(key) => Ok(Some(key)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("read mcp_secrets.key: {e}")),
-        }
+        let path = data_dir.join("mcp_secrets.key");
+        super::load_file_key_with_migration(&path, &path)
     }
 
     pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
-        std::fs::create_dir_all(data_dir)
-            .and_then(|()| super::create_private(&data_dir.join("mcp_secrets.key"), key.as_bytes()))
-            .map_err(|e| format!("write mcp_secrets.key: {e}"))
+        super::create_file_key(&data_dir.join("mcp_secrets.key"), key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_key_path_respects_xdg_config_home_and_falls_back_to_home() {
+        assert_eq!(
+            resolve_linux_key_path(Some("/custom/config"), Some(Path::new("/home/alice"))),
+            Some(PathBuf::from("/custom/config/roger/mcp_secrets.key"))
+        );
+        assert_eq!(
+            resolve_linux_key_path(Some("   "), Some(Path::new("/home/alice"))),
+            Some(PathBuf::from("/home/alice/.config/roger/mcp_secrets.key"))
+        );
+        assert_eq!(
+            resolve_linux_key_path(None, Some(Path::new("/home/alice"))),
+            Some(PathBuf::from("/home/alice/.config/roger/mcp_secrets.key"))
+        );
+        assert_eq!(resolve_linux_key_path(None, None), None);
+    }
+
+    #[test]
+    fn legacy_key_is_migrated_to_config_path() {
+        let tmp = std::env::temp_dir().join(format!("roger-secret-mig-{}", uuid::Uuid::new_v4()));
+        let legacy = tmp.join("data/mcp_secrets.key");
+        let target = tmp.join("config/roger/mcp_secrets.key");
+        create_file_key(&legacy, "secret-key-b64").unwrap();
+
+        let loaded = load_file_key_with_migration(&target, &legacy).unwrap();
+        assert_eq!(loaded.as_deref(), Some("secret-key-b64"));
+        assert!(target.is_file());
+        assert!(!legacy.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "secret-key-b64");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -37,12 +37,15 @@ pub fn resolve_antigravity_cli(settings: &AppSettings) -> Option<PathBuf> {
     if let Some(p) = find_in_path(bin_name) {
         return Some(p);
     }
-    let mut fallbacks = vec![
-        PathBuf::from("/opt/homebrew/bin/agy"),
-        PathBuf::from("/usr/local/bin/agy"),
-    ];
+    let mut fallbacks = Vec::new();
+    #[cfg(target_os = "macos")]
+    fallbacks.push(PathBuf::from("/opt/homebrew/bin/agy"));
+    fallbacks.push(PathBuf::from("/usr/local/bin/agy"));
+    fallbacks.push(PathBuf::from("/usr/bin/agy"));
     if let Some(home) = dirs::home_dir() {
         fallbacks.push(home.join(".local/bin/agy"));
+        fallbacks.push(home.join(".bun/bin/agy"));
+        fallbacks.push(home.join(".cargo/bin/agy"));
         fallbacks.push(home.join(".antigravity/bin/agy"));
         fallbacks.push(home.join(".gemini/antigravity/bin/agy"));
     }
@@ -97,12 +100,15 @@ pub fn resolve_claude_cli(settings: &AppSettings) -> Option<PathBuf> {
     if let Some(p) = find_in_path(bin_name) {
         return Some(p);
     }
-    let mut fallbacks = vec![
-        PathBuf::from("/opt/homebrew/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-    ];
+    let mut fallbacks = Vec::new();
+    #[cfg(target_os = "macos")]
+    fallbacks.push(PathBuf::from("/opt/homebrew/bin/claude"));
+    fallbacks.push(PathBuf::from("/usr/local/bin/claude"));
+    fallbacks.push(PathBuf::from("/usr/bin/claude"));
     if let Some(home) = dirs::home_dir() {
         fallbacks.push(home.join(".local/bin/claude"));
+        fallbacks.push(home.join(".bun/bin/claude"));
+        fallbacks.push(home.join(".cargo/bin/claude"));
         fallbacks.push(home.join(".claude/local/claude"));
     }
     fallbacks.into_iter().find(|c| c.is_file())
@@ -255,13 +261,15 @@ pub(super) fn resolve_claude_acp_command() -> Option<(PathBuf, Vec<String>)> {
         if let Some(p) = find_in_path(name) {
             return Some(p);
         }
-        let mut fallbacks = vec![
-            PathBuf::from("/opt/homebrew/bin").join(name),
-            PathBuf::from("/usr/local/bin").join(name),
-        ];
+        let mut fallbacks = Vec::new();
+        #[cfg(target_os = "macos")]
+        fallbacks.push(PathBuf::from("/opt/homebrew/bin").join(name));
+        fallbacks.push(PathBuf::from("/usr/local/bin").join(name));
+        fallbacks.push(PathBuf::from("/usr/bin").join(name));
         if let Some(home) = dirs::home_dir() {
             fallbacks.push(home.join(".local/bin").join(name));
             fallbacks.push(home.join(".bun/bin").join(name));
+            fallbacks.push(home.join(".cargo/bin").join(name));
         }
         fallbacks.into_iter().find(|p| p.is_file())
     };

@@ -199,7 +199,44 @@ fn pids_with_env(pids: impl Iterator<Item = u32>, entry: &str) -> Vec<u32> {
     .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", test))]
+fn nul_environ_contains(environ: &[u8], entry: &[u8]) -> bool {
+    !entry.is_empty() && environ.split(|&byte| byte == 0).any(|var| var == entry)
+}
+
+#[cfg(target_os = "linux")]
+fn pids_with_env(pids: impl Iterator<Item = u32>, entry: &str) -> Vec<u32> {
+    let target: HashSet<u32> = pids.collect();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let needle = entry.as_bytes();
+    let mut matched = Vec::new();
+    for dir_entry in entries.flatten() {
+        let Some(pid) = dir_entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if !target.contains(&pid) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(dir_entry.path().join("environ")) else {
+            continue;
+        };
+        if nul_environ_contains(&bytes, needle) {
+            matched.push(pid);
+        }
+    }
+    matched
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn pids_with_env(_pids: impl Iterator<Item = u32>, _entry: &str) -> Vec<u32> {
     Vec::new()
 }
@@ -433,6 +470,17 @@ mod tests {
         assert!(!environment_contains(&procargs, b"ROGER_CHAT_ID=en"));
         assert!(!environment_contains(&procargs, b"ROGER_CHAT_ID=argv"));
         assert!(!environment_contains(&procargs, b"ROGER_CHAT_ID=after"));
+    }
+
+    #[test]
+    fn nul_environ_matches_only_exact_entries() {
+        let environ = b"PATH=/usr/bin\0ROGER_CHAT_ID=abc-123\0HOME=/home/user\0";
+        assert!(nul_environ_contains(environ, b"ROGER_CHAT_ID=abc-123"));
+        assert!(nul_environ_contains(environ, b"PATH=/usr/bin"));
+        assert!(!nul_environ_contains(environ, b"ROGER_CHAT_ID=abc-12"));
+        assert!(!nul_environ_contains(environ, b"ROGER_CHAT_ID=abc-1234"));
+        assert!(!nul_environ_contains(environ, b""));
+        assert!(!nul_environ_contains(b"", b"ROGER_CHAT_ID=abc-123"));
     }
 
     #[test]
