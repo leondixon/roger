@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+#[cfg(test)]
 use uuid::Uuid;
 
 const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -107,6 +108,59 @@ async fn run_git_cmd(dir: Option<&Path>, args: &[&str], timeout_secs: u64) -> Re
     Ok(String::from_utf8_lossy(&bytes).to_string())
 }
 
+async fn run_git_with_stdin(
+    dir: Option<&Path>,
+    args: &[&str],
+    stdin_bytes: &[u8],
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = dir {
+        cmd.current_dir(cwd);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
+    let stdin_opt = child.stdin.take();
+    let write_fut = async move {
+        if let Some(mut stdin) = stdin_opt {
+            let res = stdin.write_all(stdin_bytes).await;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+            res
+        } else {
+            Ok(())
+        }
+    };
+    let (write_res, wait_res) = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        async { tokio::join!(write_fut, child.wait_with_output()) },
+    )
+    .await
+    .map_err(|_| "git command timed out".to_string())?;
+    let out = wait_res.map_err(|e| format!("failed to run git: {e}"))?;
+    if out.status.success() {
+        if let Err(e) = write_res {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(format!("failed to write git stdin: {e}"));
+            }
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("git exited with status {}", out.status)
+        } else {
+            stderr
+        })
+    }
+}
+
 async fn existing_commits(bare: &Path, candidates: &[String]) -> Vec<String> {
     if candidates.is_empty() {
         return Vec::new();
@@ -153,14 +207,6 @@ async fn existing_commits(bare: &Path, candidates: &[String]) -> Vec<String> {
         .collect()
 }
 
-struct TempFileGuard(PathBuf);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 pub fn cleanup_stale_temp_bundles(data_dir: &Path) {
     let tmp_dir = data_dir.join("tmp");
     let Ok(entries) = fs::read_dir(tmp_dir) else {
@@ -198,6 +244,7 @@ async fn ensure_bare_repo(bare: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn temp_bundle_path(data_dir: &Path, prefix: &str) -> Result<PathBuf, String> {
     let tmp_dir = data_dir.join("tmp");
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("create {}: {e}", tmp_dir.display()))?;
@@ -509,45 +556,51 @@ pub async fn apply_bundle(
     let bare = repo_dir(data_dir, &id)?;
     ensure_bare_repo(&bare).await?;
 
-    let mut _guard = None;
-    let tmp_path = if !bundle_bytes.is_empty() {
-        let path = temp_bundle_path(data_dir, "incoming")?;
-        _guard = Some(TempFileGuard(path.clone()));
-        tokio::fs::write(&path, bundle_bytes)
-            .await
-            .map_err(|e| format!("write bundle: {e}"))?;
-        let tmp_str = path.to_string_lossy().to_string();
-        run_git_cmd(
+    if !bundle_bytes.is_empty() {
+        // why: streaming via stdin avoids writing large temp bundles on a tight worker disk.
+        let unbundled = run_git_with_stdin(
             Some(&bare),
-            &["fetch", "--force", &tmp_str, "+refs/*:refs/*"],
+            &["bundle", "unbundle", "--no-progress", "-"],
+            bundle_bytes,
             GIT_TRANSFER_TIMEOUT_SECS,
         )
-        .await?;
-        Some(path)
-    } else {
-        None
-    };
+        .await
+        .map_err(|e| format!("unbundle: {e}"))?;
+
+        let mut updates = Vec::new();
+        for line in unbundled.lines() {
+            if let Some((sha, refname)) = line.split_once(' ') {
+                let sha = sha.trim();
+                let refname = refname.trim();
+                if refname.starts_with("refs/")
+                    && !refname.contains('\0')
+                    && validate_commit_ish(sha).is_ok()
+                {
+                    updates.extend_from_slice(b"update ");
+                    updates.extend_from_slice(refname.as_bytes());
+                    updates.push(0);
+                    updates.extend_from_slice(sha.as_bytes());
+                    updates.extend_from_slice(b"\0\0");
+                }
+            }
+        }
+        if !updates.is_empty() {
+            run_git_with_stdin(
+                Some(&bare),
+                &["update-ref", "-z", "--stdin"],
+                &updates,
+                GIT_LOCAL_TIMEOUT_SECS,
+            )
+            .await?;
+        }
+    }
 
     if let Some(sha) = base_sha.map(str::trim).filter(|s| !s.is_empty()) {
         let valid_sha = validate_commit_ish(sha)?;
         let commit_spec = format!("{valid_sha}^{{commit}}");
-        let mut has_commit = run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
+        let has_commit = run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
             .await
             .is_ok();
-        if !has_commit {
-            if let Some(ref path) = tmp_path {
-                let tmp_str = path.to_string_lossy().to_string();
-                let _ = run_git_cmd(
-                    Some(&bare),
-                    &["fetch", "--force", &tmp_str, "HEAD"],
-                    GIT_TRANSFER_TIMEOUT_SECS,
-                )
-                .await;
-                has_commit = run_git_cmd(Some(&bare), &["cat-file", "-e", &commit_spec], 10)
-                    .await
-                    .is_ok();
-            }
-        }
         if !has_commit {
             return Err(format!(
                 "Base commit '{valid_sha}' not found in bare repo after applying bundle"
@@ -1498,7 +1551,7 @@ mod tests {
         apply_bundle(&worker_data, "proj1", &init_bytes, Some("main"), Some(&base_sha))
             .await
             .unwrap();
-        let _ = fs::remove_dir_all(worker_data.join("tmp"));
+        assert!(!worker_data.join("tmp").exists());
 
         let wt = ensure_task_worktree(&worker_data, "proj1", "hub", "roger/task-inc", &base_sha)
             .await
