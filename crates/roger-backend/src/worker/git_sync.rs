@@ -65,6 +65,21 @@ pub fn worktree_path(data_dir: &Path, repo_slug: &str, branch: &str) -> Result<P
     Ok(data_dir.join("worktrees").join(safe_repo).join(safe_branch))
 }
 
+pub fn find_thread_worktree(data_dir: &Path, branch: &str) -> Option<PathBuf> {
+    if !is_thread_branch(branch) {
+        return None;
+    }
+    let sample = worktree_path(data_dir, "repo", branch).ok()?;
+    let leaf = sample.file_name()?;
+    let mut found = fs::read_dir(data_dir.join("worktrees"))
+        .ok()?
+        .flatten()
+        .map(|repo| repo.path().join(leaf))
+        .filter(|path| path.join(".git").exists());
+    let only = found.next()?;
+    found.next().is_none().then_some(only)
+}
+
 pub fn ensure_task_scratch_dir(data_dir: &Path, task_id: &str) -> Result<PathBuf, String> {
     let id = validate_project_id(task_id).map_err(|_| format!("Invalid task id '{task_id}'"))?;
     let dir = data_dir.join("research-scratch").join(id);
