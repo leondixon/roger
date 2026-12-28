@@ -568,7 +568,8 @@ impl AppState {
                 self.repo_popover_open = !self.repo_popover_open;
                 if self.repo_popover_open {
                     self.linear_pane_open = false;
-                        self.repos_popover_open = false;
+                    self.repos_popover_open = false;
+                    return self.on_workspace_selector_opened();
                 }
                 None
             }

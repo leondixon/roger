@@ -363,7 +363,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
     if thread.project_name.is_some() || thread.branch.is_some() {
         let repo_chip = thread.project_name.as_ref().map(|name| {
             Element::row(Role::Region)
-                .with_tooltip(format!("Repository: {name}"))
+                .with_tooltip(format!("Workspace: {name}"))
                 .with_style(
                     LayoutStyle::row()
                         .gap(4.0)

@@ -447,7 +447,7 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
         pills.push(
             Element::row(Role::Badge)
                 .with_test_id("standalone-project")
-                .with_label(format!("Project: {}", project.name))
+                .with_label(format!("Workspace: {}", project.name))
                 .with_style(
                     LayoutStyle::row()
                         .h(22.0)

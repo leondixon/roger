@@ -10,12 +10,15 @@ use roger_kit::{
     ButtonVariant, FieldProps,
 };
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
-use roger_protocol::{BaseSyncOutcome, ProjectCommand, SetProjectOriginReq};
+use roger_protocol::{
+    BaseSyncOutcome, ProjectCommand, SetProjectOriginReq, UpdateWorkspaceRepoReq,
+};
 use roger_state::features::shell::{
-    run_field, RunCommandDraft, RunPart, MAX_RUN_COMMANDS, PROJECT_DESCRIPTION, PROJECT_NAME,
-    PROJECT_ORIGIN_URL, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
+    run_field, ProjectForm, RunCommandDraft, RunPart, MAX_RUN_COMMANDS, PROJECT_DESCRIPTION,
+    PROJECT_NAME, PROJECT_ORIGIN_URL, PROJECT_PATH, PROJECT_PREFIX, PROJECT_TEAMS,
 };
 use roger_state::logic::integrations::colors::{swatch, BOT_SWATCHES};
+use roger_state::AppState;
 
 const MODAL: &str = "project-modal";
 const WIDTH: f32 = 520.0;
@@ -134,9 +137,9 @@ fn card(ctx: &RenderCtx<'_>, busy: bool) -> Element {
     let tokens = ctx.tokens;
     let form = &ctx.state.features.shell.project_form;
     let title = if form.editing {
-        "Edit Repo Folder"
+        "Edit workspace"
     } else {
-        "Add Repo Folder"
+        "Add workspace"
     };
     let mut style = LayoutStyle::column()
         .w(WIDTH)
@@ -263,13 +266,21 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
                 .child(names)
                 .children(prefix_note(ctx)),
         )
+        .children(repos_section(ctx))
         .child(path)
+        .child(group(ctx, "Default branch (optional)").child(input_mono(
+            ctx,
+            ProjectForm::DEFAULT_BRANCH_FIELD,
+            "Default branch (optional)",
+            &values.default_branch,
+            "main",
+        )))
         .child(group(ctx, "Description (optional)").child(input(
             ctx,
             PROJECT_DESCRIPTION,
             "Description (optional)",
             &values.description,
-            "Short note about this repo",
+            "Short note about this workspace",
         )))
         .child(group(ctx, "Linear team keys (optional)").child(input(
             ctx,
@@ -285,7 +296,7 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
             IconKind::GitFork,
             "Work in isolated worktrees by default",
             "Runs threads in an isolated git worktree so your primary checkout stays untouched. \
-             Turn off to edit this repo in place.",
+             Turn off to edit this workspace in place.",
             values.default_use_worktree,
             ProjectFormAction::ToggleWorktree,
         ))
@@ -303,6 +314,266 @@ fn body(ctx: &RenderCtx<'_>) -> Element {
         .children(origin_sync_section(ctx));
     body = body.child(colours(ctx));
     body
+}
+
+fn repos_section(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let (state, tokens) = (ctx.state, ctx.tokens);
+    let project = state.edited_project()?;
+    let mut section = Element::column(Role::List)
+        .with_test_id("project-repos")
+        .with_label("Repos")
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+        .child(label(
+            "Repos",
+            12.5,
+            FontWeight::Regular,
+            tokens.text_secondary,
+        ))
+        .child(paragraph(
+            "New threads change the main repo unless you pick another.",
+            11.5,
+            tokens.text_muted,
+            1.4,
+        ));
+
+    if project.repos.is_empty() && !project.path.is_empty() {
+        section = section.child(
+            Element::row(Role::ListItem)
+                .with_test_id("project-repo-local")
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .padding(Edges::xy(10.0, 8.0))
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_md)
+                .child(Element::icon(IconKind::Folder, tokens.text_secondary, 13.0))
+                .child(
+                    Element::text(
+                        project.path.clone(),
+                        roger_core::TextStyle {
+                            font: FontKind::Mono,
+                            size: 12.0,
+                            weight: FontWeight::Regular,
+                            line_height: 1.35,
+                            color: tokens.text_primary,
+                            align: roger_core::TextAlign::Left,
+                            wrap: true,
+                        },
+                    )
+                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                )
+                .child(main_repo_badge(ctx)),
+        );
+    }
+
+    for repo in &project.repos {
+        let is_github = repo.github_repo.is_some();
+        let primary = repo
+            .github_repo
+            .as_deref()
+            .filter(|gh| !gh.is_empty())
+            .unwrap_or(&repo.path);
+        let secondary = repo
+            .github_repo
+            .as_deref()
+            .filter(|gh| !gh.is_empty())
+            .and_then(|_| (!repo.path.is_empty()).then_some(repo.path.as_str()));
+        let updating = state.is_updating_workspace_repo(&project.id, &repo.repo_id);
+        let deleting = state.is_deleting_workspace_repo(&project.id, &repo.repo_id);
+        let row_busy = updating || deleting;
+
+        let mut text_col = Element::column(Role::Region)
+            .with_style(
+                LayoutStyle::column()
+                    .gap(2.0)
+                    .grow(1.0)
+                    .shrink(1.0)
+                    .min_w(0.0),
+            )
+            .child(Element::text(
+                primary.to_string(),
+                roger_core::TextStyle {
+                    font: if is_github {
+                        FontKind::Sans
+                    } else {
+                        FontKind::Mono
+                    },
+                    size: 12.5,
+                    weight: FontWeight::Medium,
+                    line_height: 1.35,
+                    color: tokens.text_primary,
+                    align: roger_core::TextAlign::Left,
+                    wrap: true,
+                },
+            ));
+        if let Some(local_path) = secondary {
+            text_col = text_col.child(Element::text(
+                local_path.to_string(),
+                roger_core::TextStyle {
+                    font: FontKind::Mono,
+                    size: 11.0,
+                    weight: FontWeight::Regular,
+                    line_height: 1.3,
+                    color: tokens.text_muted,
+                    align: roger_core::TextAlign::Left,
+                    wrap: true,
+                },
+            ));
+        }
+
+        let mut row = Element::row(Role::ListItem)
+            .with_test_id(format!("project-repo-{}", repo.repo_id))
+            .with_label(primary.to_string())
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(10.0, 8.0))
+                    .gap(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_surface)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(tokens.radius_md)
+            .child(Element::icon(
+                if is_github {
+                    IconKind::GitBranch
+                } else {
+                    IconKind::Folder
+                },
+                tokens.text_secondary,
+                13.0,
+            ))
+            .child(text_col);
+
+        if repo.is_main {
+            row = row.child(main_repo_badge(ctx));
+        } else {
+            row = row
+                .child(disabled_unless(
+                    form_button(
+                        ctx,
+                        &format!("project-repo-{}-main", repo.repo_id),
+                        if updating { "Saving…" } else { "Make main" },
+                        ButtonVariant::Secondary,
+                        None,
+                        true,
+                        UiAction::run(ProjectCommand::UpdateRepo {
+                            project_id: project.id.clone(),
+                            repo_id: repo.repo_id.clone(),
+                            body: UpdateWorkspaceRepoReq {
+                                is_main: Some(true),
+                                ..UpdateWorkspaceRepoReq::default()
+                            },
+                        }),
+                    ),
+                    !row_busy,
+                ))
+                .child(disabled_unless(
+                    form_button(
+                        ctx,
+                        &format!("project-repo-{}-remove", repo.repo_id),
+                        if deleting { "Removing…" } else { "Remove" },
+                        ButtonVariant::Ghost,
+                        Some(IconKind::Trash2),
+                        true,
+                        UiAction::run(ProjectCommand::DeleteRepo {
+                            project_id: project.id.clone(),
+                            repo_id: repo.repo_id.clone(),
+                        }),
+                    ),
+                    !row_busy,
+                ));
+        }
+        section = section.child(row);
+    }
+
+    let raw_add = state.workspace_add_repo_input();
+    let adding = state.is_adding_workspace_repo(&project.id);
+    let parsed_req = AppState::build_add_repo_req(raw_add);
+    let can_add = parsed_req.is_some() && !adding;
+    let add_action = parsed_req.map(|body| {
+        UiAction::run(ProjectCommand::AddRepo {
+            project_id: project.id.clone(),
+            body,
+        })
+    });
+    let add_props = FieldProps {
+        value: Some(raw_add),
+        placeholder: "owner/repo, GitHub URL, or local path",
+        font: FontKind::Mono,
+        size: 12.0,
+        on_submit: can_add.then(|| add_action.clone()).flatten(),
+        ..FieldProps::default()
+    };
+    let add_border = if ctx.ui.is_focused(ProjectForm::ADD_REPO_FIELD) {
+        tokens.focus_ring
+    } else {
+        tokens.border_subtle
+    };
+    let add_input = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .h(31.0)
+                .px(9.0)
+                .align(Align::Center),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, add_border))
+        .with_radius(tokens.radius_md)
+        .child(
+            text_field(ctx.ui, ProjectForm::ADD_REPO_FIELD, add_props, tokens)
+                .with_label("Add repo"),
+        );
+    let submit_action = add_action.unwrap_or_else(|| {
+        UiAction::run(ProjectCommand::AddRepo {
+            project_id: project.id.clone(),
+            body: Default::default(),
+        })
+    });
+    section = section.child(
+        Element::row(Role::Region)
+            .with_test_id("project-add-repo-row")
+            .with_style(LayoutStyle::row().w_full().gap(8.0).align(Align::Center))
+            .child(add_input)
+            .child(disabled_unless(
+                form_button(
+                    ctx,
+                    "project-add-repo-submit",
+                    if adding { "Adding…" } else { "Add repo" },
+                    ButtonVariant::Secondary,
+                    Some(IconKind::Plus),
+                    false,
+                    submit_action,
+                ),
+                can_add,
+            )),
+    );
+
+    Some(section)
+}
+
+fn main_repo_badge(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Badge)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 2.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.accent_soft)
+        .with_border(Border::new(1.0, tokens.accent_border))
+        .with_radius(tokens.radius_sm)
+        .child(label("Main", 10.5, FontWeight::Medium, tokens.accent_text))
 }
 
 fn origin_sync_section(ctx: &RenderCtx<'_>) -> Vec<Element> {
@@ -798,7 +1069,7 @@ fn run_commands(ctx: &RenderCtx<'_>) -> Element {
         list = list.child(command_card(ctx, index, run));
     }
     if runs.len() >= MAX_RUN_COMMANDS {
-        list = list.child(note("Maximum of 8 run commands per repo."));
+        list = list.child(note("Maximum of 8 run commands per workspace."));
     }
     list
 }
@@ -1141,7 +1412,7 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
                     if removing {
                         "Removing…"
                     } else {
-                        "Remove repo"
+                        "Remove workspace"
                     },
                     ButtonVariant::Danger,
                     Some(IconKind::Trash2),
@@ -1165,7 +1436,7 @@ fn footer(ctx: &RenderCtx<'_>, busy: bool) -> Element {
     } else if form.editing {
         "Save"
     } else {
-        "Add Repo"
+        "Add workspace"
     };
     row.children(remove)
         .child(spacer())
@@ -1221,4 +1492,108 @@ fn remove_button(ctx: &RenderCtx<'_>) -> Element {
         .with_radius(7.0)
         .child(Element::icon(IconKind::Trash2, tokens.danger, 13.0))
         .child(label("Remove", 12.5, FontWeight::Medium, tokens.danger))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render_view_with;
+    use roger_core::{AccentName, Size, ThemeMode, ViewMode};
+    use roger_kit::Interaction;
+    use roger_protocol::{
+        AddWorkspaceRepoReq, ApiCommand, ApiResponse, Project, ProjectReply, WorkspaceRepo,
+    };
+    use roger_state::{AppState, ConnectionStatus};
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn workspace_modal_renders_multi_repo_controls_and_keeps_open_on_add_repo() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        let project = Project {
+            id: "ws-1".to_string(),
+            name: "Platform".to_string(),
+            color: "#1884fc".to_string(),
+            repos: vec![
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "gh-main".to_string(),
+                    github_repo: Some("acme/web".to_string()),
+                    is_main: true,
+                    ..Default::default()
+                },
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "gh-sec".to_string(),
+                    github_repo: Some("acme/api".to_string()),
+                    is_main: false,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        state.projects = vec![project.clone()];
+        state.apply_action(ShellAction::OpenProjectEditor(Some("ws-1".to_string())).into());
+        state.apply_action(UiAction::InputChanged {
+            id: ProjectForm::ADD_REPO_FIELD.to_string(),
+            text: "acme/infra".to_string(),
+        });
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let ui = Interaction::default();
+        let frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let card = frame.ui_tree.find_by_test_id("project-card").unwrap();
+        assert_eq!(card.label, "Edit workspace");
+        assert!(frame.ui_tree.find_by_test_id("project-repos").is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("project-repo-gh-main")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("project-repo-gh-sec-main")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("project-repo-gh-sec-remove")
+            .is_some());
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("project-add-repo-submit")
+            .is_some());
+
+        let mut updated = project;
+        updated.repos.push(WorkspaceRepo {
+            project_id: "ws-1".to_string(),
+            repo_id: "gh-infra".to_string(),
+            github_repo: Some("acme/infra".to_string()),
+            is_main: false,
+            ..Default::default()
+        });
+        state.apply_response(
+            &ApiCommand::Project(ProjectCommand::AddRepo {
+                project_id: "ws-1".to_string(),
+                body: AddWorkspaceRepoReq {
+                    github: Some("acme/infra".to_string()),
+                    ..Default::default()
+                },
+            }),
+            ApiResponse::Project(ProjectReply::AddRepo(Box::new(updated))),
+        );
+        assert!(state.features.shell.project_editor.is_some());
+        assert!(state.workspace_add_repo_input().is_empty());
+        assert_eq!(state.projects[0].repos.len(), 3);
+    }
 }

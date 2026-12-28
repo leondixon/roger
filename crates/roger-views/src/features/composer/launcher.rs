@@ -6,22 +6,26 @@ use roger_core::{
     TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
-    label, menu, paragraph, popover, text_field, ButtonVariant, FieldProps, MenuItem,
+    label, menu, paragraph, popover, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
+    MenuItem,
 };
 use roger_layout::{
     AbsoluteInset, Align, Element, ElementKind, Justify, LayerSpec, LayoutStyle, Placement, Side,
 };
 use roger_protocol::{
-    AutonomyMode, LoopMode, Project, WorkerNodeStatus, NO_REPO_PROJECT_ID,
+    AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
+    WorkerNodeStatus, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
     LAUNCHER_DRAFT, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER, LOOP_TIMEOUT_FIELD,
     LOOP_TOGGLE,
 };
+use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
 use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::thread_context::first_echo_line;
+use roger_state::AppState;
 
 const NODE_MENU: &str = "launcher-node-menu";
 const NODE_CHIP: &str = "launcher-node";
@@ -450,7 +454,7 @@ fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
             dot,
             active: false,
             action: UiAction::ToggleRepoPopover,
-            tooltip: "Optional project hint for new threads",
+            tooltip: "Workspace for new threads",
         },
     )
 }
@@ -482,9 +486,35 @@ fn menu_item(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiActi
     row
 }
 
+fn section_heading(ctx: &RenderCtx<'_>, text: &str) -> Element {
+    label(text, 10.0, FontWeight::SemiBold, ctx.tokens.text_muted)
+        .with_style(LayoutStyle::default().padding(Edges::new(4.0, 6.0, 2.0, 6.0)))
+}
+
+fn repo_tag_badge(ctx: &RenderCtx<'_>, text: &str) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Badge)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(5.0, 1.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_radius(tokens.radius_sm)
+        .child(label(text, 9.5, FontWeight::Medium, tokens.text_muted))
+}
+
 fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let chosen = ctx.state.selected_project.as_deref();
+    let search_raw = ctx.state.workspace_search();
+    let search = search_raw.trim().to_ascii_lowercase();
+    let pasted_github = ctx
+        .state
+        .workspace_search_github_target()
+        .filter(|slug| !ctx.state.has_registered_github_repo(slug));
+
     let item_text = |value: &str, active: bool| {
         label(
             value,
@@ -500,10 +530,54 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     let pick = |project: Option<String>| UiAction::SelectProject(project);
     let auto_on = chosen.is_none();
     let norepo_on = chosen == Some(NO_REPO_PROJECT_ID);
+
+    let search_submit = pasted_github.as_ref().map(|slug| {
+        UiAction::run(ProjectCommand::Create {
+            body: AppState::build_create_github_workspace_req(slug),
+        })
+    });
+    let search_focused = ctx.is_focused(ProjectForm::GITHUB_SEARCH_FIELD);
+    let search_box = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(
+            1.0,
+            if search_focused {
+                tokens.focus_ring
+            } else {
+                tokens.border_subtle
+            },
+        ))
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(IconKind::Search, tokens.text_muted, 11.0))
+        .child(
+            text_field(
+                ctx.ui,
+                ProjectForm::GITHUB_SEARCH_FIELD,
+                FieldProps {
+                    value: Some(search_raw),
+                    placeholder: "Search or paste GitHub URL…",
+                    size: 11.0,
+                    on_submit: search_submit,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_label("Search workspaces or paste GitHub URL"),
+        );
+
     let mut list = Element::column(Role::Menu)
         .with_test_id("repo-popover")
-        .with_label("Target project hint")
-        .with_style(LayoutStyle::column().w(216.0).p(5.0).gap(2.0))
+        .with_label("Workspaces")
+        .with_style(LayoutStyle::column().w(288.0).p(6.0).gap(3.0))
         .with_background(tokens.bg_elevated)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
@@ -528,137 +602,439 @@ fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
             autofocus: None,
             inert: false,
         })
-        .child(
-            menu_item(ctx, "repo-opt-auto", "Auto project", auto_on, pick(None))
+        .child(search_box);
+
+    if search.is_empty() {
+        list = list
+            .child(
+                menu_item(ctx, "repo-opt-auto", "Auto workspace", auto_on, pick(None))
+                    .child(dot_of(tokens.text_muted))
+                    .child(item_text(
+                        "Auto workspace",
+                        auto_on || ctx.is_hovered("repo-opt-auto"),
+                    )),
+            )
+            .child(
+                menu_item(
+                    ctx,
+                    "repo-opt-no-repo",
+                    "No repo (Research)",
+                    norepo_on,
+                    pick(Some(NO_REPO_PROJECT_ID.to_string())),
+                )
                 .child(dot_of(tokens.text_muted))
                 .child(item_text(
-                    "Auto project",
-                    auto_on || ctx.is_hovered("repo-opt-auto"),
+                    "No repo (Research)",
+                    norepo_on || ctx.is_hovered("repo-opt-no-repo"),
                 )),
-        )
-        .child(
+            );
+    }
+
+    let matching_workspaces: Vec<&Project> = ctx
+        .state
+        .projects
+        .iter()
+        .filter(|repo| {
+            if search.is_empty() {
+                return true;
+            }
+            repo.name.to_ascii_lowercase().contains(&search)
+                || repo.ticket_prefix.to_ascii_lowercase().contains(&search)
+                || repo.repos.iter().any(|r| {
+                    r.github_repo
+                        .as_deref()
+                        .is_some_and(|gh| gh.to_ascii_lowercase().contains(&search))
+                        || r.path.to_ascii_lowercase().contains(&search)
+                })
+        })
+        .collect();
+
+    if !matching_workspaces.is_empty() {
+        list = list.child(section_heading(ctx, "Workspaces"));
+        for repo in matching_workspaces {
+            let on = chosen.and_then(|reference| project(ctx, reference)) == Some(repo);
+            let color = Color::parse_css(&repo.color).unwrap_or(tokens.accent_color);
+            let id = format!("repo-opt-{}", repo.id);
+            let edit_id = format!("repo-edit-{}", repo.id);
+            let edit_visible = ctx.is_hovered(&id)
+                || ctx.ui.is_focused(&id)
+                || ctx.is_hovered(&edit_id)
+                || ctx.ui.is_focused(&edit_id);
+            let row_active = on || edit_visible;
+            let mut row = menu_item(ctx, &id, &repo.name, on, pick(Some(repo.id.clone())))
+                .with_background(Color::TRANSPARENT)
+                .child(dot_of(color))
+                .child(
+                    item_text(&repo.name, row_active)
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                );
+            if repo.repos.len() > 1 {
+                row = row.child(
+                    repo_tag_badge(ctx, &format!("{} repos", repo.repos.len()))
+                        .with_test_id(format!("repo-count-{}", repo.id)),
+                );
+            }
+            if !repo.ticket_prefix.is_empty() {
+                row = row.child(
+                    Element::row(Role::Badge)
+                        .with_tooltip(format!("Ticket prefix: {}", repo.ticket_prefix))
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(5.0, 1.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.bg_surface)
+                        .with_radius(tokens.radius_sm)
+                        .child(
+                            Element::text(
+                                repo.ticket_prefix.clone(),
+                                TextStyle {
+                                    font: FontKind::Mono,
+                                    size: 10.0,
+                                    weight: FontWeight::Medium,
+                                    line_height: 1.3,
+                                    color: tokens.text_muted,
+                                    align: TextAlign::Center,
+                                    wrap: false,
+                                },
+                            )
+                            .with_letter_spacing_em(0.02),
+                        ),
+                );
+            }
+            if !repo.default_use_worktree {
+                row = row.child(
+                    Element::row(Role::Badge)
+                        .with_tooltip("Worktrees disabled for this workspace — edits run in place")
+                        .with_style(
+                            LayoutStyle::row()
+                                .padding(Edges::xy(5.0, 1.0))
+                                .align(Align::Center)
+                                .shrink(0.0),
+                        )
+                        .with_background(tokens.bg_surface_active)
+                        .with_radius(999.0)
+                        .child(label("in-place", 10.0, FontWeight::Regular, tokens.text_muted)),
+                );
+            }
+            let edit = ShellAction::OpenProjectEditor(Some(repo.id.clone()));
+            let edit_btn = icon_button(
+                ctx,
+                &edit_id,
+                &format!("Edit {} settings", repo.name),
+                IconKind::Edit,
+                22.0,
+                edit.into(),
+            )
+            .with_effects(if edit_visible { 1.0 } else { 0.0 }, 0.0, 0.0);
+            let mut wrap = Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .padding(Edges::new(0.0, 3.0, 0.0, 0.0))
+                        .gap(2.0)
+                        .align(Align::Center),
+                )
+                .with_radius(tokens.radius_sm)
+                .child(row)
+                .child(edit_btn);
+            if row_active {
+                wrap = wrap.with_background(tokens.bg_surface_hover);
+            }
+            list = list.child(wrap);
+        }
+    }
+
+    if let Some(slug) = pasted_github {
+        let add_id = "repo-add-github-url";
+        let add_active = ctx.is_hovered(add_id) || ctx.ui.is_focused(add_id);
+        let create_action = UiAction::run(ProjectCommand::Create {
+            body: AppState::build_create_github_workspace_req(&slug),
+        });
+        list = list.child(
             menu_item(
                 ctx,
-                "repo-opt-no-repo",
-                "No repo (Research)",
-                norepo_on,
-                pick(Some(NO_REPO_PROJECT_ID.to_string())),
+                add_id,
+                &format!("Add {slug}"),
+                false,
+                create_action,
             )
-            .child(dot_of(tokens.text_muted))
-            .child(item_text(
-                "No repo (Research)",
-                norepo_on || ctx.is_hovered("repo-opt-no-repo"),
-            )),
-        );
-    for repo in &ctx.state.projects {
-        let on = chosen.and_then(|reference| project(ctx, reference)) == Some(repo);
-        let color = Color::parse_css(&repo.color).unwrap_or(tokens.accent_color);
-        let id = format!("repo-opt-{}", repo.id);
-        let edit_id = format!("repo-edit-{}", repo.id);
-        let edit_visible = ctx.is_hovered(&id)
-            || ctx.ui.is_focused(&id)
-            || ctx.is_hovered(&edit_id)
-            || ctx.ui.is_focused(&edit_id);
-        let row_active = on || edit_visible;
-        let mut row = menu_item(ctx, &id, &repo.name, on, pick(Some(repo.id.clone())))
-            .with_background(Color::TRANSPARENT)
-            .child(dot_of(color))
+            .child(Element::icon(IconKind::Plus, tokens.accent_text, 11.0))
             .child(
-                item_text(&repo.name, row_active)
-                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
-            );
-        if !repo.ticket_prefix.is_empty() {
-            row = row.child(
-                Element::row(Role::Badge)
-                    .with_tooltip(format!("Ticket prefix: {}", repo.ticket_prefix))
+                label(
+                    format!("Add {slug}"),
+                    11.0,
+                    FontWeight::Medium,
+                    if add_active {
+                        tokens.text_strong
+                    } else {
+                        tokens.accent_text
+                    },
+                )
+                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+            ),
+        );
+    }
+
+    let gh_sep = Element::container(Role::Separator)
+        .with_style(
+            LayoutStyle::default()
+                .w_full()
+                .h(1.0)
+                .margin(Edges::xy(4.0, 2.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.border_subtle);
+    list = list.child(gh_sep);
+
+    let gh_loading = ctx.state.is_loading_github_repos();
+    let gh_header = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::new(2.0, 4.0, 0.0, 6.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(label("On GitHub", 10.0, FontWeight::SemiBold, tokens.text_muted))
+        .child(spacer())
+        .child(
+            icon_button(
+                ctx,
+                "repo-github-refresh",
+                "Refresh GitHub repositories",
+                if gh_loading {
+                    IconKind::Loader2
+                } else {
+                    IconKind::Refresh
+                },
+                20.0,
+                UiAction::run(ProjectCommand::GithubRepos {
+                    q: None,
+                    refresh: true,
+                }),
+            )
+            .with_disabled(gh_loading),
+        );
+    list = list.child(gh_header);
+
+    match ctx.state.github_repos() {
+        Some(resp) if resp.state == GithubDiscoveryState::Ready => {
+            let matching: Vec<_> = resp
+                .repos
+                .iter()
+                .filter(|entry| {
+                    search.is_empty()
+                        || entry.name_with_owner.to_ascii_lowercase().contains(&search)
+                })
+                .take(30)
+                .collect();
+            if matching.is_empty() {
+                let empty_msg = if search.is_empty() {
+                    "No GitHub repos found"
+                } else {
+                    "No matching GitHub repos"
+                };
+                list = list.child(
+                    Element::row(Role::Region)
+                        .with_test_id("repo-gh-empty")
+                        .with_style(LayoutStyle::row().padding(Edges::xy(8.0, 6.0)))
+                        .child(label(empty_msg, 11.0, FontWeight::Regular, tokens.text_muted)),
+                );
+            } else {
+                let rows: Vec<Element> = matching
+                    .into_iter()
+                    .map(|entry| {
+                        let id = format!("repo-gh-{}", entry.name_with_owner);
+                        let selected = entry
+                            .project_id
+                            .as_deref()
+                            .is_some_and(|pid| chosen == Some(pid));
+                        let hovered = ctx.is_hovered(&id) || ctx.ui.is_focused(&id);
+                        let action = match &entry.project_id {
+                            Some(project_id) => UiAction::SelectProject(Some(project_id.clone())),
+                            None => UiAction::run(ProjectCommand::Create {
+                                body: AppState::build_create_github_workspace_req(
+                                    &entry.name_with_owner,
+                                ),
+                            }),
+                        };
+                        let visibility = if entry.private { "Private" } else { "Public" };
+                        menu_item(ctx, &id, &entry.name_with_owner, selected, action)
+                            .child(
+                                item_text(&entry.name_with_owner, selected || hovered)
+                                    .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                            )
+                            .child(repo_tag_badge(ctx, visibility))
+                    })
+                    .collect();
+                let mut scroller = scroll_area(ctx.ui, "repo-github-list", tokens)
+                    .with_role(Role::Menu)
+                    .arrow_navigation(false)
+                    .children(rows);
+                scroller.style = scroller.style.w_full().max_h(176.0).gap(2.0).clip();
+                list = list.child(scroller);
+            }
+        }
+        Some(resp) if resp.state == GithubDiscoveryState::NotInstalled => {
+            let installing = ctx.state.is_loading(SettingsCommand::InstallTool {
+                id: "gh".to_string(),
+            });
+            list = list.child(
+                Element::row(Role::Region)
+                    .with_test_id("repo-gh-not-installed")
                     .with_style(
                         LayoutStyle::row()
-                            .padding(Edges::xy(5.0, 1.0))
-                            .align(Align::Center)
-                            .shrink(0.0),
+                            .w_full()
+                            .padding(Edges::xy(6.0, 5.0))
+                            .gap(8.0)
+                            .align(Align::Center),
                     )
-                    .with_background(tokens.bg_surface)
-                    .with_radius(tokens.radius_sm)
                     .child(
-                        Element::text(
-                            repo.ticket_prefix.clone(),
-                            TextStyle {
-                                font: FontKind::Mono,
-                                size: 10.0,
-                                weight: FontWeight::Medium,
-                                line_height: 1.3,
-                                color: tokens.text_muted,
-                                align: TextAlign::Center,
-                                wrap: false,
-                            },
+                        paragraph(
+                            "Install GitHub CLI to see your repos",
+                            11.0,
+                            tokens.text_secondary,
+                            1.35,
                         )
-                        .with_letter_spacing_em(0.02),
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                    )
+                    .child(
+                        xs_button(
+                            ctx,
+                            "repo-gh-install",
+                            if installing { "Installing…" } else { "Install" },
+                            ButtonVariant::Secondary,
+                            UiAction::run(SettingsCommand::InstallTool {
+                                id: "gh".to_string(),
+                            }),
+                        )
+                        .with_disabled(installing),
                     ),
             );
         }
-        if !repo.default_use_worktree {
-            row = row.child(
-                Element::row(Role::Badge)
-                    .with_tooltip("Worktrees disabled for this repo — edits run in place")
+        Some(resp) if resp.state == GithubDiscoveryState::SignedOut => {
+            let signing_in = ctx.state.is_loading(SettingsCommand::SignInTool {
+                id: "gh".to_string(),
+            });
+            list = list.child(
+                Element::row(Role::Region)
+                    .with_test_id("repo-gh-signed-out")
                     .with_style(
                         LayoutStyle::row()
-                            .padding(Edges::xy(5.0, 1.0))
-                            .align(Align::Center)
-                            .shrink(0.0),
+                            .w_full()
+                            .padding(Edges::xy(6.0, 5.0))
+                            .gap(8.0)
+                            .align(Align::Center),
                     )
-                    .with_background(tokens.bg_surface_active)
-                    .with_radius(999.0)
-                    .child(label("in-place", 10.0, FontWeight::Regular, tokens.text_muted)),
+                    .child(
+                        paragraph(
+                            "Sign in to see your repos",
+                            11.0,
+                            tokens.text_secondary,
+                            1.35,
+                        )
+                        .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                    )
+                    .child(
+                        xs_button(
+                            ctx,
+                            "repo-gh-sign-in",
+                            if signing_in { "Signing in…" } else { "Sign in" },
+                            ButtonVariant::Primary,
+                            UiAction::run(SettingsCommand::SignInTool {
+                                id: "gh".to_string(),
+                            }),
+                        )
+                        .with_disabled(signing_in),
+                    ),
             );
         }
-        let edit = ShellAction::OpenProjectEditor(Some(repo.id.clone()));
-        let edit_btn = icon_button(
-            ctx,
-            &edit_id,
-            &format!("Edit {} settings", repo.name),
-            IconKind::Edit,
-            22.0,
-            edit.into(),
-        )
-        .with_effects(if edit_visible { 1.0 } else { 0.0 }, 0.0, 0.0);
-        let mut wrap = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .padding(Edges::new(0.0, 3.0, 0.0, 0.0))
-                    .gap(2.0)
-                    .align(Align::Center),
-            )
-            .with_radius(tokens.radius_sm)
-            .child(row)
-            .child(edit_btn);
-        if row_active {
-            wrap = wrap.with_background(tokens.bg_surface_hover);
+        Some(resp) if resp.state == GithubDiscoveryState::Failed => {
+            let err_text = resp
+                .error
+                .as_deref()
+                .filter(|msg| !msg.trim().is_empty())
+                .unwrap_or("Couldn't load GitHub repos");
+            list = list.child(
+                Element::row(Role::Region)
+                    .with_test_id("repo-gh-failed")
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(6.0, 5.0))
+                            .gap(8.0)
+                            .align(Align::Center),
+                    )
+                    .child(
+                        paragraph(err_text, 11.0, tokens.text_muted, 1.35)
+                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                    )
+                    .child(xs_button(
+                        ctx,
+                        "repo-gh-retry",
+                        "Retry",
+                        ButtonVariant::Secondary,
+                        UiAction::run(ProjectCommand::GithubRepos {
+                            q: None,
+                            refresh: true,
+                        }),
+                    )),
+            );
         }
-        list = list.child(wrap);
+        _ => {
+            let text = if gh_loading {
+                "Loading GitHub repos…"
+            } else {
+                "No GitHub repos loaded"
+            };
+            list = list.child(
+                Element::row(Role::Region)
+                    .with_test_id("repo-gh-loading")
+                    .with_style(
+                        LayoutStyle::row()
+                            .w_full()
+                            .padding(Edges::xy(8.0, 6.0))
+                            .gap(6.0)
+                            .align(Align::Center),
+                    )
+                    .children(gh_loading.then(|| {
+                        Element::icon(IconKind::Loader2, tokens.text_muted, 11.0)
+                    }))
+                    .child(label(text, 11.0, FontWeight::Regular, tokens.text_muted)),
+            );
+        }
     }
+
     let sep = Element::container(Role::Separator)
         .with_style(
             LayoutStyle::default()
                 .w_full()
                 .h(1.0)
-                .margin(Edges::xy(4.0, 3.0))
+                .margin(Edges::xy(4.0, 2.0))
                 .shrink(0.0),
         )
         .with_background(tokens.border_subtle);
     let add = ShellAction::OpenProjectEditor(None);
     let add_active = ctx.is_hovered("repo-add-project") || ctx.ui.is_focused("repo-add-project");
     list.child(sep).child(
-        menu_item(ctx, "repo-add-project", "Add project…", false, add.into())
-            .child(Element::icon(
-                IconKind::Plus,
-                if add_active {
-                    tokens.text_strong
-                } else {
-                    tokens.text_secondary
-                },
-                11.0,
-            ))
-            .child(item_text("Add project…", add_active)),
+        menu_item(
+            ctx,
+            "repo-add-project",
+            "Add a local folder…",
+            false,
+            add.into(),
+        )
+        .child(Element::icon(
+            IconKind::FolderOpen,
+            if add_active {
+                tokens.text_strong
+            } else {
+                tokens.text_secondary
+            },
+            11.0,
+        ))
+        .child(item_text("Add a local folder…", add_active)),
     )
 }
 
@@ -1591,5 +1967,161 @@ mod tests {
             card.width
         );
         assert!(long_pill.height > empty_pill.height + 10.0);
+    }
+
+    #[test]
+    fn workspace_selector_renders_workspaces_github_states_and_pasted_url() {
+        use roger_protocol::{
+            ApiCommand, ApiResponse, GithubRepoEntry, GithubReposResponse, ProjectReply,
+            WorkspaceRepo,
+        };
+        use roger_state::BackendEffect;
+
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.projects = vec![Project {
+            id: "ws-1".to_string(),
+            name: "Platform".to_string(),
+            color: "#1884fc".to_string(),
+            repos: vec![
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r1".to_string(),
+                    github_repo: Some("acme/web".to_string()),
+                    is_main: true,
+                    ..Default::default()
+                },
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r2".to_string(),
+                    github_repo: Some("acme/api".to_string()),
+                    is_main: false,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+
+        let effect = state.apply_action(UiAction::ToggleRepoPopover);
+        assert!(matches!(
+            effect,
+            Some(BackendEffect::Api(cmd))
+                if matches!(
+                    *cmd,
+                    ApiCommand::Project(ProjectCommand::GithubRepos {
+                        q: None,
+                        refresh: false
+                    })
+                )
+        ));
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let ui = Interaction::default();
+
+        state.apply_response(
+            &ApiCommand::Project(ProjectCommand::GithubRepos {
+                q: None,
+                refresh: false,
+            }),
+            ApiResponse::Project(ProjectReply::GithubRepos(Box::new(GithubReposResponse {
+                state: GithubDiscoveryState::Ready,
+                account: Some("octocat".to_string()),
+                error: None,
+                repos: vec![
+                    GithubRepoEntry {
+                        name_with_owner: "acme/web".to_string(),
+                        private: true,
+                        project_id: Some("ws-1".to_string()),
+                        ..Default::default()
+                    },
+                    GithubRepoEntry {
+                        name_with_owner: "acme/docs".to_string(),
+                        private: false,
+                        project_id: None,
+                        ..Default::default()
+                    },
+                ],
+            }))),
+        );
+
+        let ready_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(ready_frame.ui_tree.find_by_test_id("repo-count-ws-1").is_some());
+        assert!(ready_frame.ui_tree.find_by_test_id("repo-gh-acme/web").is_some());
+        assert!(ready_frame.ui_tree.find_by_test_id("repo-gh-acme/docs").is_some());
+        let footer = ready_frame
+            .ui_tree
+            .find_by_test_id("repo-add-project")
+            .unwrap();
+        assert_eq!(footer.label, "Add a local folder…");
+
+        state.apply_response(
+            &ApiCommand::Project(ProjectCommand::GithubRepos {
+                q: None,
+                refresh: false,
+            }),
+            ApiResponse::Project(ProjectReply::GithubRepos(Box::new(GithubReposResponse {
+                state: GithubDiscoveryState::NotInstalled,
+                ..Default::default()
+            }))),
+        );
+        let not_installed = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(not_installed
+            .ui_tree
+            .find_by_test_id("repo-gh-install")
+            .is_some());
+
+        state.apply_response(
+            &ApiCommand::Project(ProjectCommand::GithubRepos {
+                q: None,
+                refresh: false,
+            }),
+            ApiResponse::Project(ProjectReply::GithubRepos(Box::new(GithubReposResponse {
+                state: GithubDiscoveryState::SignedOut,
+                ..Default::default()
+            }))),
+        );
+        state.apply_action(UiAction::InputChanged {
+            id: ProjectForm::GITHUB_SEARCH_FIELD.to_string(),
+            text: "https://github.com/acme/widget.git".to_string(),
+        });
+        let signed_out = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(signed_out
+            .ui_tree
+            .find_by_test_id("repo-gh-sign-in")
+            .is_some());
+        let add_pasted = signed_out
+            .ui_tree
+            .find_by_test_id("repo-add-github-url")
+            .unwrap();
+        assert_eq!(add_pasted.label, "Add acme/widget");
     }
 }
