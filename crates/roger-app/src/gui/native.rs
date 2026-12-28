@@ -15,7 +15,9 @@ pub(super) use quick_entry::quick_entry_request;
 
 use super::hub::{HubManager, HubMessage};
 use super::prefs::SharedPrefs;
-use super::{AppUserEvent, Correction, GuiLaunchOptions, Offscreen, RogerAppHandler};
+use super::{
+    AppUserEvent, Correction, GuiLaunchOptions, LayoutCause, Offscreen, RogerAppHandler,
+};
 use crate::instance::InstanceLock;
 use crate::backend::{BackendEvent, BackendHandle};
 use crate::hot_loader::HotViewEngine;
@@ -627,7 +629,7 @@ impl NativeApp {
                     session.check_hot_reload_now();
                 }
                 event.clone().apply(&mut session.state);
-                session.mark_dirty();
+                session.mark_dirty(LayoutCause::Native);
             }
         }
         self.deliver_waiting();
@@ -744,7 +746,7 @@ impl NativeApp {
         for (other, session) in &mut self.sessions {
             if *other != id {
                 session.state.share_prefs(prefs.clone());
-                session.mark_dirty();
+                session.mark_dirty(LayoutCause::Native);
             }
         }
         self.prefs.save(prefs)
@@ -951,7 +953,7 @@ impl NativeApp {
     fn forget_spelling_all(&mut self) {
         for session in self.sessions.values_mut() {
             session.input.ui.forget_spelling();
-            session.mark_dirty();
+            session.mark_dirty(LayoutCause::Native);
         }
     }
 
@@ -1016,7 +1018,7 @@ impl NativeApp {
                 if let Some(main) = self.main {
                     let session = self.session(main)?;
                     session.dispatch_action(action.into());
-                    session.mark_dirty();
+                    session.mark_dirty(LayoutCause::Native);
                 }
             }
             NativeAppEvent::AppUpdate(status) => self.tell_all(&NativeEvent::AppUpdate(status)),

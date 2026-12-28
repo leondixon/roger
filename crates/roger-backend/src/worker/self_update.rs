@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+const BUILD_INPUTS: &str = include_str!("../../build-inputs.txt");
 pub const BUILD_HEADER: &str = "x-roger-build";
 pub const MAX_BUILD_BYTES: usize = 1024 * 1024 * 1024;
 pub const DEFAULT_ROGER_REPO_URL: &str = "https://github.com/leondixon/roger.git";
@@ -667,13 +668,13 @@ pub async fn rebuild_from_git(
 
     run_cmd("git", &["fetch", "origin", branch], Some(&source_dir), &path_env).await?;
     let remote_ref = format!("origin/{branch}");
-    let remote_sha = run_cmd(
-        "git",
-        &["rev-parse", "--short=12", &remote_ref],
-        Some(&source_dir),
-        &path_env,
-    )
-    .await?;
+    let mut log_args = vec!["log", "-1", "--format=%H", remote_ref.as_str(), "--"];
+    log_args.extend(BUILD_INPUTS.lines().map(str::trim).filter(|l| !l.is_empty()));
+    let remote_full = run_cmd("git", &log_args, Some(&source_dir), &path_env).await?;
+    let remote_sha: String = remote_full.trim().chars().take(12).collect();
+    if remote_sha.is_empty() {
+        return Err(format!("origin/{branch} has no commit touching the backend's build inputs."));
+    }
 
     if commits_match(Some(&remote_sha), running_commit) && running_dirty != Some(true) {
         return Err(format!(

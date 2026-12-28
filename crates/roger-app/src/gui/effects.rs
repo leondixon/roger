@@ -1,6 +1,6 @@
 use roger_protocol::{
-    ApiCommand, ApiResponse, Attachment, ClientWsMessage, StateSnapshotBundle, StreamCommand,
-    StreamEvent, StreamTarget,
+    ApiCommand, ApiResponse, Attachment, ClientWsMessage, ServerEvent, StateSnapshotBundle,
+    StreamCommand, StreamEvent, StreamTarget,
 };
 use roger_state::{
     ApiError, AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback,
@@ -8,7 +8,7 @@ use roger_state::{
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
@@ -28,6 +28,45 @@ pub(super) enum Answer {
 pub(super) enum Arrival {
     Link(Box<LinkEvent>),
     Answer(Answer),
+}
+
+impl Arrival {
+    pub(super) fn streams_text(&self) -> bool {
+        match self {
+            Self::Link(link) => matches!(
+                link.as_ref(),
+                LinkEvent::Server(ServerEvent::ChatDelta { .. } | ServerEvent::ChatThought { .. })
+            ),
+            Self::Answer(answer) => matches!(
+                answer,
+                Answer::Streamed(_, _, StreamEvent::Delta(_) | StreamEvent::Thought(_))
+            ),
+        }
+    }
+}
+
+pub(super) struct EventReplay {
+    pub(super) events: Vec<ServerEvent>,
+    pub(super) every: Duration,
+    pub(super) sent: usize,
+    pub(super) count: usize,
+    pub(super) next_at: Instant,
+}
+
+impl EventReplay {
+    pub(super) fn next_due(&mut self, now: Instant) -> Option<Arrival> {
+        if self.sent >= self.count || now < self.next_at {
+            return None;
+        }
+        let event = self.events[self.sent % self.events.len()].clone();
+        self.sent += 1;
+        self.next_at += self.every;
+        Some(Arrival::Link(Box::new(LinkEvent::Server(event))))
+    }
+
+    pub(super) fn wakes_at(&self) -> Option<Instant> {
+        (self.sent < self.count).then_some(self.next_at)
+    }
 }
 
 pub(super) struct BackendLink {
@@ -233,7 +272,7 @@ fn open_socket(runtime: &Runtime, client: &BackendClient, wake: &WakeCallback) -
     (link, outbound, socket.abort_handle())
 }
 
-fn apply_link_event(event: LinkEvent, state: &mut AppState) {
+pub(super) fn apply_link_event(event: LinkEvent, state: &mut AppState) {
     match event {
         LinkEvent::Status(status) => state.set_connection(status),
         LinkEvent::Server(event) => state.apply_server_event(event),

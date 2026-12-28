@@ -1,4 +1,4 @@
-use super::{images, AppUserEvent, RogerAppHandler, WindowRenderState};
+use super::{images, AppUserEvent, LayoutCause, RogerAppHandler, WindowRenderState};
 use roger_core::ViewMode;
 use roger_gpu::{wgpu, GpuDevice, UiRenderer};
 use roger_shell::{
@@ -116,7 +116,7 @@ impl RogerAppHandler {
         renderer.images_mut().set_waker(Arc::new(move || {
             let _ = proxy.send_event(AppUserEvent::ImageReady);
         }));
-        self.layout_dirty = true;
+        self.layout_due.mark(LayoutCause::Window);
         self.redraw_needed = true;
         window.request_redraw();
         self.window_state = Some(WindowRenderState {

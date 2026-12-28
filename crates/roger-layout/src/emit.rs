@@ -7,7 +7,7 @@ use crate::text::{cut_rich_to_lines, cut_rich_to_width, cut_to_lines, cut_to_wid
 use roger_core::{
     occluders_after, Anchor, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, LayerKind, LayerRegion,
-    NodeId, NodeSpan, PaintCommand, PaintList, Point, PressGuard, Rect, RichText, Role, RowWindow,
+    LiveCommand, LiveMotion, NodeId, NodeSpan, PaintCommand, PaintList, Point, PressGuard, Rect, RichText, Role, RowWindow,
     ScrollRegion, SemanticNode, Size, TextMeasurer, TextNode, TextRegion, Transform, UiTree,
     WebSurface,
 };
@@ -34,6 +34,7 @@ struct EmitContext<'a> {
     hit_regions: Vec<HitRegion>,
     web_surfaces: Vec<(usize, WebSurface)>,
     hovers: HashMap<String, u32>,
+    live: Vec<(usize, LiveMotion, f32)>,
 }
 
 pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer) -> FrameOutput {
@@ -49,6 +50,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         hit_regions: Vec::new(),
         web_surfaces: Vec::new(),
         hovers: HashMap::new(),
+        live: Vec::new(),
     };
 
     let root_id = walk_and_emit(
@@ -67,6 +69,15 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         emit_layer(deferred, viewport, &mut ctx);
     }
 
+    for (command, motion, _) in &ctx.live {
+        ctx.interaction.live.push(LiveCommand {
+            command: *command,
+            motion: *motion,
+            resting: ctx.paint_list.commands[*command].clone(),
+        });
+    }
+    let live_at = ctx.live.first().map(|(_, _, now)| *now);
+
     let web_surfaces = ctx
         .web_surfaces
         .into_iter()
@@ -80,7 +91,7 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         })
         .collect();
 
-    FrameOutput {
+    let mut frame = FrameOutput {
         paint_list: ctx.paint_list,
         ui_tree: UiTree {
             root: root_id,
@@ -89,7 +100,11 @@ pub fn compute_frame(root: &Element, viewport: Size, measurer: &dyn TextMeasurer
         hit_regions: ctx.hit_regions,
         interaction: ctx.interaction,
         web_surfaces,
+    };
+    if let Some(now) = live_at {
+        frame.repaint_live(now);
     }
+    frame
 }
 
 #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
@@ -491,10 +506,19 @@ fn walk_and_emit<'a>(
     if element.style.overflow_clip {
         ctx.paint_list.push(PaintCommand::PopClip);
     }
+    if let Some((motion, now)) = interact.and_then(|i| i.live) {
+        let driven = ctx.paint_list.commands[first_command..]
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| motion.drives(command));
+        ctx.live
+            .extend(driven.map(|(at, _)| (first_command + at, motion, now)));
+    }
     if let Some(effects) = effects.filter(|e| e.opacity < 1.0) {
         let opacity = effects.opacity.max(0.0);
         if opacity <= 0.0 {
             ctx.paint_list.commands.truncate(first_command);
+            ctx.live.retain(|(at, ..)| *at < first_command);
         } else {
             let mut draws = 0usize;
             let mut all_fadeable = true;
@@ -532,13 +556,18 @@ fn walk_and_emit<'a>(
                 && !rects_overlap(&rects[..draws]);
             if all_fadeable && (draws <= 1 || non_overlapping) {
                 for command in &mut ctx.paint_list.commands[first_command..] {
-                    fade(command, opacity);
+                    command.fade(opacity);
                 }
             } else if draws > 0 {
                 ctx.paint_list
                     .commands
                     .insert(first_command, PaintCommand::PushOpacity(opacity));
                 ctx.paint_list.push(PaintCommand::PopOpacity);
+                for (at, ..) in &mut ctx.live {
+                    if *at >= first_command {
+                        *at += 1;
+                    }
+                }
             }
         }
     }
@@ -727,30 +756,6 @@ fn rects_overlap(rects: &[Rect]) -> bool {
         }
     }
     false
-}
-
-fn fade(command: &mut PaintCommand, opacity: f32) {
-    match command {
-        PaintCommand::Rect {
-            fill,
-            border,
-            shadow,
-            ..
-        } => {
-            fill.a *= opacity;
-            if let Some(border) = border {
-                border.color.a *= opacity;
-            }
-            if let Some(shadow) = shadow {
-                shadow.color.a *= opacity;
-            }
-        }
-        PaintCommand::Text { style, .. } => style.color.a *= opacity,
-        PaintCommand::Icon { color, .. } | PaintCommand::RadialGlow { color, .. } => {
-            color.a *= opacity;
-        }
-        _ => {}
-    }
 }
 
 fn emit_layer<'a>(deferred: DeferredLayer<'a>, viewport: Size, ctx: &mut EmitContext<'a>) {

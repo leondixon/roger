@@ -6,6 +6,7 @@ use roger_layout::{Element, LayoutStyle, ScrollSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+const THUMB_FADE_SECS: f32 = 0.25;
 const PIN_THRESHOLD: f32 = 8.0;
 const JUMP_THRESHOLD: f32 = 120.0;
 const TOP_OVERSCAN: f32 = 120.0;
@@ -237,7 +238,11 @@ impl ScrollState {
     }
 
     pub(crate) fn is_fading(&self) -> bool {
-        self.reveal > 0.0
+        self.reveal > 0.0 && self.reveal <= THUMB_FADE_SECS
+    }
+
+    pub(crate) fn fade_starts_in(&self) -> Option<f32> {
+        (self.reveal > THUMB_FADE_SECS).then_some(self.reveal - THUMB_FADE_SECS)
     }
 
     pub(crate) fn tick_reveal(&mut self, raw_dt: f32) {
@@ -444,7 +449,7 @@ pub fn scroll_area(ui: &Interaction, id: &str, tokens: &ResolvedTokens) -> Eleme
             ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.28),
         }
     } else if reveal > 0.0 {
-        let fade = (reveal / 0.25).clamp(0.0, 1.0);
+        let fade = (reveal / THUMB_FADE_SECS).clamp(0.0, 1.0);
         match tokens.theme {
             ThemeMode::Dark => roger_core::Color::WHITE.with_alpha(0.14 * fade),
             ThemeMode::Light => roger_core::Color::BLACK.with_alpha(0.18 * fade),

@@ -1,7 +1,7 @@
-use super::effects::{Arrival, BackendLink};
+use super::effects::{apply_link_event, Arrival, BackendLink, EventReplay};
 use super::native::{self, NativeRequest};
 use super::window::release_malloc_pressure;
-use super::{RogerAppHandler, HOT_CHECK_INTERVAL};
+use super::{LayoutCause, RogerAppHandler, HOT_CHECK_INTERVAL};
 use crate::backend::BackendHandle;
 use roger_core::{InputEvent, Size, UiAction, ViewMode};
 use roger_state::clock::now_ms;
@@ -26,11 +26,12 @@ impl RogerAppHandler {
         if let Some(size) = window_size.or(offscreen_size) {
             self.state.set_slack_room(size.width, size.height);
         }
-        let mut dirty = self.state.tick(now_ms());
+        let ticked = self.state.tick(now_ms());
+        let mut dirty = false;
         let backend = self.backend.as_deref();
         self.state
             .send_error_reports(|| backend.map(BackendHandle::log_lines).unwrap_or_default());
-        while let Some(arrival) = self.link.as_mut().and_then(BackendLink::try_next) {
+        while let Some(arrival) = self.next_arrival() {
             let event = match &arrival {
                 Arrival::Link(link) => match link.as_ref() {
                     LinkEvent::Server(event) => Some(event),
@@ -60,14 +61,19 @@ impl RogerAppHandler {
                 }
                 _ => None,
             };
+            let streams_text = arrival.streams_text();
             if let Some(notification) = event.and_then(|event| self.state.notification_for(event)) {
                 self.native_requests
                     .push(NativeRequest::Notify(notification));
             }
-            if let Some(link) = &mut self.link {
-                link.apply(arrival, &mut self.state);
+            match (&mut self.link, arrival) {
+                (Some(link), arrival) => link.apply(arrival, &mut self.state),
+                (None, Arrival::Link(event)) => apply_link_event(*event, &mut self.state),
+                (None, Arrival::Answer(_)) => unreachable!("only a backend link gives answers"),
             }
-            if let Some(task_id) = coalesce_task_id {
+            if streams_text {
+                self.stream_dirty = true;
+            } else if let Some(task_id) = coalesce_task_id {
                 if self.task_visible_on_screen(&task_id) {
                     self.stream_dirty = true;
                 }
@@ -75,14 +81,25 @@ impl RogerAppHandler {
                 dirty = true;
             }
         }
-        dirty |= self.run_waiting_effects();
+        self.layout_due.mark_if(ticked, LayoutCause::Clock);
+        self.layout_due.mark_if(dirty, LayoutCause::Event);
+        let had_effects = self.run_waiting_effects();
+        self.layout_due.mark_if(had_effects, LayoutCause::Effect);
+        dirty |= ticked | had_effects;
         if dirty {
             self.stream_dirty = false;
             self.sync_window_theme();
-            self.layout_dirty = true;
             self.redraw_needed = true;
         }
         dirty
+    }
+
+    fn next_arrival(&mut self) -> Option<Arrival> {
+        self.link.as_mut().and_then(BackendLink::try_next).or_else(|| {
+            self.replay
+                .as_mut()
+                .and_then(|replay| EventReplay::next_due(replay, Instant::now()))
+        })
     }
 
     pub(super) fn run_waiting_effects(&mut self) -> bool {
@@ -154,7 +171,7 @@ impl RogerAppHandler {
             }
         }
         if changed {
-            self.layout_dirty = true;
+            self.layout_due.mark(LayoutCause::Reload);
             self.redraw_needed = true;
         }
         changed
@@ -183,7 +200,7 @@ impl RogerAppHandler {
         }
         self.run_waiting_effects();
         self.sync_window_theme();
-        self.layout_dirty = true;
+        self.layout_due.mark(LayoutCause::Action);
         self.redraw_needed = true;
     }
 
@@ -373,7 +390,7 @@ impl RogerAppHandler {
             }
         }
         let moving = matches!(event, InputEvent::PointerMove(_) | InputEvent::Scroll { .. });
-        if self.layout_dirty && !moving && self.last_viewport.width > 0.0 {
+        if self.layout_due.is_due() && !moving && self.last_viewport.width > 0.0 {
             // why: a click or key must act on what the previous one led to, even when both
             // arrive before the next repaint.
             self.layout_now(self.view_time());
@@ -383,7 +400,7 @@ impl RogerAppHandler {
             for action in route.actions.clone() {
                 self.dispatch_action(action);
             }
-            self.mark_dirty();
+            self.mark_dirty(LayoutCause::Input);
             return route.handled;
         }
         let was_hovered = self.input.ui.focus.hovered_test_id.clone();
@@ -413,7 +430,7 @@ impl RogerAppHandler {
         let hovered = self.input.ui.focus.hovered_test_id.as_deref();
         let hover_shows =
             response.hover_changed && !(plain(was_hovered.as_deref()) && plain(hovered));
-        if response.repaint && !self.layout_dirty && !hover_shows {
+        if response.repaint && !self.layout_due.is_due() && !hover_shows {
             let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
             self.input
                 .ui
@@ -423,7 +440,7 @@ impl RogerAppHandler {
                 ws.window.request_redraw();
             }
         } else if response.handled || hover_shows {
-            self.mark_dirty();
+            self.mark_dirty(LayoutCause::Input);
         }
         self.sync_page_focus();
         response.handled
