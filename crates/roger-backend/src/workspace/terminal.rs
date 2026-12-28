@@ -1196,8 +1196,7 @@ mod tests {
     async fn pty_session_runs_command_and_captures_output() {
         let zdotdir = std::env::temp_dir().join(format!("roger-pty-zdot-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&zdotdir).expect("create temp ZDOTDIR");
-        // why: zsh opens its new-user wizard when ZDOTDIR has no startup file, and it eats the command.
-        std::fs::write(zdotdir.join(".zshrc"), "").expect("create empty .zshrc");
+        std::fs::write(zdotdir.join(".zshrc"), "").expect("write empty .zshrc");
         let zdotdir_str = zdotdir.to_string_lossy().to_string();
         let events = EventHub::new();
         let mgr = TerminalManager::new(events);

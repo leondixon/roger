@@ -65,6 +65,15 @@ fn chat(id: &str, title: &str, position: i64) -> OrchStandaloneChat {
     }
 }
 
+fn test_results(task_id: &str) -> OrchArtifact {
+    OrchArtifact {
+        id: format!("tests-{task_id}"),
+        task_id: task_id.into(),
+        kind: "test_results".into(),
+        ..Default::default()
+    }
+}
+
 fn live() -> AppState {
     let mut state = AppState::empty_live("http://127.0.0.1:0", false);
     state.connection = roger_state::ConnectionStatus::Connected;
@@ -1029,6 +1038,7 @@ fn review_card_selection_hits_headings_bullets_and_callouts_at_their_actual_boun
         .join("\n"),
         ..Default::default()
     }];
+    state.artifacts = vec![test_results("task-review")];
     let mut harness = harness(state);
     dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
     frame(&mut harness);
@@ -1231,6 +1241,7 @@ fn navigating_between_review_cards_clears_selection_and_keeps_callout_chip_bound
             ..Default::default()
         },
     ];
+    state.artifacts = vec![test_results("task-r1"), test_results("task-r2")];
     let mut harness = harness(state);
     dispatch(&mut harness, UiAction::SetCanvasMode(CanvasMode::Cards));
     frame(&mut harness);
