@@ -1,9 +1,9 @@
 use super::{sidebar_row_hover, Dock};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
-    PaintCommand, PixelSpriteKind, Point, RobotFace, Role, Shadow, Stroke, TextAlign, TextStyle,
-    UiAction, VectorPath,
+    arc_path, Border, Color, CursorKind, DockAction, Ease, Edges, FontKind, FontWeight, IconKind,
+    LiveMotion, PaintCommand, PixelSpriteKind, Point, RobotFace, Role, Shadow, Stroke, TextAlign,
+    TextStyle, UiAction,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -225,7 +225,7 @@ pub fn robot_tick(ctx: &RenderCtx<'_>) -> u32 {
     }
     let t = ctx.wall_time_sec();
     if t > 0.0 {
-        (t / 0.18).floor() as u32
+        roger_core::robot_tick(t)
     } else {
         ((ctx.state.now_ms.max(0) / 180) % 1_000_000) as u32
     }
@@ -240,30 +240,29 @@ fn dock_spinner(ctx: &RenderCtx<'_>, size: f32) -> Element {
     } else {
         std::f32::consts::TAU
     };
-    let start = (ctx.wall_time_sec() * speed) % std::f32::consts::TAU;
+    let now = ctx.wall_time_sec();
+    let center = Point::new(center, center);
     let sweep = std::f32::consts::TAU * 0.75;
-    let steps = 18;
-    let mut path = VectorPath::default();
-    for i in 0..=steps {
-        let angle = start + sweep * (i as f32 / steps as f32);
-        let pt = Point::new(center + radius * angle.cos(), center + radius * angle.sin());
-        if i == 0 {
-            path = path.move_to(pt);
-        } else {
-            path = path.line_to(pt);
-        }
-    }
+    let path = arc_path(center, radius, (now * speed) % std::f32::consts::TAU, sweep);
     let cmd = PaintCommand::Path {
         path: path.into(),
         fill: None,
         stroke: Some(Stroke::new(1.0, color)),
     };
+    let mut arc = Element::drawing(vec![cmd])
+        .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
+    if !ctx.ui.motion.reduced {
+        let motion = LiveMotion::Arc {
+            center,
+            radius,
+            sweep,
+            radians_per_sec: speed,
+        };
+        arc = arc.with_live(motion, now);
+    }
     Element::container(Role::Region)
         .with_style(LayoutStyle::default().w(size).h(size).shrink(0.0))
-        .child(
-            Element::drawing(vec![cmd])
-                .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill())),
-        )
+        .child(arc)
 }
 
 fn indicator(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Element {

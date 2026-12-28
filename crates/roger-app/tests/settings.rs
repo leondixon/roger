@@ -978,3 +978,76 @@ fn worker_alert_minimizes_to_left_tray_and_reopens() {
     );
     shots(&mut app, "worker-alert-tray");
 }
+
+#[test]
+fn worker_card_controls_stay_inside_the_card_at_the_narrowest_window() {
+    let mut state = seeded();
+    state.workers[0] = WorkerNodeView {
+        id: "studio".into(),
+        name: "Studio Mac in the upstairs office".into(),
+        tailscale_url: "http://studio:4820".into(),
+        enabled: true,
+        status: WorkerNodeStatus::Degraded,
+        mismatch: Some(WorkerMismatchKind::DifferentProfile),
+        capabilities: WorkerCapabilities {
+            supports_terminal: true,
+            ..Default::default()
+        },
+        telemetry: WorkerTelemetry {
+            load: Some(WorkerLoad {
+                stage: LoadStage::Holding,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    open_at(&mut state, SettingsSection::Workers);
+    let mut app = harness(state);
+    app.set_viewport(Size::new(780.0, 800.0));
+
+    for update in [
+        WorkerUpdateState::Idle,
+        WorkerUpdateState::Failed,
+        WorkerUpdateState::Restarting,
+        WorkerUpdateState::Unsupported,
+    ] {
+        app.state_mut().workers[0].update_status.state = update;
+        let top = app
+            .render_frame()
+            .unwrap()
+            .ui_tree
+            .find_by_test_id("worker-studio")
+            .unwrap()
+            .bounds
+            .y;
+        run(
+            &mut app,
+            json!([{ "op": "scroll", "test_id": "settings-scroll-workers", "dy": top - 160.0 }]),
+        );
+        let frame = app.render_frame().unwrap();
+        assert!(frame
+            .ui_tree
+            .find_by_test_id("worker-delete-studio")
+            .is_some());
+        let card = frame
+            .ui_tree
+            .find_by_test_id("worker-studio")
+            .unwrap()
+            .bounds;
+        for node in &frame.ui_tree.nodes {
+            let Some(id) = node.test_id.as_deref() else {
+                continue;
+            };
+            if !(id.starts_with("worker-") && id.ends_with("-studio")) {
+                continue;
+            }
+            assert!(
+                node.bounds.x >= card.x && node.bounds.x + node.bounds.width <= card.x + card.width,
+                "{update:?}: {id} {:?} leaves the card {card:?}",
+                node.bounds
+            );
+        }
+        shots(&mut app, &format!("worker-card-narrow-{update:?}"));
+    }
+}

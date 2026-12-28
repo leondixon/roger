@@ -4,7 +4,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, Color, CursorKind, DocumentsAction, Edges, FontKind, FontWeight, IconKind,
     InspectorAction, InspectorTab, MdEvent, ResolvedTokens, RichText, Role, Selectable, SetupStep,
-    TextAlign, TextSpan, TextStyle, UiAction,
+    TextAlign, TextSpan, TextStyle, UiAction, Wave,
 };
 use roger_kit::{label, mono_line, rich::MarkdownView, virtual_list, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -786,17 +786,15 @@ fn milestone(ctx: &RenderCtx<'_>, index: usize, step: &OrchActivityStep, last: b
     } else {
         tone.colors(tokens)
     };
-    let pulse = if ctx.ui.motion.reduced {
-        1.0
-    } else {
-        0.35 + 0.65 * (0.5 + 0.5 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.5).cos())
-    };
     let glyph = match step.status.as_str() {
         "done" => Element::icon(IconKind::Check, node_fg, 9.0),
-        "in_progress" => Element::container(Role::Region)
-            .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
-            .with_background(tokens.accent_text.with_alpha(pulse))
-            .with_radius(3.0),
+        "in_progress" => ctx.pulsing(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(tokens.accent_text.with_alpha(1.0))
+                .with_radius(3.0),
+            Wave::breathing(1.5),
+        ),
         "failed" => Element::icon(IconKind::CircleAlert, node_fg, 9.0),
         _ => Element::icon(IconKind::Clock, node_fg, 9.0),
     };

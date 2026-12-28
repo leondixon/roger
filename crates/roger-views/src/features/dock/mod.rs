@@ -7,9 +7,9 @@ pub use status::readout;
 
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight,
-    IconKind, PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode,
-    ThreadsDockView, UiAction, VectorPath,
+    Border, Color, ComposerAction, CursorKind, DockAction, Ease, Edges, FontWeight, IconKind,
+    PaintCommand, Point, ResolvedTokens, Role, Shadow, Stroke, ThemeMode, ThreadsDockView, UiAction,
+    VectorPath, Wave,
 };
 use roger_kit::{divider, label, quiet_scroll_area, quiet_virtual_list, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -944,12 +944,7 @@ pub fn collapsed(ctx: &RenderCtx<'_>) -> Element {
         }
         let icon_el = match mark {
             PillMark::Dot(color, true) => {
-                let alpha = if ctx.ui.motion.reduced {
-                    1.0
-                } else {
-                    0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
-                };
-                dot(color).with_effects(alpha, 0.0, 0.0)
+                ctx.pulsing(dot(color), Wave::breathing(1.8))
             }
             PillMark::Dot(color, false) => dot(color),
             PillMark::Icon(icon, color) => Element::icon(icon, color, 11.0),

@@ -1,8 +1,8 @@
 //! why: layout rebuilds frame geometry; what must outlive it lives in `roger_kit::Interaction`.
 
 use crate::{
-    Color, CornerRadii, FontKind, FontWeight, HitRegion, NodeId, Point, Rect, RichCluster, Role,
-    Size, TextStyle, UiAction,
+    Color, CornerRadii, FontKind, FontWeight, HitRegion, LiveCommand, NodeId, Point, Rect,
+    RichCluster, Role, Size, TextStyle, UiAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -404,6 +404,8 @@ pub struct FrameInteraction {
     pub text_regions: Vec<TextRegion>,
     #[serde(default)]
     pub press_guards: Vec<PressGuard>,
+    #[serde(default)]
+    pub live: Vec<LiveCommand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

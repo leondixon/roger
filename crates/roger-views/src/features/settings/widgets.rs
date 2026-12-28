@@ -134,6 +134,16 @@ pub(crate) fn row(gap: f32) -> Element {
     )
 }
 
+pub(crate) fn wrapping_row(gap: f32) -> Element {
+    Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .gap(gap)
+            .align(Align::Center)
+            .wrapping()
+            .min_w(0.0),
+    )
+}
+
 pub(crate) fn fill(gap: f32) -> Element {
     Element::column(Role::Region)
         .with_style(LayoutStyle::column().gap(gap).grow(1.0).shrink(1.0).min_w(0.0))

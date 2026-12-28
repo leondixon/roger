@@ -346,6 +346,7 @@ pub(super) fn build_orbit_scene_data(
             && (focused_planet.is_none() || b.planet_idx != focused_planet);
 
         bots.push(OrbitBotInput {
+            task_id: b.task_id.clone(),
             bot_idx: b.bot_idx,
             palette_idx: b.palette_idx,
             planet_idx: b.planet_idx.unwrap_or(0),
@@ -392,6 +393,7 @@ pub(super) fn build_orbit_scene_data(
             &std::collections::HashMap::new(),
         )[&task.id];
         bots.push(OrbitBotInput {
+            task_id: task.id.clone(),
             bot_idx: id.bot as u8,
             palette_idx: id.palette as u8,
             planet_idx: p_idx.unwrap_or(0),

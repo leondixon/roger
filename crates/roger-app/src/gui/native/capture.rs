@@ -49,7 +49,7 @@ impl RogerAppHandler {
         &mut self,
         scale_override: Option<f32>,
     ) -> Result<(u32, u32, f32, Vec<u8>)> {
-        if (self.layout_dirty || self.last_frame.paint_list.commands.is_empty())
+        if (self.layout_due.is_due() || self.last_frame.paint_list.commands.is_empty())
             && !self.layout_now(self.view_time())
         {
             bail!("window is not ready to capture");
@@ -399,7 +399,7 @@ impl NativeApp {
             }
             if let Some(session) = self.sessions.get_mut(&session_id) {
                 session.state.now_ms = now_ms();
-                session.mark_dirty();
+                session.mark_dirty(LayoutCause::Native);
             }
         }
         if frame_due {
@@ -425,7 +425,7 @@ impl NativeApp {
         let sig = (session.state.state_rev, session.last_viewport);
         let needs_render = rec.last_frame_buf.is_none()
             || rec.last_captured_rev != Some(sig)
-            || session.layout_dirty
+            || session.layout_due.is_due()
             || session.redraw_needed
             || session.is_animating()
             || session.input.ui.is_animating();
