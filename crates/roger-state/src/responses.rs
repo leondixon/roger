@@ -344,12 +344,13 @@ impl AppState {
                 }
             }
             PlanReply::CreateSideChat(reply) => {
+                let chat_id = reply.side_chat.id.clone();
                 let active = &mut self.features.chats.active_plan_side_chat;
-                active.insert(
-                    reply.side_chat.decision_id.clone(),
-                    reply.side_chat.id.clone(),
-                );
+                active.insert(reply.side_chat.decision_id.clone(), chat_id.clone());
                 self.upsert_plan_side_chat(reply.side_chat);
+                let id = crate::fields::chat_field(&StreamTarget::PlanSideChat { chat_id });
+                self.pending_effects
+                    .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
             PlanReply::SetSideChatModel(reply) | PlanReply::UndoSideChatEdit(reply) => {
                 self.upsert_plan_side_chat(reply.side_chat);
@@ -462,12 +463,13 @@ impl AppState {
                 }
             }
             (_, ArtifactReply::CreateSideChat(reply)) => {
+                let chat_id = reply.side_chat.id.clone();
                 let active = &mut self.features.chats.active_artifact_side_chat;
-                active.insert(
-                    reply.side_chat.artifact_id.clone(),
-                    reply.side_chat.id.clone(),
-                );
+                active.insert(reply.side_chat.artifact_id.clone(), chat_id.clone());
                 self.upsert_artifact_side_chat(reply.side_chat);
+                let id = crate::fields::chat_field(&StreamTarget::ArtifactSideChat { chat_id });
+                self.pending_effects
+                    .push(BackendEffect::Ui(roger_core::UiCommand::Focus { id }));
             }
             (_, ArtifactReply::SetSideChatModel(reply))
             | (_, ArtifactReply::UndoSideChatEdit(reply))

@@ -238,6 +238,9 @@ impl AppState {
             ChatsAction::SideChatOnPassage { decision_id, text } => {
                 return self.side_chat_on_passage(decision_id, &text);
             }
+            ChatsAction::SideChatFromChat { chat_id, text } => {
+                return self.side_chat_from_chat(chat_id, &text);
+            }
             ChatsAction::SelectPlanSideChat {
                 decision_id,
                 chat_id,

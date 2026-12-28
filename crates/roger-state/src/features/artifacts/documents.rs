@@ -1480,7 +1480,10 @@ impl AppState {
             .side_chat
             .insert(artifact_id.clone(), chat_id.clone());
         let active = &mut self.features.chats.active_artifact_side_chat;
-        active.insert(artifact_id, chat_id);
+        active.insert(artifact_id, chat_id.clone());
+        let id = crate::fields::chat_field(&side_chat_target(&chat_id));
+        self.pending_effects
+            .push(BackendEffect::Ui(UiCommand::Focus { id }));
     }
 
     fn create_side_chat(

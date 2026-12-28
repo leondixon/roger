@@ -4,9 +4,15 @@ use crate::logic::plan::inline_quote::{
 };
 use crate::logic::plan::plan_replies::track_plan_quote;
 use crate::logic::plan::plan_side_chats::derive_side_chat_tab_title;
+use crate::logic::plan::standalone_chats::{
+    derive_standalone_chat_title, STANDALONE_CHAT_TITLE_MAX,
+};
 use crate::{AppState, BackendEffect, DeckCardKind};
 use roger_core::{TextInputTarget, UiAction, UiCommand};
-use roger_protocol::{CreatePlanSideChatBody, PlanCommand};
+use roger_protocol::{
+    AttachedContextItem, ChatCommand, CreatePlanSideChatBody, CreateStandaloneChatBody,
+    OrchStandaloneChatStatus, PlanCommand,
+};
 
 const TAB_TITLE_MAX: usize = 28;
 const HEADING_NEEDLE: usize = 24;
@@ -259,5 +265,50 @@ impl AppState {
             texts.push(h);
         }
         (!texts.is_empty()).then_some(BackendEffect::Ui(UiCommand::ScrollToText { region, texts }))
+    }
+
+    pub(crate) fn side_chat_from_chat(
+        &mut self,
+        chat_id: String,
+        passage: &str,
+    ) -> Option<BackendEffect> {
+        let highlight = passage.trim().to_string();
+        if highlight.is_empty() {
+            return None;
+        }
+        let source = self
+            .standalone_chats
+            .iter()
+            .find(|chat| chat.id == chat_id && chat.status == OrchStandaloneChatStatus::Open)?
+            .clone();
+        let project_id = source
+            .project_id
+            .clone()
+            .or_else(|| self.launcher_project_id());
+        let mut context_items: Vec<AttachedContextItem> = source
+            .context_items
+            .into_iter()
+            .filter(|item| item.kind != "quote")
+            .collect();
+        context_items.push(AttachedContextItem {
+            id: format!("quote:{}", source.id),
+            kind: "quote".to_string(),
+            ref_id: source.id,
+            title: source.title,
+            snippet: highlight.clone(),
+            ..AttachedContextItem::default()
+        });
+        let title = derive_standalone_chat_title(&highlight, STANDALONE_CHAT_TITLE_MAX);
+        self.pending_effects
+            .push(BackendEffect::Ui(UiCommand::ClearSelection));
+        self.request(ChatCommand::CreateStandalone {
+            body: CreateStandaloneChatBody {
+                title: Some(title),
+                project_id,
+                model_override: source.model_override,
+                context_items,
+                seed_messages: Vec::new(),
+            },
+        })
     }
 }

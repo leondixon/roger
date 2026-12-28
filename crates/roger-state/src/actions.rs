@@ -663,6 +663,15 @@ impl AppState {
                         self.chat_scroll.scroll_height.max(600.0),
                         self.chat_scroll.client_height.max(360.0),
                     );
+                    if let Some((decision_id, question_id)) = self.discussed() {
+                        let target = crate::features::chats::discussion_target(
+                            &decision_id,
+                            question_id.as_deref(),
+                        );
+                        let id = crate::fields::chat_field(&target);
+                        self.pending_effects
+                            .push(BackendEffect::Ui(UiCommand::Focus { id }));
+                    }
                     return self.load_discussion();
                 }
                 None

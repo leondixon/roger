@@ -1,6 +1,7 @@
+use crate::fields::chat_field;
 use crate::logic::plan::plan_side_chats::unmerged_side_chats_for_decision;
 use crate::{AppState, BackendEffect};
-use roger_core::ChatsAction;
+use roger_core::{ChatsAction, UiCommand};
 use roger_protocol::{PlanCommand, StreamCommand, StreamSideChatBody, StreamTarget};
 
 impl AppState {
@@ -10,13 +11,16 @@ impl AppState {
         chat_id: Option<String>,
     ) -> Option<BackendEffect> {
         self.features.cards.open_plan_reply.remove(&decision_id);
-        let opened = chat_id.is_some();
+        let opened = chat_id.clone();
         let effect = self.apply_chats(ChatsAction::SelectPlanSideChat {
             decision_id: decision_id.clone(),
             chat_id,
         });
-        if opened {
+        if let Some(chat_id) = opened {
             self.jump_to_side_chat_section(&decision_id);
+            let id = chat_field(&StreamTarget::PlanSideChat { chat_id });
+            self.pending_effects
+                .push(BackendEffect::Ui(UiCommand::Focus { id }));
         }
         effect
     }
