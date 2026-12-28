@@ -33,6 +33,8 @@ pub struct WorkerHeartbeat {
     pub commit: Option<String>,
     #[serde(default)]
     pub can_self_update: Option<bool>,
+    #[serde(default)]
+    pub can_git_update: Option<bool>,
     pub status: WorkerNodeStatus,
     pub capabilities: WorkerCapabilities,
     pub telemetry: WorkerTelemetry,
@@ -56,6 +58,7 @@ impl WorkerHeartbeat {
             self.build_id.as_deref(),
             self.commit.as_deref(),
             self.can_self_update,
+            self.can_git_update,
         )
     }
 }
@@ -72,6 +75,7 @@ fn merge_worker_identity(
     build_id: Option<&str>,
     commit: Option<&str>,
     can_self_update: Option<bool>,
+    can_git_update: Option<bool>,
 ) -> WorkerCapabilities {
     let non_empty = |s: &str| {
         let trimmed = s.trim();
@@ -101,6 +105,9 @@ fn merge_worker_identity(
     }
     if caps.can_self_update.is_none() {
         caps.can_self_update = can_self_update;
+    }
+    if caps.can_git_update.is_none() {
+        caps.can_git_update = can_git_update;
     }
     caps
 }
@@ -157,7 +164,7 @@ impl WorkerNodeView {
             || mismatch == Some(WorkerMismatchKind::PlatformMismatch);
         if update_available
             && update_status.state == WorkerUpdateState::Idle
-            && !super::self_update::can_push_binary(&rec.capabilities, &hub_build)
+            && !super::self_update::can_update_worker(&rec.capabilities, &hub_build)
         {
             update_status.state = WorkerUpdateState::Unsupported;
             if update_status.error.is_none() {
@@ -539,6 +546,8 @@ pub struct WorkerProbeResponse {
     pub commit: Option<String>,
     #[serde(default)]
     pub can_self_update: Option<bool>,
+    #[serde(default)]
+    pub can_git_update: Option<bool>,
     pub capabilities: WorkerCapabilities,
     pub telemetry: WorkerTelemetry,
     #[serde(default)]
@@ -560,8 +569,28 @@ impl WorkerProbeResponse {
             self.build_id.as_deref(),
             self.commit.as_deref(),
             self.can_self_update,
+            self.can_git_update,
         )
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerUpdateFromGitReq {
+    #[serde(default)]
+    pub target_commit: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub repo_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerUpdateFromGitResp {
+    pub ok: bool,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

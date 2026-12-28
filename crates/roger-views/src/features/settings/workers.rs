@@ -747,6 +747,10 @@ fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Eleme
             Tone::Accent,
             format!("Uploading this hub's Roger build{target_suffix} to the worker…"),
         ),
+        WorkerUpdateState::Building => (
+            Tone::Accent,
+            format!("Worker is pulling origin/main and rebuilding Roger{target_suffix}…"),
+        ),
         WorkerUpdateState::Restarting => (
             Tone::Accent,
             format!("Worker is restarting onto the new Roger build{target_suffix}…"),
@@ -952,6 +956,9 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         WorkerUpdateState::Uploading => {
             badges.push(view.status_badge(Tone::Accent, "Updating…"));
         }
+        WorkerUpdateState::Building => {
+            badges.push(view.status_badge(Tone::Accent, "Building…"));
+        }
         WorkerUpdateState::Restarting => {
             badges.push(view.status_badge(Tone::Accent, "Restarting…"));
         }
@@ -1037,6 +1044,15 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             actions = actions.child(view.disabled_button_sized(
                 &format!("worker-upgrade-{id}"),
                 "Updating…",
+                ButtonVariant::Secondary,
+                BtnSize::Sm,
+                true,
+            ));
+        }
+        WorkerUpdateState::Building => {
+            actions = actions.child(view.disabled_button_sized(
+                &format!("worker-upgrade-{id}"),
+                "Building…",
                 ButtonVariant::Secondary,
                 BtnSize::Sm,
                 true,
