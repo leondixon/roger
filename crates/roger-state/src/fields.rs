@@ -162,6 +162,9 @@ impl AppState {
         if self.type_in_vault_card_field(id, text.clone()) {
             return None;
         }
+        if self.type_in_api_key_field(id, text.clone()) {
+            return None;
+        }
         if let Some(field) = id.strip_prefix(PROJECT_FIELD) {
             self.type_in_project_form(field, text);
             return None;

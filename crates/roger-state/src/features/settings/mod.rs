@@ -550,6 +550,7 @@ impl AppState {
     pub(crate) fn receive_vault_card(&mut self, card: VaultCard) {
         if card.status == VaultCardStatus::Pending {
             upsert_by_id(&mut self.features.settings.vault_cards, card, |c| &c.id);
+            self.enqueue(VaultCommand::Status {});
         } else {
             self.forget_vault_card(&card.id);
         }

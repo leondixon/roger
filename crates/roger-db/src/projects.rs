@@ -50,6 +50,18 @@ fn normalize_string_list(items: Vec<String>, uppercase: bool) -> Vec<String> {
     out
 }
 
+fn without_key(raw: Option<String>, key: &str) -> Result<Option<String>, String> {
+    let mut keys: Vec<String> = serde_json::from_str(&raw.unwrap_or_default()).unwrap_or_default();
+    let before = keys.len();
+    keys.retain(|existing| existing != key);
+    if keys.len() == before {
+        return Ok(None);
+    }
+    serde_json::to_string(&keys)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 pub(super) fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         "
@@ -598,6 +610,105 @@ impl Database {
         let repos = load_repos_for_project(&conn, &proj.id).map_err(ProjectWriteError::Db)?;
         attach_main_repo_fields(&mut proj, repos);
         Ok(Some(proj))
+    }
+
+    pub fn add_project_vault_key(
+        &self,
+        project_id: &str,
+        key: &str,
+        vault_project_id: Option<&str>,
+    ) -> Result<bool, String> {
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let found: Option<(Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT vault_secret_keys_json, vault_project_id FROM projects WHERE id = ?1",
+                    params![project_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((raw, linked)) = found else {
+                return Ok(false);
+            };
+            let mut keys: Vec<String> =
+                serde_json::from_str(&raw.unwrap_or_default()).unwrap_or_default();
+            if !keys.iter().any(|existing| existing == key) {
+                keys.push(key.to_string());
+            }
+            let encoded = serde_json::to_string(&keys).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE projects SET vault_secret_keys_json = ?2, vault_project_id = ?3, updated_at = ?4 WHERE id = ?1",
+                params![
+                    project_id,
+                    encoded,
+                    vault_project_id.map(str::to_string).or(linked),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(true)
+        })
+    }
+
+    pub fn remove_project_vault_key(&self, project_id: &str, key: &str) -> Result<bool, String> {
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let found: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT vault_secret_keys_json FROM projects WHERE id = ?1",
+                    params![project_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(project_keys) = found else {
+                return Ok(false);
+            };
+            let now = Utc::now().to_rfc3339();
+            if let Some(encoded) = without_key(project_keys, key)? {
+                tx.execute(
+                    "UPDATE projects SET vault_secret_keys_json = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![project_id, encoded, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let threads: Vec<(String, Option<String>)> = tx
+                .prepare("SELECT id, vault_secret_keys_json FROM orch_tasks WHERE project_id = ?1")
+                .map_err(|e| e.to_string())?
+                .query_map(params![project_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|e| e.to_string())?;
+            for (task_id, task_keys) in threads {
+                if let Some(encoded) = without_key(task_keys, key)? {
+                    tx.execute(
+                        "UPDATE orch_tasks SET vault_secret_keys_json = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![task_id, encoded, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(true)
+        })
+    }
+
+    pub fn threads_outside_project_hold_vault_key(
+        &self,
+        project_id: Option<&str>,
+        key: &str,
+    ) -> Result<bool, String> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM orch_tasks, json_each(orch_tasks.vault_secret_keys_json) AS held
+                 WHERE held.value = ?1 AND (?2 IS NULL OR orch_tasks.project_id IS NOT ?2))",
+                params![key, project_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+        })
     }
 
     pub fn list_workspace_repos(&self, project_id: &str) -> Result<Vec<WorkspaceRepo>, String> {

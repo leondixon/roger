@@ -6,9 +6,9 @@ use crate::coordination::orchestrator::types::{
 };
 use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_bool, arg_required_str, arg_str, ToolOutput};
-use crate::models::{Project, UpdateProjectReq};
+use crate::models::Project;
 use crate::runtime::acp_manager::is_orchestrator_session;
-use crate::vault::validate_vault_key;
+use crate::vault::{validate_vault_key, StoredSecretOutcome};
 use crate::worker::protocol::is_encrypted_or_local_worker_url;
 use axum::{
     http::StatusCode,
@@ -370,6 +370,7 @@ impl VaultCardStore {
         };
 
         grant_key_to_task_and_project(state, &card.task_id, &outcome.key, grant_to_project);
+        forget_local_copy(state, &card.task_id, &outcome);
 
         let updated = {
             let mut cards = self.lock();
@@ -435,7 +436,7 @@ impl VaultCardStore {
         };
 
         if card.kind == VaultCardKind::AllowStored {
-            let allowed = self.allow_stored(state, &card, &req)?;
+            let allowed = self.allow_stored(state, &card, &req).await?;
             drop(resolving);
             Self::publish(state, card_id, None);
             let _ = state.acp_manager.evict_chat_sessions(&card.task_id).await;
@@ -514,6 +515,7 @@ impl VaultCardStore {
         shred_card_drop(state, &card.task_id, drop_id).await;
 
         grant_key_to_task_and_project(state, &card.task_id, &outcome.key, grant_to_project);
+        forget_local_copy(state, &card.task_id, &outcome);
 
         let updated = {
             let mut cards = self.lock();
@@ -604,12 +606,26 @@ impl VaultCardStore {
         Ok(())
     }
 
-    fn allow_stored(
+    async fn allow_stored(
         &self,
         state: &AppState,
         card: &VaultCard,
         req: &VaultApproveCardReq,
     ) -> Result<VaultCard, VaultCardError> {
+        let bitwarden_project =
+            match store::get_task(&state.db, &card.task_id).map_err(VaultCardError::Failed)? {
+                Some(task) => resolve_target_project_id(state, &task, None),
+                None => state.vault.default_project_id(),
+            };
+        if let Err(err) = state
+            .vault
+            .confirm_stored(&card.key, bitwarden_project.as_deref())
+            .await
+        {
+            let message = err.to_string();
+            self.record_card_error(state, &card.id, &message);
+            return Err(VaultCardError::Invalid(message));
+        }
         let grant_to_project = req.grant_to_project.unwrap_or(card.grant_to_project);
         grant_key_to_task_and_project(state, &card.task_id, &card.key, grant_to_project);
         let mut cards = self.lock();
@@ -780,25 +796,26 @@ fn grant_key_to_task_and_project(
     if let Ok(Some(task)) = store::get_task(&state.db, task_id) {
         if grant_to_project {
             if let Some(pid) = non_empty_ref(&task.project_id) {
-                if let Ok(Some(proj)) = state.db.get_project(pid) {
-                    let mut keys = proj.vault_secret_keys;
-                    if !keys.iter().any(|existing| existing == key) {
-                        keys.push(key.to_string());
-                        let _ = state.db.update_project(
-                            pid,
-                            UpdateProjectReq {
-                                vault_secret_keys: Some(keys),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
+                let _ = state.db.add_project_vault_key(pid, key, None);
             }
         }
         state
             .orchestrator
             .publish_event(state, OrchEvent::TaskUpdated { task });
     }
+}
+
+fn forget_local_copy(state: &AppState, task_id: &str, saved: &StoredSecretOutcome) {
+    let Ok(Some(task)) = store::get_task(&state.db, task_id) else {
+        return;
+    };
+    // why: a value saved outside the Bitwarden project this thread reads must not replace its copy.
+    if resolve_target_project_id(state, &task, None) != saved.project_id {
+        return;
+    }
+    state
+        .vault
+        .forget_local_copy(&state.db, &saved.key, task.project_id.as_deref());
 }
 
 async fn shred_card_drop(state: &AppState, task_id: &str, drop_id: &str) {

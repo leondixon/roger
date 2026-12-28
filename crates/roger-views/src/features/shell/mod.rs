@@ -1,3 +1,4 @@
+mod api_keys;
 mod chrome;
 mod connection;
 mod dev_capture;
@@ -8,6 +9,7 @@ mod toasts;
 mod trust_banner;
 mod update_pills;
 
+pub use api_keys::api_key_modal;
 pub(crate) use chrome::{bottom_left_lifted, build_bottom_left_controls, build_titlebar};
 pub use connection::first_load;
 pub use dev_capture::dev_capture_pill;

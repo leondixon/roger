@@ -285,7 +285,7 @@ fn bitwarden_vault(view: &View<'_>) -> Element {
     let (mode_tone, mode_label) = if status.configured {
         (Tone::Success, "Configured")
     } else {
-        (Tone::Neutral, "Local fallback")
+        (Tone::Neutral, "Not connected")
     };
     badges.push(
         view.status_badge(mode_tone, mode_label)

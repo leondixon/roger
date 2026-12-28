@@ -377,6 +377,7 @@ impl AppState {
                 None
             }
             UiAction::OpenSettings(section) => {
+                self.close_api_key_dialog();
                 self.setup_open = false;
                 self.perf_popover_open = false;
                 self.repos_popover_open = false;

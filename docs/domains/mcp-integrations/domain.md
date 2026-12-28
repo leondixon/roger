@@ -21,6 +21,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 | [**MCP Setup Cards**](mcp-setup-cards/domain.md) | Guided add/edit/remove setup cards (no secrets ever persisted or broadcast on cards); searches local Claude/Antigravity configs + `registry.modelcontextprotocol.io`; validates HTTPS/shell-free commands and rejects key-like strings (`guard`, `command_line`); enforces `UiOnly` on `/api/mcp/setups*` and verbatim user-message address check on `mcp_setup_open`; promotes draft OAuth grants and auto-opens re-auth cards on server grant expiry |
 | [**Approval Gate**](approval-gate/domain.md) | Pauses mutating external actions (`linear.comment`, `linear.update`, `slack.post`) and `slack.dm_access` for human approve (with optional payload edit) or reject; unbounded wait via `oneshot`; sync `CancelOnDrop` rejects dropped/aborted callers; Turbo refusal hook short-circuits unattended threads |
 | [**External Integrations**](external-integrations/domain.md) | **Linear GraphQL**: issue/workspace queries, 60s open/assigned cache (max 50×40 pages), mutations, identifier batch lookup; **Slack Web API**: user-over-bot token precedence, `SlackCache` (1h auth/users/groups, 60s conversations/failures), per-chat DM approval gate (`dm_locks`), `<@ID>` <-> `@Name` mention rewriting; **Browser Capture**: Playwright/Chromium lookup (`path_env`, 60s cache) & PNG capture/ingest to `screenshots` table |
+| [**Secrets Vault**](secrets-vault/domain.md) | Keeps API key values in Bitwarden Secrets Manager, per-project allowed names, agent secret cards and turn-time env injection |
 
 ## Sub-Domain Wiring
 
@@ -79,3 +80,4 @@ Events are listed with the sub-domain that owns them:
 - [MCP Setup Cards](mcp-setup-cards/domain.md#events)
 - [Approval Gate](approval-gate/domain.md#events)
 - [External Integrations](external-integrations/domain.md#events)
+- [Secrets Vault](secrets-vault/domain.md)

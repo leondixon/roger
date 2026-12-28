@@ -11,8 +11,8 @@ use crate::logic::threads::thread_status::describe_thread_status;
 use crate::logic::threads::threads_hud::format_thread_age;
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    InspectorTab, PaletteCommand, SearchFilter, SearchTarget, SettingsSection, ShellAction,
-    ShellCommand, UiAction,
+    ApiKeyAction, InspectorTab, PaletteCommand, SearchFilter, SearchTarget, SettingsSection,
+    ShellAction, ShellCommand, UiAction,
 };
 use roger_protocol::OrchTask;
 
@@ -199,6 +199,10 @@ impl AppState {
             PaletteCommand::Integrations => {
                 self.apply_action_inner(UiAction::OpenSettings(SettingsSection::Integrations))
             }
+            PaletteCommand::AddApiKey => self.apply_api_key(ApiKeyAction::Open {
+                project_id: None,
+                key: None,
+            }),
         }
     }
 
@@ -415,6 +419,13 @@ impl AppState {
             ));
         }
         commands.extend([
+            fixed(
+                PaletteCommand::AddApiKey,
+                "Add API key",
+                "Save a key to Bitwarden for a project",
+                None,
+                "secret token credential env bitwarden",
+            ),
             fixed(
                 PaletteCommand::AddProject,
                 "Add project",

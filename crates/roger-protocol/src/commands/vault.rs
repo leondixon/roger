@@ -12,4 +12,7 @@ api_commands! { VaultCommand, VaultReply;
     write SubmitCard { id: String, body: VaultSubmitCardReq } Post route!("/api/vault/cards/{}/submit", id), json_body(body) => VaultCard, "save secret to vault";
     write ApproveCard { id: String, body: VaultApproveCardReq } Post route!("/api/vault/cards/{}/approve", id), json_body(body) => VaultCard, "add secret to vault";
     write DismissCard { id: String } Post route!("/api/vault/cards/{}/dismiss", id) => Ack, "dismiss vault card";
+    read ProjectSecrets { project_id: String } Get route!("/api/projects/{}/secrets", project_id) => ProjectSecrets, "load API keys";
+    write PutProjectSecret { project_id: String, key: String, body: PutProjectSecretReq } Put route!("/api/projects/{}/secrets/{}", project_id, key), json_body(body) => ProjectSecret, "save the API key";
+    write RemoveProjectSecret { project_id: String, key: String } Delete route!("/api/projects/{}/secrets/{}", project_id, key) => Ack, "remove the API key";
 }

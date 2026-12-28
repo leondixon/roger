@@ -1,5 +1,7 @@
 use crate::app::{AppState, AuthContext};
 use crate::coordination::orchestrator::vault_cards::VaultCardError;
+use crate::models::Project;
+use crate::vault::VaultError;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRequestParts, Path as AxumPath, Query, State},
@@ -8,7 +10,9 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use roger_protocol::{VaultApproveCardReq, VaultConfigUpdateReq, VaultSubmitCardReq};
+use roger_protocol::{
+    PutProjectSecretReq, VaultApproveCardReq, VaultConfigUpdateReq, VaultSubmitCardReq,
+};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
@@ -26,6 +30,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/vault/cards/{id}/submit", post(post_submit_card))
         .route("/api/vault/cards/{id}/approve", post(post_approve_card))
         .route("/api/vault/cards/{id}/dismiss", post(post_dismiss_card))
+        .route("/api/projects/{id}/secrets", get(get_project_secrets))
+        .route(
+            "/api/projects/{id}/secrets/{key}",
+            put(put_project_secret).delete(delete_project_secret),
+        )
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
@@ -161,4 +170,76 @@ async fn post_dismiss_card(
             .await
             .map(|()| json!({ "ok": true, "dismissed": true })),
     )
+}
+
+fn project_not_found() -> Response {
+    error_response(StatusCode::NOT_FOUND, "Project not found")
+}
+
+fn find_project(state: &AppState, id: &str) -> Result<Project, Response> {
+    match state.db.get_project(id) {
+        Ok(Some(project)) => Ok(project),
+        Ok(None) => Err(project_not_found()),
+        Err(err) => Err(error_response(StatusCode::INTERNAL_SERVER_ERROR, &err)),
+    }
+}
+
+fn vault_error_response(err: &VaultError) -> Response {
+    let status = match err {
+        VaultError::NotConnected
+        | VaultError::NoProject
+        | VaultError::Invalid(_)
+        | VaultError::NotFound(_) => StatusCode::BAD_REQUEST,
+        VaultError::AlreadyStored(_) | VaultError::Duplicate(_) => StatusCode::CONFLICT,
+        VaultError::Bitwarden(_) => StatusCode::BAD_GATEWAY,
+        VaultError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    error_response(status, &err.to_string())
+}
+
+async fn get_project_secrets(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    match find_project(&state, &id) {
+        Ok(project) => Json(state.vault.project_secrets(&project).await).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn put_project_secret(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath((id, key)): AxumPath<(String, String)>,
+    body: Bytes,
+) -> Response {
+    let project = match find_project(&state, &id) {
+        Ok(project) => project,
+        Err(response) => return response,
+    };
+    let req: PutProjectSecretReq = match parse_body(&body) {
+        Ok(req) => req,
+        Err(err) => return err.into_response(),
+    };
+    match state
+        .vault
+        .put_project_secret(&state.db, &project, &key, req)
+        .await
+    {
+        Ok(secret) => Json(secret).into_response(),
+        Err(err) => vault_error_response(&err),
+    }
+}
+
+async fn delete_project_secret(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath((id, key)): AxumPath<(String, String)>,
+) -> Response {
+    match state.db.remove_project_vault_key(&id, &key) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => project_not_found(),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &err),
+    }
 }

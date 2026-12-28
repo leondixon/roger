@@ -145,35 +145,24 @@ impl BwsClient {
         serde_json::from_str(&raw).map_err(|err| parse_error("secrets", &err))
     }
 
-    pub async fn upsert_secret(
+    pub async fn write_secret(
         &self,
         token: &str,
+        existing_id: Option<&str>,
         key: &str,
         value: &str,
         project_id: &str,
         note: Option<&str>,
     ) -> Result<VaultSecretMeta, String> {
-        let existing = self
-            .list_secrets(token, Some(project_id))
-            .await?
-            .into_iter()
-            .find(|s| s.key == key);
-
-        let raw = if let Some(record) = existing {
-            let mut args = vec!["secret", "edit", record.id.as_str(), "--value", value];
-            if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
-                args.push("--note");
-                args.push(n);
-            }
-            self.run_json(token, &args, &[value]).await?
-        } else {
-            let mut args = vec!["secret", "create", key, value, project_id];
-            if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
-                args.push("--note");
-                args.push(n);
-            }
-            self.run_json(token, &args, &[value]).await?
+        let mut args = match existing_id {
+            Some(id) => vec!["secret", "edit", id, "--value", value],
+            None => vec!["secret", "create", key, value, project_id],
         };
+        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--note");
+            args.push(n);
+        }
+        let raw = self.run_json(token, &args, &[value]).await?;
 
         let created: BwsSecretRecord =
             serde_json::from_str(&raw).map_err(|err| parse_error("upsert response", &err))?;

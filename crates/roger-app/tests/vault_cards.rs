@@ -37,6 +37,7 @@ fn live() -> AppState {
         project_id: Some("p1".into()),
         ..Default::default()
     });
+    state.features.settings.vault_status.configured = true;
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
     state
 }
@@ -220,4 +221,34 @@ fn a_stored_key_is_allowed_without_asking_for_its_value() {
         )
     });
     assert!(allowed, "expected VaultCommand::ApproveCard in {effects:?}");
+}
+
+#[test]
+fn without_bitwarden_a_secret_card_offers_to_connect_it_instead_of_saving() {
+    for kind in [VaultCardKind::RequestSecret, VaultCardKind::AddToVault] {
+        let mut state = live();
+        state.features.settings.vault_status.configured = false;
+        state.features.settings.vault_cards.push(VaultCard {
+            id: "vcard_off".into(),
+            task_id: "otask_4".into(),
+            kind,
+            key: "GEMINI_API_KEY".into(),
+            status: VaultCardStatus::Pending,
+            ..Default::default()
+        });
+
+        let mut app = harness(state);
+        shots(&mut app, "vault-card-not-connected");
+        let tree = app.dump_tree().unwrap();
+        assert!(tree.contains("Connect Bitwarden"));
+        assert!(!tree.contains("vault-card:vcard_off:submit"));
+        assert!(!tree.contains("vault-card:vcard_off:approve"));
+
+        let _ = app.take_effects();
+        run(
+            &mut app,
+            json!([{ "op": "click", "test_id": "vault-card:vcard_off:connect" }]),
+        );
+        assert!(app.state().settings_open);
+    }
 }

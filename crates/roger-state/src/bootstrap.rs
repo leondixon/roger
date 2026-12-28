@@ -124,6 +124,7 @@ impl AppState {
         self.enqueue(RunCommand::ListTerminalCards {});
         self.enqueue(VaultCommand::Status {});
         self.enqueue(VaultCommand::ListCards {});
+        self.reload_api_keys();
         self.enqueue(McpCommand::SignIns {});
         self.enqueue(ProjectCommand::OriginStatuses {});
         if self.features.settings.models.is_some() {

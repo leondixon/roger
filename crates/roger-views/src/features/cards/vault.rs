@@ -3,7 +3,7 @@ use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, CursorKind, Edges, FontKind, FontWeight, IconKind, Role, Secrecy,
-    TextAlign, TextStyle, UiAction, VaultCardAction,
+    SettingsSection, TextAlign, TextStyle, UiAction, VaultCardAction,
 };
 use roger_kit::{badge, divider, hstack, label, text_field, ButtonVariant, FieldProps, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -112,6 +112,17 @@ pub fn build_vault_card(
     .build(ctx)];
 
     let right = match vault_card.kind {
+        _ if view.needs_bitwarden() => {
+            let connect_id = format!("vault-card:{}:connect", vault_card.id);
+            vec![CardButton::new(
+                &connect_id,
+                "Connect Bitwarden",
+                UiAction::OpenSettings(SettingsSection::Integrations),
+            )
+            .variant(ButtonVariant::Primary)
+            .icon(IconKind::Lock)
+            .build(ctx)]
+        }
         VaultCardKind::RequestSecret => {
             let submit_id = format!("vault-card:{}:submit", vault_card.id);
             let submit_label = if busy { "Saving…" } else { "Save to Vault" };
@@ -160,6 +171,11 @@ pub fn build_vault_card(
 }
 
 impl Card<'_, '_> {
+    fn needs_bitwarden(&self) -> bool {
+        self.card.kind != VaultCardKind::AllowStored
+            && !self.ctx.state.features.settings.vault_status.configured
+    }
+
     fn action(&self, action: VaultCardAction) -> UiAction {
         CardsAction::Vault {
             card_id: self.card.id.clone(),
@@ -192,7 +208,8 @@ impl Card<'_, '_> {
                 placeholder: "Paste secret value (stored blindly, never shown to agents)",
                 font: FontKind::Mono,
                 size: tokens.size_sm,
-                on_submit: (!self.busy).then(|| self.action(VaultCardAction::Submit)),
+                on_submit: (!self.busy && !self.needs_bitwarden())
+                    .then(|| self.action(VaultCardAction::Submit)),
                 secrecy,
                 ..Default::default()
             },
@@ -294,7 +311,7 @@ impl Card<'_, '_> {
                 placeholder: "Default Bitwarden project ID (optional)",
                 font: FontKind::Mono,
                 size: tokens.size_sm,
-                on_submit: (!self.busy).then(|| self.action(on_submit)),
+                on_submit: (!self.busy && !self.needs_bitwarden()).then(|| self.action(on_submit)),
                 secrecy: Secrecy::Open,
                 ..Default::default()
             },
