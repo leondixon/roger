@@ -116,7 +116,6 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         };
         root = root
             .child(crate::features::shell::build_titlebar(&ws_ctx))
-            .children(crate::features::shell::connection_banners(&ws_ctx))
             .child(build_workspace_frame(&ws_ctx));
     }
 
@@ -137,7 +136,7 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::shell::search_palette(ctx));
     root = root.children(crate::features::shell::lightbox(ctx));
 
-    root = root.children(crate::features::shell::toast_stack(ctx));
+    root = root.children(crate::features::shell::notification_overlay(ctx));
     root = root.children(crate::features::chats::selection_toolbar(ctx));
     root = root.children(crate::features::define::popover(ctx));
     root = root.children(crate::features::status_chips::inline_preview(ctx));

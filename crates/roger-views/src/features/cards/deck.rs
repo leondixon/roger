@@ -65,7 +65,6 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
             .child(build_deck_nav(ctx, cards, active_idx))
             .child(built);
     }
-    deck_shell = deck_shell.children(crate::features::shell::deck_toasts(ctx));
 
     let anim_left = ctx.ui.motion.value("deck-stage-pad-left", left_inset);
     let anim_right = ctx.ui.motion.value("deck-stage-pad-right", right_inset);

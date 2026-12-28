@@ -1,78 +1,78 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Anchor, Border, CanvasMode, Color, CursorKind, Ease, FontKind, FontWeight, IconKind, Role,
+    Border, CanvasMode, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind, Role,
     Shadow, ShellAction, TextAlign, TextStyle, ToastVariant, UiAction,
 };
 use roger_kit::label;
-use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
+use roger_layout::{Align, Element, Justify, LayerSpec, LayoutStyle};
 use roger_state::features::shell::{toast_test_id, Toast};
 
-const ANCHORED_WIDTH: f32 = 440.0;
-const CORNER_WIDTH: f32 = 380.0;
+const OVERLAY_WIDTH: f32 = 380.0;
+const TITLEBAR_HEIGHT: f32 = 44.0;
+const STAGE_MARGIN: f32 = 6.0;
+const EDGE_INSET: f32 = 16.0;
+const TOP_GAP: f32 = 12.0;
 
-/// why: above a deck card a floating toast would cover the card's footer buttons, so the deck lays
-/// it out under the card instead.
-pub fn deck_toasts(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let (stack, anchored) = stack(ctx)?;
-    (anchored && ctx.state.canvas_mode == CanvasMode::Cards && !ctx.deck_cards().is_empty()).then(
-        || {
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().justify(Justify::Center).shrink(0.0))
-                .child(stack)
-        },
-    )
-}
+pub fn notification_overlay(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let inspector_open = ctx.state.inspector_open();
+    let left = if inspector_open {
+        EDGE_INSET
+    } else {
+        STAGE_MARGIN + EDGE_INSET
+    };
+    let top = if !inspector_open
+        && ctx.state.canvas_mode == CanvasMode::Orbit25
+        && ctx.state.first_load().is_none()
+    {
+        let bar_top = if ctx.viewport.width <= 720.0 {
+            46.0
+        } else {
+            12.0
+        };
+        TITLEBAR_HEIGHT + bar_top + 28.0 + 10.0
+    } else {
+        TITLEBAR_HEIGHT + TOP_GAP
+    };
+    let width = (ctx.viewport.width - left - EDGE_INSET).clamp(200.0, OVERLAY_WIDTH);
 
-pub fn toast_stack(ctx: &RenderCtx<'_>) -> Option<Element> {
-    let (stack, anchored) = stack(ctx)?;
-    if anchored && ctx.state.canvas_mode == CanvasMode::Cards && !ctx.deck_cards().is_empty() {
+    let connection = super::connection::connection_banners(ctx, width);
+    let trust = super::trust_banner::trust_banner(ctx, width);
+    let toasts = toast_stack(ctx, width);
+    if connection.is_none() && trust.is_none() && toasts.is_none() {
         return None;
     }
-    if anchored {
-        let mut layer = LayerSpec::overlay();
-        // why: the whole launcher, so a toast never covers what it shows above its field.
-        layer.anchor = Some(Anchor::Node("launcher".to_string()));
-        layer.placement = Placement {
-            side: Side::Top,
-            align: Align::Center,
-            offset: 10.0,
-        };
-        return Some(stack.with_layer(layer));
-    }
+
     Some(
         Element::column(Role::Region)
             .with_style(
                 LayoutStyle::column()
                     .w(ctx.viewport.width)
                     .h(ctx.viewport.height)
-                    .padding(roger_core::Edges::new(0.0, 16.0, 96.0, 0.0))
-                    .align(Align::End)
-                    .justify(Justify::End),
+                    .padding(Edges::new(top, EDGE_INSET, EDGE_INSET, left))
+                    .align(Align::Start)
+                    .justify(Justify::Start),
             )
             .with_layer(LayerSpec::overlay())
-            .child(stack),
+            .child(
+                Element::column(Role::Region)
+                    .with_style(
+                        LayoutStyle::column()
+                            .max_w(width)
+                            .gap(8.0)
+                            .align(Align::Start),
+                    )
+                    .children(connection)
+                    .children(trust)
+                    .children(toasts),
+            ),
     )
 }
 
-fn stack(ctx: &RenderCtx<'_>) -> Option<(Element, bool)> {
-    let state = ctx.state;
-    let toasts = &state.features.shell.toasts;
+fn toast_stack(ctx: &RenderCtx<'_>, width: f32) -> Option<Element> {
+    let toasts = &ctx.state.features.shell.toasts;
     if toasts.is_empty() {
         return None;
     }
-    let anchored = !state.inspector_open()
-        && !state.settings_open
-        && !state.setup_open
-        && state.features.shell.search.is_none()
-        && state.features.shell.project_editor.is_none()
-        && state.features.shell.lightbox.is_none();
-    let room = ctx.viewport.width - 32.0;
-    let width = room.min(if anchored {
-        ANCHORED_WIDTH
-    } else {
-        CORNER_WIDTH
-    });
-    let align = if anchored { Align::Center } else { Align::End };
 
     let region = |errors: bool| {
         let (role, id, name) = if errors {
@@ -89,16 +89,22 @@ fn stack(ctx: &RenderCtx<'_>) -> Option<(Element, bool)> {
             Element::column(role)
                 .with_test_id(id)
                 .with_label(name)
-                .with_style(LayoutStyle::column().gap(8.0).align(align))
+                .with_style(LayoutStyle::column().gap(8.0).align(Align::Start))
                 .children(cards)
         })
     };
-    let stack = Element::column(Role::Region)
-        .with_test_id("toast-stack")
-        .with_style(LayoutStyle::column().w(width).gap(8.0).align(align))
-        .children(region(false))
-        .children(region(true));
-    Some((stack, anchored))
+    Some(
+        Element::column(Role::Region)
+            .with_test_id("toast-stack")
+            .with_style(
+                LayoutStyle::column()
+                    .max_w(width)
+                    .gap(8.0)
+                    .align(Align::Start),
+            )
+            .children(region(false))
+            .children(region(true)),
+    )
 }
 
 fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
@@ -132,7 +138,7 @@ fn card(ctx: &RenderCtx<'_>, toast: &Toast, width: f32) -> Element {
             color: tokens.shadow_toast,
         })
         .with_motion(key, 0.0, 1.0, 180, Ease::Out)
-        .with_effects(shown, 0.0, (1.0 - shown) * 6.0)
+        .with_effects(shown, 0.0, (shown - 1.0) * 6.0)
         .child(Element::icon(icon, color, 15.0))
         .child(
             Element::text(

@@ -699,9 +699,7 @@ pub fn dock(ctx: &RenderCtx<'_>) -> Element {
         (false, true) => SlackDockState::Pill,
         (false, false) => SlackDockState::None,
     };
-    let canvas_height =
-        (ctx.viewport.height - TITLEBAR - 6.0 - crate::features::shell::banners_height(ctx))
-            .max(0.0);
+    let canvas_height = (ctx.viewport.height - TITLEBAR - 6.0).max(0.0);
     let height = compute_threads_dock_max_height(canvas_height, lifted, slack_state);
     let mut card = Element::column(Role::Region)
         .with_style(

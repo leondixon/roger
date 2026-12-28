@@ -1,11 +1,10 @@
-use crate::features::settings::widgets::tone_soft_bg;
 use crate::main_view::RenderCtx;
-use roger_core::{Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
-use roger_kit::{label, paragraph, ButtonVariant, Tone};
+use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, Shadow, ShellAction};
+use roger_kit::{label, paragraph, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use std::path::Path;
 
-pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
+pub(super) fn trust_banner(ctx: &RenderCtx<'_>, width: f32) -> Option<Element> {
     let tokens = ctx.tokens;
     let folder = ctx.state.trust_question()?;
     let prompt = &ctx.state.features.shell.trust;
@@ -115,8 +114,7 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
     let lead = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .w(0.0)
-                .grow(1.0)
+                .w_full()
                 .min_w(0.0)
                 .gap(8.0)
                 .align(Align::Start),
@@ -132,7 +130,14 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
         )
         .child(text_col);
     let actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::End)
+                .shrink(0.0),
+        )
         .child(answer(
             "workspace-trust-deny",
             "Don't trust",
@@ -146,19 +151,26 @@ pub fn trust_banner(ctx: &RenderCtx<'_>) -> Option<Element> {
             true,
         ));
     Some(
-        Element::row(Role::Region)
+        Element::column(Role::Region)
             .with_test_id("workspace-trust")
             .with_label(title)
             .with_style(
-                LayoutStyle::row()
-                    .w_full()
-                    .padding(Edges::xy(8.0, 6.0))
+                LayoutStyle::column()
+                    .w(width)
+                    .padding(Edges::all(10.0))
                     .gap(8.0)
-                    .align(Align::Center)
                     .shrink(0.0),
             )
-            .with_background(tone_soft_bg(Tone::Warning, tokens))
-            .with_radius(tokens.radius_sm)
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.warning.with_alpha(0.55)))
+            .with_radius(tokens.radius_md)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 12.0,
+                blur: 32.0,
+                spread: 0.0,
+                color: tokens.shadow_toast,
+            })
             .child(lead)
             .child(actions),
     )
