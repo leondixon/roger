@@ -356,7 +356,7 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         let pill_surface = tokens.glass_pill_bg;
         let (pill_border, text_col) = if forging {
             (
-                Color::rgba(0.851, 0.608, 0.322, 0.42),
+                tokens.spark.with_alpha(0.42),
                 tokens.text_primary,
             )
         } else if running > 0 {
