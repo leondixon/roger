@@ -217,10 +217,7 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
         .take_effects()
         .into_iter()
         .filter_map(|effect| match effect {
-            BackendEffect::Socket(message) => match message {
-                ClientWsMessage::TerminalInput { id, .. } => Some(id),
-                _ => None,
-            },
+            BackendEffect::Socket(ClientWsMessage::TerminalInput { id, .. }) => Some(id),
             _ => None,
         })
         .collect();
