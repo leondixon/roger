@@ -1288,6 +1288,14 @@ fn switching_to_an_unviewed_review_card_resets_scroll_to_top() {
             ..Default::default()
         },
     ];
+    state.artifacts = ["otask_rev_1", "otask_rev_2"]
+        .map(|task_id| OrchArtifact {
+            id: format!("tests-{task_id}"),
+            task_id: task_id.into(),
+            kind: "test_results".into(),
+            ..Default::default()
+        })
+        .into();
     let mut app = harness(state);
     let initial = app.render_frame().unwrap();
     assert_eq!(initial.interaction.scroll("review-body").unwrap().offset.y, 0.0);

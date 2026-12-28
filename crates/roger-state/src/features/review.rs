@@ -22,7 +22,7 @@ use roger_core::{
     DiffAction, InspectorTab, MergeChoice, NativeAction, ReviewAction, UiAction, UiCommand,
 };
 use roger_protocol::{
-    AcceptTaskBody, AfterResolve, ApiCommand, MergeStrategy, MergeTaskBody, OrchSuggestedAction,
+    AcceptTaskBody, AfterResolve, ApiCommand, LoopMode, MergeStrategy, MergeTaskBody, OrchSuggestedAction,
     OrchTask, OrchTaskMergeResponse, OrchTaskMergeResult, ReviewCommand, SendTaskMessageBody,
     TaskCommand, TaskReply,
 };
@@ -266,6 +266,33 @@ impl AppState {
             }
             _ => Cow::Owned(parse_outcome(task, strip_verification)),
         }
+    }
+
+    fn tests_have_run(&self, task: &OrchTask) -> bool {
+        let reported = self
+            .artifacts
+            .iter()
+            .any(|a| a.task_id == task.id && a.kind == "test_results");
+        // why: a self-check records a passing `last_check` without running any command.
+        let shell_checked = task
+            .loop_config
+            .as_ref()
+            .is_some_and(|config| config.mode == LoopMode::ShellCheck)
+            && task
+                .loop_state
+                .as_ref()
+                .and_then(|state| state.last_check.as_ref())
+                .is_some_and(|check| check.exit_code.is_some());
+        reported || shell_checked
+    }
+
+    pub fn review_outcome_pending(&self, task: &OrchTask) -> bool {
+        if self.tests_have_run(task) {
+            return false;
+        }
+        // why: a thread with no changes has nothing to test, so waiting would hide it for good.
+        let facts = self.review_facts(task);
+        !facts.read_only && !facts.no_diff
     }
 
     pub fn has_review_check_pills(&self, task: &OrchTask) -> bool {

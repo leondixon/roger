@@ -172,7 +172,12 @@ fn build_strip(
     let body = if loading {
         skeleton_body(ctx)
     } else if let Some(content) = entry.and_then(|e| e.content.as_ref()) {
-        loaded_body(tokens, content)
+        let outcome_pending = matches!(card.kind, roger_state::DeckCardKind::Review | roger_state::DeckCardKind::Audit)
+            && ctx
+                .state
+                .task_by_id(&card.task_id)
+                .is_some_and(|task| ctx.state.review_outcome_pending(task));
+        loaded_body(tokens, content, !outcome_pending)
     } else {
         skeleton_body(ctx)
     };
@@ -237,6 +242,7 @@ fn build_strip(
 fn loaded_body(
     tokens: &ResolvedTokens,
     content: &roger_protocol::ThreadCatchUp,
+    show_points: bool,
 ) -> Element {
     let mut col = Element::column(Role::Region)
         .with_style(
@@ -262,7 +268,7 @@ fn loaded_body(
             .with_test_id("catch-up-purpose"),
         );
 
-    if !content.points.is_empty() {
+    if show_points && !content.points.is_empty() {
         let mut list = Element::column(Role::List)
             .with_test_id("catch-up-points")
             .with_label("Catch-up points")
