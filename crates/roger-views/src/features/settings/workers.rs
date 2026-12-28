@@ -1308,7 +1308,7 @@ fn update_error_banner(view: &View<'_>, worker: &WorkerNodeView, allow_retry: bo
                 .child(paragraph(&meta, 11.5, tokens.text_secondary, 1.4)),
         );
     if allow_retry {
-        banner = banner.child(upgrade_button(view, &id, &format!("worker-retry-inline-{id}"), "Retry"));
+        banner = banner.child(upgrade_button(view, id, &format!("worker-retry-inline-{id}"), "Retry"));
     }
     banner
 }
@@ -1389,7 +1389,7 @@ fn busy_update_card(ctx: &RenderCtx<'_>, worker: Option<&WorkerNodeView>) -> Ele
         return card;
     };
     let threads = threads_on(ctx.state, &worker.id);
-    let count = threads.len().max(worker.telemetry.active_slots as usize);
+    let count = threads.len().max(worker.telemetry.active_slots);
     let summary = match count {
         0 => "A terminal is open. Updating restarts the worker.".to_string(),
         1 => "1 thread is running. Updating restarts the worker.".to_string(),
