@@ -1,15 +1,15 @@
 use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{
-    Border, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy, SettingsAction,
-    TextAlign, TextStyle, UiAction,
+    Border, CardsAction, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy,
+    SettingsAction, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCapabilities,
-    WorkerCommand, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus, WorkerNodeView,
-    WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
+    LoadStage, NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, TerminalTarget,
+    WorkerCapabilities, WorkerCommand, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus,
+    WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
     field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
@@ -496,7 +496,25 @@ fn hub(view: &View<'_>) -> Element {
         .child(connect_btn)
         .child(disconnect_btn);
 
-    let mut card = heading(view, "workers-hub", IconKind::Server, Vec::new())
+    let open_terminal_btn = if demo {
+        view.disabled_button_sized(
+            "workers-hub-open-terminal",
+            "Open terminal",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+    } else {
+        view.card_button(
+            "workers-hub-open-terminal",
+            "Open terminal",
+            ButtonVariant::Secondary,
+            Some(IconKind::Terminal),
+            CardsAction::OpenTerminalForTarget(TerminalTarget::Local),
+        )
+    };
+
+    let mut card = heading(view, "workers-hub", IconKind::Server, vec![open_terminal_btn])
         .child(
             column(8.0)
                 .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
@@ -1233,7 +1251,37 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         }
         _ => {}
     }
+    let open_terminal_btn = if is_offline(worker) {
+        view.disabled_button_sized(
+            &format!("worker-open-terminal-{id}"),
+            "Open terminal",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+        .with_tooltip("Worker is offline")
+    } else if !worker.capabilities.supports_terminal {
+        view.disabled_button_sized(
+            &format!("worker-open-terminal-{id}"),
+            "Open terminal",
+            ButtonVariant::Secondary,
+            BtnSize::Sm,
+            true,
+        )
+        .with_tooltip("Update this worker to open a terminal")
+    } else {
+        view.card_button(
+            &format!("worker-open-terminal-{id}"),
+            "Open terminal",
+            ButtonVariant::Secondary,
+            Some(IconKind::Terminal),
+            CardsAction::OpenTerminalForTarget(TerminalTarget::Worker {
+                node_id: id.clone(),
+            }),
+        )
+    };
     actions = actions
+        .child(open_terminal_btn)
         .child(busy_button(
             view,
             &format!("worker-sync-{id}"),
@@ -1276,6 +1324,17 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         .with_label(worker.name.clone())
         .child(header)
         .child(actions);
+    if !is_offline(worker) && !worker.capabilities.supports_terminal {
+        card = card.child(
+            paragraph(
+                "Update this worker to open a terminal",
+                11.5,
+                tokens.text_muted,
+                1.35,
+            )
+            .with_test_id(format!("worker-terminal-unsupported-{id}")),
+        );
+    }
     if view.confirming(&key) {
         card = card.child(view.confirm_bar(
             &format!("worker-confirm-{id}"),

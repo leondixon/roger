@@ -15,6 +15,7 @@ use super::reply::build_reply_card;
 use super::results::build_results_card;
 use super::review::build_review_card;
 use super::strip::{card_names, CardNames};
+use super::terminal::build_terminal_card;
 use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use super::worker_pair::build_worker_pair_card;
@@ -500,6 +501,7 @@ fn build_deck_card(
         DeckCardKind::Reply => build_reply_card(ctx, base, card, active_idx, total),
         DeckCardKind::McpSetup => build_mcp_setup_card(ctx, base, card, active_idx, total),
         DeckCardKind::WorkerPair => build_worker_pair_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Terminal => build_terminal_card(ctx, base, card, active_idx, total),
         DeckCardKind::Plan => build_plan_card(ctx, base, card, active_idx, total),
         DeckCardKind::Decision => build_decision_card(ctx, base, card, active_idx, total),
         DeckCardKind::Permission => build_permission_card(ctx, base, card, active_idx, total),
@@ -869,7 +871,9 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Blocked | DeckCardKind::Thread => tokens.text_muted,
         DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
-        DeckCardKind::McpSetup | DeckCardKind::WorkerPair => tokens.accent_text,
+        DeckCardKind::McpSetup | DeckCardKind::WorkerPair | DeckCardKind::Terminal => {
+            tokens.accent_text
+        }
     }
 }
 

@@ -22,6 +22,7 @@ mod results;
 mod review;
 mod shell;
 mod strip;
+mod terminal;
 mod thread;
 mod thumbnails;
 mod ticket;
