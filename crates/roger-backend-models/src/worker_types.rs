@@ -84,6 +84,8 @@ pub struct WorkerCapabilities {
     pub protocol_version: Option<u32>,
     #[serde(default)]
     pub can_self_update: Option<bool>,
+    #[serde(default)]
+    pub can_git_update: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

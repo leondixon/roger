@@ -266,15 +266,29 @@ fn single_worker_alert_copy(worker: &WorkerNodeView) -> (String, String) {
         }
     }
 
-    let detail = match worker.update_status.state {
-        WorkerUpdateState::WaitingForIdle => {
-            "Update queued and waiting for active threads on this worker to finish."
-        }
-        WorkerUpdateState::Uploading => "Uploading this hub's Roger build to the worker…",
-        WorkerUpdateState::Restarting => "Worker is restarting onto the new Roger build…",
-        _ => "Worker is running a different Roger build than this hub. Open Workers to update.",
-    };
-    (format!("{name}: Roger build mismatch"), detail.to_string())
+    match worker.update_status.state {
+        WorkerUpdateState::WaitingForIdle => (
+            format!("{name}: updating Roger"),
+            "Update queued and waiting for active threads on this worker to finish.".to_string(),
+        ),
+        WorkerUpdateState::Uploading => (
+            format!("{name}: updating Roger"),
+            "Uploading Roger build to the worker…".to_string(),
+        ),
+        WorkerUpdateState::Building => (
+            format!("{name}: updating Roger"),
+            "Rebuilding Roger on the worker from origin/main…".to_string(),
+        ),
+        WorkerUpdateState::Restarting => (
+            format!("{name}: updating Roger"),
+            "Worker is restarting onto the new Roger build…".to_string(),
+        ),
+        _ => (
+            format!("{name}: Roger build mismatch"),
+            "Worker is running a different Roger build than this hub. Open Workers to update."
+                .to_string(),
+        ),
+    }
 }
 
 fn multi_alert_copy(
@@ -498,5 +512,25 @@ mod tests {
         assert!(alert.title.contains("different Roger build"));
         assert!(alert.detail.contains("Auto-update is paused"));
         assert!(alert.detail.contains("match this hub's build manually"));
+    }
+
+    #[test]
+    fn worker_mismatch_alert_shows_building_state_for_git_self_update() {
+        let mut state = live_state();
+        state.workers.push(WorkerNodeView {
+            id: "omarchy".into(),
+            name: "omarchy".into(),
+            mismatch: Some(WorkerMismatchKind::BuildMismatch),
+            update_available: true,
+            update_status: WorkerUpdateStatus {
+                state: WorkerUpdateState::Building,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let alert = state.worker_mismatch_alert().expect("building alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.title, "omarchy: updating Roger");
+        assert!(alert.detail.contains("origin/main"));
     }
 }

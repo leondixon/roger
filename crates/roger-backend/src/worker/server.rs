@@ -14,8 +14,8 @@ use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
 use crate::worker::protocol::{
     HubToWorkerFrame, OriginSync, RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities,
     WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
-    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerTelemetry, WorkerToHubFrame,
-    WORKER_PROTOCOL_VERSION,
+    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerTelemetry,
+    WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateFromGitResp, WORKER_PROTOCOL_VERSION,
 };
 use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
@@ -61,6 +61,7 @@ pub struct WorkerServerConfig {
     pub max_heavy_commands: u32,
     pub register_mock_agent: bool,
     pub update_target: Option<UpdateTarget>,
+    pub source_dir: Option<PathBuf>,
 }
 
 type TaskWorktreeEntry = (String, String, String, PathBuf);
@@ -83,6 +84,9 @@ pub struct WorkerServerState {
     pub mcp_proxy: WorkerMcpProxy,
     pub proxy_port: u16,
     update_target: Option<UpdateTarget>,
+    source_dir: Option<PathBuf>,
+    can_git_update: bool,
+    git_update_lock: Arc<Mutex<()>>,
     active_tasks: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     turn_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// why: git cannot create or change one repository from two turns at once.
@@ -117,6 +121,7 @@ impl WorkerServerState {
             proxy_port,
         );
 
+        let can_git_update = cfg.update_target.is_some() && self_update::has_git_and_cargo();
         let state = Self {
             node_id: cfg.node_id,
             worker_token: Arc::new(cfg.token),
@@ -133,6 +138,9 @@ impl WorkerServerState {
             mcp_proxy,
             proxy_port,
             update_target: cfg.update_target,
+            source_dir: cfg.source_dir,
+            can_git_update,
+            git_update_lock: Arc::new(Mutex::new(())),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             repo_writes: Arc::new(Mutex::new(())),
@@ -254,6 +262,7 @@ impl WorkerServerState {
             git_dirty: self_update::build_git_dirty(),
             protocol_version: Some(WORKER_PROTOCOL_VERSION),
             can_self_update: Some(self.update_target.is_some()),
+            can_git_update: Some(self.can_git_update),
         };
 
         let mut throttled_metrics = Vec::new();
@@ -305,6 +314,7 @@ impl WorkerServerState {
             build_id: self_update::build_id().map(str::to_string),
             commit: self_update::build_commit(),
             can_self_update: Some(self.update_target.is_some()),
+            can_git_update: Some(self.can_git_update),
             status,
             capabilities,
             telemetry,
@@ -391,6 +401,7 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             "/worker/update",
             post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
         )
+        .route("/worker/update/from-git", post(update_from_git_handler))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             worker_auth_middleware,
@@ -407,6 +418,7 @@ async fn health_handler(State(state): State<WorkerServerState>) -> impl IntoResp
         "build_id": self_update::build_id(),
         "commit": self_update::build_commit(),
         "can_self_update": state.update_target.is_some(),
+        "can_git_update": state.can_git_update,
     }))
 }
 
@@ -425,11 +437,38 @@ async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoRespo
         build_id: self_update::build_id().map(str::to_string),
         commit: self_update::build_commit(),
         can_self_update: Some(state.update_target.is_some()),
+        can_git_update: Some(state.can_git_update),
         capabilities,
         telemetry,
         synced_config_hash,
         synced_config_at,
     })
+}
+
+fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
+    let active_tasks = state.active_tasks.clone();
+    let ws_outbound = state.ws_outbound.clone();
+    let ws_shutdown = state.ws_shutdown.clone();
+    let ws_session_closed = state.ws_session_closed.clone();
+    tokio::spawn(async move {
+        // why: the reply has to leave first, and a thread may have started during the update.
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let running = active_tasks.lock().await;
+            if running.is_empty() {
+                let notified = ws_session_closed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let had_ws = ws_outbound.read().is_ok_and(|g| g.is_some());
+                let _ = ws_shutdown.send(Some("Worker restarting".to_string()));
+                if had_ws {
+                    let _ = tokio::time::timeout(Duration::from_millis(500), notified).await;
+                }
+                (target.restart)();
+                return;
+            }
+        }
+    });
 }
 
 async fn update_handler(
@@ -459,30 +498,64 @@ async fn update_handler(
     if let Err(e) = self_update::install(&target.exe, &body, build).await {
         return refuse(StatusCode::BAD_REQUEST, e);
     }
-    let active_tasks = state.active_tasks.clone();
-    let ws_outbound = state.ws_outbound.clone();
-    let ws_shutdown = state.ws_shutdown.clone();
-    let ws_session_closed = state.ws_session_closed.clone();
-    tokio::spawn(async move {
-        // why: the reply has to leave first, and a thread may have started during the upload.
-        loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let running = active_tasks.lock().await;
-            if running.is_empty() {
-                let notified = ws_session_closed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let had_ws = ws_outbound.read().is_ok_and(|g| g.is_some());
-                let _ = ws_shutdown.send(Some("Worker restarting".to_string()));
-                if had_ws {
-                    let _ = tokio::time::timeout(Duration::from_millis(500), notified).await;
-                }
-                (target.restart)();
-                return;
-            }
-        }
-    });
+    spawn_graceful_restart(&state, target);
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn update_from_git_handler(
+    State(state): State<WorkerServerState>,
+    req: Option<Json<WorkerUpdateFromGitReq>>,
+) -> Response {
+    let refuse = |status: StatusCode, error: String| {
+        (status, Json(json!({ "error": error }))).into_response()
+    };
+    let Some(target) = state.update_target.clone() else {
+        return refuse(
+            StatusCode::NOT_IMPLEMENTED,
+            "This worker cannot update itself.".into(),
+        );
+    };
+    if !state.can_git_update {
+        return refuse(
+            StatusCode::NOT_IMPLEMENTED,
+            "This worker does not have git and cargo available for source self-updates.".into(),
+        );
+    }
+    let Ok(_update_guard) = state.git_update_lock.try_lock() else {
+        return refuse(
+            StatusCode::CONFLICT,
+            "A git self-update build is already running on this worker.".into(),
+        );
+    };
+    if !state.active_tasks.lock().await.is_empty() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "A thread is running on this worker.".into(),
+        );
+    }
+    let payload = req.map(|Json(v)| v).unwrap_or_default();
+    match self_update::rebuild_from_git(
+        &target.exe,
+        &state.data_dir,
+        state.source_dir.as_deref(),
+        payload.branch.as_deref(),
+        payload.repo_url.as_deref(),
+        self_update::build_commit().as_deref(),
+        self_update::build_git_dirty(),
+    )
+    .await
+    {
+        Ok(res) => {
+            spawn_graceful_restart(&state, target);
+            Json(WorkerUpdateFromGitResp {
+                ok: true,
+                build_id: Some(res.build_id),
+                commit: Some(res.commit),
+            })
+            .into_response()
+        }
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
 
 async fn repo_refs_handler(
@@ -1600,6 +1673,7 @@ pub async fn spawn_updatable_worker_for_test(
         max_heavy_commands: 2,
         register_mock_agent,
         update_target,
+        source_dir: None,
     };
     let (state, proxy_handle) = WorkerServerState::new(cfg).await?;
     let app = build_worker_router(state);

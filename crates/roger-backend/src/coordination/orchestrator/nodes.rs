@@ -12,8 +12,8 @@ use crate::worker::protocol::{
     WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus,
     WorkerNodeView, WorkerPairReq, WorkerProbeResponse, WorkerPushBranchReq, WorkerPushBranchResp,
     WorkerRefsResponse, WorkerRepoSyncReq, WorkerRepoSyncResp, WorkerSeedOriginReq,
-    WorkerSyncedSettings, WorkerToHubFrame, WorkerUpdateState, WorkerUpdateStatus,
-    WORKER_PROTOCOL_VERSION,
+    WorkerSyncedSettings, WorkerToHubFrame, WorkerUpdateFromGitReq, WorkerUpdateState,
+    WorkerUpdateStatus, WORKER_PROTOCOL_VERSION,
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
@@ -43,6 +43,7 @@ const SUPERVISOR_INTERVAL: Duration = Duration::from_secs(3);
 const HEARTBEAT_STALE_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(600);
+const GIT_UPDATE_TIMEOUT: Duration = Duration::from_secs(900);
 const UPDATE_RETRY_BASE_BACKOFF: Duration = Duration::from_secs(15);
 const UPDATE_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const UPDATE_MAX_AUTO_ATTEMPTS: u32 = 5;
@@ -1808,9 +1809,8 @@ impl WorkerNodeManager {
         hub_build: &WorkerHubBuildInfo,
         mismatch: WorkerMismatchKind,
     ) -> bool {
-        let wanted_build = self_update::wanted_build_id(&rec.capabilities, hub_build);
-        let target_build = wanted_build.as_deref();
-        let can_push = self_update::can_push_binary(&rec.capabilities, hub_build);
+        let plan = self_update::plan_worker_update(&rec.capabilities, hub_build);
+        let target_build = plan.as_ref().map(self_update::WorkerUpdatePlan::target_id);
         let is_busy = self.is_busy(rec).await;
 
         enum Action {
@@ -1840,7 +1840,10 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
-            } else if tracker.state == WorkerUpdateState::Uploading {
+            } else if matches!(
+                tracker.state,
+                WorkerUpdateState::Uploading | WorkerUpdateState::Building
+            ) {
                 Action::None { publish: changed }
             } else if mismatch.is_protected_manual_build() {
                 if tracker.state != WorkerUpdateState::Idle
@@ -1851,7 +1854,7 @@ impl WorkerNodeManager {
                     changed = true;
                 }
                 Action::None { publish: changed }
-            } else if !can_push {
+            } else if plan.is_none() {
                 let reason = unsupported_reason(&rec.capabilities, hub_build);
                 if tracker.state != WorkerUpdateState::Unsupported
                     || tracker.error.as_deref() != Some(reason.as_str())
@@ -1900,11 +1903,16 @@ impl WorkerNodeManager {
             {
                 Action::None { publish: changed }
             } else {
-                tracker.state = WorkerUpdateState::Uploading;
+                tracker.state = match &plan {
+                    Some(self_update::WorkerUpdatePlan::RebuildFromGit { .. }) => {
+                        WorkerUpdateState::Building
+                    }
+                    _ => WorkerUpdateState::Uploading,
+                };
                 tracker.error = None;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
-                tracker.target_build_id = wanted_build.clone();
+                tracker.target_build_id = target_build.map(str::to_string);
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
@@ -1984,7 +1992,8 @@ impl WorkerNodeManager {
             .get_worker_node(node_id)?
             .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
         let hub_build = self_update::hub_build_info();
-        let wanted_build = self_update::wanted_build_id(&node.capabilities, &hub_build);
+        let plan = self_update::plan_worker_update(&node.capabilities, &hub_build);
+        let target_build = plan.as_ref().map(self_update::WorkerUpdatePlan::target_id);
 
         if manual {
             {
@@ -1993,9 +2002,12 @@ impl WorkerNodeManager {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 let (tracker, _) =
-                    ensure_tracker_for_build(&mut guard, node_id, wanted_build.as_deref());
-                if tracker.state == WorkerUpdateState::Uploading {
-                    return Err(format!("An update is already uploading to {}.", node.name));
+                    ensure_tracker_for_build(&mut guard, node_id, target_build);
+                if matches!(
+                    tracker.state,
+                    WorkerUpdateState::Uploading | WorkerUpdateState::Building
+                ) {
+                    return Err(format!("An update is already in progress on {}.", node.name));
                 }
                 tracker.attempts = 0;
                 tracker.next_retry_at = None;
@@ -2005,18 +2017,14 @@ impl WorkerNodeManager {
                 tracker.updated_at = Utc::now().to_rfc3339();
             }
 
-            if !self_update::can_push_binary(&node.capabilities, &hub_build) {
+            if plan.is_none() {
                 let reason = unsupported_reason(&node.capabilities, &hub_build);
                 {
                     let mut guard = self
                         .update_trackers
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
-                    let (tracker, _) = ensure_tracker_for_build(
-                        &mut guard,
-                        node_id,
-                        wanted_build.as_deref(),
-                    );
+                    let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
                     tracker.state = WorkerUpdateState::Unsupported;
                     tracker.error = Some(reason.clone());
                     tracker.restarting_since = None;
@@ -2028,12 +2036,7 @@ impl WorkerNodeManager {
             }
 
             if self.is_busy(&node).await {
-                self.record_waiting_for_idle(
-                    state,
-                    node_id,
-                    wanted_build.as_deref(),
-                    node.auto_sync_configs,
-                );
+                self.record_waiting_for_idle(state, node_id, target_build, node.auto_sync_configs);
                 return Err(format!(
                     "A thread is running on {}. Update it when the thread stops.",
                     node.name
@@ -2045,16 +2048,23 @@ impl WorkerNodeManager {
                     .update_trackers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let (tracker, _) =
-                    ensure_tracker_for_build(&mut guard, node_id, wanted_build.as_deref());
-                if tracker.state == WorkerUpdateState::Uploading {
-                    return Err(format!("An update is already uploading to {}.", node.name));
+                let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, target_build);
+                if matches!(
+                    tracker.state,
+                    WorkerUpdateState::Uploading | WorkerUpdateState::Building
+                ) {
+                    return Err(format!("An update is already in progress on {}.", node.name));
                 }
-                tracker.state = WorkerUpdateState::Uploading;
+                tracker.state = match &plan {
+                    Some(self_update::WorkerUpdatePlan::RebuildFromGit { .. }) => {
+                        WorkerUpdateState::Building
+                    }
+                    _ => WorkerUpdateState::Uploading,
+                };
                 tracker.error = None;
                 tracker.next_retry_at = None;
                 tracker.next_retry_at_iso = None;
-                tracker.target_build_id = wanted_build.clone();
+                tracker.target_build_id = target_build.map(str::to_string);
                 tracker.restarting_since = None;
                 tracker.saw_disconnect_while_restarting = false;
                 tracker.updated_at = Utc::now().to_rfc3339();
@@ -2062,22 +2072,179 @@ impl WorkerNodeManager {
             self.publish_views(state);
         }
 
-        let (bytes, build) = match self.read_build_for_update(&node.capabilities).await {
-            Ok(pair) => pair,
+        match plan {
+            Some(self_update::WorkerUpdatePlan::PushBinary { .. }) => {
+                let (bytes, build) = match self.read_build_for_update(&node.capabilities).await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let schedule_retry = err != self_update::HUB_REBUILT_ERR;
+                        self.record_update_failure(
+                            state,
+                            node_id,
+                            target_build,
+                            err.clone(),
+                            schedule_retry,
+                        );
+                        return Err(err);
+                    }
+                };
+                self.send_build(state, node_id, bytes, &build).await
+            }
+            Some(self_update::WorkerUpdatePlan::RebuildFromGit {
+                target_commit,
+                target_key,
+            }) => {
+                self.send_git_update(state, node_id, target_commit, &target_key)
+                    .await
+            }
+            None => {
+                let reason = unsupported_reason(&node.capabilities, &hub_build);
+                self.record_permanent_unsupported(state, node_id, target_build, reason.clone());
+                Err(reason)
+            }
+        }
+    }
+
+    async fn send_git_update(
+        &self,
+        state: &AppState,
+        node_id: &str,
+        target_commit: Option<String>,
+        target_key: &str,
+    ) -> Result<WorkerNodeView, String> {
+        let node = state
+            .db
+            .get_worker_node(node_id)?
+            .ok_or_else(|| format!("Worker '{node_id}' not found"))?;
+        if self.is_busy(&node).await {
+            self.record_waiting_for_idle(state, node_id, Some(target_key), node.auto_sync_configs);
+            return Err(format!(
+                "A thread is running on {}. Update it when the thread stops.",
+                node.name
+            ));
+        }
+        let token = match self.load_node_token(state, &node) {
+            Ok(t) => t,
             Err(err) => {
-                let schedule_retry = err != self_update::HUB_REBUILT_ERR;
-                self.record_update_failure(
-                    state,
-                    node_id,
-                    wanted_build.as_deref(),
-                    err.clone(),
-                    schedule_retry,
-                );
+                self.record_update_failure(state, node_id, Some(target_key), err.clone(), true);
                 return Err(err);
             }
         };
-
-        self.send_build(state, node_id, bytes, &build).await
+        let url = format!(
+            "{}/worker/update/from-git",
+            node.tailscale_url.trim_end_matches('/')
+        );
+        let payload = WorkerUpdateFromGitReq {
+            target_commit,
+            branch: Some("main".to_string()),
+            repo_url: None,
+        };
+        let resp = match self
+            .http
+            .post(&url)
+            .timeout(GIT_UPDATE_TIMEOUT)
+            .bearer_auth(&token)
+            .json(&payload)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let err = format!("Could not trigger git self-update on {}: {e}", node.name);
+                self.record_update_failure(state, node_id, Some(target_key), err.clone(), true);
+                return Err(err);
+            }
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let reason = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(body);
+            match status {
+                reqwest::StatusCode::NOT_FOUND => {
+                    let err = format!(
+                        "{} does not support git self-update (HTTP 404). Update this worker manually once.",
+                        node.name
+                    );
+                    self.record_permanent_unsupported(
+                        state,
+                        node_id,
+                        Some(target_key),
+                        err.clone(),
+                    );
+                    return Err(err);
+                }
+                reqwest::StatusCode::NOT_IMPLEMENTED => {
+                    let detail = if reason.trim().is_empty() {
+                        "worker git self-update is disabled".to_string()
+                    } else {
+                        reason
+                    };
+                    let err = format!(
+                        "{} has git self-update disabled (HTTP 501): {detail}",
+                        node.name
+                    );
+                    self.record_permanent_unsupported(
+                        state,
+                        node_id,
+                        Some(target_key),
+                        err.clone(),
+                    );
+                    return Err(err);
+                }
+                reqwest::StatusCode::CONFLICT => {
+                    self.record_waiting_for_idle(
+                        state,
+                        node_id,
+                        Some(target_key),
+                        node.auto_sync_configs,
+                    );
+                    let detail = if reason.trim().is_empty() {
+                        "worker is busy".to_string()
+                    } else {
+                        reason
+                    };
+                    return Err(format!("{} is busy (HTTP 409): {detail}", node.name));
+                }
+                _ => {
+                    let err = if reason.trim().is_empty() {
+                        format!(
+                            "{} git self-update failed (HTTP {})",
+                            node.name,
+                            status.as_u16()
+                        )
+                    } else {
+                        format!(
+                            "{} git self-update failed (HTTP {}): {reason}",
+                            node.name,
+                            status.as_u16()
+                        )
+                    };
+                    self.record_update_failure(state, node_id, Some(target_key), err.clone(), true);
+                    return Err(err);
+                }
+            }
+        }
+        {
+            let mut guard = self
+                .update_trackers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (tracker, _) = ensure_tracker_for_build(&mut guard, node_id, Some(target_key));
+            tracker.state = WorkerUpdateState::Restarting;
+            tracker.target_build_id = Some(target_key.to_string());
+            tracker.error = None;
+            tracker.next_retry_at = None;
+            tracker.next_retry_at_iso = None;
+            tracker.restarting_since = Some(Instant::now());
+            tracker.saw_disconnect_while_restarting = false;
+            tracker.updated_at = Utc::now().to_rfc3339();
+        }
+        self.publish_views(state);
+        Ok(self.view_for_record(state, node))
     }
 
     async fn send_build(
@@ -4650,6 +4817,7 @@ mod tests {
                 git_dirty: None,
                 protocol_version: None,
                 can_self_update: None,
+                can_git_update: None,
                 agents: agents
                     .into_iter()
                     .map(|a| WorkerAgentCapability {
@@ -6580,6 +6748,7 @@ mod tests {
             build_id: build_id.map(str::to_string),
             commit: Some("abc1234".to_string()),
             can_self_update,
+            can_git_update: None,
             status: WorkerNodeStatus::Online,
             capabilities: WorkerCapabilities {
                 max_concurrent_tasks: 2,
@@ -7825,6 +7994,110 @@ mod tests {
         assert_eq!(offline_err.as_deref(), Some("Worker disconnected"));
 
         state.workers.disconnect_node("node_reset").await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cross_platform_linux_worker_auto_updates_via_git_endpoint() {
+        let (state, dir) =
+            make_test_state_with_timings(Duration::from_millis(15), Duration::from_secs(5));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let app = axum::Router::new().route(
+            "/worker/update/from-git",
+            axum::routing::post(move || {
+                let hits = hits_clone.clone();
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(serde_json::json!({
+                            "ok": true,
+                            "build_id": "new-linux-build",
+                            "commit": "deadbeef1234",
+                        })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        insert_worker_in_db(
+            &state,
+            "node_omarchy",
+            "omarchy",
+            &format!("http://{addr}"),
+            "tok",
+            true,
+        );
+
+        let mut stale_hb = make_test_heartbeat(
+            "node_omarchy",
+            0,
+            Some("old-linux-build"),
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        stale_hb.os = "linux".to_string();
+        stale_hb.arch = "x86_64".to_string();
+        stale_hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+        stale_hb.worker_version = "0.0.1".to_string();
+        stale_hb.commit = Some("00001111".to_string());
+        stale_hb.can_git_update = Some(true);
+        stale_hb.capabilities.os = Some("linux".to_string());
+        stale_hb.capabilities.arch = Some("x86_64".to_string());
+        stale_hb.capabilities.target = Some("x86_64-unknown-linux-gnu".to_string());
+        stale_hb.capabilities.worker_version = Some("0.0.1".to_string());
+        stale_hb.capabilities.commit = Some("00001111".to_string());
+        stale_hb.capabilities.commit_epoch = Some(1_600_000_000);
+        stale_hb.capabilities.can_git_update = Some(true);
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_omarchy", stale_hb)
+            .await;
+
+        let view = wait_for_update_state(&state, "node_omarchy", WorkerUpdateState::Restarting).await;
+        assert_eq!(view.mismatch, Some(WorkerMismatchKind::BuildMismatch));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let hub = self_update::hub_build_info();
+        let mut updated_hb = make_test_heartbeat(
+            "node_omarchy",
+            0,
+            Some("new-linux-build"),
+            WORKER_PROTOCOL_VERSION,
+            Some(true),
+        );
+        updated_hb.os = "linux".to_string();
+        updated_hb.arch = "x86_64".to_string();
+        updated_hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+        updated_hb.worker_version = hub.version.clone();
+        updated_hb.commit = hub.commit.clone();
+        updated_hb.can_git_update = Some(true);
+        updated_hb.capabilities.os = Some("linux".to_string());
+        updated_hb.capabilities.arch = Some("x86_64".to_string());
+        updated_hb.capabilities.target = Some("x86_64-unknown-linux-gnu".to_string());
+        updated_hb.capabilities.worker_version = Some(hub.version);
+        updated_hb.capabilities.commit = hub.commit;
+        updated_hb.capabilities.can_git_update = Some(true);
+
+        state
+            .workers
+            .handle_heartbeat(&state, "node_omarchy", updated_hb)
+            .await;
+        let synced = state.workers.view_for_record(
+            &state,
+            state.db.get_worker_node("node_omarchy").unwrap().unwrap(),
+        );
+        assert_eq!(synced.mismatch, None);
+        assert_eq!(synced.update_status.state, WorkerUpdateState::Idle);
+
         server.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
