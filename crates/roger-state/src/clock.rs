@@ -47,6 +47,7 @@ impl AppState {
         };
         self.now_ms = now_ms;
         let changed = self.expire_toasts(elapsed)
+            | self.tick_worker_alert(elapsed)
             | self.expire_copied(elapsed)
             | self.expire_clear_confirm(elapsed)
             | self.announce_restart_resume()
@@ -78,6 +79,7 @@ impl AppState {
         toast
             .into_iter()
             .chain(poll)
+            .chain(self.worker_alert_due_in())
             .chain(self.copied_remaining_ms())
             .chain(self.clear_confirm_due_in())
             .chain(self.error_report_due_in())

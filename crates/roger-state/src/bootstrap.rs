@@ -23,6 +23,7 @@ impl AppState {
         }
         if loaded(WorkerCommand::List {}.into()) {
             self.workers = bundle.workers;
+            self.sync_worker_alert();
         }
         if loaded(SettingsCommand::ListAgents {}.into()) {
             self.receive_agents(bundle.agents);

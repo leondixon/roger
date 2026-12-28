@@ -4,11 +4,21 @@ use crate::logic::threads::agent_updates::{
 };
 use crate::logic::threads::toast::ToastVariant as NoticeVariant;
 use crate::{AppState, BackendEffect};
-use roger_core::{AppUpdateState, NativeAction, ToastVariant};
+use roger_core::{AppUpdateState, NativeAction, ShellAction, ToastVariant, UiAction};
 use roger_protocol::{
     AgentUpdateOutcome, SettingsCommand, SyncState, WorkerMismatchKind, WorkerNodeStatus,
     WorkerNodeView, WorkerUpdateState,
 };
+
+pub const WORKER_ALERT_AUTO_MINIMIZE_MS: i64 = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct WorkerAlertTray {
+    active_key: Option<WorkerMismatchAlert>,
+    minimized: bool,
+    remaining_ms: i64,
+    held: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerAlertSeverity {
@@ -164,6 +174,108 @@ impl AppState {
             title,
             detail,
         })
+    }
+
+    pub fn worker_alert_minimized(&self) -> bool {
+        let Some(current) = self.worker_mismatch_alert() else {
+            return false;
+        };
+        let tray = &self.features.shell.worker_alert;
+        tray.minimized && tray.active_key.as_ref() == Some(&current)
+    }
+
+    pub(crate) fn sync_worker_alert(&mut self) -> bool {
+        let current = self.worker_mismatch_alert();
+        let tray = &mut self.features.shell.worker_alert;
+        match current {
+            None => {
+                if tray.active_key.is_none() && !tray.minimized && tray.remaining_ms == 0 {
+                    return false;
+                }
+                *tray = WorkerAlertTray::default();
+                true
+            }
+            Some(alert) => {
+                if tray.active_key.as_ref() == Some(&alert) {
+                    return false;
+                }
+                tray.active_key = Some(alert);
+                tray.minimized = false;
+                tray.remaining_ms = WORKER_ALERT_AUTO_MINIMIZE_MS;
+                true
+            }
+        }
+    }
+
+    pub(crate) fn tick_worker_alert(&mut self, elapsed_ms: i64) -> bool {
+        if self.sync_worker_alert() {
+            return true;
+        }
+        let tray = &mut self.features.shell.worker_alert;
+        if tray.active_key.is_none() || tray.minimized || tray.held {
+            return false;
+        }
+        tray.remaining_ms -= elapsed_ms;
+        if tray.remaining_ms <= 0 {
+            tray.remaining_ms = 0;
+            tray.minimized = true;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn worker_alert_due_in(&self) -> Option<i64> {
+        let current = self.worker_mismatch_alert()?;
+        let tray = &self.features.shell.worker_alert;
+        if tray.active_key.as_ref() != Some(&current) {
+            return Some(WORKER_ALERT_AUTO_MINIMIZE_MS);
+        }
+        (!tray.minimized && !tray.held).then_some(tray.remaining_ms.max(0))
+    }
+
+    pub(crate) fn minimize_worker_alert(&mut self) {
+        let Some(alert) = self.worker_mismatch_alert() else {
+            self.features.shell.worker_alert = WorkerAlertTray::default();
+            return;
+        };
+        let tray = &mut self.features.shell.worker_alert;
+        tray.active_key = Some(alert);
+        tray.minimized = true;
+        tray.remaining_ms = 0;
+        tray.held = false;
+    }
+
+    pub(crate) fn expand_worker_alert(&mut self) {
+        let Some(alert) = self.worker_mismatch_alert() else {
+            self.features.shell.worker_alert = WorkerAlertTray::default();
+            return;
+        };
+        let tray = &mut self.features.shell.worker_alert;
+        tray.active_key = Some(alert);
+        tray.minimized = false;
+        tray.remaining_ms = WORKER_ALERT_AUTO_MINIMIZE_MS;
+    }
+
+    pub(crate) fn hold_worker_alert(&mut self, held: bool) {
+        self.features.shell.worker_alert.held = held;
+    }
+
+    pub(super) fn worker_alert_hold_action(&self, under: [Option<&str>; 2]) -> Option<UiAction> {
+        let expanded = self.worker_mismatch_alert().is_some() && !self.worker_alert_minimized();
+        let on_banner = expanded
+            && under.iter().flatten().any(|id| {
+                matches!(
+                    *id,
+                    "version-mismatch-banner"
+                        | "version-mismatch-open-workers"
+                        | "version-mismatch-minimize"
+                )
+            });
+        match (on_banner, self.features.shell.worker_alert.held) {
+            (true, false) => Some(ShellAction::HoldWorkerAlert.into()),
+            (false, true) => Some(ShellAction::ReleaseWorkerAlert.into()),
+            _ => None,
+        }
     }
 }
 
@@ -582,5 +694,76 @@ mod tests {
             .expect("online worker still alerts");
         assert_eq!(alert.count, 1);
         assert!(alert.title.contains("Mac Mini"));
+    }
+
+    #[test]
+    fn worker_alert_auto_minimizes_after_five_seconds_and_pauses_on_hover() {
+        let mut state = live_state();
+        let start = 1_000_000;
+        state.tick(start);
+
+        state.apply_server_event(roger_protocol::ServerEvent::WorkersUpdated(vec![
+            WorkerNodeView {
+                id: "mini".into(),
+                name: "Mac Mini".into(),
+                status: WorkerNodeStatus::Online,
+                mismatch: Some(WorkerMismatchKind::BuildMismatch),
+                update_available: true,
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Uploading,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ]));
+
+        assert!(!state.worker_alert_minimized());
+        assert_eq!(state.worker_alert_due_in(), Some(WORKER_ALERT_AUTO_MINIMIZE_MS));
+
+        state.tick(start + 4_999);
+        assert!(!state.worker_alert_minimized());
+        assert_eq!(state.worker_alert_due_in(), Some(1));
+
+        let hold = state.hover_actions(Some("version-mismatch-open-workers"), None);
+        assert_eq!(hold, vec![UiAction::from(ShellAction::HoldWorkerAlert)]);
+        for action in hold {
+            state.apply_action(action);
+        }
+        assert_eq!(state.worker_alert_due_in(), None);
+
+        state.tick(start + 15_000);
+        assert!(!state.worker_alert_minimized());
+
+        let release = state.hover_actions(None, None);
+        assert_eq!(release, vec![UiAction::from(ShellAction::ReleaseWorkerAlert)]);
+        for action in release {
+            state.apply_action(action);
+        }
+        assert_eq!(state.worker_alert_due_in(), Some(1));
+
+        assert!(state.tick(start + 15_001));
+        assert!(state.worker_alert_minimized());
+        assert_eq!(state.worker_alert_due_in(), None);
+
+        state.apply_action(ShellAction::ExpandWorkerAlert.into());
+        assert!(!state.worker_alert_minimized());
+        assert_eq!(state.worker_alert_due_in(), Some(WORKER_ALERT_AUTO_MINIMIZE_MS));
+
+        state.apply_action(ShellAction::MinimizeWorkerAlert.into());
+        assert!(state.worker_alert_minimized());
+
+        let mut updated = state.workers.clone();
+        updated[0].update_status.state = WorkerUpdateState::Failed;
+        updated[0].update_status.error = Some("checksum mismatch".into());
+        state.apply_server_event(roger_protocol::ServerEvent::WorkersUpdated(updated));
+        assert!(!state.worker_alert_minimized());
+        assert_eq!(state.worker_alert_due_in(), Some(WORKER_ALERT_AUTO_MINIMIZE_MS));
+
+        assert!(state.tick(start + 20_001));
+        assert!(state.worker_alert_minimized());
+
+        state.apply_server_event(roger_protocol::ServerEvent::WorkersUpdated(Vec::new()));
+        assert_eq!(state.worker_mismatch_alert(), None);
+        assert!(!state.worker_alert_minimized());
     }
 }
