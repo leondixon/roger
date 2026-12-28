@@ -6,11 +6,11 @@ use roger_core::{
 };
 use roger_kit::{label, quiet_scroll_area, scroll_axis};
 use roger_layout::{Align, Element, LayerSpec, LayoutStyle, Placement, Side};
-use roger_state::DeckCard;
 use roger_state::logic::threads::assignments::{
     secondary_ticket_id, thread_display_title, thread_label, thread_ticket_id,
 };
-use roger_state::AppState;
+use roger_state::logic::threads::thread_status::describe_thread_status;
+use roger_state::{AppState, DeckCard, DeckCardKind};
 
 pub(crate) struct CardNames {
     pub tab: String,
@@ -41,6 +41,11 @@ pub(crate) fn card_names(state: &AppState, card: &DeckCard) -> CardNames {
         .iter()
         .map(|project| (project.id.clone(), project.ticket_prefix.clone()))
         .collect();
+    let kind = if card.kind == DeckCardKind::Thread {
+        describe_thread_status(task).label
+    } else {
+        kind
+    };
     let tab = thread_ticket_id(task, &prefixes).unwrap_or_else(|| kind.to_string());
     let mut meta = vec![kind.to_string()];
     meta.extend(secondary_ticket_id(task, &prefixes));

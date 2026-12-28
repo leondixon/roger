@@ -143,6 +143,17 @@ impl AppState {
     pub(crate) fn apply_cards(&mut self, action: CardsAction) -> Option<BackendEffect> {
         match action {
             CardsAction::SetNote { decision_id, text } => {
+                let custom_qid = self
+                    .decision_by_id(&decision_id)
+                    .filter(|d| !is_plan_decision(d))
+                    .map(|d| self.current_question_id(d).to_string())
+                    .filter(|qid| {
+                        qid != &decision_id
+                            && self.is_option_selected(&decision_id, qid, PLAN_OTHER_OPTION_ID)
+                    });
+                if let Some(qid) = custom_qid {
+                    self.answer_mut(&decision_id, qid).custom_text = text.clone();
+                }
                 self.draft_mut(&decision_id).note = text;
             }
             CardsAction::PickOption {
@@ -156,8 +167,20 @@ impl AppState {
                             .insert(decision_id.clone(), option_id.clone());
                     }
                 }
-                self.answer_mut(&decision_id, question_id).option_id =
+                let picking_other = option_id.is_none();
+                self.answer_mut(&decision_id, question_id.clone()).option_id =
                     option_id.unwrap_or_else(|| PLAN_OTHER_OPTION_ID.to_string());
+                if picking_other {
+                    let is_plan = self
+                        .decision_by_id(&decision_id)
+                        .is_some_and(is_plan_decision);
+                    let field = if is_plan && question_id != decision_id {
+                        crate::fields::step_note_field(&decision_id, &question_id)
+                    } else {
+                        crate::fields::note_field(&decision_id)
+                    };
+                    return Some(BackendEffect::Ui(roger_core::UiCommand::Focus { id: field }));
+                }
             }
             CardsAction::SetAnswer {
                 decision_id,
@@ -379,6 +402,18 @@ impl AppState {
                 })
             }),
             DeckCardKind::Failed => Some(roger_core::DockAction::Resume(card.task_id).into()),
+            DeckCardKind::Thread => {
+                let task = self.task_by_id(&card.task_id)?;
+                if crate::features::dock::can_resume(task, false) {
+                    Some(roger_core::DockAction::Resume(card.task_id).into())
+                } else if task.status == roger_protocol::OrchTaskStatus::Queued
+                    && !crate::logic::threads::thread_blocking::is_thread_blocked(task)
+                {
+                    Some(roger_core::DockAction::StartNow(card.task_id).into())
+                } else {
+                    None
+                }
+            }
             // why: a request for access is only ever answered on its own card.
             DeckCardKind::Permission
             | DeckCardKind::Approval
@@ -695,7 +730,13 @@ impl AppState {
         };
         let files_by_question = self.plan_files_by_question(decision);
         let answer = if is_plan || !decision.questions.is_empty() {
-            let own_words = [custom, note]
+            let note_used_as_custom = !is_plan
+                && !note.is_empty()
+                && answers
+                    .values()
+                    .any(|a| a.is_custom() && a.custom_text.trim() == note);
+            let extra_note = if note_used_as_custom { "" } else { note };
+            let own_words = [custom, extra_note]
                 .into_iter()
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()

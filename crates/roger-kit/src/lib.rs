@@ -25,7 +25,9 @@ pub use dnd::drag_preview;
 pub use editor::{composer_spans, slack_text_field, text_field, FieldProps};
 pub use rich_edit::InlineStyle;
 pub use roger_text::slack_mrkdwn;
-pub use interaction::{Clipboard, EditState, Host, Interaction, MemoryClipboard, Response};
+pub use interaction::{
+    Clipboard, EditState, Host, Interaction, KitSnapshot, MemoryClipboard, Response,
+};
 pub use modal::{discard_bar, guard_close, modal};
 pub use popover::{completions, menu, popover, preview_enter, tooltip_layer, MenuItem};
 pub use primitives::{

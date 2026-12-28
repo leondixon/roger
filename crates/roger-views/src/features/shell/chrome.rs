@@ -1,8 +1,8 @@
 use crate::main_view::RenderCtx;
 use roger_core::{
-    derive_dev_backend_update_display, Border, CursorKind, DevBackendUpdateDisplay, Ease, Edges,
-    FontKind, FontWeight, IconKind, PixelSpriteKind, ResolvedTokens, Role, SettingsSection,
-    SetupStep, TextAlign, TextStyle, UiAction,
+    derive_dev_backend_update_display, Border, CursorKind, DevBackendState,
+    DevBackendUpdateDisplay, Ease, Edges, FontKind, FontWeight, IconKind, PixelSpriteKind,
+    ResolvedTokens, Role, SettingsSection, SetupStep, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::label;
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -145,15 +145,24 @@ fn build_dev_backend_pill(
 ) -> Element {
     let hovered = ctx.is_hovered("dev-backend-pill");
     let focused = ctx.is_focused("dev-backend-pill");
-    let target_opacity = if hovered || focused || display.busy || display.is_error {
-        1.0
-    } else {
-        0.78
-    };
+    let target_opacity =
+        if hovered || focused || display.busy || display.is_error || display.is_waiting {
+            1.0
+        } else {
+            0.78
+        };
     let opacity = ctx
         .ui
         .motion
         .value("dev-backend-pill:opacity", target_opacity);
+    let disabled = display.state == DevBackendState::Reloading;
+    let click_action = match display.state {
+        DevBackendState::Reloading => None,
+        DevBackendState::Building | DevBackendState::Clean => Some(UiAction::ToggleDevAutoSync),
+        DevBackendState::Error | DevBackendState::WaitingSafePoint | DevBackendState::Stale => {
+            Some(UiAction::ReloadDevBackend)
+        }
+    };
     let (bg, border_color, lead_icon, lead_color, tail_icon, tail_color) = if display.is_error {
         (
             if hovered {
@@ -167,7 +176,54 @@ fn build_dev_backend_pill(
             Some(IconKind::ArrowUpCircle),
             tokens.accent_text,
         )
-    } else if display.busy {
+    } else if display.is_paused {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            tokens.border_subtle,
+            IconKind::Pause,
+            tokens.text_muted,
+            None,
+            tokens.text_muted,
+        )
+    } else if display.is_waiting {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            if hovered {
+                tokens.accent_border
+            } else {
+                tokens.border_subtle
+            },
+            IconKind::Refresh,
+            tokens.text_secondary,
+            Some(IconKind::ArrowUpCircle),
+            tokens.accent_text,
+        )
+    } else if display.state == DevBackendState::Building {
+        (
+            if hovered {
+                tokens.bg_surface_hover
+            } else {
+                tokens.bg_surface
+            },
+            if hovered {
+                tokens.accent_border
+            } else {
+                tokens.border_medium
+            },
+            IconKind::Refresh,
+            tokens.text_secondary,
+            Some(IconKind::Loader2),
+            tokens.accent_text,
+        )
+    } else if display.state == DevBackendState::Reloading {
         (
             tokens.bg_surface,
             tokens.border_medium,
@@ -194,12 +250,17 @@ fn build_dev_backend_pill(
             tokens.accent_text,
         )
     };
+    let label_color = if display.is_paused {
+        tokens.text_secondary
+    } else {
+        tokens.text_primary
+    };
 
     let mut pill = Element::row(Role::Button)
         .with_test_id("dev-backend-pill")
         .with_label(&display.aria_label)
         .with_tooltip(&display.tooltip)
-        .with_disabled(display.busy)
+        .with_disabled(disabled)
         .with_style(
             LayoutStyle::row()
                 .h(28.0)
@@ -220,12 +281,7 @@ fn build_dev_backend_pill(
         )
         .with_effects(opacity, 0.0, 0.0)
         .child(Element::icon(lead_icon, lead_color, 13.0))
-        .child(label(
-            &display.label,
-            11.5,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
+        .child(label(&display.label, 11.5, FontWeight::Medium, label_color));
 
     if let Some(error) = &display.error {
         // why: beside the other buttons, a pill this long would cover the composer.
@@ -242,9 +298,9 @@ fn build_dev_backend_pill(
         pill = pill.child(Element::icon(tail, tail_color, 13.0));
     }
 
-    if !display.busy {
+    if let Some(action) = click_action {
         pill = pill
-            .with_action(UiAction::ReloadDevBackend)
+            .with_action(action)
             .with_focusable(true)
             .with_cursor(CursorKind::Pointer);
     }

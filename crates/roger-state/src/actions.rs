@@ -252,7 +252,7 @@ impl AppState {
                 match self.dev_backend_status {
                     DevBackendStatus {
                         target: DevBuildTarget::App,
-                        state: DevBackendState::Stale,
+                        state: DevBackendState::Stale | DevBackendState::WaitingSafePoint,
                         backend_also_stale: true,
                         ..
                     } => {
@@ -262,7 +262,7 @@ impl AppState {
                     }
                     DevBackendStatus {
                         target: DevBuildTarget::App,
-                        state: DevBackendState::Stale,
+                        state: DevBackendState::Stale | DevBackendState::WaitingSafePoint,
                         ..
                     } => {
                         self.dev_backend_status.state = DevBackendState::Reloading;
@@ -271,8 +271,15 @@ impl AppState {
                         self.dev_backend_status.state = DevBackendState::Building;
                     }
                 }
+                self.dev_backend_status.waiting_reason = None;
                 self.dev_backend_status.error = None;
                 Some(BackendEffect::ReloadDevBackend)
+            }
+            UiAction::ToggleDevAutoSync => {
+                let next = !self.dev_backend_status.auto_sync_enabled;
+                self.dev_backend_status.auto_sync_enabled = next;
+                self.edit_prefs(|prefs| prefs.dev_auto_sync = Some(next));
+                Some(BackendEffect::SetDevAutoSync(next))
             }
             UiAction::ComposerInput(text) => {
                 self.composer_text = text;
@@ -785,6 +792,7 @@ impl AppState {
                 }
                 None
             }
+            UiAction::OpenThreadCard(task_id) => self.open_thread_card(task_id),
             UiAction::StartBlockedThread(task_id) => self.start_blocked_thread(task_id),
             UiAction::ToggleMcpAddTab(mode) => {
                 self.mcp_add_mode = mode;
@@ -823,28 +831,8 @@ impl AppState {
             }
             UiAction::OpenOrbitBot(task_id) => {
                 self.restore_dismissed_task(&task_id);
-                self.selected_task_id = Some(task_id.clone());
-                let cards = self.deck_cards();
-                if let Some(idx) = cards.iter().position(|c| c.task_id == task_id) {
-                    self.canvas_mode = CanvasMode::Cards;
-                    self.orbit_focused_planet = None;
-                    self.selected_deck_index = idx;
-                    self.plan_step = 0;
-                    self.decision_discuss_open = false;
-                } else {
-                    self.inspector_switcher_open = false;
-                    self.slack_panel_open = false;
-                    self.linear_pane_open = false;
-                        self.perf_popover_open = false;
-                    self.repos_popover_open = false;
-                    self.repo_popover_open = false;
-                    self.features.inspector.open_file = None;
-                    self.inspector_task_id = Some(task_id);
-                    self.inspector_tab = InspectorTab::Activity;
-                    self.inspector_dialogue_expanded = false;
-                    self.active_input = TextInputTarget::Inspector;
-                }
-                None
+                self.orbit_focused_planet = None;
+                self.open_thread_card(task_id)
             }
             UiAction::CloseOverlay => {
                 if self.close_shell_layer() {

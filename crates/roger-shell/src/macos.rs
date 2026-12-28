@@ -250,6 +250,14 @@ pub fn focus_macos_application() {
 }
 
 #[cfg(target_os = "macos")]
+pub fn macos_app_is_active() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+}
+
+#[cfg(target_os = "macos")]
 pub fn place_quick_entry_window(window: &winit::window::Window) -> Result<()> {
     use crate::quick_entry::quick_entry_frame;
     use objc2::MainThreadMarker;
@@ -456,6 +464,11 @@ impl DockClicks {
 
 #[cfg(not(target_os = "macos"))]
 pub fn focus_macos_application() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn macos_app_is_active() -> bool {
+    true
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn place_quick_entry_window(_window: &winit::window::Window) -> Result<()> {

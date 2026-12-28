@@ -105,7 +105,8 @@ fn card_field(ctx: &RenderCtx<'_>, card: &DeckCard) -> Option<String> {
         | DeckCardKind::Permission
         | DeckCardKind::Approval
         | DeckCardKind::Failed
-        | DeckCardKind::Blocked => None,
+        | DeckCardKind::Blocked
+        | DeckCardKind::Thread => None,
     }
 }
 

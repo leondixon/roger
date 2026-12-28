@@ -2,8 +2,8 @@ use crate::features::composer::hover_preview;
 use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, InspectorTab, MdEvent,
-    NativeAction, ResolvedTokens, RichText, Role, TextSpan, TextStyle, UiAction,
+    Border, Color, CursorKind, DocumentsAction, Edges, FontWeight, MdEvent, NativeAction,
+    ResolvedTokens, RichText, Role, TextSpan, TextStyle, UiAction,
 };
 use std::sync::Arc;
 use roger_kit::rich::{apply_status_mark, hovered_reference, reference_hover, StatusMark};
@@ -48,10 +48,7 @@ pub(crate) fn status_chip(
     } else if is_thread_ref(reference) {
         ctx.state
             .task_by_id(reference)
-            .map(|_| UiAction::OpenInspector {
-                task_id: reference.to_string(),
-                tab: InspectorTab::Activity,
-            })
+            .map(|_| UiAction::OpenThreadCard(reference.to_string()))
     } else {
         ctx.state
             .reference_url(reference)

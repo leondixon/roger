@@ -1254,13 +1254,6 @@ pub(super) async fn prepare_merge_worktree(
             .db
             .get_project(pid)?
             .ok_or_else(|| format!("Project '{pid}' not found"))?;
-        state
-            .workers
-            .export_remote_branch_to_hub(state, task, &project)
-            .await?;
-        if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
-            return Ok(PathBuf::from(wt_path_str));
-        }
         let tmp_wt = state
             .db
             .worktrees_dir
@@ -1275,23 +1268,14 @@ pub(super) async fn prepare_merge_worktree(
             .await;
             let _ = std::fs::remove_dir_all(&tmp_wt);
         }
-        let out = tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(repo_dir)
-            .args([
-                "worktree",
-                "add",
-                tmp_wt.to_str().unwrap_or(""),
-                wt_branch,
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("Failed to materialize remote merge worktree: {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(format!("Failed to materialize remote merge worktree: {stderr}"));
+        state
+            .workers
+            .export_remote_branch_to_hub(state, task, &project)
+            .await?;
+        if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
+            return Ok(PathBuf::from(wt_path_str));
         }
-        return Ok(tmp_wt);
+        return Ok(PathBuf::new());
     }
     if !wt_path_str.is_empty() && FsPath::new(wt_path_str).is_dir() {
         return Ok(PathBuf::from(wt_path_str));

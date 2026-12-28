@@ -1088,30 +1088,42 @@ pub(super) async fn api_merge_task(
                 },
             );
         }
-        let resolved_wt = if !wt_path_str.is_empty() && FsPath::new(&wt_path_str).is_dir() {
-            PathBuf::from(&wt_path_str)
+        let is_remote = task
+            .node_id
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty());
+        if is_remote {
+            if let Err(err) =
+                prepare_merge_worktree(&state, &task, &repo_dir, &wt_path_str, &wt_branch).await
+            {
+                return err_resp(StatusCode::INTERNAL_SERVER_ERROR, err);
+            }
         } else {
-            prepare_merge_worktree(&state, &task, &repo_dir, &wt_path_str, &wt_branch)
-                .await
-                .unwrap_or_else(|_| PathBuf::from(&wt_path_str))
-        };
-        if !resolved_wt.is_dir() {
-            let msg = format!("Worktree directory no longer exists: {wt_path_str}");
-            return blocker_err_resp(
-                StatusCode::CONFLICT,
-                msg.clone(),
-                MergeBlockerInfo {
-                    code: MergeBlockerCode::WorktreeMissing,
-                    summary: msg,
-                    primary_branch: None,
-                    base_branch: base_hint,
-                    source_branch: Some(wt_branch.clone()),
-                    in_progress_op: None,
-                    files: vec![],
-                    total_files: 0,
-                    suggested_strategies: vec![],
-                },
-            );
+            let resolved_wt = if !wt_path_str.is_empty() && FsPath::new(&wt_path_str).is_dir() {
+                PathBuf::from(&wt_path_str)
+            } else {
+                prepare_merge_worktree(&state, &task, &repo_dir, &wt_path_str, &wt_branch)
+                    .await
+                    .unwrap_or_else(|_| PathBuf::from(&wt_path_str))
+            };
+            if !resolved_wt.is_dir() {
+                let msg = format!("Worktree directory no longer exists: {wt_path_str}");
+                return blocker_err_resp(
+                    StatusCode::CONFLICT,
+                    msg.clone(),
+                    MergeBlockerInfo {
+                        code: MergeBlockerCode::WorktreeMissing,
+                        summary: msg,
+                        primary_branch: None,
+                        base_branch: base_hint,
+                        source_branch: Some(wt_branch.clone()),
+                        in_progress_op: None,
+                        files: vec![],
+                        total_files: 0,
+                        suggested_strategies: vec![],
+                    },
+                );
+            }
         }
         let task = store::get_task(&state.db, &id)
             .ok()

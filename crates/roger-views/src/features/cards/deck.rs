@@ -15,11 +15,12 @@ use super::reply::build_reply_card;
 use super::results::build_results_card;
 use super::review::build_review_card;
 use super::strip::{card_names, CardNames};
+use super::thread::build_thread_card;
 use super::unblocked::unblocked_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, CanvasStyle, Color, CursorKind, Ease, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
+    IconKind, ResolvedTokens, Role, ScrollAxis, Shadow, TextAlign, TextStyle,
     ThreadsDockView, UiAction,
 };
 use roger_kit::{
@@ -49,7 +50,8 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .w_full()
         .max_w(animated_width)
         .gap(10.0)
-        .min_h(0.0);
+        .min_h(0.0)
+        .shrink(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
     let mut deck_shell = Element::column(Role::Region)
@@ -78,6 +80,21 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         // why: the original pads the bottom by the left inset here, which sets the card's height.
         Edges::new(18.0, anim_right, anim_left, anim_right)
     };
+    let launcher_extra_h = crate::features::composer::launcher::launcher_layout(ctx).extra_height;
+    let top_spacer = Element::container(Role::Region).with_style(
+        LayoutStyle::default()
+            .h(launcher_extra_h)
+            .min_h(0.0)
+            .grow(1.0)
+            .shrink(1.0),
+    );
+    let bottom_spacer = Element::container(Role::Region).with_style(
+        LayoutStyle::default()
+            .h(0.0)
+            .min_h(0.0)
+            .grow(1.0)
+            .shrink(0.0),
+    );
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -86,12 +103,26 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
                 .min_h(0.0)
                 .padding(padding)
                 .align(Align::Center)
-                .justify(Justify::Center)
+                .justify(Justify::Start)
                 .clip(),
         )
         .with_motion("deck-stage-pad-left", left_inset, left_inset, 180, Ease::Out)
         .with_motion("deck-stage-pad-right", right_inset, right_inset, 180, Ease::Out)
+        .child(top_spacer)
         .child(deck_shell)
+        .child(bottom_spacer)
+}
+
+pub(crate) fn active_card_max_width(ctx: &RenderCtx<'_>) -> f32 {
+    let cards = ctx.deck_cards();
+    let active_card = (ctx.state.canvas_mode == CanvasMode::Cards && !cards.is_empty())
+        .then(|| &cards[ctx.state.selected_deck_index.min(cards.len() - 1)]);
+    let (wide, compare_wide) = active_card.map_or((false, false), |card| card_widths(ctx, card));
+    let (left_inset, right_inset, canvas_w) = deck_insets(ctx, compare_wide);
+    let max_w = deck_max_width(ctx, wide, compare_wide);
+    (canvas_w - left_inset - right_inset)
+        .max(280.0)
+        .min(max_w)
 }
 
 pub(super) fn deck_insets(ctx: &RenderCtx<'_>, compare_wide: bool) -> (f32, f32, f32) {
@@ -474,6 +505,7 @@ fn build_deck_card(
         }
         DeckCardKind::Failed => build_failed_card(ctx, base, card, active_idx, total),
         DeckCardKind::Blocked => build_blocked_card(ctx, base, card, active_idx, total),
+        DeckCardKind::Thread => build_thread_card(ctx, base, card, active_idx, total),
     };
     if let Some(strip) = unblocked_strip(ctx, card) {
         shown.children.insert(1, strip);
@@ -498,10 +530,7 @@ fn source_thread_chips(ctx: &RenderCtx<'_>, task: Option<&OrchTask>, prefix: &st
             Element::row(Role::Button)
                 .with_test_id(tid)
                 .with_label(format!("From {source_ref}"))
-                .with_action(UiAction::OpenInspector {
-                    task_id: source_id.clone(),
-                    tab: InspectorTab::Activity,
-                })
+                .with_action(UiAction::OpenThreadCard(source_id.clone()))
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_style(
@@ -796,7 +825,7 @@ pub(super) fn card_dot_color(kind: DeckCardKind, tokens: &ResolvedTokens) -> Col
         DeckCardKind::Review => tokens.accent_text,
         DeckCardKind::Audit => tokens.accent_text,
         DeckCardKind::Failed => tokens.danger,
-        DeckCardKind::Blocked => tokens.text_muted,
+        DeckCardKind::Blocked | DeckCardKind::Thread => tokens.text_muted,
         DeckCardKind::Results | DeckCardKind::Chat => tokens.accent_text,
         DeckCardKind::Reply => tokens.warning,
         DeckCardKind::McpSetup => tokens.accent_text,

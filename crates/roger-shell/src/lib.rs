@@ -22,8 +22,8 @@ pub use a11y::{map_role, A11yCommand, A11yTree, AccessKitBridge};
 pub use input::{pointer_in_window, prefers_reduced_motion};
 pub use macos::{
     configure_macos_window, focus_macos_application, hide_macos_application,
-    layout_macos_traffic_lights, macos_double_click_interval, minimize_macos_window,
-    perform_macos_titlebar_double_click, place_quick_entry_window,
+    layout_macos_traffic_lights, macos_app_is_active, macos_double_click_interval,
+    minimize_macos_window, perform_macos_titlebar_double_click, place_quick_entry_window,
     set_macos_dock_icon, sync_macos_window_appearance, toggle_macos_fullscreen,
     swipe_navigation, DockClicks, Swipes,
 };

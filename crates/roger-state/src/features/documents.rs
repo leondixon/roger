@@ -1,8 +1,7 @@
 use crate::logic::threads::status_ref_text::is_thread_ref;
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    DocumentsAction, InspectorAction, InspectorTab, MdEvent, MdViewState, NativeAction,
-    ShellAction, UiAction, UiCommand,
+    DocumentsAction, InspectorAction, MdEvent, MdViewState, NativeAction, ShellAction, UiCommand,
 };
 use roger_protocol::Attachment;
 use serde::{Deserialize, Serialize};
@@ -101,10 +100,7 @@ impl AppState {
                 self.set_warning_toast("That thread is no longer here");
                 return None;
             }
-            return self.apply_action_inner(UiAction::OpenInspector {
-                task_id: reference.to_string(),
-                tab: InspectorTab::Activity,
-            });
+            return self.open_thread_card(reference.to_string());
         }
         let issue = self
             .linear_issues

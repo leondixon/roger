@@ -5,6 +5,7 @@ use crate::logic::review::review_card::{
 use crate::logic::threads::failed_cards::{dismiss_timestamp, failed_deck_candidates};
 use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
+use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
 use roger_core::{McpCardAction, ResultsAction};
@@ -27,6 +28,7 @@ pub enum DeckCardKind {
     Audit,
     Failed,
     Blocked,
+    Thread,
 }
 
 impl DeckCardKind {
@@ -44,6 +46,7 @@ impl DeckCardKind {
             Self::Audit => "Audit",
             Self::Failed => "Failed",
             Self::Blocked => "Blocked",
+            Self::Thread => "Thread",
         }
     }
 
@@ -58,6 +61,7 @@ impl DeckCardKind {
             Self::Review | Self::Audit => 6,
             Self::Failed => 7,
             Self::Blocked => 8,
+            Self::Thread => 9,
         }
     }
 }
@@ -351,6 +355,84 @@ impl AppState {
             }
         }
 
+        if let Some(thread_id) = &self.thread_card_task_id {
+            let already_shown = entries
+                .iter()
+                .any(|(_, _, _, _, card)| card.task_ids().any(|id| id == thread_id));
+            if !already_shown {
+                if let Some(task) = self.task_by_id(thread_id) {
+                    if task.status == OrchTaskStatus::Failed {
+                        let card_id = format!("failed:{}", task.id);
+                        let card = DeckCard {
+                            id: card_id.clone(),
+                            kind: DeckCardKind::Failed,
+                            task_id: task.id.clone(),
+                            ticket_number: task.ticket_number,
+                            decision_id: None,
+                            title: task.title.clone(),
+                            subtitle: task
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "Failed".to_string()),
+                            summary: task.latest_summary.clone(),
+                            ask: None,
+                        };
+                        entries.push((
+                            DeckCardKind::Failed.sort_rank(),
+                            task.ticket_number,
+                            task.updated_at.clone(),
+                            card_id,
+                            card,
+                        ));
+                    } else if is_thread_blocked(task) {
+                        let card_id = format!("blocked:{}", task.id);
+                        let card = DeckCard {
+                            id: card_id.clone(),
+                            kind: DeckCardKind::Blocked,
+                            task_id: task.id.clone(),
+                            ticket_number: task.ticket_number,
+                            decision_id: None,
+                            title: task.title.clone(),
+                            subtitle: task
+                                .block_note
+                                .clone()
+                                .unwrap_or_else(|| "Waiting for blocker".to_string()),
+                            summary: task.goal.clone(),
+                            ask: None,
+                        };
+                        entries.push((
+                            DeckCardKind::Blocked.sort_rank(),
+                            task.ticket_number,
+                            task.created_at.clone(),
+                            card_id,
+                            card,
+                        ));
+                    } else {
+                        let card_id = format!("thread:{}", task.id);
+                        let status = describe_thread_status(task);
+                        let card = DeckCard {
+                            id: card_id.clone(),
+                            kind: DeckCardKind::Thread,
+                            task_id: task.id.clone(),
+                            ticket_number: task.ticket_number,
+                            decision_id: None,
+                            title: task.title.clone(),
+                            subtitle: status.label.to_string(),
+                            summary: task.latest_summary.clone(),
+                            ask: None,
+                        };
+                        entries.push((
+                            DeckCardKind::Thread.sort_rank(),
+                            task.ticket_number,
+                            task.updated_at.clone(),
+                            card_id,
+                            card,
+                        ));
+                    }
+                }
+            }
+        }
+
         if self.features.chats.standalone_open {
             let title = self.active_standalone_chat().map(|chat| chat.title.clone());
             let card = DeckCard {
@@ -538,8 +620,23 @@ impl AppState {
         };
         let mut effect = None;
         match (card.kind, card.decision_id) {
-            (DeckCardKind::Blocked, _) => self.blocked_card_task_id = None,
+            (DeckCardKind::Blocked, _) => {
+                if self.blocked_card_task_id.as_deref() == Some(card.task_id.as_str()) {
+                    self.blocked_card_task_id = None;
+                }
+                if self.thread_card_task_id.as_deref() == Some(card.task_id.as_str()) {
+                    self.thread_card_task_id = None;
+                }
+            }
+            (DeckCardKind::Thread, _) => {
+                if self.thread_card_task_id.as_deref() == Some(card.task_id.as_str()) {
+                    self.thread_card_task_id = None;
+                }
+            }
             (DeckCardKind::Failed, _) => {
+                if self.thread_card_task_id.as_deref() == Some(card.task_id.as_str()) {
+                    self.thread_card_task_id = None;
+                }
                 let dismissed_at = dismiss_timestamp(self.now_ms, self.task_by_id(&card.task_id));
                 let task_id = card.task_id.clone();
                 self.edit_prefs(|prefs| {

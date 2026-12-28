@@ -773,3 +773,63 @@ fn a_turbo_thread_says_so_and_its_slices_say_where_they_run() {
     let mut app = harness(state);
     shots(&mut app, "dock-turbo");
 }
+
+#[test]
+fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity_reachable() {
+    let mut state = loaded();
+    state.failed_tasks[0].acknowledged_at = Some(RECENT.into());
+    let mut app = harness(state);
+    requests(&mut app);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-t3" },
+            { "op": "assert_node", "test_id": "thread-card" },
+            { "op": "assert_node", "test_id": "thread-open-activity" },
+            { "op": "assert_node", "test_id": "thread-resume" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t3"));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "thread-open-activity" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t3"));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-close" },
+            { "op": "click", "test_id": "thread-dismiss" },
+            { "op": "assert_absent", "test_id": "thread-card" }
+        ]),
+    );
+    assert_eq!(app.state().thread_card_task_id, None);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "dock-view-failed" },
+            { "op": "click", "test_id": "task-row-t4" },
+            { "op": "assert_node", "test_id": "failed-card" },
+            { "op": "assert_node", "test_id": "failed-open-activity" }
+        ]),
+    );
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t4"));
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "failed-open-activity" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t4"));
+}

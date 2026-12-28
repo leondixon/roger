@@ -84,6 +84,7 @@ pub fn render_view_with(
             .filter(|_| ui.shows_text_focus()),
         hovered_test_id: ui.focus.hovered_test_id.as_deref(),
         hot_reload_generation,
+        measurer: Some(measurer),
         precomputed_dock: None,
         cached_deck_cards: std::cell::OnceCell::new(),
     };
@@ -1058,19 +1059,96 @@ mod tests {
             .expect("missing the build error toast");
         assert_in_viewport(toast.bounds, viewport, "toast");
 
-        // Building state disables the pill and removes click action.
         state.dev_backend_status.state = roger_core::DevBackendState::Building;
-        let busy_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
-        let busy_pill = busy_frame
+        let building_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let building_pill = building_frame
             .ui_tree
             .find_by_test_id("dev-backend-pill")
-            .expect("missing busy dev-backend-pill");
-        assert!(busy_pill.disabled);
-        assert!(busy_pill.label.contains("Building backend…"));
-        assert!(busy_frame
+            .expect("missing building dev-backend-pill");
+        assert!(!building_pill.disabled);
+        assert!(building_pill.label.contains("Building backend…"));
+        assert_eq!(
+            building_frame.action_for_test_id("dev-backend-pill"),
+            Some(&UiAction::ToggleDevAutoSync)
+        );
+
+        state.dev_backend_status.state = roger_core::DevBackendState::Reloading;
+        let reloading_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let reloading_pill = reloading_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing reloading dev-backend-pill");
+        assert!(reloading_pill.disabled);
+        assert!(reloading_pill.label.contains("Reloading backend…"));
+        assert!(reloading_frame
             .hit_regions
             .iter()
             .all(|h| h.test_id.as_deref() != Some("dev-backend-pill") || h.action.is_none()));
+    }
+
+    #[test]
+    fn renders_dev_auto_sync_pill_states_and_actions() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        let tokens = resolve_embedded_tokens(ThemeMode::Dark, AccentName::Indigo);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1320.0, 820.0);
+
+        state.dev_backend_status = roger_core::DevBackendStatus {
+            enabled: true,
+            auto_sync_enabled: true,
+            target: roger_core::DevBuildTarget::App,
+            state: roger_core::DevBackendState::WaitingSafePoint,
+            waiting_reason: Some("Waiting for active edit".to_string()),
+            ..Default::default()
+        };
+        let waiting_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let waiting_pill = waiting_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing waiting dev-backend-pill");
+        assert!(!waiting_pill.disabled);
+        assert!(waiting_pill.label.contains("Restarting when idle…"));
+        assert_eq!(
+            waiting_frame.action_for_test_id("dev-backend-pill"),
+            Some(&UiAction::ReloadDevBackend)
+        );
+
+        state.dev_backend_status = roger_core::DevBackendStatus {
+            enabled: true,
+            auto_sync_enabled: false,
+            state: roger_core::DevBackendState::Clean,
+            ..Default::default()
+        };
+        let paused_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let paused_pill = paused_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing paused dev-backend-pill");
+        assert!(!paused_pill.disabled);
+        assert!(paused_pill.label.contains("Auto-sync paused"));
+        assert_eq!(
+            paused_frame.action_for_test_id("dev-backend-pill"),
+            Some(&UiAction::ToggleDevAutoSync)
+        );
+
+        state.dev_backend_status = roger_core::DevBackendStatus {
+            enabled: true,
+            auto_sync_enabled: true,
+            target: roger_core::DevBuildTarget::App,
+            state: roger_core::DevBackendState::Building,
+            ..Default::default()
+        };
+        let building_frame = render_view(&state, &tokens, viewport, ViewMode::Main, 0.0, None, None, 1, &engine);
+        let building_pill = building_frame
+            .ui_tree
+            .find_by_test_id("dev-backend-pill")
+            .expect("missing building dev-backend-pill");
+        assert!(!building_pill.disabled);
+        assert!(building_pill.label.contains("Building app…"));
+        assert_eq!(
+            building_frame.action_for_test_id("dev-backend-pill"),
+            Some(&UiAction::ToggleDevAutoSync)
+        );
     }
 
     #[test]

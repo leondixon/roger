@@ -23,7 +23,7 @@ pub struct CanvasState {
     #[serde(default)]
     pub orbit_parallax: [f32; 2],
     #[serde(skip)]
-    orbit_drag: Option<(i32, f32)>,
+    pub(crate) orbit_drag: Option<(i32, f32)>,
     #[serde(skip)]
     pub(crate) window_height: f32,
     #[serde(skip)]
@@ -136,6 +136,7 @@ fn deck_card_sign(card: &DeckCard) -> Option<OrbitSign> {
         }
         DeckCardKind::Blocked
         | DeckCardKind::Failed
+        | DeckCardKind::Thread
         | DeckCardKind::Chat
         | DeckCardKind::Reply
         | DeckCardKind::McpSetup => None,
@@ -272,7 +273,10 @@ impl AppState {
         let mut signs: HashMap<&str, OrbitSign> = HashMap::new();
         let mut card_keys: HashMap<String, String> = HashMap::new();
         for card in &cards {
-            if !matches!(card.kind, DeckCardKind::Blocked | DeckCardKind::Failed) {
+            if !matches!(
+                card.kind,
+                DeckCardKind::Blocked | DeckCardKind::Failed | DeckCardKind::Thread
+            ) {
                 for id in card.task_ids() {
                     card_keys
                         .entry(id.to_string())

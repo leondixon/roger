@@ -120,6 +120,14 @@ impl Input {
         }
     }
 
+    pub fn is_ime_composing(&self) -> bool {
+        self.ime_composing || self.ui.is_composing()
+    }
+
+    pub fn is_files_over(&self) -> bool {
+        self.files_over
+    }
+
     /// why: leaves the clipboard of this computer alone.
     pub fn use_own_clipboard(&mut self) {
         self.clipboard.memory = Some(MemoryClipboard::default());

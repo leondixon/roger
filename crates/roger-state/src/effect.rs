@@ -57,6 +57,7 @@ pub enum BackendEffect {
     ReloadTokens,
     ReloadViews,
     ReloadDevBackend,
+    SetDevAutoSync(bool),
     ToggleQuickEntry,
     Native(NativeAction),
     Ui(UiCommand),
@@ -76,6 +77,7 @@ impl BackendEffect {
             | Self::ReloadTokens
             | Self::ReloadViews
             | Self::ReloadDevBackend
+            | Self::SetDevAutoSync(_)
             | Self::ToggleQuickEntry
             | Self::Native(_)
             | Self::Ui(_) => false,

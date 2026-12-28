@@ -1338,6 +1338,7 @@ pub enum UiAction {
     ReloadTokens,
     ReloadViews,
     ReloadDevBackend,
+    ToggleDevAutoSync,
     FocusComposer,
     FocusInput(TextInputTarget),
     TypeText(String),
@@ -1407,6 +1408,7 @@ pub enum UiAction {
     ToggleAuditTargetRepoMenu,
     SelectAuditTargetProject(Option<String>),
     OpenBlockedCard(String),
+    OpenThreadCard(String),
     StartBlockedThread(String),
     ToggleMcpAddTab(String),
     FocusOrbitPlanet(Option<usize>),
@@ -1693,6 +1695,7 @@ pub enum DevBackendState {
     Clean,
     Stale,
     Building,
+    WaitingSafePoint,
     Reloading,
     Error,
 }
@@ -1707,15 +1710,23 @@ pub enum DevBuildTarget {
     App,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+fn default_dev_auto_sync() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DevBackendStatus {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_dev_auto_sync")]
+    pub auto_sync_enabled: bool,
     #[serde(default)]
     pub target: DevBuildTarget,
     #[serde(default)]
     pub state: DevBackendState,
+    #[serde(default)]
+    pub waiting_reason: Option<String>,
     #[serde(default)]
     pub changed_files: Vec<String>,
     #[serde(default)]
@@ -1726,11 +1737,29 @@ pub struct DevBackendStatus {
     pub backend_also_stale: bool,
 }
 
+impl Default for DevBackendStatus {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_sync_enabled: true,
+            target: DevBuildTarget::default(),
+            state: DevBackendState::default(),
+            waiting_reason: None,
+            changed_files: Vec::new(),
+            error: None,
+            last_reloaded_at: None,
+            backend_also_stale: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DevBackendUpdateDisplay {
     pub state: DevBackendState,
     pub busy: bool,
     pub is_error: bool,
+    pub is_paused: bool,
+    pub is_waiting: bool,
     pub label: String,
     pub error: Option<String>,
     pub tooltip: String,
@@ -1743,9 +1772,14 @@ pub fn derive_dev_backend_update_display(
     status: Option<&DevBackendStatus>,
 ) -> Option<DevBackendUpdateDisplay> {
     let s = status?;
-    if !s.enabled || s.state == DevBackendState::Clean {
+    if !s.enabled {
         return None;
     }
+    if s.state == DevBackendState::Clean && s.auto_sync_enabled {
+        return None;
+    }
+    let is_paused = !s.auto_sync_enabled && s.state == DevBackendState::Clean;
+    let is_waiting = s.state == DevBackendState::WaitingSafePoint;
     let busy = matches!(
         s.state,
         DevBackendState::Building | DevBackendState::Reloading
@@ -1762,9 +1796,13 @@ pub fn derive_dev_backend_update_display(
         s.changed_files.join(", ")
     };
     let label = match (s.state, s.target) {
+        (DevBackendState::Clean, _) => "Auto-sync paused",
         (DevBackendState::Building, DevBuildTarget::Backend) => "Building backend…",
         (DevBackendState::Building, DevBuildTarget::Views) => "Building views…",
         (DevBackendState::Building, DevBuildTarget::App) => "Building app…",
+        (DevBackendState::WaitingSafePoint, DevBuildTarget::Backend) => "Reloading when idle…",
+        (DevBackendState::WaitingSafePoint, DevBuildTarget::Views) => "Updating views…",
+        (DevBackendState::WaitingSafePoint, DevBuildTarget::App) => "Restarting when idle…",
         (DevBackendState::Reloading, DevBuildTarget::Backend) => "Reloading backend…",
         (DevBackendState::Reloading, DevBuildTarget::Views) => "Reloading views…",
         (DevBackendState::Reloading, DevBuildTarget::App) => "Restarting app…",
@@ -1777,15 +1815,23 @@ pub fn derive_dev_backend_update_display(
             "Restart app & backend"
         }
         (DevBackendState::Stale, DevBuildTarget::App) => "Restart app",
-        (DevBackendState::Clean, _) => unreachable!(),
     }
     .to_string();
     let error = s.error.clone().filter(|e| is_error && !e.is_empty());
-    let tooltip = if is_error {
+    let tooltip = if is_paused {
+        "Dev auto-sync is paused — Click to resume automatic rebuild & restart".to_string()
+    } else if is_error {
         let err = error.as_deref().unwrap_or("Build failed");
         format!("{err} — Click to retry")
+    } else if is_waiting {
+        match s.waiting_reason.as_deref() {
+            Some(reason) if !reason.is_empty() => {
+                format!("{reason} — Click to apply now")
+            }
+            _ => format!("Changed: {files} — Waiting for idle, click to apply now"),
+        }
     } else if busy && s.target != DevBuildTarget::Backend {
-        label.clone()
+        format!("{label} — Click to pause auto-sync")
     } else if busy {
         format!("{label} (active chats will resume automatically)")
     } else if s.target == DevBuildTarget::App && s.backend_also_stale {
@@ -1800,6 +1846,8 @@ pub fn derive_dev_backend_update_display(
         state: s.state,
         busy,
         is_error,
+        is_paused,
+        is_waiting,
         label,
         error,
         tooltip,

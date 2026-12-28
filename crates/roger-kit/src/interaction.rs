@@ -1,13 +1,15 @@
 //! why: the only interaction state kept between frames; views read it and never change it.
 
 use crate::dnd::{DragState, Dragging, DRAG_THRESHOLD};
-use crate::editor::{command_for_key, EditCommand, EditorState, Editors, Geometry};
+use crate::editor::{
+    command_for_key, EditCommand, EditorCaretSnapshot, EditorState, Editors, Geometry,
+};
 use crate::focus;
 use crate::motion::Motions;
 use crate::popover::{
     Popovers, DOCK_HOVER_CLEAR_DELAY, PREVIEW_CLOSE_DELAY, PREVIEW_DELAY, TOOLTIP_DELAY,
 };
-use crate::scroll::{pan_target, Scrolls};
+use crate::scroll::{pan_target, ScrollSnapshot, Scrolls};
 use crate::selection::{on_link, press_target, PageSelection, Selected, SelectionContext};
 use roger_core::{
     Anchor, AnchorTo, Color, CursorKind, DragEvent, DragPhase, EditorRegion, FocusState, FocusStop, FrameOutput,
@@ -72,6 +74,15 @@ pub struct Response {
     pub handled: bool,
     pub hover_changed: bool,
     pub repaint: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KitSnapshot {
+    pub focused_test_id: Option<String>,
+    pub text_focused: bool,
+    pub scrolls: HashMap<String, ScrollSnapshot>,
+    pub editors: HashMap<String, EditorCaretSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -245,6 +256,33 @@ impl Interaction {
             .as_deref()
             .and_then(|id| self.editors.get(id))
             .is_some_and(EditorState::is_composing)
+    }
+
+    pub fn has_active_capture(&self) -> bool {
+        self.capture.is_some()
+            || self.pressed_test_id.is_some()
+            || self.drag.current.is_some()
+    }
+
+    pub fn capture_snapshot(&self) -> KitSnapshot {
+        KitSnapshot {
+            focused_test_id: self.focus.focused_test_id.clone(),
+            text_focused: self.text_focused,
+            scrolls: self.scroll.snapshot(),
+            editors: self.editors.snapshot_carets(),
+        }
+    }
+
+    pub fn restore_focus_and_carets(&mut self, snap: &KitSnapshot) {
+        if snap.focused_test_id.is_some() {
+            self.focus.focused_test_id = snap.focused_test_id.clone();
+            self.text_focused = snap.text_focused;
+        }
+        self.editors.apply_caret_snapshot(&snap.editors);
+    }
+
+    pub fn apply_scroll_snapshot(&mut self, snap: &KitSnapshot) -> usize {
+        self.scroll.apply_snapshot(&snap.scrolls)
     }
 
     pub fn selection(&self) -> Option<&Selected> {

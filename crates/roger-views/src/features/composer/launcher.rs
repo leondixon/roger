@@ -1200,6 +1200,57 @@ fn loop_settings(ctx: &RenderCtx<'_>) -> Element {
         .child(footer)
 }
 
+const LAUNCHER_RESTING_WIDTH: f32 = 500.0;
+const LAUNCHER_PILL_CHROME_W: f32 = 94.0;
+const LAUNCHER_WIDTH_BUFFER: f32 = 12.0;
+
+pub struct LauncherLayout {
+    pub width: f32,
+    pub left: f32,
+    pub extra_height: f32,
+}
+
+pub fn launcher_layout(ctx: &RenderCtx<'_>) -> LauncherLayout {
+    let stage_w = (ctx.viewport.width - 12.0).max(320.0);
+    let max_w = crate::features::cards::active_card_max_width(ctx)
+        .clamp(320.0, (stage_w - 40.0).max(320.0));
+    let resting_w = LAUNCHER_RESTING_WIDTH.min(max_w);
+    let text = ctx.state.composer_text.as_str();
+    let text_style = TextStyle {
+        font: FontKind::Sans.normal(),
+        size: ctx.tokens.size_ui,
+        weight: FontWeight::Regular,
+        line_height: ctx.tokens.line_height,
+        color: ctx.tokens.text_primary,
+        align: TextAlign::Left,
+        wrap: false,
+    };
+    let measurer = ctx.measurer();
+    let max_line_w = text
+        .split('\n')
+        .map(|line| measurer.measure(line, &text_style, None).width)
+        .fold(0.0_f32, f32::max);
+    let desired_w = (max_line_w + LAUNCHER_PILL_CHROME_W + LAUNCHER_WIDTH_BUFFER).ceil();
+    let width = desired_w.clamp(resting_w, max_w);
+    let left = ((stage_w - width) * 0.5).max(20.0);
+
+    let editor_w = (width - LAUNCHER_PILL_CHROME_W).max(1.0);
+    let wrap_w = (editor_w - 2.0).max(1.0);
+    let line_count = roger_layout::editor::wrap_lines(text, &text_style, Some(wrap_w), measurer)
+        .len()
+        .clamp(1, 8);
+    let lh = roger_layout::editor::line_height(&text_style);
+    let resting_row_h = (lh + 8.0).max(30.0);
+    let current_row_h = (line_count as f32 * lh + 8.0).max(30.0);
+    let extra_height = (current_row_h - resting_row_h).max(0.0);
+
+    LauncherLayout {
+        width,
+        left,
+        extra_height,
+    }
+}
+
 pub fn has_echo(ctx: &RenderCtx<'_>) -> bool {
     echo(ctx).is_some()
 }
@@ -1371,5 +1422,207 @@ mod tests {
                 .expect("launcher-node-auto item");
             assert_eq!(auto_item.label, expected);
         }
+    }
+
+    #[test]
+    fn launcher_multiline_keeps_short_card_anchored_until_collision() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(roger_core::CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(2));
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let ui = Interaction::default();
+        let viewport = Size::new(1400.0, 880.0);
+
+        let empty_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let empty_card = empty_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds;
+        let empty_pill = empty_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+
+        state.composer_text = "Line 1\nLine 2\nLine 3\nLine 4".to_string();
+        let multi_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let multi_card = multi_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds;
+        let multi_pill = multi_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+
+        assert!(multi_pill.height > empty_pill.height + 40.0);
+        assert!(
+            (multi_card.y - empty_card.y).abs() < 0.5,
+            "card shifted vertically from {} to {}",
+            empty_card.y,
+            multi_card.y
+        );
+        assert!(
+            (multi_card.height - empty_card.height).abs() < 0.5,
+            "card shrank unexpectedly from {} to {}",
+            empty_card.height,
+            multi_card.height
+        );
+        assert!(multi_card.bottom() <= multi_pill.y + 0.5);
+
+        state.composer_text = "1\n2\n3\n4\n5\n6\n7\n8".to_string();
+        let tight_viewport = Size::new(1400.0, 520.0);
+        let tight_frame = render_view_with(
+            &state,
+            &tokens,
+            tight_viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let tight_card = tight_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds;
+        let tight_pill = tight_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+        assert!(tight_card.y >= 44.0);
+        assert!(tight_card.bottom() <= tight_pill.y + 0.5);
+
+        state.apply_action(UiAction::SelectDeckIndex(0));
+        let tall_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let tall_card = tall_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds;
+        let tall_pill = tall_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+        assert!(tall_card.bottom() <= tall_pill.y + 0.5);
+    }
+
+    #[test]
+    fn launcher_expands_horizontally_up_to_active_card_max_width_before_wrapping() {
+        let mut state = AppState::demo();
+        state.apply_action(UiAction::SetCanvasMode(roger_core::CanvasMode::Cards));
+        state.apply_action(UiAction::SelectDeckIndex(2));
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 1);
+        let engine = FontEngine::new();
+        let ui = Interaction::default();
+        let viewport = Size::new(1600.0, 900.0);
+
+        let empty_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let card = empty_frame
+            .ui_tree
+            .find_by_test_id("active-deck-card")
+            .unwrap()
+            .bounds;
+        let empty_pill = empty_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+        assert!((empty_pill.width - LAUNCHER_RESTING_WIDTH).abs() < 0.5);
+        assert!(empty_pill.width < card.width);
+
+        state.composer_text =
+            "Expand the launcher pill horizontally up to the active card max width before wrapping"
+                .to_string();
+        let mid_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let mid_pill = mid_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+        assert!(mid_pill.width > empty_pill.width + 60.0);
+        assert!(mid_pill.width <= card.width + 0.5);
+        assert!(
+            (mid_pill.height - empty_pill.height).abs() < 0.5,
+            "pill wrapped before reaching card max width: {} vs {}",
+            mid_pill.height,
+            empty_pill.height
+        );
+
+        state.composer_text = "This is a much longer single-line prompt that exceeds the active card max width and should cap the launcher pill width to match the card before wrapping onto multiple lines cleanly".to_string();
+        let long_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        let long_pill = long_frame
+            .ui_tree
+            .find_by_test_id("launcher-pill")
+            .unwrap()
+            .bounds;
+        assert!(
+            (long_pill.width - card.width).abs() < 0.5,
+            "expected launcher width {} to match card width {}",
+            long_pill.width,
+            card.width
+        );
+        assert!(long_pill.height > empty_pill.height + 10.0);
     }
 }
