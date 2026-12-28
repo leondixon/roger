@@ -1,4 +1,4 @@
-use super::artifacts::build_plan_artifact_stage_content;
+use super::artifacts::{build_plan_artifact_stage_content, plan_older_button};
 use super::catch_up::catch_up_block;
 use super::deck::{
     build_card_head, card_relations, plan_side_chat, side_chat_fit,
@@ -7,7 +7,7 @@ use super::deck::{
 use super::hold::hold_buttons;
 use super::note::{
     flat_note_dock_layer, flat_step_note, floating_note_dock, floating_note_layer_with_pills,
-    make_selectable, FLOATING_NOTE_CLEARANCE, FLOATING_PILLS_CLEARANCE,
+    make_selectable, FLOATING_NOTE_CLEARANCE, FLOATING_PAGER_CLEARANCE, FLOATING_PILLS_CLEARANCE,
 };
 use super::plan_document::plan_sections;
 use super::plan_editor::{plan_edit_button, plan_editor};
@@ -168,12 +168,16 @@ pub(super) fn build_plan_card(
         FLOATING_NOTE_CLEARANCE + if pills.is_some() { FLOATING_PILLS_CLEARANCE } else { 0.0 }
     };
 
-    let body = match stage {
+    let (body, pager) = match stage {
         PlanStage::Document => build_plan_step_doc(ctx, card, decision, bottom_clearance),
-        PlanStage::Question { .. } => {
-            build_plan_step_decision(ctx, card, decision, bottom_clearance)
-        }
-        PlanStage::Approve => build_plan_step_approve(ctx, card, decision, bottom_clearance),
+        PlanStage::Question { .. } => (
+            build_plan_step_decision(ctx, card, decision, bottom_clearance),
+            None,
+        ),
+        PlanStage::Approve => (
+            build_plan_step_approve(ctx, card, decision, bottom_clearance),
+            None,
+        ),
     };
 
     let note_placeholder = if has_stepper && stage == PlanStage::Approve {
@@ -215,7 +219,12 @@ pub(super) fn build_plan_card(
         }
         _ => {
             let note = floating_note_dock(ctx, note_id, note_placeholder, "Send note");
-            floating_note_layer_with_pills("plan-note-dock", body, pills, note)
+            floating_note_layer_with_pills(
+                "plan-note-dock",
+                body,
+                pills.into_iter().chain(pager),
+                note,
+            )
         }
     };
 
@@ -516,7 +525,7 @@ fn build_plan_step_doc(
     card: &DeckCard,
     decision: Option<&OrchDecision>,
     bottom_clearance: f32,
-) -> Element {
+) -> (Element, Option<Element>) {
     let tokens = ctx.tokens;
     let ticket = short_ticket_label(ctx.state, card);
     let ticket_title = if ticket == "FRUIT-5" {
@@ -720,9 +729,10 @@ fn build_plan_step_doc(
         .child(top);
 
     if let Some(editor) = plan_editor(ctx, card) {
-        return body.child(editor);
+        return (body.child(editor), None);
     }
 
+    let mut pager = None;
     if card.task_id == "otask_fruit_5" {
         let active_underline = Element::container(Role::Region)
             .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
@@ -854,8 +864,14 @@ fn build_plan_step_doc(
             .child(section_content)
             .child(divider(tokens))
             .child(pagination_row);
-    } else if let Some(sections) = plan_sections(ctx, decision_id, &card.task_id) {
+    } else if let Some((sections, pinned)) = plan_sections(
+        ctx,
+        decision_id,
+        &card.task_id,
+        decision.and_then(|dec| plan_older_button(ctx, dec)),
+    ) {
         body = body.child(sections);
+        pager = pinned;
     } else if let Some(md) = spec_content {
         let key = format!("plan-spec-{decision_id}");
         let view = ctx.state.features.documents.view(&key);
@@ -926,9 +942,9 @@ fn build_plan_step_doc(
         );
     }
 
-    if let Some(artifacts) =
-        decision.and_then(|dec| build_plan_artifact_stage_content(ctx, dec, &card.task_id, true))
-    {
+    if let Some(artifacts) = decision.and_then(|dec| {
+        build_plan_artifact_stage_content(ctx, dec, &card.task_id, true, pager.is_some())
+    }) {
         body = body.child(divider(tokens)).child(artifacts);
     }
 
@@ -947,7 +963,10 @@ fn build_plan_step_doc(
         }
     }
 
-    body
+    if pager.is_some() {
+        body.style.padding.bottom += FLOATING_PAGER_CLEARANCE;
+    }
+    (body, pager)
 }
 
 pub(super) fn plan_build_model_row(
