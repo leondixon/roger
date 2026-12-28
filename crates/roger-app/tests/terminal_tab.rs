@@ -85,7 +85,12 @@ fn sent(app: &mut TestHarness<impl ViewRenderer>) -> Vec<RunCommand> {
         .collect()
 }
 
-fn session(id: &str, target: TerminalTarget, title: &str, origin: TerminalCardOrigin) -> TerminalCard {
+fn session(
+    id: &str,
+    target: TerminalTarget,
+    title: &str,
+    origin: TerminalCardOrigin,
+) -> TerminalCard {
     TerminalCard {
         id: id.into(),
         target,
@@ -154,7 +159,10 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
         "opening the tab must not start a shell"
     );
 
-    run(&mut app, json!([{ "op": "click", "test_id": "terminal-new:w_mini" }]));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "terminal-new:w_mini" }]),
+    );
     assert!(matches!(
         sent(&mut app).as_slice(),
         [RunCommand::CreateTerminalCard { body }]
@@ -165,9 +173,23 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
     let mini = TerminalTarget::Worker {
         node_id: "w_mini".into(),
     };
-    publish(&mut app, session("a", TerminalTarget::Local, "Shell 1", TerminalCardOrigin::User));
-    publish(&mut app, session("b", mini.clone(), "Shell 1", TerminalCardOrigin::User));
-    publish(&mut app, session("c", mini, "Shell 2", TerminalCardOrigin::User));
+    publish(
+        &mut app,
+        session(
+            "a",
+            TerminalTarget::Local,
+            "Shell 1",
+            TerminalCardOrigin::User,
+        ),
+    );
+    publish(
+        &mut app,
+        session("b", mini.clone(), "Shell 1", TerminalCardOrigin::User),
+    );
+    publish(
+        &mut app,
+        session("c", mini, "Shell 2", TerminalCardOrigin::User),
+    );
     let mut asked = session(
         "d",
         TerminalTarget::Worker {
@@ -249,7 +271,10 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
     );
     shots(&mut app, "terminal-tab-asked");
 
-    run(&mut app, json!([{ "op": "click", "test_id": "terminal-rename:d" }]));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "terminal-rename:d" }]),
+    );
     run(
         &mut app,
         json!([
@@ -263,13 +288,21 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
         RunCommand::RenameTerminalCard { id, body } if id == "d" && body.title == "deploy login"
     )));
 
-    run(&mut app, json!([{ "op": "click", "test_id": "terminal-close:d" }]));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "terminal-close:d" }]),
+    );
     assert!(sent(&mut app).iter().any(|command| matches!(
         command,
         RunCommand::CloseTerminalCard { id, .. } if id == "d"
     )));
 
-    let mut ended = session("a", TerminalTarget::Local, "Shell 1", TerminalCardOrigin::User);
+    let mut ended = session(
+        "a",
+        TerminalTarget::Local,
+        "Shell 1",
+        TerminalCardOrigin::User,
+    );
     ended.state = TerminalCardStatus::Ended {
         reason: TerminalEndReason::Idle,
         exit_code: None,
@@ -284,7 +317,10 @@ fn terminal_tab_lists_machines_and_keeps_sessions_apart() {
     );
     shots(&mut app, "terminal-tab-ended");
     sent(&mut app);
-    run(&mut app, json!([{ "op": "click", "test_id": "terminal-card-start:a" }]));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "terminal-card-start:a" }]),
+    );
     assert!(matches!(
         sent(&mut app).as_slice(),
         [RunCommand::StartTerminalCard { id, .. }] if id == "a"

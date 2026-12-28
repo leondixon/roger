@@ -81,7 +81,8 @@ impl AppState {
     }
 
     pub(crate) fn close_chat_card_if_empty(&mut self) {
-        if self.features.chats.chat_pane == ChatPane::Chat && self.open_standalone_chats().is_empty()
+        if self.features.chats.chat_pane == ChatPane::Chat
+            && self.open_standalone_chats().is_empty()
         {
             self.close_chat_card();
         }

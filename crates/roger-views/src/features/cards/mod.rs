@@ -33,8 +33,8 @@ mod worker_pair;
 pub(crate) use deck::{active_card_max_width, build_card_deck_stage};
 pub(crate) use note::{box_composer, note_composer_with_submit, ComposerSurface};
 pub(crate) use shell::{side_chat_footer_style, side_chat_tab_bar, SideChatTab};
-pub(crate) use terminal::{machine_label, session_body, session_footer};
 pub(crate) use strip::build_card_strip;
+pub(crate) use terminal::{machine_label, session_body, session_footer};
 
 use catch_up::{catch_up_block, catch_up_head_button};
 use head::{measure_head_text, model_flag, wrap_head_items, HeadItem};
