@@ -158,6 +158,7 @@ async fn test_acp_lifecycle_thoughts_tools_permissions_reuse_and_env_stripping()
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![mock_user_message(
             "m1",
             &chat_id,
@@ -254,6 +255,7 @@ async fn test_acp_lifecycle_thoughts_tools_permissions_reuse_and_env_stripping()
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![
             mock_user_message("m1", &chat_id, "Please run envcheck with permission"),
             mock_user_message("m2", &chat_id, "Please run another permission action"),
@@ -1448,6 +1450,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![mock_user_message("m1", &chat_id, "FIRST_UNIQUE_TOKEN_111")],
         context_block: String::new(),
         settings: settings.clone(),
@@ -1501,6 +1504,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![
             mock_user_message("m1", &chat_id, "FIRST_UNIQUE_TOKEN_111"),
             mock_user_message("m2", &chat_id, "promptcheck SECOND_UNIQUE_TOKEN_222"),
@@ -1565,6 +1569,7 @@ async fn test_acp_session_persists_and_resumes_across_manager_restart() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![
             mock_user_message("m1", &chat_id, "FIRST_UNIQUE_TOKEN_111"),
             mock_user_message("m3", &chat_id, "promptcheck THIRD_UNIQUE_TOKEN_333"),
@@ -1638,6 +1643,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![mock_user_message("m1", &chat_id, "INITIAL_CONTEXT_TOKEN_AAA")],
         context_block: String::new(),
         settings: settings.clone(),
@@ -1667,6 +1673,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![
             mock_user_message("m1", &chat_id, "INITIAL_CONTEXT_TOKEN_AAA"),
             mock_user_message("m2", &chat_id, "waitcancel STOPPED_TURN_TOKEN_BBB"),
@@ -1716,6 +1723,7 @@ async fn test_acp_stop_cancel_keeps_live_session_and_resumes_next_message() {
         project: None,
         workspace_override: None,
         branch: None,
+        extra_dirs: Vec::new(),
         history: vec![
             mock_user_message("m1", &chat_id, "INITIAL_CONTEXT_TOKEN_AAA"),
             mock_user_message("m2", &chat_id, "waitcancel STOPPED_TURN_TOKEN_BBB"),
@@ -1837,6 +1845,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 project: Some(proj.clone()),
                 workspace_override: None,
                 branch: Some("main".into()),
+                extra_dirs: Vec::new(),
                 history: vec![mock_user_message("m1", &chat.id, "CTX_ORIGIN_111")],
                 context_block: String::new(),
                 settings: settings.clone(),
@@ -1868,6 +1877,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 project: Some(proj.clone()),
                 workspace_override: None,
                 branch: Some("dev".into()),
+                extra_dirs: Vec::new(),
                 history: vec![
                     mock_user_message("m1", &chat.id, "CTX_ORIGIN_111"),
                     mock_user_message("m2", &chat.id, "trigger_transient_error"),
@@ -1904,6 +1914,7 @@ async fn test_acp_keeps_session_after_transient_error() {
                 project: Some(proj.clone()),
                 workspace_override: None,
                 branch: Some("dev".into()),
+                extra_dirs: Vec::new(),
                 history: vec![
                     mock_user_message("m1", &chat.id, "CTX_ORIGIN_111"),
                     mock_user_message("m3", &chat.id, "promptcheck RECOVERED_TURN_333"),
@@ -2917,6 +2928,7 @@ async fn test_mcp_crud_and_acp_passthrough_reloads_on_change_e2e() {
                 project: None,
                 workspace_override: None,
                 branch: None,
+                extra_dirs: Vec::new(),
                 history: vec![mock_user_message("m1", &chat.id, "echo-mcp")],
                 context_block: String::new(),
                 settings: settings.clone(),
@@ -2961,6 +2973,7 @@ async fn test_mcp_crud_and_acp_passthrough_reloads_on_change_e2e() {
                 project: None,
                 workspace_override: None,
                 branch: None,
+                extra_dirs: Vec::new(),
                 history: vec![
                     mock_user_message("m1", &chat.id, "echo-mcp"),
                     mock_user_message("m2", &chat.id, "echo-mcp"),

@@ -392,7 +392,6 @@ async fn delete_workspace_repo(
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into startup in follow-up slice"))]
 pub async fn link_existing_github_projects(state: &AppState) {
     let Ok(projects) = state.db.list_projects() else {
         return;

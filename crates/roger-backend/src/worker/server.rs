@@ -1833,13 +1833,19 @@ async fn handle_hub_frame(
                 state.turn_locks.lock().await.remove(&task_id);
                 state.mcp_proxy.clear_task_token(&task_id);
                 state.session_tokens.revoke_for_chat(&task_id);
-                let frame = match git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id) {
-                    Ok(()) => WorkerToHubFrame::TaskCleanupResponse {
+                let ro_res = cleanup_readonly_worktrees_for_task(
+                    &state.data_dir.join("worktrees"),
+                    &task_id,
+                )
+                .await;
+                let scratch_res = git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id);
+                let frame = match (ro_res, scratch_res) {
+                    (Ok(()), Ok(())) => WorkerToHubFrame::TaskCleanupResponse {
                         req_id,
                         ok: true,
                         error: None,
                     },
-                    Err(e) => WorkerToHubFrame::TaskCleanupResponse {
+                    (Err(e), _) | (_, Err(e)) => WorkerToHubFrame::TaskCleanupResponse {
                         req_id,
                         ok: false,
                         error: Some(e),
@@ -2154,6 +2160,60 @@ async fn run_remote_turn(
         hidden: false,
         created_at: now,
     }];
+    let worker_worktrees_dir = state.data_dir.join("worktrees");
+    let mut readonly_companions = Vec::new();
+    for extra in &dispatch.extra_repos {
+        let Some(checkout_path) = state.resolve_checkout_path_for_keys(&[&extra.repo_id]) else {
+            continue;
+        };
+        match ensure_readonly_worktree(
+            &checkout_path,
+            &worker_worktrees_dir,
+            &task_id,
+            &extra.repo_id,
+            extra.base_branch.as_deref(),
+            extra.base_sha.as_deref(),
+        )
+        .await
+        {
+            Ok(ro_path) => {
+                let name = extra
+                    .github_repo
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        checkout_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                    })
+                    .unwrap_or_else(|| extra.repo_id.clone());
+                readonly_companions.push(ReadonlyWorktree {
+                    name,
+                    path: ro_path,
+                });
+            }
+            Err(e) => {
+                eprintln!(
+                    "[worker] failed to prepare readonly worktree for '{}' ({}): {e}",
+                    extra.repo_id, task_id
+                );
+            }
+        }
+    }
+    let extra_dirs: Vec<String> = readonly_companions
+        .iter()
+        .map(|c| c.path.to_string_lossy().to_string())
+        .collect();
+    let mut context_block = dispatch.context_block.clone();
+    if let Some(ro_note) = format_readonly_repos_context_note(&readonly_companions) {
+        if !context_block.trim().is_empty() {
+            context_block.push_str("\n\n");
+        }
+        context_block.push_str(&ro_note);
+    }
+
     let req = AcpTurnRequest {
         chat_id: task_id.clone(),
         agent_id: dispatch.agent_id.clone(),
@@ -2161,8 +2221,9 @@ async fn run_remote_turn(
         project,
         workspace_override: Some(wt_path.clone()),
         branch: (!is_repoless).then(|| branch.clone()),
+        extra_dirs,
         history,
-        context_block: dispatch.context_block.clone(),
+        context_block,
         settings,
         attachments_dir: state.data_dir.join("attachments"),
     };
@@ -2314,6 +2375,18 @@ async fn run_remote_turn(
         }
     }
 
+    let dirty_readonly = check_and_reset_readonly_worktrees(&readonly_companions).await;
+    if let Some(note) = format_dirty_readonly_note(&dirty_readonly) {
+        let _ = tx.send(WorkerToHubFrame::TaskProgress {
+            task_id: task_id.clone(),
+            run_id: run_id.clone(),
+            delta: Some(format!("\n\n{note}")),
+            thought: None,
+            tool_call: None,
+            files_changed: false,
+        });
+    }
+
     let (head_sha, dirty) = if is_repoless {
         (None, false)
     } else {
@@ -2346,6 +2419,241 @@ async fn run_remote_turn(
         dirty,
         error,
     });
+}
+
+pub(crate) const READONLY_WORKTREES_DIR: &str = "readonly";
+const READONLY_GIT_TIMEOUT_SECS: u64 = 30;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReadonlyWorktree {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+fn valid_readonly_segment(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "" | "." | "..")
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("Invalid readonly worktree segment '{raw}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn readonly_task_dir(worktrees_dir: &Path, task_id: &str) -> Result<PathBuf, String> {
+    let tid = valid_readonly_segment(task_id)?;
+    Ok(worktrees_dir.join(READONLY_WORKTREES_DIR).join(tid))
+}
+
+pub(crate) fn readonly_worktree_path(
+    worktrees_dir: &Path,
+    task_id: &str,
+    repo_id: &str,
+) -> Result<PathBuf, String> {
+    let rid = valid_readonly_segment(repo_id)?;
+    Ok(readonly_task_dir(worktrees_dir, task_id)?.join(rid))
+}
+
+async fn resolve_readonly_commit(
+    repo_path: &Path,
+    base_branch: Option<&str>,
+    base_sha: Option<&str>,
+) -> Result<String, String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(sha) = base_sha.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(format!("{sha}^{{commit}}"));
+    }
+    if let Some(branch) = base_branch.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(format!("refs/remotes/origin/{branch}^{{commit}}"));
+        candidates.push(format!("refs/heads/{branch}^{{commit}}"));
+    }
+    candidates.push("refs/remotes/origin/HEAD^{commit}".to_string());
+    candidates.push("HEAD^{commit}".to_string());
+
+    for spec in candidates {
+        if let Ok(out) = crate::workspace::git_diff::run_git_with_timeout(
+            repo_path,
+            &["rev-parse", "--verify", "--quiet", &spec],
+            READONLY_GIT_TIMEOUT_SECS,
+        )
+        .await
+        {
+            let sha = out.trim();
+            if !sha.is_empty() {
+                return Ok(sha.to_string());
+            }
+        }
+    }
+    Err(format!(
+        "Could not resolve base commit for '{}'",
+        repo_path.display()
+    ))
+}
+
+pub(crate) async fn ensure_readonly_worktree(
+    repo_path: &Path,
+    worktrees_dir: &Path,
+    task_id: &str,
+    repo_id: &str,
+    base_branch: Option<&str>,
+    base_sha: Option<&str>,
+) -> Result<PathBuf, String> {
+    if !repo_path.is_dir() || !repo_path.join(".git").exists() {
+        return Err(format!(
+            "Repository path '{}' is not a git checkout",
+            repo_path.display()
+        ));
+    }
+    let ro_path = readonly_worktree_path(worktrees_dir, task_id, repo_id)?;
+    if ro_path.join(".git").exists() {
+        return Ok(ro_path);
+    }
+    if ro_path.exists() {
+        let _ = std::fs::remove_dir_all(&ro_path);
+    }
+    if let Some(parent) = ro_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let commit = resolve_readonly_commit(repo_path, base_branch, base_sha).await?;
+    let ro_str = ro_path.to_string_lossy().to_string();
+    crate::workspace::git_diff::run_git_with_timeout(
+        repo_path,
+        &["worktree", "add", "--detach", &ro_str, &commit],
+        READONLY_GIT_TIMEOUT_SECS,
+    )
+    .await?;
+    Ok(ro_path)
+}
+
+pub(crate) fn format_readonly_repos_context_note(
+    companions: &[ReadonlyWorktree],
+) -> Option<String> {
+    if companions.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "### Companion workspace repositories (read-only)\n\
+         The following companion repositories in this workspace are mounted as detached read-only worktrees for reference. Do not edit them; any changes made there are not kept:",
+    );
+    for c in companions {
+        out.push_str(&format!("\n- `{}`: `{}`", c.name, c.path.display()));
+    }
+    Some(out)
+}
+
+pub(crate) async fn check_and_reset_readonly_worktrees(
+    companions: &[ReadonlyWorktree],
+) -> Vec<String> {
+    let mut dirty_repos = Vec::new();
+    for companion in companions {
+        if !companion.path.is_dir() {
+            continue;
+        }
+        let Ok(status) = crate::workspace::git_diff::run_git_with_timeout(
+            &companion.path,
+            &["status", "--porcelain"],
+            READONLY_GIT_TIMEOUT_SECS,
+        )
+        .await
+        else {
+            continue;
+        };
+        if !status.trim().is_empty() {
+            dirty_repos.push(companion.name.clone());
+            let _ = crate::workspace::git_diff::run_git_with_timeout(
+                &companion.path,
+                &["reset", "--hard"],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+            let _ = crate::workspace::git_diff::run_git_with_timeout(
+                &companion.path,
+                &["clean", "-fd"],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+        }
+    }
+    dirty_repos
+}
+
+pub(crate) fn format_dirty_readonly_note(dirty_repos: &[String]) -> Option<String> {
+    if dirty_repos.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Note: Edits in read-only companion repo(s) ({}) were not kept.",
+        dirty_repos.join(", ")
+    ))
+}
+
+fn readonly_worktree_parent_repo(worktree: &Path) -> Option<PathBuf> {
+    let gitlink = worktree.join(".git");
+    let link = std::fs::read_to_string(&gitlink).ok()?;
+    let admin = std::fs::canonicalize(
+        worktree.join(link.trim().strip_prefix("gitdir:")?.trim()),
+    )
+    .ok()?;
+    let admins = admin.parent()?;
+    let common = admins.parent()?;
+    if admins.file_name()? != "worktrees" || common.file_name()? != ".git" {
+        return None;
+    }
+    Some(common.parent()?.to_path_buf())
+}
+
+pub(crate) async fn cleanup_readonly_worktrees_for_task(
+    worktrees_dir: &Path,
+    task_id: &str,
+) -> Result<(), String> {
+    let task_dir = readonly_task_dir(worktrees_dir, task_id)?;
+    if !task_dir.exists() {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(&task_dir)
+        .map_err(|e| format!("read {}: {e}", task_dir.display()))?;
+    for entry in entries.flatten() {
+        let ro_path = entry.path();
+        if !ro_path.is_dir() {
+            continue;
+        }
+        let parent_repo = readonly_worktree_parent_repo(&ro_path);
+        if let Some(repo) = parent_repo.as_deref() {
+            let ro_str = ro_path.to_string_lossy().to_string();
+            let removed = crate::workspace::git_diff::run_git_with_timeout(
+                repo,
+                &["worktree", "remove", "--force", &ro_str],
+                READONLY_GIT_TIMEOUT_SECS,
+            )
+            .await;
+            if removed.is_err() {
+                let _ = std::fs::remove_dir_all(&ro_path);
+                let _ = crate::workspace::git_diff::run_git_with_timeout(
+                    repo,
+                    &["worktree", "prune"],
+                    READONLY_GIT_TIMEOUT_SECS,
+                )
+                .await;
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(&ro_path);
+        }
+    }
+    if task_dir.exists() {
+        std::fs::remove_dir_all(&task_dir)
+            .map_err(|e| format!("remove {}: {e}", task_dir.display()))?;
+    }
+    let ro_root = worktrees_dir.join(READONLY_WORKTREES_DIR);
+    if ro_root.is_dir()
+        && std::fs::read_dir(&ro_root).is_ok_and(|mut it| it.next().is_none())
+    {
+        let _ = std::fs::remove_dir(&ro_root);
+    }
+    Ok(())
 }
 
 async fn worker_shutdown_signal() {

@@ -805,6 +805,7 @@ fn spawn_chat_stream_task(
             project,
             workspace_override,
             branch: chat.branch.clone(),
+            extra_dirs: Vec::new(),
             history,
             context_block,
             settings,

@@ -542,6 +542,7 @@ impl Harness {
             project: None,
             workspace_override: Some(self.dir.clone()),
             branch: None,
+            extra_dirs: Vec::new(),
             history: Vec::new(),
             context_block: String::new(),
             settings: self.state.db.get_settings().unwrap(),

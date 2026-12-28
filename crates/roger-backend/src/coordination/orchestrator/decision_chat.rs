@@ -579,6 +579,7 @@ pub async fn api_stream_decision_chat(
             project,
             workspace_override,
             branch: task.branch.clone(),
+            extra_dirs: Vec::new(),
             history,
             context_block,
             settings,

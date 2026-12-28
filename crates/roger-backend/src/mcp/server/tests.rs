@@ -1486,6 +1486,7 @@ async fn test_acp_auto_injection_for_side_question_orchestrator_and_task_worker(
                         project: None,
                         workspace_override: None,
                         branch: None,
+                        extra_dirs: Vec::new(),
                         history: vec![mock_user_message(&msg_id, &chat_id, "echo-mcp")],
                         context_block: String::new(),
                         settings,

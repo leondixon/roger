@@ -9,7 +9,7 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.
 - **Clashes are chosen by a person.** Edits to different lines are combined. Anything else becomes a card with both versions. An agent may recommend one, but agents and Turbo cannot pick.
-- **Projects are shared.** Each Mac keeps its own folder for them. The same project added on two Macs becomes one.
+- **Workspaces and `workspace_repos` are shared.** Each workspace's repositories (`workspace_repos`) sync across Macs while each Mac keeps its own local `path` (cloned under its local `projects_root` when needed). Two Macs that add the same single-repo GitHub workspace join on `github_repo` into one workspace.
 
 ## What stays on each Mac
 

@@ -140,6 +140,8 @@ mkdir -p ~/.local/bin && cp target/release/roger-backend ~/.local/bin/
 
 The last command installs a login service and prints a URL and a pairing token. Paste both into **Settings → Workers**.
 
+Workspaces can group one or more GitHub repositories. Each Mac and worker keeps its own local `projects_root` (configured in **Settings** or worker config) where missing GitHub repositories are cloned automatically on demand.
+
 ### Environment variables
 
 Everything you need day to day is in **Settings**. These are for development and remote access:

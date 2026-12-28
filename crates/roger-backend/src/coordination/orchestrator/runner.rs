@@ -921,6 +921,80 @@ fn push_failure_section(task: &OrchTask) -> Option<String> {
     ))
 }
 
+pub(crate) async fn prepare_readonly_companion_worktrees(
+    worktrees_dir: &Path,
+    task: &OrchTask,
+    project: Option<&Project>,
+) -> Vec<crate::worker::server::ReadonlyWorktree> {
+    let Some(project) = project else {
+        return Vec::new();
+    };
+    if project.repos.len() <= 1 {
+        return Vec::new();
+    }
+    let target_repo = checkout_queue::resolve_task_repo(project, task.repo_id.as_deref());
+    let target_canon = target_repo
+        .map(|r| r.path.trim())
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::fs::canonicalize(p).ok());
+
+    let mut companions = Vec::new();
+    for repo in &project.repos {
+        if target_repo.is_some_and(|t| t.repo_id == repo.repo_id) {
+            continue;
+        }
+        let trimmed = repo.path.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let repo_path = Path::new(trimmed);
+        if !repo_path.is_dir() || !repo_path.join(".git").exists() {
+            continue;
+        }
+        if let (Some(target_c), Ok(repo_c)) = (&target_canon, std::fs::canonicalize(repo_path)) {
+            if target_c == &repo_c {
+                continue;
+            }
+        }
+        match crate::worker::server::ensure_readonly_worktree(
+            repo_path,
+            worktrees_dir,
+            &task.id,
+            &repo.repo_id,
+            repo.default_branch.as_deref(),
+            None,
+        )
+        .await
+        {
+            Ok(ro_path) => {
+                let name = repo
+                    .github_repo
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        repo_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                    })
+                    .unwrap_or_else(|| repo.repo_id.clone());
+                companions.push(crate::worker::server::ReadonlyWorktree {
+                    name,
+                    path: ro_path,
+                });
+            }
+            Err(e) => {
+                eprintln!(
+                    "[orchestrator] failed to prepare readonly worktree for '{}' ({}): {e}",
+                    repo.repo_id, task.id
+                );
+            }
+        }
+    }
+    companions
+}
+
 fn turn_context_block(state: &AppState, task: &OrchTask) -> String {
     let mut context_block = build_worker_context_block(task);
     if let Some(domain_map) = domain_context::format_project_domain_context(
@@ -1326,7 +1400,25 @@ async fn start_turn(
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(|| is_repoless.then(|| resolve_task_workspace(&state, &task, &settings)));
-        let context_block = turn_context_block(&state, &task);
+        let mut context_block = turn_context_block(&state, &task);
+        let readonly_companions = if task.node_id.is_none() {
+            prepare_readonly_companion_worktrees(&state.db.worktrees_dir, &task, project.as_ref())
+                .await
+        } else {
+            Vec::new()
+        };
+        let extra_dirs: Vec<String> = readonly_companions
+            .iter()
+            .map(|c| c.path.to_string_lossy().to_string())
+            .collect();
+        if let Some(ro_note) =
+            crate::worker::server::format_readonly_repos_context_note(&readonly_companions)
+        {
+            if !context_block.trim().is_empty() {
+                context_block.push_str("\n\n");
+            }
+            context_block.push_str(&ro_note);
+        }
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
         let turn_handle = if let Some(remote_node_id) = task.node_id.clone() {
@@ -1356,6 +1448,7 @@ async fn start_turn(
                 project,
                 workspace_override,
                 branch: task.branch.clone(),
+                extra_dirs,
                 history,
                 context_block,
                 settings,
@@ -1549,6 +1642,17 @@ async fn start_turn(
         let outcome = turn_handle.await;
         stream_err = resolve_turn_join_error(outcome, stream_err);
 
+        let dirty_readonly =
+            crate::worker::server::check_and_reset_readonly_worktrees(&readonly_companions).await;
+        let dirty_readonly_note =
+            crate::worker::server::format_dirty_readonly_note(&dirty_readonly);
+        if let Some(ref note) = dirty_readonly_note {
+            if !accumulated.trim().is_empty() {
+                accumulated.push_str("\n\n");
+            }
+            accumulated.push_str(note);
+        }
+
         let pause_resume_prompt = build_pause_resume_prompt(&tool_calls);
         let final_content = accumulated.trim_end().to_string();
         let has_assistant_payload =
@@ -1563,6 +1667,27 @@ async fn start_turn(
                 thoughts,
                 tool_calls,
             );
+        }
+        if let Some(ref note) = dirty_readonly_note {
+            if let Ok(Some(current)) = store::get_task(&state.db, &task.id) {
+                if !current.latest_summary.trim().is_empty()
+                    && !current.latest_summary.contains(note.as_str())
+                {
+                    let updated_summary = format!("{}\n\n{note}", current.latest_summary.trim_end());
+                    if let Ok(Some(updated)) = store::update_task(
+                        &state.db,
+                        &task.id,
+                        UpdateOrchTaskParams {
+                            latest_summary: Some(updated_summary),
+                            ..Default::default()
+                        },
+                    ) {
+                        state
+                            .orchestrator
+                            .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
+                    }
+                }
+            }
         }
 
         let handed_back = state.orchestrator.has_turn_handed_back(&task.id).await;

@@ -673,6 +673,7 @@ pub(super) async fn api_stream_side_chat(
             project,
             workspace_override,
             branch: None,
+            extra_dirs: Vec::new(),
             history,
             context_block,
             settings,
