@@ -166,10 +166,20 @@ impl AppState {
             .filter(|&v| v > 0)
             .unwrap_or(90) as f32;
 
+        let is_excluded = |id: &str| {
+            settings.is_some_and(|s| {
+                s.node_routing_excluded_nodes
+                    .iter()
+                    .any(|excluded| excluded.trim().eq_ignore_ascii_case(id.trim()))
+            })
+        };
+        let local_excluded = is_excluded("local");
+
         let mut eligible: Vec<(&WorkerNodeView, f32, usize)> = self
             .workers
             .iter()
             .filter(|w| w.enabled && w.status == WorkerNodeStatus::Online)
+            .filter(|w| !is_excluded(&w.id))
             .filter_map(|w| {
                 let max_slots =
                     crate::features::settings::effective_worker_max_slots(w).max(1) as usize;
@@ -198,7 +208,7 @@ impl AppState {
         });
 
         let Some(&(best_worker, best_headroom, _)) = eligible.first() else {
-            return "local".to_string();
+            return if local_excluded { "auto" } else { "local" }.to_string();
         };
 
         let routing_mode = settings
@@ -213,6 +223,10 @@ impl AppState {
             .iter()
             .filter(|t| t.status == OrchTaskStatus::Running && t.node_id.is_none())
             .count();
+
+        if local_excluded {
+            return best_worker.id.clone();
+        }
 
         match routing_mode {
             NodeRoutingMode::PreferWorkers => best_worker.id.clone(),
