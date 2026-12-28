@@ -238,6 +238,7 @@ pub struct HubState {
     pub hub_name: Option<String>,
     pub machine_id: Option<String>,
     pub version: Option<String>,
+    pub commit: Option<String>,
     pub last_seen_ms: Option<i64>,
     pub has_saved_token: bool,
     pub busy: Option<HubBusy>,
@@ -397,6 +398,7 @@ impl AppState {
             hub_name: saved.hub_name.clone(),
             machine_id: None,
             version: None,
+            commit: None,
             last_seen_ms: saved.last_seen_ms,
             has_saved_token: self.features.settings.hub.has_saved_token,
             busy: None,
@@ -459,6 +461,7 @@ impl AppState {
             hub.hub_name = None;
             hub.machine_id = None;
             hub.version = None;
+            hub.commit = None;
             hub.last_seen_ms = None;
             hub.status = HubStatus::NotConnected;
             hub.sync_status = None;
@@ -559,6 +562,7 @@ impl AppState {
         hub.hub_name = None;
         hub.machine_id = None;
         hub.version = None;
+        hub.commit = None;
         hub.last_seen_ms = None;
         hub.has_saved_token = false;
         hub.token_for_address = None;
@@ -601,6 +605,7 @@ impl AppState {
                             hub.hub_name = Some(info.name.clone());
                             hub.machine_id = Some(info.machine_id);
                             hub.version = Some(info.version);
+                            hub.commit = info.commit;
                             hub.last_seen_ms = Some(at_ms);
                             hub.status = HubStatus::Connected { name: info.name.clone() };
                             self.edit_prefs(|prefs| {
@@ -637,6 +642,7 @@ impl AppState {
                         hub.hub_name = Some(info.name.clone());
                         hub.machine_id = Some(info.machine_id);
                         hub.version = Some(info.version);
+                        hub.commit = info.commit;
                         hub.last_seen_ms = Some(at_ms);
                         hub.has_saved_token = saved_token;
                         hub.token_for_address = Some(address.clone());
@@ -669,6 +675,7 @@ impl AppState {
                         hub.hub_name = Some(info.name.clone());
                         hub.machine_id = Some(info.machine_id);
                         hub.version = Some(info.version);
+                        hub.commit = info.commit;
                         hub.last_seen_ms = Some(at_ms);
                         hub.status = HubStatus::Connected {
                             name: info.name.clone(),

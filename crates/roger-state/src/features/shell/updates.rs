@@ -1,10 +1,28 @@
+use crate::features::settings::HubStatus;
 use crate::logic::threads::agent_updates::{
     derive_agent_update_display, summarize_update_outcomes, AgentUpdateDisplay,
 };
 use crate::logic::threads::toast::ToastVariant as NoticeVariant;
 use crate::{AppState, BackendEffect};
 use roger_core::{AppUpdateState, NativeAction, ToastVariant};
-use roger_protocol::{AgentUpdateOutcome, SettingsCommand};
+use roger_protocol::{
+    AgentUpdateOutcome, SettingsCommand, SyncState, WorkerMismatchKind, WorkerNodeView,
+    WorkerUpdateState,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerAlertSeverity {
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerMismatchAlert {
+    pub severity: WorkerAlertSeverity,
+    pub count: usize,
+    pub title: String,
+    pub detail: String,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppUpdatePill {
@@ -86,5 +104,334 @@ impl AppState {
             self.enqueue(SettingsCommand::IntegrationsStatus {});
             self.enqueue(SettingsCommand::Models { refresh: true });
         }
+    }
+
+    pub fn worker_mismatch_alert(&self) -> Option<WorkerMismatchAlert> {
+        let affected_workers: Vec<&WorkerNodeView> = self
+            .workers
+            .iter()
+            .filter(|w| worker_needs_alert(w))
+            .collect();
+
+        let hub = &self.features.settings.hub;
+        let hub_sync_needs_update = !self.connection.is_demo()
+            && hub
+                .sync_status
+                .as_ref()
+                .is_some_and(|sync| sync.state == SyncState::NeedsUpdate);
+        let hub_needs_update = !self.connection.is_demo()
+            && (hub_sync_needs_update
+                || (hub.connected && hub.sync_unsupported)
+                || matches!(hub.status, HubStatus::OlderBackend));
+
+        let count = affected_workers.len() + usize::from(hub_needs_update);
+        if count == 0 {
+            return None;
+        }
+
+        let has_danger = affected_workers.iter().any(|w| worker_is_danger(w));
+        let severity = if has_danger {
+            WorkerAlertSeverity::Danger
+        } else {
+            WorkerAlertSeverity::Warning
+        };
+
+        let hub_detail = if hub_sync_needs_update {
+            hub.sync_status
+                .as_ref()
+                .and_then(|sync| sync.detail.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Update Roger to sync with the hub.")
+                .to_string()
+        } else if hub.connected && hub.sync_unsupported {
+            "Update Roger to sync with the hub.".to_string()
+        } else {
+            "Hub is running an older Roger backend without hub support.".to_string()
+        };
+
+        let (title, detail) = if affected_workers.is_empty() {
+            ("Hub version mismatch".to_string(), hub_detail)
+        } else if affected_workers.len() == 1 && !hub_needs_update {
+            single_worker_alert_copy(affected_workers[0])
+        } else {
+            multi_alert_copy(&affected_workers, hub_needs_update, &hub_detail)
+        };
+
+        Some(WorkerMismatchAlert {
+            severity,
+            count,
+            title,
+            detail,
+        })
+    }
+}
+
+fn worker_needs_alert(worker: &WorkerNodeView) -> bool {
+    worker.mismatch.is_some()
+        || worker.update_available
+        || matches!(
+            worker.update_status.state,
+            WorkerUpdateState::Failed | WorkerUpdateState::Unsupported
+        )
+}
+
+fn worker_is_danger(worker: &WorkerNodeView) -> bool {
+    worker.update_status.state == WorkerUpdateState::Failed
+        || worker.mismatch == Some(WorkerMismatchKind::ProtocolMismatch)
+}
+
+fn worker_display_name(worker: &WorkerNodeView) -> &str {
+    let trimmed = worker.name.trim();
+    if trimmed.is_empty() {
+        worker.id.as_str()
+    } else {
+        trimmed
+    }
+}
+
+fn single_worker_alert_copy(worker: &WorkerNodeView) -> (String, String) {
+    let name = worker_display_name(worker);
+    let err = worker
+        .update_status
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if worker.update_status.state == WorkerUpdateState::Failed {
+        let detail = err
+            .unwrap_or("Auto-update failed. Open Workers to inspect versions and retry.")
+            .to_string();
+        return (format!("{name}: auto-update failed"), detail);
+    }
+
+    if worker.mismatch == Some(WorkerMismatchKind::ProtocolMismatch) {
+        return (
+            format!("{name}: protocol mismatch"),
+            "Worker and hub speak incompatible protocol versions. Open Workers to update."
+                .to_string(),
+        );
+    }
+
+    if worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch) {
+        return (
+            format!("{name}: platform mismatch"),
+            "Worker runs a different OS/architecture than this hub and must be updated manually."
+                .to_string(),
+        );
+    }
+
+    if worker.update_status.state == WorkerUpdateState::Unsupported {
+        let detail = err
+            .unwrap_or(
+                "This worker cannot self-update automatically. Open Workers for manual update steps.",
+            )
+            .to_string();
+        return (format!("{name}: manual update required"), detail);
+    }
+
+    if worker.mismatch == Some(WorkerMismatchKind::MissingBuildId) {
+        return (
+            format!("{name}: unverified Roger build"),
+            "Worker did not report a build ID. Open Workers to compare versions and update."
+                .to_string(),
+        );
+    }
+
+    let detail = match worker.update_status.state {
+        WorkerUpdateState::WaitingForIdle => {
+            "Update queued and waiting for active threads on this worker to finish."
+        }
+        WorkerUpdateState::Uploading => "Uploading this hub's Roger build to the worker…",
+        WorkerUpdateState::Restarting => "Worker is restarting onto the new Roger build…",
+        _ => "Worker is running a different Roger build than this hub. Open Workers to update.",
+    };
+    (format!("{name}: Roger build mismatch"), detail.to_string())
+}
+
+fn multi_alert_copy(
+    workers: &[&WorkerNodeView],
+    hub_needs_update: bool,
+    hub_detail: &str,
+) -> (String, String) {
+    let worker_count = workers.len();
+    let failed_count = workers
+        .iter()
+        .filter(|w| w.update_status.state == WorkerUpdateState::Failed)
+        .count();
+    let protocol_count = workers
+        .iter()
+        .filter(|w| w.mismatch == Some(WorkerMismatchKind::ProtocolMismatch))
+        .count();
+
+    let title = if hub_needs_update {
+        let noun = if worker_count == 1 {
+            "worker"
+        } else {
+            "workers"
+        };
+        if failed_count > 0 {
+            format!("{worker_count} {noun} and hub need attention ({failed_count} update failed)")
+        } else {
+            format!("{worker_count} {noun} and hub have version mismatches")
+        }
+    } else if failed_count == worker_count {
+        format!("{failed_count} workers failed to auto-update")
+    } else if failed_count > 0 {
+        format!("{worker_count} workers need updates ({failed_count} failed)")
+    } else if protocol_count > 0 {
+        format!("{worker_count} workers have version/protocol mismatches")
+    } else {
+        format!("{worker_count} workers have Roger build mismatches")
+    };
+
+    let mut names: Vec<&str> = workers
+        .iter()
+        .take(3)
+        .map(|w| worker_display_name(w))
+        .collect();
+    let extra = worker_count.saturating_sub(names.len());
+    let mut parts = if extra > 0 {
+        format!("{} +{extra} more", names.join(", "))
+    } else {
+        if hub_needs_update {
+            names.push("Hub");
+        }
+        names.join(", ")
+    };
+    if extra > 0 && hub_needs_update {
+        parts.push_str(", Hub");
+    }
+    let detail = if hub_needs_update {
+        format!("{parts} — {hub_detail}")
+    } else {
+        format!("Affected: {parts}. Open Workers to inspect or retry.")
+    };
+    (title, detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConnectionStatus;
+    use roger_protocol::{HubInfo, SyncStatus, WorkerUpdateStatus};
+
+    fn live_state() -> AppState {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state
+    }
+
+    #[test]
+    fn worker_mismatch_alert_aggregates_workers_and_hub_severities() {
+        let mut state = live_state();
+        assert_eq!(state.worker_mismatch_alert(), None);
+
+        state.workers.push(WorkerNodeView {
+            id: "mini".into(),
+            name: "Mac Mini".into(),
+            mismatch: Some(WorkerMismatchKind::BuildMismatch),
+            update_available: true,
+            ..Default::default()
+        });
+        let alert = state.worker_mismatch_alert().expect("build mismatch alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+        assert!(alert.title.contains("Mac Mini"));
+
+        state.workers[0].update_status = WorkerUpdateStatus {
+            state: WorkerUpdateState::Failed,
+            error: Some("HTTP 500 internal error".into()),
+            attempts: 2,
+            ..Default::default()
+        };
+        let alert = state.worker_mismatch_alert().expect("failed alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Danger);
+        assert_eq!(alert.count, 1);
+        assert!(alert.detail.contains("HTTP 500"));
+
+        state.workers.push(WorkerNodeView {
+            id: "studio".into(),
+            name: "Mac Studio".into(),
+            mismatch: Some(WorkerMismatchKind::ProtocolMismatch),
+            ..Default::default()
+        });
+        let alert = state.worker_mismatch_alert().expect("two worker alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Danger);
+        assert_eq!(alert.count, 2);
+
+        state.apply_hub_event(crate::HubEvent::ConnectFinished {
+            address: "http://100.64.1.2:47821".into(),
+            outcome: crate::HubProbeOutcome::Connected(HubInfo {
+                hub: true,
+                name: "Hub".into(),
+                machine_id: "h-1".into(),
+                version: "0.2.0".into(),
+                commit: Some("abcdef1".into()),
+            }),
+            saved_token: true,
+            at_ms: 1000,
+        });
+        assert_eq!(
+            state.features.settings.hub.commit.as_deref(),
+            Some("abcdef1")
+        );
+        state.apply_hub_event(crate::HubEvent::SyncStatusUpdated {
+            status: SyncStatus {
+                on: true,
+                state: SyncState::NeedsUpdate,
+                detail: Some("Hub requires Roger 0.2.0.".into()),
+                ..Default::default()
+            },
+        });
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("workers plus hub alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Danger);
+        assert_eq!(alert.count, 3);
+        assert!(alert.detail.contains("Hub requires Roger 0.2.0."));
+
+        state.workers.clear();
+        let alert = state.worker_mismatch_alert().expect("hub only alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+        assert_eq!(alert.title, "Hub version mismatch");
+        assert_eq!(alert.detail, "Hub requires Roger 0.2.0.");
+    }
+
+    #[test]
+    fn worker_mismatch_alert_covers_unsupported_sync_and_older_backend() {
+        let mut state = live_state();
+        state.features.settings.hub.connected = true;
+        state.features.settings.hub.sync_unsupported = true;
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("sync unsupported alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+
+        state.features.settings.hub.sync_unsupported = false;
+        state.features.settings.hub.connected = false;
+        state.features.settings.hub.status = HubStatus::OlderBackend;
+        let alert = state.worker_mismatch_alert().expect("older backend alert");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 1);
+
+        state.workers.push(WorkerNodeView {
+            id: "old".into(),
+            name: "Old Mini".into(),
+            update_status: WorkerUpdateStatus {
+                state: WorkerUpdateState::Unsupported,
+                error: Some("404 not found".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("unsupported plus older backend");
+        assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
+        assert_eq!(alert.count, 2);
     }
 }

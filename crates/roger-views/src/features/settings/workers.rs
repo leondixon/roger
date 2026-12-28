@@ -1,4 +1,4 @@
-use super::widgets::{column, fill, row, BtnSize, Field, View};
+use super::widgets::{column, fill, row, tone_fg, tone_soft_bg, BtnSize, Field, View};
 use super::{run, Section};
 use roger_core::{
     Border, Edges, FontKind, FontWeight, IconKind, NativeAction, Role, Secrecy, SettingsAction,
@@ -7,8 +7,9 @@ use roger_core::{
 use roger_kit::{divider, label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{
-    NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCommand, WorkerNodeStatus,
-    WorkerNodeView, WorkerPairReq, WorkerTelemetry,
+    NodeRoutingMode, OriginSync, PatchWorkerReq, SyncState, WorkerCapabilities, WorkerCommand,
+    WorkerHubBuildInfo, WorkerMismatchKind, WorkerNodeStatus, WorkerNodeView, WorkerPairReq,
+    WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
     effective_worker_max_slots, field, status_label, HubBusy, HubStatus, HubStatusTone,
@@ -16,6 +17,114 @@ use roger_state::features::settings::{
 };
 
 const INSTALL_SNIPPET: &str = "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh\nroger-backend worker init --name \"Mac Mini\"";
+const MANUAL_UPDATE_COMMAND: &str =
+    "curl -fsSL https://github.com/leondixon/roger/releases/latest/download/install-worker.sh | sh";
+
+fn short_hash(raw: &str, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+fn format_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('v') {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("v{trimmed}"))
+    }
+}
+
+fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<String> {
+    let os = os.map(str::trim).filter(|s| !s.is_empty());
+    let arch = arch.map(str::trim).filter(|s| !s.is_empty());
+    match (os, arch) {
+        (Some(os), Some(arch)) => Some(format!("{os}/{arch}")),
+        (Some(os), None) => Some(os.to_string()),
+        (None, Some(arch)) => Some(arch.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn worker_has_build_info(cap: &WorkerCapabilities) -> bool {
+    cap.worker_version
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || cap.commit.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || cap
+            .build_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        || cap.protocol_version.is_some()
+}
+
+fn format_worker_descriptor(
+    cap: &WorkerCapabilities,
+    include_platform: bool,
+    show_unknown_build: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(ver) = cap.worker_version.as_deref().and_then(format_version) {
+        parts.push(ver);
+    }
+    if let Some(commit) = cap.commit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(short_hash(commit, 7));
+    }
+    match cap
+        .build_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(build_id) => parts.push(format!("build {}", short_hash(build_id, 8))),
+        None if show_unknown_build => parts.push("build unknown".to_string()),
+        None => {}
+    }
+    if let Some(proto) = cap.protocol_version {
+        parts.push(format!("proto v{proto}"));
+    }
+    if include_platform {
+        if let Some(plat) = format_platform(cap.os.as_deref(), cap.arch.as_deref()) {
+            parts.push(plat);
+        }
+    }
+    if parts.is_empty() {
+        "version unknown · build unknown".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn format_hub_descriptor(hub: &WorkerHubBuildInfo) -> String {
+    let mut parts = Vec::new();
+    if let Some(ver) = format_version(&hub.version) {
+        parts.push(ver);
+    }
+    if let Some(commit) = hub.commit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(short_hash(commit, 7));
+    }
+    match hub
+        .build_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(build_id) => parts.push(format!("build {}", short_hash(build_id, 8))),
+        None => parts.push("build unknown".to_string()),
+    }
+    if hub.protocol_version > 0 {
+        parts.push(format!("proto v{}", hub.protocol_version));
+    }
+    if let Some(plat) = format_platform(Some(&hub.os), Some(&hub.arch)) {
+        parts.push(plat);
+    }
+    if parts.is_empty() {
+        "build unknown".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
 
 fn pct(value: f32) -> String {
     if value.is_finite() {
@@ -258,7 +367,7 @@ fn hub(view: &View<'_>) -> Element {
         .child(connect_btn)
         .child(disconnect_btn);
 
-    heading(view, "workers-hub", IconKind::Server, Vec::new())
+    let mut card = heading(view, "workers-hub", IconKind::Server, Vec::new())
         .child(
             column(8.0)
                 .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
@@ -271,8 +380,27 @@ fn hub(view: &View<'_>) -> Element {
                 ))
                 .child(view.form_row("Token", token_control)),
         )
-        .child(status_row)
-        .child(actions)
+        .child(status_row);
+    if !demo && hub.connected {
+        if let Some(ver) = hub.version.as_deref().and_then(format_version) {
+            let text = match hub
+                .commit
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(commit) => format!("Hub {ver} · {}", short_hash(commit, 7)),
+                None => format!("Hub {ver}"),
+            };
+            card = card.child(
+                row(6.0)
+                    .with_test_id("hub-build-info")
+                    .with_label(text.clone())
+                    .child(view.mono(&text)),
+            );
+        }
+    }
+    card.child(actions)
 }
 
 fn pair(view: &View<'_>) -> Element {
@@ -432,6 +560,296 @@ fn metric(view: &View<'_>, name: &str, value: String) -> Element {
         ))
 }
 
+fn compare_line(view: &View<'_>, who: &str, descriptor: &str) -> Element {
+    row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(
+            label(who, 11.0, FontWeight::SemiBold, view.tokens.text_muted)
+                .with_style(LayoutStyle::default().w(44.0).shrink(0.0)),
+        )
+        .child(fill(0.0).child(view.mono_primary(descriptor)))
+}
+
+fn build_comparison(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
+    let tokens = view.tokens;
+    let id = &worker.id;
+    let needs_compare = worker.mismatch.is_some()
+        || worker.update_available
+        || worker.update_status.state != WorkerUpdateState::Idle;
+    if needs_compare {
+        let tone = if worker.mismatch == Some(WorkerMismatchKind::ProtocolMismatch)
+            || worker.update_status.state == WorkerUpdateState::Failed
+        {
+            Tone::Danger
+        } else {
+            Tone::Warning
+        };
+        let worker_desc = format_worker_descriptor(&worker.capabilities, true, true);
+        let hub_desc = worker.hub_build.as_ref().map(format_hub_descriptor);
+        let accessible_label = match &hub_desc {
+            Some(hub) => format!("Worker: {worker_desc} | Hub: {hub}"),
+            None => format!("Worker: {worker_desc}"),
+        };
+        let mut box_el = Element::column(Role::Region)
+            .with_test_id(format!("worker-build-compare-{id}"))
+            .with_label(accessible_label)
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .padding(Edges::xy(10.0, 8.0))
+                    .gap(4.0)
+                    .shrink(0.0),
+            )
+            .with_background(tone_soft_bg(tone, tokens))
+            .with_border(Border::new(1.0, tone_fg(tone, tokens).with_alpha(0.35)))
+            .with_radius(tokens.radius_sm)
+            .child(compare_line(view, "Worker", &worker_desc));
+        if let Some(hub_desc) = hub_desc {
+            box_el = box_el.child(compare_line(view, "Hub", &hub_desc));
+        }
+        return Some(box_el);
+    }
+
+    if worker_has_build_info(&worker.capabilities) {
+        let summary = format_worker_descriptor(&worker.capabilities, false, false);
+        return Some(
+            row(6.0)
+                .with_test_id(format!("worker-build-compare-{id}"))
+                .with_label(summary.clone())
+                .child(view.mono(&summary)),
+        );
+    }
+
+    None
+}
+
+fn update_error_banner(view: &View<'_>, worker: &WorkerNodeView, allow_retry: bool) -> Element {
+    let tokens = view.tokens;
+    let id = &worker.id;
+    let status = &worker.update_status;
+    let error_msg = status
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Auto-update failed.");
+    let attempts_text = match status.attempts {
+        0 => String::new(),
+        1 => "1 attempt".to_string(),
+        n => format!("{n} attempts"),
+    };
+    let retry_note = match status
+        .next_retry_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(next) => format!("Automatic retry scheduled ({next})."),
+        None => "Automatic retries paused — retry manually.".to_string(),
+    };
+    let meta = if attempts_text.is_empty() {
+        retry_note
+    } else {
+        format!("{attempts_text} · {retry_note}")
+    };
+    let full_label = format!("Auto-update failed: {error_msg} {meta}");
+    let mut banner = Element::row(Role::Alert)
+        .with_test_id(format!("worker-update-error-{id}"))
+        .with_label(full_label)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .padding(Edges::xy(10.0, 8.0))
+                .gap(8.0)
+                .align(Align::Start)
+                .shrink(0.0),
+        )
+        .with_background(tone_soft_bg(Tone::Danger, tokens))
+        .with_border(Border::new(1.0, tokens.danger.with_alpha(0.35)))
+        .with_radius(tokens.radius_sm)
+        .child(Element::icon(IconKind::CircleAlert, tokens.danger, 14.0))
+        .child(
+            fill(2.0)
+                .child(paragraph(error_msg, 12.0, tokens.text_primary, 1.45))
+                .child(paragraph(&meta, 11.5, tokens.text_secondary, 1.4)),
+        );
+    if allow_retry {
+        banner = banner.child(busy_button(
+            view,
+            &format!("worker-retry-inline-{id}"),
+            "Retry",
+            IconKind::Refresh,
+            WorkerCommand::Upgrade { id: id.clone() },
+            true,
+        ));
+    }
+    banner
+}
+
+fn update_state_banner(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
+    let target_suffix = worker
+        .update_status
+        .target_build_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|b| format!(" (target build {})", short_hash(b, 8)))
+        .unwrap_or_default();
+    let (tone, text) = match worker.update_status.state {
+        WorkerUpdateState::WaitingForIdle => (
+            Tone::Warning,
+            format!(
+                "Auto-update queued{target_suffix} — waiting for active threads on this worker to finish."
+            ),
+        ),
+        WorkerUpdateState::Uploading => (
+            Tone::Accent,
+            format!("Uploading this hub's Roger build{target_suffix} to the worker…"),
+        ),
+        WorkerUpdateState::Restarting => (
+            Tone::Accent,
+            format!("Worker is restarting onto the new Roger build{target_suffix}…"),
+        ),
+        _ => return None,
+    };
+    Some(
+        view.banner_simple(tone, &text, None)
+            .with_test_id(format!("worker-update-state-{}", worker.id)),
+    )
+}
+
+fn manual_update_guidance(view: &View<'_>, worker: &WorkerNodeView) -> Option<Element> {
+    let needs_manual = worker.update_status.state == WorkerUpdateState::Unsupported
+        || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
+        || worker.capabilities.can_self_update == Some(false);
+    if !needs_manual {
+        return None;
+    }
+    let tokens = view.tokens;
+    let id = &worker.id;
+    let raw_error = worker
+        .update_status
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let lower_err = raw_error.map(str::to_ascii_lowercase).unwrap_or_default();
+
+    let (headline, reason) = if worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch) {
+        let worker_plat = format_platform(
+            worker.capabilities.os.as_deref(),
+            worker.capabilities.arch.as_deref(),
+        )
+        .unwrap_or_else(|| "a different platform".to_string());
+        let hub_plat = worker
+            .hub_build
+            .as_ref()
+            .and_then(|h| format_platform(Some(&h.os), Some(&h.arch)))
+            .unwrap_or_else(|| "this hub's platform".to_string());
+        (
+            "Manual update required (platform mismatch)",
+            format!(
+                "This worker runs {worker_plat} while the hub runs {hub_plat}, so the hub cannot push its own binary."
+            ),
+        )
+    } else if lower_err.contains("404") || lower_err.contains("not found") {
+        (
+            "Manual update required (older worker · HTTP 404)",
+            "This worker is running an older Roger build without the remote self-update endpoint (HTTP 404). Update it manually once to enable automatic updates.".to_string(),
+        )
+    } else if lower_err.contains("501")
+        || lower_err.contains("not implemented")
+        || lower_err.contains("disabled")
+        || worker.capabilities.can_self_update == Some(false)
+    {
+        (
+            "Manual update required (self-update disabled · HTTP 501)",
+            "Remote self-update is disabled or unsupported on this worker. Install the matching Roger version on the worker machine and restart it.".to_string(),
+        )
+    } else {
+        (
+            "Manual update required",
+            raw_error
+                .unwrap_or("Automatic updates are not supported on this worker. Update roger-backend on the worker machine and restart it.")
+                .to_string(),
+        )
+    };
+
+    let copy_btn = view.card_button_xs(
+        &format!("worker-copy-update-{id}"),
+        "Copy update command",
+        ButtonVariant::Secondary,
+        Some(IconKind::Copy),
+        UiAction::Native(NativeAction::CopyText(MANUAL_UPDATE_COMMAND.to_string())),
+    );
+
+    let header_row = row(8.0)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(fill(0.0).child(label(headline, 12.0, FontWeight::SemiBold, tokens.warning)))
+        .child(copy_btn);
+
+    let mut body = fill(4.0)
+        .child(header_row)
+        .child(paragraph(&reason, 12.0, tokens.text_primary, 1.45));
+    if let Some(err) = raw_error {
+        if !reason.contains(err) && !headline.to_ascii_lowercase().contains(&err.to_ascii_lowercase()) {
+            body = body.child(paragraph(err, 11.5, tokens.text_secondary, 1.4));
+        }
+    }
+    body = body
+        .child(paragraph(
+            "Run on the worker machine, then restart roger-backend:",
+            11.5,
+            tokens.text_secondary,
+            1.4,
+        ))
+        .child(
+            Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .padding(Edges::xy(8.0, 6.0))
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_elevated)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_sm)
+                .child(view.mono_primary(MANUAL_UPDATE_COMMAND)),
+        );
+
+    let label_summary = format!("{headline}: {reason}");
+    Some(
+        Element::row(Role::Status)
+            .with_test_id(format!("worker-manual-update-{id}"))
+            .with_label(label_summary)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .padding(Edges::xy(10.0, 8.0))
+                    .gap(8.0)
+                    .align(Align::Start)
+                    .shrink(0.0),
+            )
+            .with_background(tone_soft_bg(Tone::Warning, tokens))
+            .with_border(Border::new(1.0, tokens.warning.with_alpha(0.35)))
+            .with_radius(tokens.radius_sm)
+            .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 14.0))
+            .child(body),
+    )
+}
+
 fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let tokens = view.tokens;
     let id = worker.id.clone();
@@ -449,8 +867,53 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
         view.status_badge(tone, status_label(worker.status)),
         view.status_badge(sync_tone, sync_label),
     ];
-    if worker.update_available {
-        badges.push(view.status_badge(Tone::Warning, "Older Roger"));
+    match worker.mismatch {
+        Some(WorkerMismatchKind::ProtocolMismatch) => {
+            badges.push(view.status_badge(Tone::Danger, "Protocol mismatch"));
+        }
+        Some(WorkerMismatchKind::PlatformMismatch) => {
+            badges.push(view.status_badge(Tone::Warning, "Platform mismatch"));
+        }
+        Some(WorkerMismatchKind::MissingBuildId) => {
+            badges.push(view.status_badge(Tone::Warning, "Unverified build"));
+        }
+        Some(WorkerMismatchKind::BuildMismatch) => {
+            if worker.update_status.state == WorkerUpdateState::Idle {
+                badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
+            }
+        }
+        Some(WorkerMismatchKind::Unknown) => {
+            if worker.update_status.state == WorkerUpdateState::Idle {
+                badges.push(view.status_badge(Tone::Warning, "Version mismatch"));
+            }
+        }
+        None if worker.update_available
+            && worker.update_status.state == WorkerUpdateState::Idle =>
+        {
+            badges.push(view.status_badge(Tone::Warning, "Build mismatch"));
+        }
+        None => {}
+    }
+    match worker.update_status.state {
+        WorkerUpdateState::Idle => {}
+        WorkerUpdateState::WaitingForIdle => {
+            badges.push(view.status_badge(Tone::Warning, "Waiting for idle"));
+        }
+        WorkerUpdateState::Uploading => {
+            badges.push(view.status_badge(Tone::Accent, "Updating…"));
+        }
+        WorkerUpdateState::Restarting => {
+            badges.push(view.status_badge(Tone::Accent, "Restarting…"));
+        }
+        WorkerUpdateState::Failed => {
+            badges.push(view.status_badge(Tone::Danger, "Auto-update failed"));
+        }
+        WorkerUpdateState::Unsupported => {
+            badges.push(view.status_badge(Tone::Warning, "Manual update required"));
+        }
+        WorkerUpdateState::Unknown => {
+            badges.push(view.status_badge(Tone::Warning, "Update status unknown"));
+        }
     }
 
     let origin_syncs: Vec<&OriginSync> = view
@@ -514,16 +977,51 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
             true,
         )
     };
+    let is_manual_only = worker.update_status.state == WorkerUpdateState::Unsupported
+        || worker.mismatch == Some(WorkerMismatchKind::PlatformMismatch)
+        || worker.capabilities.can_self_update == Some(false);
+    let needs_update = worker.update_available || worker.mismatch.is_some();
     let mut actions = row(6.0);
-    if worker.update_available {
-        actions = actions.child(busy_button(
-            view,
-            &format!("worker-upgrade-{id}"),
-            "Update Roger",
-            IconKind::Refresh,
-            WorkerCommand::Upgrade { id: id.clone() },
-            true,
-        ));
+    match worker.update_status.state {
+        WorkerUpdateState::Uploading => {
+            actions = actions.child(view.disabled_button_sized(
+                &format!("worker-upgrade-{id}"),
+                "Updating…",
+                ButtonVariant::Secondary,
+                BtnSize::Sm,
+                true,
+            ));
+        }
+        WorkerUpdateState::Restarting => {
+            actions = actions.child(view.disabled_button_sized(
+                &format!("worker-upgrade-{id}"),
+                "Restarting…",
+                ButtonVariant::Secondary,
+                BtnSize::Sm,
+                true,
+            ));
+        }
+        WorkerUpdateState::Failed if !is_manual_only => {
+            actions = actions.child(busy_button(
+                view,
+                &format!("worker-upgrade-{id}"),
+                "Retry update",
+                IconKind::Refresh,
+                WorkerCommand::Upgrade { id: id.clone() },
+                true,
+            ));
+        }
+        _ if needs_update && !is_manual_only => {
+            actions = actions.child(busy_button(
+                view,
+                &format!("worker-upgrade-{id}"),
+                "Update Roger",
+                IconKind::Refresh,
+                WorkerCommand::Upgrade { id: id.clone() },
+                true,
+            ));
+        }
+        _ => {}
     }
     actions = actions
         .child(busy_button(
@@ -584,6 +1082,17 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     }
     if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
         card = card.child(view.error(error));
+    }
+    if let Some(compare) = build_comparison(view, worker) {
+        card = card.child(compare);
+    }
+    if worker.update_status.state == WorkerUpdateState::Failed {
+        card = card.child(update_error_banner(view, worker, !is_manual_only));
+    } else if let Some(state_banner) = update_state_banner(view, worker) {
+        card = card.child(state_banner);
+    }
+    if let Some(guidance) = manual_update_guidance(view, worker) {
+        card = card.child(guidance);
     }
     let mut address = row(8.0).child(view.mono(&worker.tailscale_url));
     if let Some(hostname) = worker.capabilities.hostname.as_deref() {
@@ -985,5 +1494,309 @@ mod tests {
             .find_by_test_id("settings-field-worker-max-slots-studio")
             .expect("studio max slots field");
         assert_eq!(studio.value.as_deref(), Some("8"));
+    }
+
+    #[test]
+    fn worker_mismatch_comparison_errors_and_manual_guidance_render_in_dark_and_light() {
+        use roger_core::Role;
+        use roger_protocol::{
+            WorkerCapabilities, WorkerHubBuildInfo, WorkerMismatchKind, WorkerUpdateState,
+            WorkerUpdateStatus,
+        };
+
+        let hub_build = WorkerHubBuildInfo {
+            version: "0.2.0".into(),
+            commit: Some("fedcba987654".into()),
+            build_id: Some("9988776655443322".into()),
+            protocol_version: 2,
+            os: "macos".into(),
+            arch: "aarch64".into(),
+        };
+
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.settings_open = true;
+        state.settings_section = SettingsSection::Workers;
+        state.workers = vec![
+            WorkerNodeView {
+                id: "healthy".into(),
+                name: "Healthy Mini".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                config_in_sync: true,
+                capabilities: WorkerCapabilities {
+                    worker_version: Some("0.2.0".into()),
+                    commit: Some("fedcba987654".into()),
+                    build_id: Some("9988776655443322".into()),
+                    protocol_version: Some(2),
+                    os: Some("macos".into()),
+                    arch: Some("aarch64".into()),
+                    ..Default::default()
+                },
+                hub_build: Some(hub_build.clone()),
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "failed".into(),
+                name: "Failed Mini".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                update_available: true,
+                mismatch: Some(WorkerMismatchKind::BuildMismatch),
+                capabilities: WorkerCapabilities {
+                    worker_version: Some("0.1.0".into()),
+                    commit: Some("1234567890ab".into()),
+                    build_id: Some("1a2b3c4d5e6f7788".into()),
+                    protocol_version: Some(2),
+                    os: Some("macos".into()),
+                    arch: Some("aarch64".into()),
+                    ..Default::default()
+                },
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Failed,
+                    error: Some("HTTP 500 binary verification failed".into()),
+                    attempts: 3,
+                    next_retry_at: None,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "waiting".into(),
+                name: "Busy Studio".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                update_available: true,
+                mismatch: Some(WorkerMismatchKind::BuildMismatch),
+                capabilities: WorkerCapabilities {
+                    worker_version: Some("0.1.0".into()),
+                    build_id: None,
+                    protocol_version: Some(2),
+                    ..Default::default()
+                },
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::WaitingForIdle,
+                    target_build_id: Some("9988776655443322".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "uploading".into(),
+                name: "Uploading Air".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                update_available: true,
+                mismatch: Some(WorkerMismatchKind::BuildMismatch),
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Uploading,
+                    target_build_id: Some("9988776655443322".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "restarting".into(),
+                name: "Restarting Pro".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                update_available: true,
+                mismatch: Some(WorkerMismatchKind::BuildMismatch),
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Restarting,
+                    target_build_id: Some("9988776655443322".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "old404".into(),
+                name: "Legacy 404".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                mismatch: Some(WorkerMismatchKind::MissingBuildId),
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Unsupported,
+                    error: Some("HTTP 404 Not Found".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "no501".into(),
+                name: "Disabled 501".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                mismatch: Some(WorkerMismatchKind::ProtocolMismatch),
+                capabilities: WorkerCapabilities {
+                    can_self_update: Some(false),
+                    protocol_version: Some(1),
+                    ..Default::default()
+                },
+                hub_build: Some(hub_build.clone()),
+                update_status: WorkerUpdateStatus {
+                    state: WorkerUpdateState::Unsupported,
+                    error: Some("HTTP 501 self-update disabled".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            WorkerNodeView {
+                id: "linux".into(),
+                name: "Linux Box".into(),
+                enabled: true,
+                status: WorkerNodeStatus::Online,
+                mismatch: Some(WorkerMismatchKind::PlatformMismatch),
+                capabilities: WorkerCapabilities {
+                    worker_version: Some("0.1.0".into()),
+                    os: Some("linux".into()),
+                    arch: Some("x86_64".into()),
+                    ..Default::default()
+                },
+                hub_build: Some(hub_build),
+                ..Default::default()
+            },
+        ];
+
+        let bundle = TokenBundle::embedded();
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 2400.0);
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let tokens = bundle.resolve(theme, AccentName::Indigo, 3);
+            let frame = render_view(
+                &state,
+                &tokens,
+                viewport,
+                ViewMode::Main,
+                0.0,
+                None,
+                None,
+                0,
+                &engine,
+            );
+
+            let healthy_cmp = frame
+                .ui_tree
+                .find_by_test_id("worker-build-compare-healthy")
+                .expect("healthy summary");
+            assert!(healthy_cmp.label.contains("v0.2.0"));
+            assert!(healthy_cmp.label.contains("build 99887766"));
+            assert!(healthy_cmp.label.contains("proto v2"));
+
+            let failed_cmp = frame
+                .ui_tree
+                .find_by_test_id("worker-build-compare-failed")
+                .expect("failed compare");
+            assert!(failed_cmp
+                .label
+                .contains("v0.1.0 · 1234567 · build 1a2b3c4d · proto v2 · macos/aarch64"));
+            assert!(failed_cmp
+                .label
+                .contains("v0.2.0 · fedcba9 · build 99887766 · proto v2 · macos/aarch64"));
+
+            let err = frame
+                .ui_tree
+                .find_by_test_id("worker-update-error-failed")
+                .expect("failed error banner");
+            assert_eq!(err.role, Role::Alert);
+            assert!(err.label.contains("HTTP 500 binary verification failed"));
+            assert!(err.label.contains("3 attempts"));
+            assert!(err.label.contains("paused"));
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-retry-inline-failed")
+                .is_some());
+            let retry_btn = frame
+                .ui_tree
+                .find_by_test_id("worker-upgrade-failed")
+                .expect("retry button");
+            assert_eq!(retry_btn.label, "Retry update");
+
+            let waiting_cmp = frame
+                .ui_tree
+                .find_by_test_id("worker-build-compare-waiting")
+                .expect("waiting compare");
+            assert!(waiting_cmp.label.contains("build unknown"));
+            let waiting_banner = frame
+                .ui_tree
+                .find_by_test_id("worker-update-state-waiting")
+                .expect("waiting banner");
+            assert!(waiting_banner.label.contains("waiting for active threads"));
+
+            let uploading_btn = frame
+                .ui_tree
+                .find_by_test_id("worker-upgrade-uploading")
+                .expect("uploading btn");
+            assert_eq!(uploading_btn.label, "Updating…");
+            assert!(uploading_btn.disabled);
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-update-state-uploading")
+                .is_some());
+
+            let restarting_btn = frame
+                .ui_tree
+                .find_by_test_id("worker-upgrade-restarting")
+                .expect("restarting btn");
+            assert_eq!(restarting_btn.label, "Restarting…");
+            assert!(restarting_btn.disabled);
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-update-state-restarting")
+                .is_some());
+
+            let old404 = frame
+                .ui_tree
+                .find_by_test_id("worker-manual-update-old404")
+                .expect("404 guidance");
+            assert!(old404.label.contains("HTTP 404"));
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-copy-update-old404")
+                .is_some());
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-upgrade-old404")
+                .is_none());
+
+            let no501 = frame
+                .ui_tree
+                .find_by_test_id("worker-manual-update-no501")
+                .expect("501 guidance");
+            assert!(no501.label.contains("501"));
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-copy-update-no501")
+                .is_some());
+
+            let linux = frame
+                .ui_tree
+                .find_by_test_id("worker-manual-update-linux")
+                .expect("platform mismatch guidance");
+            assert!(linux.label.contains("linux/x86_64"));
+            assert!(linux.label.contains("macos/aarch64"));
+            assert!(frame
+                .ui_tree
+                .find_by_test_id("worker-upgrade-linux")
+                .is_none());
+
+            let tab_badge = frame
+                .ui_tree
+                .find_by_test_id("settings-nav-workers-badge")
+                .expect("workers tab badge");
+            assert_eq!(tab_badge.label, "7");
+
+            let main_banner = frame
+                .ui_tree
+                .find_by_test_id("version-mismatch-banner")
+                .expect("main window mismatch banner");
+            assert_eq!(main_banner.role, Role::Alert);
+        }
     }
 }

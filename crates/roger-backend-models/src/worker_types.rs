@@ -1,3 +1,6 @@
+pub use roger_protocol::{
+    WorkerHubBuildInfo, WorkerMismatchKind, WorkerUpdateState, WorkerUpdateStatus,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -63,6 +66,12 @@ pub struct WorkerCapabilities {
     pub arch: Option<String>,
     #[serde(default)]
     pub build_id: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub can_self_update: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

@@ -1,30 +1,37 @@
 use crate::features::settings::widgets::{mix, tone_soft_bg};
 use crate::main_view::RenderCtx;
-use roger_core::{Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, ShellAction};
+use roger_core::{
+    Border, Color, CursorKind, Edges, FontWeight, IconKind, Role, SettingsSection, ShellAction,
+    UiAction,
+};
 use roger_kit::{label, paragraph, ButtonVariant, Tone};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_state::features::shell::FirstLoad;
+use roger_state::{WorkerAlertSeverity, WorkerMismatchAlert};
 
 const BANNER_HEIGHT: f32 = 34.0;
 const GAP: f32 = 6.0;
 
-fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool) {
+fn showing(ctx: &RenderCtx<'_>) -> (Option<String>, bool, Option<WorkerMismatchAlert>) {
     let state = ctx.state;
     (
         state.connection_error().map(str::to_string),
         state.is_reconnecting(),
+        state.worker_mismatch_alert(),
     )
 }
 
 pub fn banners_height(ctx: &RenderCtx<'_>) -> f32 {
-    let (error, reconnecting) = showing(ctx);
-    let count = usize::from(error.is_some()) + usize::from(reconnecting);
+    let (error, reconnecting, mismatch) = showing(ctx);
+    let count = usize::from(error.is_some())
+        + usize::from(reconnecting)
+        + usize::from(mismatch.is_some());
     count as f32 * (BANNER_HEIGHT + GAP)
 }
 
 pub fn connection_banners(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
-    let (error, reconnecting) = showing(ctx);
+    let (error, reconnecting, mismatch) = showing(ctx);
     let mut banners = Vec::new();
     if let Some(message) = error {
         banners.push(
@@ -76,6 +83,47 @@ pub fn connection_banners(ctx: &RenderCtx<'_>) -> Option<Element> {
             )),
         );
     }
+    if let Some(alert) = mismatch {
+        let (tone, icon_color, role, btn_variant) = match alert.severity {
+            WorkerAlertSeverity::Danger => {
+                (Tone::Danger, tokens.danger, Role::Alert, ButtonVariant::Danger)
+            }
+            WorkerAlertSeverity::Warning => (
+                Tone::Warning,
+                tokens.warning,
+                Role::Status,
+                ButtonVariant::Secondary,
+            ),
+        };
+        banners.push(
+            banner(
+                tone_soft_bg(tone, tokens),
+                role,
+                "version-mismatch-banner",
+                tokens.radius_sm,
+            )
+            .with_label(format!("{}: {}", alert.title, alert.detail))
+            .child(Element::icon(IconKind::AlertTriangle, icon_color, 14.0))
+            .child(label(
+                alert.title,
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            ))
+            .child(
+                label(alert.detail, 12.0, FontWeight::Regular, tokens.text_primary)
+                    .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+            )
+            .child(banner_action(
+                ctx,
+                "version-mismatch-open-workers",
+                "Open Workers",
+                btn_variant,
+                None,
+                UiAction::OpenSettings(SettingsSection::Workers),
+            )),
+        );
+    }
     (!banners.is_empty()).then(|| {
         Element::column(Role::Region)
             .with_test_id("connection-banners")
@@ -111,6 +159,17 @@ fn retry(
     variant: ButtonVariant,
     icon: Option<IconKind>,
 ) -> Element {
+    banner_action(ctx, test_id, "Retry", variant, icon, ShellAction::Reload.into())
+}
+
+fn banner_action(
+    ctx: &RenderCtx<'_>,
+    test_id: &str,
+    text: &str,
+    variant: ButtonVariant,
+    icon: Option<IconKind>,
+    action: UiAction,
+) -> Element {
     let tokens = ctx.tokens;
     let hovered = ctx.is_hovered(test_id);
     let (bg, fg, border) = match variant {
@@ -143,8 +202,8 @@ fn retry(
     };
     let mut btn = Element::row(Role::Button)
         .with_test_id(test_id)
-        .with_label("Retry")
-        .with_action(ShellAction::Reload.into())
+        .with_label(text)
+        .with_action(action)
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_background(bg)
@@ -164,7 +223,7 @@ fn retry(
     if let Some(icon) = icon {
         btn = btn.child(Element::icon(icon, fg, 12.0));
     }
-    btn.child(label("Retry", 11.0, FontWeight::Medium, fg))
+    btn.child(label(text, 11.0, FontWeight::Medium, fg))
 }
 
 pub fn first_load(ctx: &RenderCtx<'_>) -> Option<Element> {

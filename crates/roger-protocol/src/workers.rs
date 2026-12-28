@@ -24,6 +24,63 @@ pub struct WorkerAgentCapability {
     pub logged_in: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerMismatchKind {
+    ProtocolMismatch,
+    BuildMismatch,
+    MissingBuildId,
+    PlatformMismatch,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerUpdateState {
+    #[default]
+    Idle,
+    WaitingForIdle,
+    Uploading,
+    Restarting,
+    Failed,
+    Unsupported,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerUpdateStatus {
+    #[serde(default)]
+    pub state: WorkerUpdateState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_build_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct WorkerHubBuildInfo {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub arch: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerCapabilities {
     #[serde(default)]
@@ -44,6 +101,14 @@ pub struct WorkerCapabilities {
     pub os: Option<String>,
     #[serde(default)]
     pub arch: Option<String>,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub can_self_update: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -99,6 +164,12 @@ pub struct WorkerNodeView {
     pub config_in_sync: bool,
     #[serde(default)]
     pub update_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatch: Option<WorkerMismatchKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_build: Option<WorkerHubBuildInfo>,
+    #[serde(default)]
+    pub update_status: WorkerUpdateStatus,
     #[serde(default)]
     pub last_seen_at: Option<String>,
     #[serde(default)]

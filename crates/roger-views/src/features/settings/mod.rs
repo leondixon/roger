@@ -22,6 +22,7 @@ use roger_kit::{
     Tone,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
+use roger_state::WorkerAlertSeverity;
 use widgets::{column, fill, row, View};
 
 const MODAL: &str = "settings-backdrop";
@@ -267,17 +268,57 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
         SettingsSection::Workers => IconKind::Cloud,
         SettingsSection::Integrations => IconKind::Plug,
     };
+    struct TabBadge {
+        count: usize,
+        what: &'static str,
+        tone: Tone,
+        test_id: Option<&'static str>,
+        tooltip: Option<String>,
+    }
     let badge = if searching {
-        (count > 0).then_some((count, "matches"))
+        (count > 0).then_some(TabBadge {
+            count,
+            what: "matches",
+            tone: Tone::Neutral,
+            test_id: None,
+            tooltip: None,
+        })
     } else {
         match section {
             SettingsSection::Approvals => Some(state.saved_approval_rules().len())
                 .filter(|&n| n > 0)
-                .map(|n| (n, "saved")),
-            SettingsSection::McpServers if !state.mcp_servers.is_empty() => Some((
-                state.mcp_servers.iter().filter(|s| s.enabled).count(),
-                "enabled",
-            )),
+                .map(|n| TabBadge {
+                    count: n,
+                    what: "saved",
+                    tone: Tone::Neutral,
+                    test_id: None,
+                    tooltip: None,
+                }),
+            SettingsSection::McpServers if !state.mcp_servers.is_empty() => Some(TabBadge {
+                count: state.mcp_servers.iter().filter(|s| s.enabled).count(),
+                what: "enabled",
+                tone: Tone::Neutral,
+                test_id: None,
+                tooltip: None,
+            }),
+            SettingsSection::Workers => state.worker_mismatch_alert().map(|alert| {
+                let tone = match alert.severity {
+                    WorkerAlertSeverity::Danger => Tone::Danger,
+                    WorkerAlertSeverity::Warning => Tone::Warning,
+                };
+                let what = if alert.count == 1 {
+                    "version alert"
+                } else {
+                    "version alerts"
+                };
+                TabBadge {
+                    count: alert.count,
+                    what,
+                    tone,
+                    test_id: Some("settings-nav-workers-badge"),
+                    tooltip: Some(alert.title),
+                }
+            }),
             _ => None,
         }
     };
@@ -289,8 +330,8 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
     } else {
         tokens.text_secondary
     };
-    let name = match badge {
-        Some((n, what)) => format!("{} {n} {what}", section.label()),
+    let name = match &badge {
+        Some(b) => format!("{} {} {}", section.label(), b.count, b.what),
         None => section.label().to_string(),
     };
     let mut tab = row(8.0)
@@ -313,8 +354,15 @@ fn tab(view: &View<'_>, section: SettingsSection) -> Element {
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(icon, ink, 14.0))
         .child(fill(0.0).child(label(section.label(), 13.0, FontWeight::Medium, ink)));
-    if let Some((n, _)) = badge {
-        tab = tab.child(view.badge(n.to_string(), Tone::Neutral));
+    if let Some(b) = badge {
+        let mut badge_el = view.badge(b.count.to_string(), b.tone);
+        if let Some(tid) = b.test_id {
+            badge_el = badge_el.with_test_id(tid);
+        }
+        if let Some(tip) = b.tooltip {
+            badge_el = badge_el.with_tooltip(tip);
+        }
+        tab = tab.child(badge_el);
     }
     if selected {
         tab = tab.with_background(tokens.bg_surface_active);

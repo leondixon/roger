@@ -541,3 +541,169 @@ fn hub_section_shows_not_connected_in_demo_and_renders_live_states() {
     );
     assert_eq!(app.state().status_toast, None);
 }
+
+#[test]
+fn worker_and_hub_mismatches_surface_banner_badge_and_workers_guidance_in_dark_and_light() {
+    use roger_core::{NativeAction, ThemeMode};
+    use roger_state::{HubEvent, HubProbeOutcome};
+
+    let hub_build = WorkerHubBuildInfo {
+        version: "0.2.0".into(),
+        commit: Some("fedcba987654".into()),
+        build_id: Some("9988776655443322".into()),
+        protocol_version: 2,
+        os: "macos".into(),
+        arch: "aarch64".into(),
+    };
+
+    let mut state = seeded();
+    state.workers[0].name = "Studio Mac".into();
+    state.workers[0].mismatch = Some(WorkerMismatchKind::BuildMismatch);
+    state.workers[0].update_available = true;
+    state.workers[0].capabilities = WorkerCapabilities {
+        worker_version: Some("0.1.0".into()),
+        commit: Some("1234567890ab".into()),
+        build_id: Some("1a2b3c4d5e6f7788".into()),
+        protocol_version: Some(2),
+        os: Some("macos".into()),
+        arch: Some("aarch64".into()),
+        ..Default::default()
+    };
+    state.workers[0].hub_build = Some(hub_build.clone());
+
+    let mut app = harness(state);
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "version-mismatch-banner", "label_contains": "Studio Mac" },
+                { "op": "assert_node", "test_id": "version-mismatch-open-workers" }
+            ]),
+        );
+        let frame = app.render_frame().unwrap();
+        let banner = frame
+            .ui_tree
+            .find_by_test_id("version-mismatch-banner")
+            .unwrap();
+        assert_eq!(banner.role, Role::Status);
+    }
+
+    assert_eq!(
+        clicked(&mut app, "version-mismatch-open-workers"),
+        UiAction::OpenSettings(SettingsSection::Workers)
+    );
+    assert!(app.state().settings_open);
+    assert_eq!(app.state().settings_section, SettingsSection::Workers);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "settings-section-workers" },
+            { "op": "assert_node", "test_id": "settings-nav-workers-badge", "label_contains": "1" },
+            { "op": "assert_node", "test_id": "worker-build-compare-studio", "label_contains": "v0.1.0 · 1234567 · build 1a2b3c4d · proto v2" },
+            { "op": "assert_node", "test_id": "worker-build-compare-studio", "label_contains": "v0.2.0 · fedcba9 · build 99887766 · proto v2" }
+        ]),
+    );
+    shots(&mut app, "workers-build-mismatch");
+
+    app.state_mut().workers[0].update_status = WorkerUpdateStatus {
+        state: WorkerUpdateState::Failed,
+        error: Some("HTTP 500 signature check failed".into()),
+        attempts: 2,
+        next_retry_at: Some("2026-12-28T12:00:00Z".into()),
+        ..Default::default()
+    };
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        app.state_mut().theme = theme;
+        let frame = app.render_frame().unwrap();
+        let banner = frame
+            .ui_tree
+            .find_by_test_id("version-mismatch-banner")
+            .unwrap();
+        assert_eq!(banner.role, Role::Alert);
+        assert!(banner.label.contains("auto-update failed"));
+        let err = frame
+            .ui_tree
+            .find_by_test_id("worker-update-error-studio")
+            .unwrap();
+        assert_eq!(err.role, Role::Alert);
+        assert!(err.label.contains("HTTP 500 signature check failed"));
+        assert!(err.label.contains("2 attempts"));
+        assert!(err.label.contains("Automatic retry scheduled"));
+    }
+    assert_eq!(
+        clicked(&mut app, "worker-retry-inline-studio"),
+        UiAction::Run(Box::new(ApiCommand::from(WorkerCommand::Upgrade {
+            id: "studio".into()
+        })))
+    );
+    shots(&mut app, "workers-update-failed");
+
+    app.state_mut().workers[0].mismatch = Some(WorkerMismatchKind::PlatformMismatch);
+    app.state_mut().workers[0].capabilities.os = Some("linux".into());
+    app.state_mut().workers[0].capabilities.arch = Some("x86_64".into());
+    app.state_mut().workers[0].update_status = WorkerUpdateStatus {
+        state: WorkerUpdateState::Unsupported,
+        error: Some("platform mismatch".into()),
+        ..Default::default()
+    };
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-manual-update-studio", "label_contains": "linux/x86_64" },
+            { "op": "assert_absent", "test_id": "worker-upgrade-studio" }
+        ]),
+    );
+    let copy_action = clicked(&mut app, "worker-copy-update-studio");
+    assert!(matches!(
+        copy_action,
+        UiAction::Native(NativeAction::CopyText(ref text)) if text.contains("install-worker.sh")
+    ));
+    shots(&mut app, "workers-manual-update");
+
+    app.state_mut().workers.clear();
+    app.state_mut().settings_open = false;
+    app.state_mut().apply_hub_event(HubEvent::ConnectFinished {
+        address: "http://100.64.1.2:47821".into(),
+        outcome: HubProbeOutcome::Connected(HubInfo {
+            hub: true,
+            name: "Mac Mini".into(),
+            machine_id: "m-1".into(),
+            version: "0.2.0".into(),
+            commit: Some("fedcba9".into()),
+        }),
+        saved_token: true,
+        at_ms: 1_000_000,
+    });
+    app.state_mut().apply_hub_event(HubEvent::SyncStatusUpdated {
+        status: SyncStatus {
+            on: true,
+            hub_name: Some("Mac Mini".into()),
+            state: SyncState::NeedsUpdate,
+            detail: Some("Update Roger to 0.2.0 to sync.".into()),
+            ..Default::default()
+        },
+    });
+    for theme in ["Dark", "Light"] {
+        run(
+            &mut app,
+            json!([
+                { "op": "set_theme", "theme": theme },
+                { "op": "assert_node", "test_id": "version-mismatch-banner", "label_contains": "Hub version mismatch" },
+                { "op": "assert_node", "test_id": "version-mismatch-banner", "label_contains": "Update Roger to 0.2.0 to sync." }
+            ]),
+        );
+    }
+    assert_eq!(
+        clicked(&mut app, "version-mismatch-open-workers"),
+        UiAction::OpenSettings(SettingsSection::Workers)
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "settings-nav-workers-badge", "label_contains": "1" },
+            { "op": "assert_node", "test_id": "hub-build-info", "label_contains": "Hub v0.2.0 · fedcba9" }
+        ]),
+    );
+    shots(&mut app, "hub-needs-update");
+}

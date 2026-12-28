@@ -11,8 +11,9 @@ pub const WORKER_PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_WORKER_PORT: u16 = 47822;
 
 pub use roger_backend_models::worker_types::{
-    PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus,
-    WorkerTelemetry,
+    PatchWorkerReq, WorkerAgentCapability, WorkerCapabilities, WorkerHubBuildInfo,
+    WorkerMismatchKind, WorkerNodeRecord, WorkerNodeStatus, WorkerTelemetry, WorkerUpdateState,
+    WorkerUpdateStatus,
 };
 pub use roger_protocol::OriginSync;
 
@@ -24,6 +25,12 @@ pub struct WorkerHeartbeat {
     pub hostname: String,
     pub os: String,
     pub arch: String,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub can_self_update: Option<bool>,
     pub status: WorkerNodeStatus,
     pub capabilities: WorkerCapabilities,
     pub telemetry: WorkerTelemetry,
@@ -32,6 +39,63 @@ pub struct WorkerHeartbeat {
     #[serde(default)]
     pub synced_config_at: Option<String>,
     pub timestamp: String,
+}
+
+impl WorkerHeartbeat {
+    pub fn normalized_capabilities(&self) -> WorkerCapabilities {
+        merge_worker_identity(
+            self.capabilities.clone(),
+            &self.worker_version,
+            self.protocol_version,
+            &self.hostname,
+            &self.os,
+            &self.arch,
+            self.build_id.as_deref(),
+            self.commit.as_deref(),
+            self.can_self_update,
+        )
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
+fn merge_worker_identity(
+    mut caps: WorkerCapabilities,
+    worker_version: &str,
+    protocol_version: u32,
+    hostname: &str,
+    os: &str,
+    arch: &str,
+    build_id: Option<&str>,
+    commit: Option<&str>,
+    can_self_update: Option<bool>,
+) -> WorkerCapabilities {
+    let non_empty = |s: &str| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    if caps.worker_version.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.worker_version = non_empty(worker_version);
+    }
+    if caps.hostname.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.hostname = non_empty(hostname);
+    }
+    if caps.os.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.os = non_empty(os);
+    }
+    if caps.arch.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.arch = non_empty(arch);
+    }
+    caps.protocol_version = Some(protocol_version);
+    if caps.build_id.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.build_id = build_id.and_then(non_empty);
+    }
+    if caps.commit.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        caps.commit = commit.and_then(non_empty);
+    }
+    if caps.can_self_update.is_none() {
+        caps.can_self_update = can_self_update;
+    }
+    caps
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -51,6 +115,11 @@ pub struct WorkerNodeView {
     pub hub_config_hash: Option<String>,
     pub config_in_sync: bool,
     pub update_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatch: Option<WorkerMismatchKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_build: Option<WorkerHubBuildInfo>,
+    pub update_status: WorkerUpdateStatus,
     pub last_seen_at: Option<String>,
     pub last_error: Option<String>,
     pub created_at: String,
@@ -58,7 +127,16 @@ pub struct WorkerNodeView {
 }
 
 impl WorkerNodeView {
+    #[cfg(test)]
     pub fn from_record(rec: WorkerNodeRecord, hub_config_hash: Option<String>) -> Self {
+        Self::from_record_with_update(rec, hub_config_hash, WorkerUpdateStatus::default())
+    }
+
+    pub fn from_record_with_update(
+        rec: WorkerNodeRecord,
+        hub_config_hash: Option<String>,
+        mut update_status: WorkerUpdateStatus,
+    ) -> Self {
         let config_in_sync = match (
             rec.synced_config_hash.as_deref(),
             hub_config_hash.as_deref(),
@@ -66,11 +144,15 @@ impl WorkerNodeView {
             (Some(worker_hash), Some(hub_hash)) => !hub_hash.is_empty() && worker_hash == hub_hash,
             _ => false,
         };
-        let update_available = super::self_update::is_outdated(
-            rec.capabilities.build_id.as_deref(),
-            rec.capabilities.os.as_deref(),
-            rec.capabilities.arch.as_deref(),
-        );
+        let hub_build = super::self_update::hub_build_info();
+        let mismatch = super::self_update::classify_mismatch(&rec.capabilities, &hub_build);
+        let update_available = mismatch.is_some();
+        if update_available
+            && update_status.state == WorkerUpdateState::Idle
+            && !super::self_update::can_push_binary(&rec.capabilities, &hub_build)
+        {
+            update_status.state = WorkerUpdateState::Unsupported;
+        }
         Self {
             id: rec.id,
             name: rec.name,
@@ -87,6 +169,9 @@ impl WorkerNodeView {
             hub_config_hash,
             config_in_sync,
             update_available,
+            mismatch,
+            hub_build: Some(hub_build),
+            update_status,
             last_seen_at: rec.last_seen_at,
             last_error: rec.last_error,
             created_at: rec.created_at,
@@ -278,7 +363,7 @@ pub enum HubToWorkerFrame {
 #[serde(tag = "type", content = "payload")]
 pub enum WorkerToHubFrame {
     #[serde(rename = "worker:heartbeat")]
-    WorkerHeartbeat(WorkerHeartbeat),
+    WorkerHeartbeat(Box<WorkerHeartbeat>),
     #[serde(rename = "task:progress")]
     TaskProgress {
         task_id: String,
@@ -395,12 +480,34 @@ pub struct WorkerProbeResponse {
     pub hostname: String,
     pub os: String,
     pub arch: String,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub can_self_update: Option<bool>,
     pub capabilities: WorkerCapabilities,
     pub telemetry: WorkerTelemetry,
     #[serde(default)]
     pub synced_config_hash: Option<String>,
     #[serde(default)]
     pub synced_config_at: Option<String>,
+}
+
+impl WorkerProbeResponse {
+    pub fn normalized_capabilities(&self) -> WorkerCapabilities {
+        merge_worker_identity(
+            self.capabilities.clone(),
+            &self.worker_version,
+            self.protocol_version,
+            &self.hostname,
+            &self.os,
+            &self.arch,
+            self.build_id.as_deref(),
+            self.commit.as_deref(),
+            self.can_self_update,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

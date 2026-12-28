@@ -31,7 +31,7 @@ pub use project_form::{
 pub use quick::{QuickEntry, QuickMessage};
 pub use restart::RestartState;
 pub use trust::TrustPrompt;
-pub use updates::AppUpdatePill;
+pub use updates::{AppUpdatePill, WorkerAlertSeverity, WorkerMismatchAlert};
 use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
