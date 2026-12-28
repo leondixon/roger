@@ -87,7 +87,10 @@ impl AppState {
             ServerEvent::ApprovalResolved(approval) => self.remove_approval(&approval.id),
             ServerEvent::SettingsUpdated(settings) => self.apply_app_settings(settings),
             ServerEvent::SystemComputeUpdated(compute) => self.apply_compute_snapshot(compute),
-            ServerEvent::WorkersUpdated(workers) => self.workers = workers,
+            ServerEvent::WorkersUpdated(workers) => {
+                self.workers = workers;
+                self.sync_worker_alert();
+            }
             ServerEvent::RepoIndexUpdated(index) => self.receive_repo_index(index),
             ServerEvent::SlackThreadUpdated(thread) => self.receive_slack_thread(thread),
             ServerEvent::BrowserScreenshot(screenshot) => self.receive_screenshot(screenshot),

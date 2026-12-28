@@ -738,6 +738,7 @@ impl AppState {
                 hub.sync_refused_non_loopback = true;
             }
         }
+        self.sync_worker_alert();
         self.bump_rev();
     }
 

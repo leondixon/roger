@@ -1078,30 +1078,38 @@ impl AppState {
     fn apply_worker_reply(&mut self, command: &WorkerCommand, reply: WorkerReply) {
         match reply {
             WorkerReply::Compute(compute) => self.apply_compute_snapshot(*compute),
-            WorkerReply::List(reply) => self.workers = reply.workers,
+            WorkerReply::List(reply) => {
+                self.workers = reply.workers;
+                self.sync_worker_alert();
+            }
             WorkerReply::Pair(worker) => {
                 self.set_success_toast(format!("Paired {}", worker.name));
                 upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
+                self.sync_worker_alert();
             }
             WorkerReply::Update(worker)
             | WorkerReply::Drain(worker)
             | WorkerReply::Upgrade(worker)
             | WorkerReply::Test(worker) => {
                 upsert_by_id(&mut self.workers, *worker, |worker| &worker.id);
+                self.sync_worker_alert();
             }
             WorkerReply::Delete(_) => {
                 if let WorkerCommand::Delete { id } = command {
                     self.workers.retain(|worker| worker.id != *id);
+                    self.sync_worker_alert();
                 }
             }
             WorkerReply::SyncConfig(reply) => {
                 if let Some(node) = reply.node {
                     upsert_by_id(&mut self.workers, node, |worker| &worker.id);
+                    self.sync_worker_alert();
                 }
             }
             WorkerReply::SyncAll(reply) => {
                 self.features.settings.worker_sync_results = reply.results;
                 self.workers = reply.workers;
+                self.sync_worker_alert();
             }
             WorkerReply::EvaluateRouting(_) => {
                 self.set_success_toast("Evaluating machine stack…".to_string());

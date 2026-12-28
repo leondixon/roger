@@ -32,7 +32,9 @@ pub use quick::{QuickEntry, QuickMessage};
 pub use reporter::InlineAlert;
 pub use restart::RestartState;
 pub use trust::TrustPrompt;
-pub use updates::{AppUpdatePill, WorkerAlertSeverity, WorkerMismatchAlert};
+pub use updates::{
+    AppUpdatePill, WorkerAlertSeverity, WorkerMismatchAlert, WORKER_ALERT_AUTO_MINIMIZE_MS,
+};
 use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -84,6 +86,8 @@ pub struct ShellState {
     seen_alerts: BTreeSet<InlineAlert>,
     #[serde(skip)]
     load: connection::Load,
+    #[serde(skip)]
+    worker_alert: updates::WorkerAlertTray,
     /// why: waits until every resumed thread has had time to report.
     resume_notice_at: Option<i64>,
     #[serde(skip)]
@@ -108,6 +112,10 @@ impl AppState {
             }
             ShellAction::HoldToast(id) => self.hold_toast(id, true),
             ShellAction::ReleaseToast(id) => self.hold_toast(id, false),
+            ShellAction::MinimizeWorkerAlert => self.minimize_worker_alert(),
+            ShellAction::ExpandWorkerAlert => self.expand_worker_alert(),
+            ShellAction::HoldWorkerAlert => self.hold_worker_alert(true),
+            ShellAction::ReleaseWorkerAlert => self.hold_worker_alert(false),
             ShellAction::Run(command) => return self.run_command(command),
             ShellAction::OpenSearch => self.open_search(),
             ShellAction::CloseSearch => self.features.shell.search = None,
@@ -254,6 +262,9 @@ impl AppState {
         focused: Option<&str>,
     ) -> Vec<UiAction> {
         let mut actions = self.toast_holds([hovered, focused]);
+        if let Some(action) = self.worker_alert_hold_action([hovered, focused]) {
+            actions.push(action);
+        }
         actions.extend(self.search_pointer_moved(hovered));
         actions
     }
