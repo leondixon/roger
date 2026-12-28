@@ -1,8 +1,8 @@
 use super::native::NativeRequest;
 use super::{AppUserEvent, RogerAppHandler, PULSE_INTERVAL, STREAM_COALESCE_INTERVAL};
 use roger_core::{
-    CanvasMode, InputEvent, KeyCode, Modifiers, Point, PointerButton, ShellAction, UiAction,
-    ViewMode,
+    CanvasMode, FrameOutput, HitRegion, InputEvent, KeyCode, LayerKind, Modifiers, Point,
+    PointerButton, Role, ShellAction, UiAction, ViewMode,
 };
 use roger_shell::{
     hide_macos_application, layout_macos_traffic_lights, macos_double_click_interval,
@@ -14,6 +14,9 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
+
+const TITLEBAR_DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const TITLEBAR_TRAFFIC_LIGHT_CLEARANCE: f32 = 76.0;
 
 impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppUserEvent) {
@@ -104,7 +107,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
             WindowEvent::CursorMoved { .. } => {
                 let at = self.input.pointer();
                 if let Some(origin) = self.titlebar_drag_origin {
-                    if (at.x - origin.x).hypot(at.y - origin.y) >= 2.0 {
+                    if (at.x - origin.x).hypot(at.y - origin.y) >= TITLEBAR_DOUBLE_CLICK_DISTANCE {
                         self.titlebar_drag_origin = None;
                         self.last_titlebar_click = None;
                         if self.input.ui.pressed_test_id.is_some() {
@@ -149,6 +152,15 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                         ..
                     }
                 );
+                let at = self.input.pointer();
+                if pressed && self.layout_dirty && self.last_viewport.width > 0.0 {
+                    self.layout_now(self.view_time());
+                }
+                let in_empty_titlebar = pressed
+                    && self.state.view_mode == ViewMode::Main
+                    && !self.state.settings_open
+                    && !self.state.setup_open
+                    && is_empty_titlebar_hit(&self.last_frame, at);
                 let handled = self.send_input(input);
                 if opens_menu && !handled {
                     self.native_requests.push(NativeRequest::ContextMenu);
@@ -157,13 +169,7 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
                 if !pressed {
                     return;
                 }
-                let at = self.input.pointer();
-                let in_titlebar_zone = self.state.view_mode == ViewMode::Main
-                    && (0.0..=44.0).contains(&at.y)
-                    && at.x >= 76.0
-                    && !self.state.settings_open
-                    && !self.state.setup_open;
-                if handled || !in_titlebar_zone {
+                if !in_empty_titlebar {
                     self.last_titlebar_click = None;
                     self.mark_dirty();
                     return;
@@ -356,6 +362,76 @@ impl ApplicationHandler<AppUserEvent> for RogerAppHandler {
     }
 }
 
+fn is_empty_titlebar_hit(frame: &FrameOutput, at: Point) -> bool {
+    if at.x < TITLEBAR_TRAFFIC_LIGHT_CLEARANCE {
+        return false;
+    }
+    if frame
+        .interaction
+        .layers
+        .iter()
+        .any(|layer| matches!(layer.kind, LayerKind::Modal | LayerKind::Popover))
+    {
+        return false;
+    }
+    let Some(bar) = frame.hit_regions.iter().rev().find(|region| {
+        matches!(
+            region.test_id.as_deref(),
+            Some("titlebar" | "inspector-header")
+        )
+    }) else {
+        return false;
+    };
+    if !bar.bounds.contains(at) {
+        return false;
+    }
+    !frame
+        .hit_regions
+        .iter()
+        .filter(|region| region.bounds.contains(at))
+        .any(|region| is_interactive_titlebar_region(frame, region))
+}
+
+fn is_interactive_titlebar_region(frame: &FrameOutput, region: &HitRegion) -> bool {
+    if region.action.is_some() || region.focusable {
+        return true;
+    }
+    if region
+        .test_id
+        .as_deref()
+        .is_some_and(|id| id == "dev-capture-pill" || id == "toast-stack")
+    {
+        return true;
+    }
+    if frame.ui_tree.get(region.node_id).is_some_and(|node| {
+        matches!(
+            node.role,
+            Role::Button
+                | Role::Tab
+                | Role::TextBox
+                | Role::Switch
+                | Role::MenuItem
+                | Role::CheckBox
+        )
+    }) {
+        return true;
+    }
+    if frame
+        .interaction
+        .text_regions
+        .iter()
+        .any(|text| text.span.contains(region.node_id))
+    {
+        return true;
+    }
+    frame.interaction.gestures.iter().any(|gesture| {
+        gesture.span.contains(region.node_id)
+            && (gesture.gestures.on_double_click.is_some()
+                || gesture.gestures.on_shift_click.is_some()
+                || gesture.gestures.drag.is_some())
+    })
+}
+
 fn is_titlebar_double_click(
     last_click: Option<(Instant, Point)>,
     now: Instant,
@@ -366,7 +442,7 @@ fn is_titlebar_double_click(
         return false;
     };
     now.saturating_duration_since(prev_time) <= interval
-        && (pos.x - prev_pos.x).hypot(pos.y - prev_pos.y) <= 5.0
+        && (pos.x - prev_pos.x).hypot(pos.y - prev_pos.y) <= TITLEBAR_DOUBLE_CLICK_DISTANCE
 }
 
 fn button_navigation(button: MouseButton) -> Option<ShellAction> {
@@ -417,5 +493,102 @@ mod tests {
             Point::new(235.0, 20.0),
             interval,
         ));
+    }
+
+    #[test]
+    fn titlebar_hit_allows_empty_bar_and_blocks_controls_and_modals() {
+        use roger_core::{CaptureState, CaptureStatus, NativeEvent, Size, ThemeMode, AccentName};
+
+        let render = |state: &roger_state::AppState| {
+            let tokens = roger_tokens::TokenStore::embedded()
+                .resolve(ThemeMode::Dark, AccentName::Indigo);
+            let fonts = roger_text::FontEngine::new();
+            let ui = roger_kit::Interaction::default();
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+        let center_of = |frame: &FrameOutput, id: &str| {
+            let bounds = frame.ui_tree.find_by_test_id(id).unwrap().bounds;
+            Point::new(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5)
+        };
+
+        let mut state = roger_state::AppState::demo();
+        state.dev_mode = true;
+        state.canvas_mode = CanvasMode::Orbit25;
+        let frame = render(&state);
+        assert!(is_empty_titlebar_hit(&frame, Point::new(500.0, 22.0)));
+        assert!(!is_empty_titlebar_hit(&frame, Point::new(30.0, 22.0)));
+        assert!(!is_empty_titlebar_hit(&frame, Point::new(500.0, 80.0)));
+        assert!(!is_empty_titlebar_hit(&frame, center_of(&frame, "dev-capture-pill")));
+        assert!(!is_empty_titlebar_hit(&frame, center_of(&frame, "dev-capture-screenshot")));
+        assert!(!is_empty_titlebar_hit(&frame, center_of(&frame, "dev-capture-record")));
+
+        state.apply_native_event(NativeEvent::Capture(CaptureStatus {
+            state: CaptureState::Encoding,
+            started_at_ms: None,
+            max_duration_secs: 60,
+        }));
+        let encoding_frame = render(&state);
+        assert!(!is_empty_titlebar_hit(
+            &encoding_frame,
+            center_of(&encoding_frame, "dev-capture-screenshot")
+        ));
+        assert!(!is_empty_titlebar_hit(
+            &encoding_frame,
+            center_of(&encoding_frame, "dev-capture-record")
+        ));
+
+        state.apply_native_event(NativeEvent::Capture(CaptureStatus::default()));
+        let mut settings_state = state.clone();
+        settings_state.settings_open = true;
+        assert!(!is_empty_titlebar_hit(&render(&settings_state), Point::new(500.0, 22.0)));
+
+        let mut inspector_state = state;
+        inspector_state.inspector_task_id = Some(inspector_state.tasks[0].id.clone());
+        let inspector_frame = render(&inspector_state);
+        assert!(!is_empty_titlebar_hit(
+            &inspector_frame,
+            center_of(&inspector_frame, "inspector-close")
+        ));
+        assert!(!is_empty_titlebar_hit(
+            &inspector_frame,
+            center_of(&inspector_frame, "inspector-tab-activity")
+        ));
+        assert!(!is_empty_titlebar_hit(
+            &inspector_frame,
+            center_of(&inspector_frame, "dev-capture-pill")
+        ));
+        let header_bounds = inspector_frame
+            .ui_tree
+            .find_by_test_id("inspector-header")
+            .unwrap()
+            .bounds;
+        let tab_bounds = inspector_frame
+            .ui_tree
+            .find_by_test_id("inspector-tab-activity")
+            .unwrap()
+            .bounds;
+        let y = header_bounds.y + header_bounds.height * 0.5;
+        let empty_x = (tab_bounds.right() as i32..header_bounds.right() as i32)
+            .step_by(8)
+            .map(|x| x as f32)
+            .find(|&x| {
+                let pt = Point::new(x, y);
+                !inspector_frame
+                    .hit_regions
+                    .iter()
+                    .filter(|r| r.bounds.contains(pt))
+                    .any(|r| is_interactive_titlebar_region(&inspector_frame, r))
+            })
+            .expect("expected empty area in inspector-header");
+        assert!(is_empty_titlebar_hit(&inspector_frame, Point::new(empty_x, y)));
     }
 }

@@ -184,11 +184,18 @@ pub fn macos_double_click_interval() -> Duration {
 
 #[cfg(target_os = "macos")]
 pub fn perform_macos_titlebar_double_click(window: &winit::window::Window) {
+    use objc2_app_kit::NSWindowStyleMask;
     use objc2_foundation::{ns_string, NSUserDefaults};
 
     let Ok(ns_window) = nswindow_from_winit(window) else {
         return;
     };
+    if ns_window
+        .styleMask()
+        .contains(NSWindowStyleMask::FullScreen)
+    {
+        return;
+    }
     let defaults = NSUserDefaults::standardUserDefaults();
     let action = defaults.stringForKey(ns_string!("AppleActionOnDoubleClick"));
     if let Some(action) = action {
@@ -200,7 +207,7 @@ pub fn perform_macos_titlebar_double_click(window: &winit::window::Window) {
             return;
         }
     }
-    ns_window.performZoom(None);
+    window.set_maximized(!window.is_maximized());
     position_traffic_lights_on_nswindow(&ns_window);
 }
 
