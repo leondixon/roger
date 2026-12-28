@@ -8864,6 +8864,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    const FOREIGN_ARCH: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+
+    fn foreign_linux_target() -> String {
+        format!("{FOREIGN_ARCH}-unknown-linux-gnu")
+    }
+
     #[tokio::test]
     async fn cross_target_missing_linux_build_marks_unsupported_with_message() {
         let (state, dir) =
@@ -8885,8 +8895,8 @@ mod tests {
             Some(true),
         );
         hb.os = "linux".to_string();
-        hb.arch = "x86_64".to_string();
-        hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+        hb.arch = FOREIGN_ARCH.to_string();
+        hb.target = Some(foreign_linux_target());
 
         state
             .workers
@@ -8895,10 +8905,10 @@ mod tests {
 
         let rec = state.db.get_worker_node("node_linux").unwrap().unwrap();
         assert_eq!(rec.capabilities.os.as_deref(), Some("linux"));
-        assert_eq!(rec.capabilities.arch.as_deref(), Some("x86_64"));
+        assert_eq!(rec.capabilities.arch.as_deref(), Some(FOREIGN_ARCH));
         assert_eq!(
             rec.capabilities.target.as_deref(),
-            Some("x86_64-unknown-linux-gnu")
+            Some(foreign_linux_target().as_str())
         );
 
         let view = state.workers.view_for_record(&state, rec.clone());
@@ -10410,14 +10420,14 @@ for raw in sys.stdin:
             Some(true),
         );
         stale_hb.os = "linux".to_string();
-        stale_hb.arch = "x86_64".to_string();
-        stale_hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+        stale_hb.arch = FOREIGN_ARCH.to_string();
+        stale_hb.target = Some(foreign_linux_target());
         stale_hb.worker_version = "0.0.1".to_string();
         stale_hb.commit = Some("00001111".to_string());
         stale_hb.can_git_update = Some(true);
         stale_hb.capabilities.os = Some("linux".to_string());
-        stale_hb.capabilities.arch = Some("x86_64".to_string());
-        stale_hb.capabilities.target = Some("x86_64-unknown-linux-gnu".to_string());
+        stale_hb.capabilities.arch = Some(FOREIGN_ARCH.to_string());
+        stale_hb.capabilities.target = Some(foreign_linux_target());
         stale_hb.capabilities.worker_version = Some("0.0.1".to_string());
         stale_hb.capabilities.commit = Some("00001111".to_string());
         stale_hb.capabilities.commit_epoch = Some(1_600_000_000);
@@ -10441,14 +10451,14 @@ for raw in sys.stdin:
             Some(true),
         );
         updated_hb.os = "linux".to_string();
-        updated_hb.arch = "x86_64".to_string();
-        updated_hb.target = Some("x86_64-unknown-linux-gnu".to_string());
+        updated_hb.arch = FOREIGN_ARCH.to_string();
+        updated_hb.target = Some(foreign_linux_target());
         updated_hb.worker_version = hub.version.clone();
         updated_hb.commit = hub.commit.clone();
         updated_hb.can_git_update = Some(true);
         updated_hb.capabilities.os = Some("linux".to_string());
-        updated_hb.capabilities.arch = Some("x86_64".to_string());
-        updated_hb.capabilities.target = Some("x86_64-unknown-linux-gnu".to_string());
+        updated_hb.capabilities.arch = Some(FOREIGN_ARCH.to_string());
+        updated_hb.capabilities.target = Some(foreign_linux_target());
         updated_hb.capabilities.worker_version = Some(hub.version);
         updated_hb.capabilities.commit = hub.commit;
         updated_hb.capabilities.can_git_update = Some(true);
