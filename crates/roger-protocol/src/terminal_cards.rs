@@ -69,6 +69,10 @@ pub struct TerminalCard {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed_over_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed_keys: Vec<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -117,8 +121,17 @@ pub struct CloseTerminalCardReq {
     pub outcome: TerminalCardCloseOutcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandOverTerminalEnvReq {
     pub name: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for HandOverTerminalEnvReq {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandOverTerminalEnvReq")
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
 }

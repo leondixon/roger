@@ -193,6 +193,7 @@ impl WorkerServerState {
         let mcp = McpRegistry::open(&cfg.data_dir)?;
         let initial_settings = db.get_settings().unwrap_or_default();
         crate::runtime::build_slots::install(&cfg.data_dir, &initial_settings);
+        crate::vault::drops::DropFileStore::new(&cfg.data_dir).shred_leftover_handovers();
         let session_tokens = SessionTokenStore::new();
         let events = EventHub::new();
         let compute = Arc::new(ComputeMonitor::new());

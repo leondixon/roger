@@ -1,4 +1,5 @@
 use crate::vault::validate_vault_key;
+use roger_runtime::acp_transport::validate_runtime_env_name;
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,6 +10,9 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const DROP_ROOT_DIR: &str = "vault-drops";
+pub const KEY_FILE_ENV_PREFIX: &str = "ROGER_KEY_FILE_";
+pub const KEYS_DONE_ENV: &str = "ROGER_KEYS_DONE";
+pub const HANDOVER_DROP_PREFIX: &str = "handover_";
 const MAX_DROP_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,6 +157,28 @@ impl DropFileStore {
         shred_directory(&task_dir)
     }
 
+    pub fn shred_leftover_handovers(&self) {
+        let Ok(tasks) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for file in tasks
+            .flatten()
+            .filter_map(|task| fs::read_dir(task.path()).ok())
+            .flat_map(|files| files.flatten())
+        {
+            if !file
+                .file_name()
+                .to_string_lossy()
+                .starts_with(HANDOVER_DROP_PREFIX)
+            {
+                continue;
+            }
+            if let Err(err) = shred_file(&file.path()) {
+                eprintln!("[vault-drops] could not shred a leftover hand-over: {err}");
+            }
+        }
+    }
+
     pub fn sweep_orphan_drops(&self, active_task_ids: &HashSet<String>) -> usize {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return 0;
@@ -264,69 +290,62 @@ pub fn parse_drop_payload(
     if trimmed.is_empty() {
         return Err("Drop-file is empty".to_string());
     }
+    let target = explicit_key.map(validate_runtime_env_name).transpose()?;
+    let named = named_payload(trimmed, target.as_deref());
+    let (key, value) = match (named, target) {
+        (Some((name, value)), None) => (validate_vault_key(&name)?, value),
+        (Some((name, value)), Some(target)) if name == target => (target, value),
+        // why: a raw base64 value can look like `NAME=`, so any other name means the text is the value.
+        (_, Some(target)) => (target, trimmed.to_string()),
+        (None, None) => {
+            return Err(
+                "Could not parse drop-file: expected KEY=value, JSON object, or pass `key` for raw value mode"
+                    .to_string(),
+            )
+        }
+    };
+    if value.is_empty() {
+        return Err("Drop-file secret value is empty".to_string());
+    }
+    Ok((key, value))
+}
 
+fn named_payload(trimmed: &str, target: Option<&str>) -> Option<(String, String)> {
     if trimmed.starts_with('{') {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
             if let (Some(Value::String(k)), Some(Value::String(v))) =
                 (map.get("key"), map.get("value"))
             {
-                let key = validate_vault_key(k)?;
-                if v.is_empty() {
-                    return Err("Drop-file secret value is empty".to_string());
-                }
-                return Ok((key, v.clone()));
+                return Some((k.trim().to_string(), v.clone()));
+            }
+            if let Some((name, Value::String(v))) =
+                target.and_then(|name| Some((name, map.get(name)?)))
+            {
+                return Some((name.to_string(), v.clone()));
             }
             if map.len() == 1 {
                 if let Some((k, Value::String(v))) = map.iter().next() {
-                    let key = validate_vault_key(k)?;
-                    if v.is_empty() {
-                        return Err("Drop-file secret value is empty".to_string());
-                    }
-                    return Ok((key, v.clone()));
-                }
-            }
-            if let Some(target) = explicit_key {
-                let target_key = validate_vault_key(target)?;
-                if let Some(Value::String(v)) = map.get(&target_key) {
-                    if v.is_empty() {
-                        return Err("Drop-file secret value is empty".to_string());
-                    }
-                    return Ok((target_key, v.clone()));
+                    return Some((k.trim().to_string(), v.clone()));
                 }
             }
         }
     }
 
-    let dotenv_lines: Vec<&str> = trimmed
+    let mut lines = trimmed
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    if dotenv_lines.len() == 1 {
-        let line = dotenv_lines[0]
-            .strip_prefix("export ")
-            .unwrap_or(dotenv_lines[0])
-            .trim();
-        if let Some((lhs, rhs)) = line.split_once('=') {
-            if let Ok(key) = validate_vault_key(lhs) {
-                let value = unquote_dotenv_value(rhs.trim());
-                if value.is_empty() {
-                    return Err("Drop-file secret value is empty".to_string());
-                }
-                return Ok((key, value));
-            }
-        }
-    }
-
-    if let Some(target) = explicit_key {
-        let key = validate_vault_key(target)?;
-        return Ok((key, trimmed.to_string()));
-    }
-
-    Err(
-        "Could not parse drop-file: expected KEY=value, JSON object, or pass `key` for raw value mode"
-            .to_string(),
-    )
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return None;
+    };
+    let (name, value) = line
+        .strip_prefix("export ")
+        .unwrap_or(line)
+        .trim()
+        .split_once('=')?;
+    let name = name.trim();
+    (target == Some(name) || validate_vault_key(name).is_ok())
+        .then(|| (name.to_string(), unquote_dotenv_value(value.trim())))
 }
 
 fn unquote_dotenv_value(raw: &str) -> String {

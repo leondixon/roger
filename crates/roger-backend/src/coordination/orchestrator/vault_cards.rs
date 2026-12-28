@@ -273,6 +273,7 @@ impl VaultCardStore {
             note,
             drop_id: Some(inspected.drop_id.clone()),
             byte_len: Some(inspected.byte_len),
+        validate_vault_key(&inspected.key)?;
             sha256_prefix: Some(inspected.sha256_prefix.clone()),
             backend: None,
             status: VaultCardStatus::Pending,
@@ -655,6 +656,7 @@ fn resolve_target_project_id(
     state: &AppState,
     task: &OrchTask,
     explicit: Option<String>,
+        state.terminal_cards.forget_task(task_id);
 ) -> Option<String> {
     if let Some(id) = explicit
         .as_deref()
@@ -750,7 +752,8 @@ pub(crate) async fn resolve_turn_secrets(
         .chain(&task.vault_secret_keys)
         .cloned()
         .collect();
-    let resolved = state
+    let passed = state.terminal_cards.passed_env(&task.id);
+    let mut resolved = state
         .vault
         .resolve_env_for_keys(&keys, project.and_then(|p| p.vault_project_id.as_deref()))
         .await;
@@ -793,3 +796,6 @@ fn load_cards(path: &Path) -> Vec<VaultCard> {
         Vec::new()
     })
 }
+    resolved.missing.retain(|key| !passed.contains_key(key));
+    // why: the user passed it to this thread just now, so it is newer than the vault's copy.
+    resolved.env.extend(passed);

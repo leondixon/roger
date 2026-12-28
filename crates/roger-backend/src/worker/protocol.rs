@@ -1044,6 +1044,8 @@ pub struct WorkerCreateTerminalReq {
     pub cols: u16,
     #[serde(default = "default_terminal_rows")]
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub key_files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1094,47 +1096,7 @@ pub struct WorkerSetRuntimeEnvResp {
     pub name: String,
 }
 
-pub fn validate_runtime_env_name(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("Environment variable name must be 1 to 128 characters".to_string());
-    }
-    let mut chars = trimmed.chars();
-    let Some(first) = chars.next() else {
-        return Err("Environment variable name is required".to_string());
-    };
-    if !(first.is_ascii_uppercase() || first == '_')
-        || !chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    {
-        return Err(
-            "Environment variable name must use uppercase letters, digits, and underscores"
-                .to_string(),
-        );
-    }
-    const FORBIDDEN_PREFIXES: &[&str] = &["ROGER_", "LD_", "DYLD_"];
-    const FORBIDDEN_NAMES: &[&str] = &[
-        "PATH",
-        "HOME",
-        "USER",
-        "SHELL",
-        "IFS",
-        "ENV",
-        "BASH_ENV",
-        "ZDOTDIR",
-        "PYTHONPATH",
-        "NODE_OPTIONS",
-        "RUBYOPT",
-        "PERL5OPT",
-    ];
-    if FORBIDDEN_PREFIXES.iter().any(|p| trimmed.starts_with(p))
-        || FORBIDDEN_NAMES.contains(&trimmed)
-    {
-        return Err(format!(
-            "Environment variable '{trimmed}' cannot be set from a terminal card"
-        ));
-    }
-    Ok(trimmed.to_string())
-}
+pub use roger_runtime::acp_transport::validate_runtime_env_name;
 
 pub fn is_encrypted_or_local_worker_url(raw: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {

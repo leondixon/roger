@@ -681,7 +681,7 @@ impl TerminalManager {
         self.create_session_with_env(req, &[]).await
     }
 
-    async fn create_session_with_env(
+    pub(crate) async fn create_session_with_env(
         &self,
         req: CreateTerminalReq,
         extra_env: &[(&str, &str)],

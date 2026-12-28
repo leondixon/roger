@@ -266,6 +266,8 @@ fn env_stripping_and_key_denylist_protect_vault_credentials() {
         "PATH",
         "LD_PRELOAD",
         "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "BASH_ENV",
         "lowercase_key",
         "BAD-KEY",
     ] {

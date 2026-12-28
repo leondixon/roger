@@ -238,13 +238,14 @@ fn worker_pair_open_tool() -> ToolDef {
 fn terminal_open_tool() -> ToolDef {
     ToolDef::new(
         "terminal_open",
-        "Open an interactive Terminal Card in the user's Card Deck so the user can sign in, run interactive CLI auth, or hand over an environment variable on this Mac or a paired worker. The user must click Start; the terminal never runs automatically. Prefer non-browser flags like `--no-launch-browser` when suggesting a command, and never pass secrets or tokens in `command`.",
+        "Open an interactive Terminal Card in the user's Card Deck when the user must run something or sign in on this Mac or a paired worker. For an API key or token the user already has, use vault_request_secret instead. If the command produces a value you need, such as a session key, name it in `keys` and have the command write it to `$ROGER_KEY_FILE_<NAME>`: Roger passes it to this thread only and resumes you, and you never see it. The user must click Start; the terminal never runs automatically. Prefer non-browser flags like `--no-launch-browser` when suggesting a command, and never pass secrets or tokens in `command`.",
         json!({
             "type": "object",
             "properties": {
                 "machine": { "type": "string", "description": "Optional target machine: 'local', a paired worker name, or a worker node id. Defaults to where this thread runs." },
                 "reason": { "type": "string", "description": "Short one-line reason shown to the user on the card." },
-                "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." }
+                "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." },
+                "keys": { "type": "array", "items": { "type": "string" }, "description": "Optional environment variable names the command will produce, e.g. ['BW_SESSION'] with command `bw login --raw > \"$ROGER_KEY_FILE_BW_SESSION\"`. If the command fails, nothing is passed. Set for this thread until Roger restarts." }
             },
             "required": ["reason"],
             "additionalProperties": false
