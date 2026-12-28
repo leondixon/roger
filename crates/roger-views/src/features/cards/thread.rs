@@ -1,5 +1,7 @@
 use super::model_flag;
-use super::shell::{body, footer, head, heading, markdown, prose, CardButton};
+use super::shell::{
+    body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
+};
 use crate::features::status_chips::relations_strip;
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
@@ -161,6 +163,7 @@ pub fn build_thread_card(
                 ),
             );
         }
+        content = content.children(checkout_progress_section(ctx, task));
     }
 
     let summary = task.latest_summary.trim();
@@ -257,4 +260,213 @@ pub fn build_thread_card(
         .child(content)
         .child(divider(tokens))
         .child(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render_view_with;
+    use roger_core::{AccentName, CanvasMode, Size, ThemeMode, UiAction, ViewMode};
+    use roger_kit::Interaction;
+    use roger_protocol::{
+        CheckoutFailure, CheckoutState, OrchEvent, OrchTask, OrchTaskStatus, Project, ServerEvent,
+        WorkspaceRepo,
+    };
+    use roger_state::{AppState, ConnectionStatus};
+    use roger_text::FontEngine;
+    use roger_tokens::TokenBundle;
+
+    #[test]
+    fn queued_and_failed_cards_render_checkout_progress_and_recovery_actions() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+        state.projects = vec![Project {
+            id: "ws-1".to_string(),
+            name: "Platform".to_string(),
+            repos: vec![
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r1".to_string(),
+                    github_repo: Some("acme/web".to_string()),
+                    is_main: true,
+                    ..Default::default()
+                },
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r2".to_string(),
+                    github_repo: Some("acme/api".to_string()),
+                    is_main: false,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+
+        let mut task = OrchTask {
+            id: "task-1".to_string(),
+            title: "Add pagination".to_string(),
+            status: OrchTaskStatus::Queued,
+            project_id: Some("ws-1".to_string()),
+            node_id: None,
+            ..Default::default()
+        };
+        state.tasks.push(task.clone());
+        state.thread_card_task_id = Some(task.id.clone());
+
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r1".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Ready {
+                    path: "/tmp/web".to_string(),
+                    reused: true,
+                },
+            },
+        ));
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r2".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Cloning {
+                    phase: "Receiving objects".to_string(),
+                    percent: Some(64),
+                },
+            },
+        ));
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let ui = Interaction::default();
+
+        let cloning_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(cloning_frame
+            .ui_tree
+            .find_by_test_id("thread-checkout-progress")
+            .is_some());
+        assert_eq!(
+            cloning_frame
+                .ui_tree
+                .find_by_test_id("checkout-status-r1")
+                .expect("r1 status")
+                .label,
+            "Ready"
+        );
+        assert_eq!(
+            cloning_frame
+                .ui_tree
+                .find_by_test_id("checkout-progress-r1")
+                .expect("r1 progress")
+                .label,
+            "100%"
+        );
+        assert_eq!(
+            cloning_frame
+                .ui_tree
+                .find_by_test_id("checkout-status-r2")
+                .expect("r2 status")
+                .label,
+            "Receiving objects, 64%"
+        );
+        assert_eq!(
+            cloning_frame
+                .ui_tree
+                .find_by_test_id("checkout-progress-r2")
+                .expect("r2 progress")
+                .label,
+            "64%"
+        );
+
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r2".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Failed {
+                    reason: CheckoutFailure::NoAccess,
+                    message: "Repository access denied".to_string(),
+                },
+            },
+        ));
+        let no_access_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert_eq!(
+            no_access_frame
+                .ui_tree
+                .find_by_test_id("checkout-error-message")
+                .expect("error message")
+                .label,
+            "Repository access denied"
+        );
+        assert_eq!(
+            no_access_frame
+                .ui_tree
+                .find_by_test_id("checkout-sign-in-gh")
+                .expect("sign in button")
+                .label,
+            "Sign in on this Mac"
+        );
+        assert_eq!(
+            no_access_frame
+                .ui_tree
+                .find_by_test_id("checkout-retry")
+                .expect("retry button")
+                .label,
+            "Try again"
+        );
+
+        task.status = OrchTaskStatus::Failed;
+        task.error = Some("Checkout failed".to_string());
+        state.apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskUpdated {
+            task,
+        }));
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r2".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Failed {
+                    reason: CheckoutFailure::FolderBlocked,
+                    message: "Target folder is not empty".to_string(),
+                },
+            },
+        ));
+        let blocked_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(blocked_frame
+            .ui_tree
+            .find_by_test_id("checkout-sign-in-gh")
+            .is_none());
+        assert_eq!(
+            blocked_frame
+                .ui_tree
+                .find_by_test_id("checkout-retry")
+                .expect("clone again button")
+                .label,
+            "Clone again"
+        );
+    }
 }

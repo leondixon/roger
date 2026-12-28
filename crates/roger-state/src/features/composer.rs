@@ -11,15 +11,16 @@ use crate::logic::threads::thread_context::{build_reply_card_followup_prompt, Pe
 use crate::{AppState, BackendEffect};
 use roger_core::{AnchorTo, ComposerAction, LinearAction, NativeAction, UiAction, UiCommand};
 use roger_protocol::{
-    AutonomyMode, AttachedContextItem, Attachment, ChatCommand, LinearCommand,
-    LinearIssue, LoopMode, OrchLoopConfig, SendChatMessageBody,
-    StreamCommand, StreamTarget, NO_REPO_PROJECT_ID,
+    AttachedContextItem, Attachment, AutonomyMode, ChatCommand, CheckoutState, LinearCommand,
+    LinearIssue, LoopMode, OrchLoopConfig, Project, SendChatMessageBody, StreamCommand,
+    StreamTarget, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const LAUNCHER_DRAFT: &str = "launcher";
+pub const LAUNCHER_REPO_FIELD: &str = "launcher-repo-id";
 pub const LOOP_POPOVER: &str = "loop-popover";
 pub const LOOP_TOGGLE: &str = "launcher-loop";
 pub const LOOP_COMMAND_FIELD: &str = "loop-verify-command";
@@ -90,6 +91,8 @@ pub struct Outgoing {
     pub draft: String,
     pub extras: DraftExtras,
     pub node_id: Option<String>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
     pub accepted: bool,
 }
 
@@ -100,6 +103,9 @@ pub struct ComposerState {
     pub extras: HashMap<String, DraftExtras>,
     pub loop_config: Option<OrchLoopConfig>,
     pub node_id: Option<String>,
+    pub selected_repo: Option<(String, String)>,
+    #[serde(skip)]
+    pub repo_checkouts: HashMap<(String, String), CheckoutState>,
     pub reply_card_id: Option<String>,
     pub queue: Vec<Outgoing>,
     pub(crate) sending: Option<Outgoing>,
@@ -426,6 +432,7 @@ impl AppState {
             .remove(LAUNCHER_DRAFT)
             .unwrap_or_default();
         let checking = extras.context.iter().any(|item| item.kind == "thread");
+        let repo_id = self.selected_launcher_repo_id();
         let composer = &mut self.features.composer;
         composer.echo = Some(launch_echo(&draft, &extras, checking));
         composer.loop_config = None;
@@ -439,16 +446,28 @@ impl AppState {
         };
         self.autonomous_mode = false;
         self.turbo_mode = false;
-        self.dispatch_turn(turn, content, draft, extras, node_id)
+        self.dispatch_turn_with_repo(turn, content, draft, extras, node_id, repo_id)
     }
 
     pub(crate) fn dispatch_turn(
+        &mut self,
+        turn: PendingReplyTurn,
+        content: String,
+        draft: String,
+        extras: DraftExtras,
+        node_id: Option<String>,
+    ) -> Option<BackendEffect> {
+        self.dispatch_turn_with_repo(turn, content, draft, extras, node_id, None)
+    }
+
+    fn dispatch_turn_with_repo(
         &mut self,
         mut turn: PendingReplyTurn,
         content: String,
         draft: String,
         extras: DraftExtras,
         node_id: Option<String>,
+        repo_id: Option<String>,
     ) -> Option<BackendEffect> {
         let composer = &mut self.features.composer;
         composer.last_id += 1;
@@ -459,6 +478,7 @@ impl AppState {
             draft,
             extras,
             node_id,
+            repo_id,
             accepted: false,
         };
         composer.turns.push(turn);
@@ -487,7 +507,7 @@ impl AppState {
                 attachments: message.extras.ready_files(),
                 context_items: message.extras.context.clone(),
                 requested_node_id: message.node_id.clone(),
-                repo_id: None,
+                repo_id: message.repo_id.clone(),
             },
         };
         self.features.composer.failed = None;
@@ -599,6 +619,15 @@ impl AppState {
     }
 
     pub(crate) fn composer_typed(&mut self, id: &str, after: String) -> String {
+        if id == LAUNCHER_REPO_FIELD {
+            let project_id = self.selected_launcher_project().map(|p| p.id.clone());
+            let repo_id = after.trim().to_string();
+            self.features.composer.selected_repo = match (project_id, repo_id.is_empty()) {
+                (Some(pid), false) => Some((pid, repo_id)),
+                _ => None,
+            };
+            return after;
+        }
         let Some(before) = self.composer_text_of(id) else {
             return after;
         };
@@ -655,6 +684,36 @@ impl AppState {
     pub fn launcher_project_id(&self) -> Option<String> {
         let chosen = self.selected_project.as_deref()?;
         (chosen != NO_REPO_PROJECT_ID).then(|| chosen.to_string())
+    }
+
+    pub fn selected_launcher_project(&self) -> Option<&Project> {
+        let chosen = self.selected_project.as_deref()?;
+        if chosen == NO_REPO_PROJECT_ID {
+            return None;
+        }
+        self.projects
+            .iter()
+            .find(|p| p.id == chosen || p.name.eq_ignore_ascii_case(chosen))
+    }
+
+    pub fn selected_launcher_repo_id(&self) -> Option<String> {
+        let project = self.selected_launcher_project()?;
+        if project.repos.len() <= 1 {
+            return None;
+        }
+        if let Some((pid, rid)) = &self.features.composer.selected_repo {
+            if pid == &project.id && project.repo_by_id(rid).is_some() {
+                return Some(rid.clone());
+            }
+        }
+        project.main_repo().map(|repo| repo.repo_id.clone())
+    }
+
+    pub fn repo_checkout_state(&self, repo_id: &str, node_id: &str) -> Option<&CheckoutState> {
+        self.features
+            .composer
+            .repo_checkouts
+            .get(&(repo_id.to_string(), node_id.to_string()))
     }
 
     fn mention_pasted_links(&mut self, id: &str, text: String) -> String {
@@ -901,4 +960,141 @@ fn inserted_range(before: &str, after: &str) -> std::ops::Range<usize> {
         .map(|(c, _)| c.len_utf8())
         .sum();
     start..after.len() - kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ConnectionStatus;
+    use roger_protocol::{
+        Chat, CheckoutFailure, OrchEvent, ServerEvent, WorkspaceRepo,
+    };
+
+    fn multi_repo_project(id: &str, name: &str, repos: &[(&str, &str, bool)]) -> Project {
+        Project {
+            id: id.to_string(),
+            name: name.to_string(),
+            repos: repos
+                .iter()
+                .map(|(repo_id, github_repo, is_main)| WorkspaceRepo {
+                    project_id: id.to_string(),
+                    repo_id: (*repo_id).to_string(),
+                    github_repo: Some((*github_repo).to_string()),
+                    is_main: *is_main,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn repo_checkout_updated_tracks_state_by_repo_and_node() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r1".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Cloning {
+                    phase: "Receiving objects".to_string(),
+                    percent: Some(42),
+                },
+            },
+        ));
+        assert_eq!(
+            state.repo_checkout_state("r1", "local"),
+            Some(&CheckoutState::Cloning {
+                phase: "Receiving objects".to_string(),
+                percent: Some(42),
+            })
+        );
+        assert_eq!(state.repo_checkout_state("r1", "worker-1"), None);
+
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r1".to_string(),
+                node_id: "local".to_string(),
+                state: CheckoutState::Ready {
+                    path: "/tmp/web".to_string(),
+                    reused: false,
+                },
+            },
+        ));
+        assert_eq!(
+            state.repo_checkout_state("r1", "local"),
+            Some(&CheckoutState::Ready {
+                path: "/tmp/web".to_string(),
+                reused: false,
+            })
+        );
+
+        state.apply_server_event(ServerEvent::OrchestratorEvent(
+            OrchEvent::RepoCheckoutUpdated {
+                repo_id: "r2".to_string(),
+                node_id: "worker-1".to_string(),
+                state: CheckoutState::Failed {
+                    reason: CheckoutFailure::NoAccess,
+                    message: "Permission denied".to_string(),
+                },
+            },
+        ));
+        assert_eq!(
+            state.repo_checkout_state("r2", "worker-1"),
+            Some(&CheckoutState::Failed {
+                reason: CheckoutFailure::NoAccess,
+                message: "Permission denied".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn multi_repo_workspace_defaults_to_main_resets_on_switch_and_sends_repo_id() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.chat = Some(Chat {
+            id: "orch-chat".to_string(),
+            is_orchestrator: true,
+            ..Default::default()
+        });
+        state.projects = vec![
+            multi_repo_project(
+                "ws-1",
+                "Platform",
+                &[("r1", "acme/web", true), ("r2", "acme/api", false)],
+            ),
+            multi_repo_project(
+                "ws-2",
+                "Mobile",
+                &[("r3", "acme/ios", true), ("r4", "acme/android", false)],
+            ),
+            multi_repo_project("ws-single", "Solo", &[("r5", "acme/solo", true)]),
+        ];
+
+        state.apply_action(UiAction::SelectProject(Some("ws-1".to_string())));
+        assert_eq!(state.selected_launcher_repo_id().as_deref(), Some("r1"));
+
+        state.apply_action(UiAction::InputChanged {
+            id: LAUNCHER_REPO_FIELD.to_string(),
+            text: "r2".to_string(),
+        });
+        assert_eq!(state.selected_launcher_repo_id().as_deref(), Some("r2"));
+
+        state.composer_text = "Fix API pagination".to_string();
+        let effect = state.apply_action(UiAction::SubmitComposer);
+        match effect {
+            Some(BackendEffect::Stream(cmd)) => match *cmd {
+                StreamCommand::Orchestrator { body, .. } => {
+                    assert_eq!(body.repo_id.as_deref(), Some("r2"));
+                }
+                other => panic!("expected Orchestrator stream, got {other:?}"),
+            },
+            other => panic!("expected Stream with repo_id, got {other:?}"),
+        }
+
+        state.apply_action(UiAction::SelectProject(Some("ws-2".to_string())));
+        assert_eq!(state.selected_launcher_repo_id().as_deref(), Some("r3"));
+
+        state.apply_action(UiAction::SelectProject(Some("ws-single".to_string())));
+        assert_eq!(state.selected_launcher_repo_id(), None);
+    }
 }

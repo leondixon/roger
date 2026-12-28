@@ -14,11 +14,11 @@ use roger_layout::{
 };
 use roger_protocol::{
     AutonomyMode, GithubDiscoveryState, LoopMode, Project, ProjectCommand, SettingsCommand,
-    WorkerNodeStatus, NO_REPO_PROJECT_ID,
+    WorkerNodeStatus, WorkspaceRepo, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::composer::{
-    LAUNCHER_DRAFT, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER, LOOP_TIMEOUT_FIELD,
-    LOOP_TOGGLE,
+    LAUNCHER_DRAFT, LAUNCHER_REPO_FIELD, LOOP_COMMAND_FIELD, LOOP_CRITERIA_FIELD, LOOP_POPOVER,
+    LOOP_TIMEOUT_FIELD, LOOP_TOGGLE,
 };
 use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
@@ -1595,6 +1595,124 @@ pub fn launcher_layout(ctx: &RenderCtx<'_>) -> LauncherLayout {
     }
 }
 
+fn short_repo_name(repo: &WorkspaceRepo) -> String {
+    if let Some(gh) = repo
+        .github_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return gh.rsplit('/').next().unwrap_or(gh).to_string();
+    }
+    if !repo.path.is_empty() {
+        if let Some(name) = std::path::Path::new(&repo.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|s| !s.is_empty())
+        {
+            return name.to_string();
+        }
+    }
+    repo.repo_id.clone()
+}
+
+fn thread_repo_picker(ctx: &RenderCtx<'_>) -> Option<Element> {
+    let project = ctx.state.selected_launcher_project()?;
+    if project.repos.len() <= 1 {
+        return None;
+    }
+    let tokens = ctx.tokens;
+    let active_repo_id = ctx.state.selected_launcher_repo_id();
+
+    let mut pills = Element::row(Role::Region)
+        .with_test_id("launcher-repo-pills")
+        .with_style(
+            LayoutStyle::row()
+                .gap(6.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(label(
+            "Repo to change",
+            11.0,
+            FontWeight::Medium,
+            tokens.text_muted,
+        ));
+
+    for repo in &project.repos {
+        let id = format!("launcher-repo-pill-{}", repo.repo_id);
+        let active = active_repo_id.as_deref() == Some(repo.repo_id.as_str());
+        let name = short_repo_name(repo);
+        let (fill, border, ink) = if active {
+            (tokens.accent_soft, tokens.accent_border, tokens.accent_text)
+        } else if ctx.is_hovered(&id) {
+            (
+                tokens.bg_surface_hover,
+                tokens.border_subtle,
+                tokens.text_primary,
+            )
+        } else {
+            (
+                Color::TRANSPARENT,
+                tokens.border_subtle,
+                tokens.text_secondary,
+            )
+        };
+        let mut pill = Element::row(Role::Button)
+            .with_test_id(id)
+            .with_label(name.clone())
+            .with_checked(Some(active))
+            .with_action(UiAction::InputChanged {
+                id: LAUNCHER_REPO_FIELD.to_string(),
+                text: repo.repo_id.clone(),
+            })
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
+            .with_style(
+                LayoutStyle::row()
+                    .h(22.0)
+                    .px(8.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_border(Border::new(1.0, border))
+            .with_radius(999.0)
+            .child(label(name, 11.0, FontWeight::Medium, ink));
+        if fill.a > 0.0 {
+            pill = pill.with_background(fill);
+        }
+        pills = pills.child(pill);
+    }
+
+    let other_count = project.repos.len().saturating_sub(1);
+    let note = format!(
+        "The agent can read the other {other_count}. Changes there are not kept."
+    );
+
+    Some(
+        Element::column(Role::Region)
+            .with_test_id("launcher-repo-picker")
+            .with_label("Repo to change")
+            .with_style(
+                LayoutStyle::column()
+                    .w_full()
+                    .align(Align::Center)
+                    .gap(4.0)
+                    .padding(Edges::xy(10.0, 6.0))
+                    .shrink(0.0),
+            )
+            .with_background(tokens.bg_elevated)
+            .with_border(Border::new(1.0, tokens.border_subtle))
+            .with_radius(tokens.radius_md)
+            .child(pills)
+            .child(
+                label(note, 10.5, FontWeight::Regular, tokens.text_muted)
+                    .with_test_id("launcher-repo-picker-note"),
+            ),
+    )
+}
+
 pub fn has_echo(ctx: &RenderCtx<'_>) -> bool {
     echo(ctx).is_some()
 }
@@ -1661,6 +1779,9 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
         stack = stack.child(notice);
     }
     stack = stack.child(composer(ctx, &props)).child(options);
+    if let Some(picker) = thread_repo_picker(ctx) {
+        stack = stack.child(picker);
+    }
     if ctx.state.repo_popover_open {
         stack = stack.child(repo_menu(ctx));
     }
@@ -2123,5 +2244,115 @@ mod tests {
             .find_by_test_id("repo-add-github-url")
             .unwrap();
         assert_eq!(add_pasted.label, "Add acme/widget");
+    }
+
+    #[test]
+    fn multi_repo_launcher_renders_repo_to_change_pills_and_note() {
+        let mut state = AppState::empty_live("http://127.0.0.1:47821", false);
+        state.connection = ConnectionStatus::Connected;
+        state.projects = vec![Project {
+            id: "ws-1".to_string(),
+            name: "Platform".to_string(),
+            color: "#1884fc".to_string(),
+            repos: vec![
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r1".to_string(),
+                    github_repo: Some("acme/web".to_string()),
+                    is_main: true,
+                    ..Default::default()
+                },
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r2".to_string(),
+                    github_repo: Some("acme/api".to_string()),
+                    is_main: false,
+                    ..Default::default()
+                },
+                WorkspaceRepo {
+                    project_id: "ws-1".to_string(),
+                    repo_id: "r3".to_string(),
+                    github_repo: Some("acme/design-system".to_string()),
+                    is_main: false,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        state.apply_action(UiAction::SelectProject(Some("ws-1".to_string())));
+
+        let tokens = TokenBundle::embedded().resolve(ThemeMode::Dark, AccentName::Indigo, 3);
+        let engine = FontEngine::new();
+        let viewport = Size::new(1280.0, 820.0);
+        let ui = Interaction::default();
+
+        let frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert!(frame.ui_tree.find_by_test_id("launcher-repo-picker").is_some());
+        let web_pill = frame
+            .ui_tree
+            .find_by_test_id("launcher-repo-pill-r1")
+            .expect("web pill");
+        assert_eq!(web_pill.label, "web");
+        assert_eq!(web_pill.checked, Some(true));
+        let api_pill = frame
+            .ui_tree
+            .find_by_test_id("launcher-repo-pill-r2")
+            .expect("api pill");
+        assert_eq!(api_pill.label, "api");
+        assert_eq!(api_pill.checked, Some(false));
+        let ds_pill = frame
+            .ui_tree
+            .find_by_test_id("launcher-repo-pill-r3")
+            .expect("design-system pill");
+        assert_eq!(ds_pill.label, "design-system");
+        assert_eq!(ds_pill.checked, Some(false));
+        let note = frame
+            .ui_tree
+            .find_by_test_id("launcher-repo-picker-note")
+            .expect("repo picker note");
+        assert_eq!(
+            note.label,
+            "The agent can read the other 2. Changes there are not kept."
+        );
+
+        state.apply_action(UiAction::InputChanged {
+            id: LAUNCHER_REPO_FIELD.to_string(),
+            text: "r2".to_string(),
+        });
+        let updated = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert_eq!(
+            updated
+                .ui_tree
+                .find_by_test_id("launcher-repo-pill-r1")
+                .unwrap()
+                .checked,
+            Some(false)
+        );
+        assert_eq!(
+            updated
+                .ui_tree
+                .find_by_test_id("launcher-repo-pill-r2")
+                .unwrap()
+                .checked,
+            Some(true)
+        );
     }
 }
