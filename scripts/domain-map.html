@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Domain map</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f5;
+  --panel: #ffffff;
+  --text: #1c2027;
+  --muted: #5b6472;
+  --border: #d8dbe0;
+  --code: #eef0f3;
+  --accent: #2560d8;
+  --edge: #8b93a2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131519;
+    --panel: #1b1e24;
+    --text: #e5e7ea;
+    --muted: #9ca5b3;
+    --border: #333843;
+    --code: #262a32;
+    --accent: #82adff;
+    --edge: #6f7889;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow-wrap: break-word;
+}
+header, main, footer { max-width: 1360px; margin: 0 auto; padding: 0 20px; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding-top: 14px; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); }
+nav a { font-weight: 600; }
+#search {
+  width: 280px;
+  max-width: 100%;
+  padding: 6px 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+main { padding-bottom: 24px; }
+footer { color: var(--muted); font-size: 12px; padding-bottom: 20px; }
+h1 { font-size: 22px; margin: 16px 0 4px; }
+h2 { font-size: 16px; margin: 28px 0 8px; }
+h3 { font-size: 14px; margin: 18px 0 6px; }
+p { margin: 6px 0; }
+ul { margin: 6px 0; padding-left: 20px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code); border-radius: 3px; padding: 0 3px; overflow-wrap: anywhere; }
+pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+.muted { color: var(--muted); }
+.scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--border); min-width: 130px; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; }
+tbody tr:last-child td { border-bottom: 0; }
+.edges th:nth-child(2), .edges td:nth-child(2) { min-width: 0; width: 1%; }
+tbody tr[data-edge]:hover { background: var(--code); }
+.graph { overflow-x: auto; margin-top: 16px; }
+.canvas { position: relative; margin: 0 auto; }
+.canvas svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.link { fill: none; stroke: var(--edge); stroke-width: 1.4; }
+.hit { fill: none; stroke: transparent; stroke-width: 9; }
+.tip { fill: var(--edge); }
+.wire.on .link { stroke: var(--accent); stroke-width: 2.4; }
+.wire.on .link[marker-end] { marker-end: url(#tip-on); }
+.wire.on .link[marker-start] { marker-start: url(#tip-on); }
+.tip-on { fill: var(--accent); }
+.canvas.focus .wire:not(.on) { opacity: 0.18; }
+.node {
+  position: absolute;
+  display: block;
+  padding: 8px 10px;
+  text-align: center;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  line-height: 1.3;
+}
+.node:hover, .node:focus-visible { border-color: var(--accent); text-decoration: none; }
+.node strong { display: block; font-size: 13px; }
+.node span { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.node.outside { border-style: dashed; background: var(--bg); }
+dl { margin: 8px 0; }
+dt { font-weight: 600; margin-top: 8px; }
+dd { margin: 2px 0 0; }
+.index { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.card > a, .card > strong { font-weight: 600; }
+.results { display: grid; gap: 10px; }
+.tag { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; margin-left: 6px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+<nav id="crumbs" aria-label="Breadcrumbs"></nav>
+<input id="search" type="search" placeholder="Search event wire names" aria-label="Search event wire names" autocomplete="off" spellcheck="false">
+</header>
+<main id="view"></main>
+<footer id="foot"></footer>
+<script type="application/json" id="model">__DOMAIN_MAP_MODEL__</script>
+<script>
+(function () {
+  "use strict";
+
+  var model = JSON.parse(document.getElementById("model").textContent);
+  var view = document.getElementById("view");
+  var search = document.getElementById("search");
+  var domains = new Map();
+  var subs = new Map();
+  var events = new Map();
+  var directions = [["produced", "Produced"], ["consumed", "Consumed"], ["internal", "Internal"]];
+  var graph = null;
+
+  model.domains.forEach(function (domain) {
+    domains.set(domain.id, domain);
+    domain.subdomains.forEach(function (sub) {
+      subs.set(sub.id, { sub: sub, domain: domain });
+    });
+  });
+  model.catalog.forEach(function (entry) {
+    if (!events.has(entry.name)) events.set(entry.name, []);
+    events.get(entry.name).push(entry);
+  });
+
+  var wiring = [];
+  var seen = new Set();
+  model.domains.forEach(function (domain) {
+    domain.wiring.forEach(function (edge) {
+      var key = JSON.stringify([edge.from, edge.to, edge.twoWay, edge.contract, edge.purpose]);
+      if (!seen.has(key)) {
+        seen.add(key);
+        wiring.push(edge);
+      }
+    });
+  });
+
+  function escapeHtml(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function eventHref(name) {
+    return "#/event/" + encodeURIComponent(name).replace(/%3A/g, ":");
+  }
+
+  function inline(text) {
+    var codes = [];
+    var html = escapeHtml(String(text || "").replace(/\\\|/g, "|").replace(/\u0000/g, ""));
+    html = html.replace(/`([^`]+)`/g, function (_, code) {
+      var tag = "<code>" + code + "</code>";
+      codes.push(events.has(code) ? '<a href="' + eventHref(code) + '">' + tag + "</a>" : tag);
+      return "\u0000" + (codes.length - 1) + "\u0000";
+    });
+    html = html
+      .replace(/\[((?:[^\[\]]|\[[^\]]*\])*)\]\(([^)\s]+)\)/g, "$1")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[\s(])\*(?=[^\s*])([^*]*?[^\s*])\*(?![\w*])/g, "$1<em>$2</em>");
+    return html.replace(/\u0000(\d+)\u0000/g, function (_, index) {
+      return codes[Number(index)];
+    });
+  }
+
+  function cells(line) {
+    return line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(function (cell) {
+      return cell.trim();
+    });
+  }
+
+  function blocks(text) {
+    var lines = String(text || "").split("\n");
+    var out = [];
+    var paragraph = [];
+    var items = [];
+    var rows = [];
+
+    function flushParagraph() {
+      if (paragraph.length) out.push("<p>" + inline(paragraph.join(" ")) + "</p>");
+      paragraph = [];
+    }
+
+    function flushList() {
+      var depths = [];
+      var html = "";
+      items.forEach(function (item) {
+        if (!depths.length || item.indent > depths[depths.length - 1]) {
+          depths.push(item.indent);
+          html += "<ul>";
+        } else {
+          while (depths.length > 1 && item.indent < depths[depths.length - 1]) {
+            depths.pop();
+            html += "</li></ul>";
+          }
+          html += "</li>";
+        }
+        html += "<li>" + inline(item.text);
+      });
+      if (items.length) out.push(html + "</li></ul>".repeat(depths.length));
+      items = [];
+    }
+
+    function flushTable() {
+      if (rows.length > 1) out.push(table(cells(rows[0]).map(inline), rows.slice(2).map(function (row) {
+        return { cells: cells(row).map(inline) };
+      })));
+      rows = [];
+    }
+
+    function flush() {
+      flushParagraph();
+      flushList();
+      flushTable();
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var bullet = line.match(/^(\s*)(?:[-*+]|\d+\.) +(.*)$/);
+      var heading = line.match(/^#{1,6} +(.*)$/);
+      if (/^\s*```/.test(line)) {
+        flush();
+        var code = [];
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+        out.push("<pre><code>" + escapeHtml(code.join("\n")) + "</code></pre>");
+      } else if (line.startsWith("|")) {
+        flushParagraph();
+        flushList();
+        rows.push(line);
+      } else if (bullet) {
+        flushParagraph();
+        flushTable();
+        items.push({ indent: bullet[1].length, text: bullet[2] });
+      } else if (heading) {
+        flush();
+        out.push("<h3>" + inline(heading[1]) + "</h3>");
+      } else if (!line.trim()) {
+        flush();
+      } else if (items.length && /^\s/.test(line)) {
+        items[items.length - 1].text += " " + line.trim();
+      } else {
+        flushList();
+        flushTable();
+        paragraph.push(line.trim());
+      }
+    }
+    flush();
+    return out.join("");
+  }
+
+  function table(head, rows, kind) {
+    return '<div class="scroll"><table class="' + (kind || "") + '"><thead><tr>' + head.map(function (cell) {
+      return "<th>" + cell + "</th>";
+    }).join("") + "</tr></thead><tbody>" + rows.map(function (row) {
+      return "<tr" + (row.attrs || "") + ">" + row.cells.map(function (cell) {
+        return "<td>" + cell + "</td>";
+      }).join("") + "</tr>";
+    }).join("") + "</tbody></table></div>";
+  }
+
+  function domainOf(id) {
+    return id.split("/")[0];
+  }
+
+  function titleOf(id) {
+    if (subs.has(id)) return subs.get(id).sub.title;
+    return domains.has(id) ? domains.get(id).title : id;
+  }
+
+  function endpoint(id, here) {
+    var outside = here && domainOf(id) !== here;
+    var label = (outside ? titleOf(domainOf(id)) + " / " : "") + titleOf(id);
+    return '<a href="#/' + escapeHtml(id) + '"' + (outside ? ' data-neighbour="' + escapeHtml(domainOf(id)) + '"' : "") + ">" + inline(label) + "</a>";
+  }
+
+  function edgeTable(edges, here, keyOf) {
+    if (!edges.length) return '<p class="muted">None.</p>';
+    return table(["From", "", "To", "Contract", "Purpose"], edges.map(function (edge) {
+      var key = keyOf ? ' data-wire="' + escapeHtml(pairKey(keyOf(edge.from), keyOf(edge.to))) + '"' : "";
+      return {
+        attrs: ' data-edge="' + escapeHtml(edge.from + " " + edge.to) + '"' + key,
+        cells: [endpoint(edge.from, here), edge.twoWay ? "&harr;" : "&rarr;", endpoint(edge.to, here), inline(edge.contract), inline(edge.purpose)]
+      };
+    }), "edges");
+  }
+
+  function eventTables(list, withSub) {
+    var html = "";
+    directions.forEach(function (direction) {
+      var rows = [];
+      list.forEach(function (sub) {
+        sub.events.forEach(function (event) {
+          if (event.direction !== direction[0]) return;
+          var row = [inline(event.event), inline(event.transport), inline(event.flow), inline(event.payload)];
+          if (withSub) row.splice(1, 0, endpoint(sub.id));
+          rows.push({ attrs: ' data-event-row="' + direction[0] + '"', cells: row });
+        });
+      });
+      if (!rows.length) return;
+      var head = ["Event", "Transport", "Producer &rarr; Consumer", "Payload"];
+      if (withSub) head.splice(1, 0, "Sub-domain");
+      html += "<h3>" + direction[1] + ' <span class="muted">(' + rows.length + ")</span></h3>" + table(head, rows);
+    });
+    return html || '<p class="muted">No events listed.</p>';
+  }
+
+  function pairKey(a, b) {
+    return a < b ? a + " " + b : b + " " + a;
+  }
+
+  function buildLinks(edges, keyOf) {
+    var links = new Map();
+    edges.forEach(function (edge) {
+      var from = keyOf(edge.from);
+      var to = keyOf(edge.to);
+      if (from === to) return;
+      var key = pairKey(from, to);
+      var link = links.get(key);
+      if (!link) {
+        link = { key: key, from: from, to: to, two: false, notes: [] };
+        links.set(key, link);
+      }
+      if (edge.twoWay || link.from !== from) link.two = true;
+      link.notes.push(titleOf(edge.from) + (edge.twoWay ? " <-> " : " -> ") + titleOf(edge.to) + ": " + edge.contract.replace(/[`*]/g, ""));
+    });
+    return Array.from(links.values());
+  }
+
+  function assignLayers(nodes, links, columns) {
+    var out = new Map(nodes.map(function (node) { return [node.id, []]; }));
+    var state = new Map();
+    var order = [];
+    links.forEach(function (link) {
+      out.get(link.from).push(link);
+    });
+
+    function visit(id) {
+      state.set(id, 1);
+      out.get(id).forEach(function (link) {
+        if (state.get(link.to) === 1) {
+          link.upper = link.to;
+          link.lower = link.from;
+        } else {
+          link.upper = link.from;
+          link.lower = link.to;
+          if (!state.has(link.to)) visit(link.to);
+        }
+      });
+      state.set(id, 2);
+      order.unshift(id);
+    }
+
+    nodes.forEach(function (node) {
+      if (!state.has(node.id)) visit(node.id);
+    });
+
+    var above = new Map(order.map(function (id) { return [id, []]; }));
+    var below = new Map(order.map(function (id) { return [id, []]; }));
+    links.forEach(function (link) {
+      above.get(link.lower).push(link.upper);
+      below.get(link.upper).push(link.lower);
+    });
+
+    var depth = new Map();
+    order.forEach(function visitDepth(id) {
+      if (depth.has(id)) return;
+      above.get(id).forEach(visitDepth);
+      depth.set(id, above.get(id).reduce(function (most, up) { return Math.max(most, depth.get(up) + 1); }, 0));
+    });
+
+    var connected = order.filter(function (id) { return above.get(id).length || below.get(id).length; });
+    connected.forEach(function (id) {
+      if (!above.get(id).length) {
+        depth.set(id, Math.min.apply(null, below.get(id).map(function (down) { return depth.get(down); })) - 1);
+      }
+    });
+    connected.sort(function (a, b) { return depth.get(a) - depth.get(b); });
+
+    var layer = new Map();
+    var count = [];
+    function place(id, floor) {
+      var at = floor;
+      while ((count[at] || 0) >= columns) at++;
+      count[at] = (count[at] || 0) + 1;
+      layer.set(id, at);
+    }
+    connected.forEach(function (id) {
+      place(id, above.get(id).reduce(function (most, up) { return Math.max(most, layer.get(up) + 1); }, Math.max(0, depth.get(id))));
+    });
+    var tail = count.length;
+    order.forEach(function (id) {
+      if (!layer.has(id)) place(id, tail);
+    });
+    return layer;
+  }
+
+  function arrange(rows) {
+    function positions(row) {
+      return new Map(row.map(function (item, index) { return [item, (index + 0.5) / row.length]; }));
+    }
+    for (var pass = 0; pass < 6; pass++) {
+      var down = pass % 2 === 0;
+      for (var step = 1; step < rows.length; step++) {
+        var at = down ? step : rows.length - 1 - step;
+        var fixed = positions(rows[down ? at - 1 : at + 1]);
+        var here = positions(rows[at]);
+        var weight = new Map(rows[at].map(function (item) {
+          var near = (down ? item.up : item.down).map(function (other) { return fixed.get(other); });
+          var mean = near.length ? near.reduce(function (sum, value) { return sum + value; }, 0) / near.length : here.get(item);
+          return [item, mean];
+        }));
+        rows[at].sort(function (a, b) { return weight.get(a) - weight.get(b); });
+      }
+    }
+  }
+
+  function layered(nodes, elements, links, width, columns, nodeWidth) {
+    var gap = 22;
+    var dummyWidth = 8;
+    var rowGap = 58;
+    var layer = assignLayers(nodes, links, columns);
+    var items = new Map();
+    var rows = [];
+
+    function add(item, at) {
+      while (rows.length <= at) rows.push([]);
+      rows[at].push(item);
+      return item;
+    }
+
+    nodes.forEach(function (node) {
+      items.set(node.id, add({ element: elements.get(node.id), width: nodeWidth, up: [], down: [] }, layer.get(node.id)));
+    });
+
+    links.forEach(function (link) {
+      var previous = items.get(link.upper);
+      var chain = [previous];
+      for (var at = layer.get(link.upper) + 1; at <= layer.get(link.lower); at++) {
+        var next = at === layer.get(link.lower) ? items.get(link.lower) : add({ width: dummyWidth, up: [], down: [] }, at);
+        previous.down.push(next);
+        next.up.push(previous);
+        chain.push(next);
+        previous = next;
+      }
+      link.chain = chain;
+    });
+
+    arrange(rows);
+
+    var widths = rows.map(function (row) {
+      return row.reduce(function (sum, item) { return sum + item.width; }, gap * Math.max(0, row.length - 1));
+    });
+    var full = Math.max(width, Math.max.apply(null, widths.concat(0)));
+    var top = 4;
+    rows.forEach(function (row, index) {
+      var height = row.reduce(function (most, item) {
+        return item.element ? Math.max(most, item.element.offsetHeight) : most;
+      }, 40);
+      var left = (full - widths[index]) / 2;
+      row.forEach(function (item) {
+        item.x = left + item.width / 2;
+        item.top = top;
+        item.bottom = top + height;
+        if (item.element) {
+          item.element.style.left = left + "px";
+          item.element.style.top = top + "px";
+          item.element.style.height = height + "px";
+        }
+        left += item.width + gap;
+      });
+      top += height + rowGap;
+    });
+
+    function port(item, others, other) {
+      if (!item.element) return item.x;
+      var sorted = others.slice().sort(function (a, b) { return a.x - b.x; });
+      return item.x + ((sorted.indexOf(other) + 1) / (sorted.length + 1) - 0.5) * item.width * 0.8;
+    }
+
+    links.forEach(function (link) {
+      var chain = link.chain;
+      var path = "";
+      for (var i = 0; i + 1 < chain.length; i++) {
+        var from = chain[i];
+        var to = chain[i + 1];
+        var x1 = port(from, from.down, to);
+        var x2 = port(to, to.up, from);
+        var middle = (from.bottom + to.top) / 2;
+        path += (i ? "L" : "M") + x1 + " " + from.bottom;
+        path += "C" + x1 + " " + middle + " " + x2 + " " + middle + " " + x2 + " " + to.top;
+      }
+      link.path = path;
+      link.forward = link.from === link.upper;
+    });
+
+    return { width: full, height: Math.max(0, top - rowGap + 4) };
+  }
+
+  function crossings(order, links) {
+    var at = new Map(order.map(function (id, index) { return [id, index]; }));
+    var chords = links.map(function (link) {
+      var a = at.get(link.from);
+      var b = at.get(link.to);
+      return a < b ? [a, b] : [b, a];
+    });
+    var total = 0;
+    var length = 0;
+    chords.forEach(function (one, index) {
+      length += Math.min(one[1] - one[0], order.length - one[1] + one[0]);
+      for (var i = index + 1; i < chords.length; i++) {
+        var two = chords[i];
+        if ((one[0] < two[0] && two[0] < one[1] && one[1] < two[1]) || (two[0] < one[0] && one[0] < two[1] && two[1] < one[1])) total++;
+      }
+    });
+    return total * order.length + length;
+  }
+
+  function ringOrder(nodes, links) {
+    var order = nodes.map(function (node) { return node.id; });
+    var best = crossings(order, links);
+    var improved = true;
+    function swap(i, j) {
+      var held = order[i];
+      order[i] = order[j];
+      order[j] = held;
+    }
+    while (improved) {
+      improved = false;
+      for (var i = 0; i < order.length; i++) {
+        for (var j = i + 1; j < order.length; j++) {
+          swap(i, j);
+          var score = crossings(order, links);
+          if (score < best) {
+            best = score;
+            improved = true;
+          } else {
+            swap(i, j);
+          }
+        }
+      }
+    }
+    return order;
+  }
+
+  function ringPoints(count, rx, ry) {
+    var samples = [];
+    var length = 0;
+    var last = null;
+    for (var i = 0; i <= 720; i++) {
+      var angle = (i / 720) * 2 * Math.PI - Math.PI / 2;
+      var point = { x: rx * Math.cos(angle), y: ry * Math.sin(angle) };
+      if (last) length += Math.hypot(point.x - last.x, point.y - last.y);
+      point.along = length;
+      samples.push(point);
+      last = point;
+    }
+    var points = [];
+    for (var n = 0, s = 0; n < count; n++) {
+      while (samples[s].along < (n * length) / count) s++;
+      points.push(samples[s]);
+    }
+    return points;
+  }
+
+  function ring(nodes, elements, links, width, nodeWidth) {
+    var order = ringOrder(nodes, links);
+    var heights = order.map(function (id) { return elements.get(id).offsetHeight; });
+    var height = Math.max.apply(null, heights);
+    var rx = (Math.min(width, 1150) - nodeWidth) / 2;
+    var ry = Math.max(220, Math.round(rx * 0.72));
+    var points;
+    function crowded(point, index) {
+      return points.some(function (other, i) {
+        return i > index && Math.abs(other.x - point.x) < nodeWidth + 12 && Math.abs(other.y - point.y) < height + 16;
+      });
+    }
+    do {
+      ry += 20;
+      points = ringPoints(order.length, rx, ry);
+    } while (points.some(crowded) && ry < 900);
+
+    var centres = new Map();
+    order.forEach(function (id, index) {
+      var element = elements.get(id);
+      var centre = { x: width / 2 + points[index].x, y: ry + height / 2 + 4 + points[index].y };
+      element.style.left = centre.x - nodeWidth / 2 + "px";
+      element.style.top = centre.y - height / 2 + "px";
+      element.style.height = height + "px";
+      centres.set(id, centre);
+    });
+
+    function edge(from, to) {
+      var dx = to.x - from.x;
+      var dy = to.y - from.y;
+      var t = Math.min(nodeWidth / 2 / Math.abs(dx), height / 2 / Math.abs(dy));
+      return (from.x + dx * t) + " " + (from.y + dy * t);
+    }
+
+    links.forEach(function (link) {
+      var a = centres.get(link.from);
+      var b = centres.get(link.to);
+      link.path = "M" + edge(a, b) + "L" + edge(b, a);
+      link.forward = true;
+    });
+
+    return { width: width, height: ry * 2 + height + 8 };
+  }
+
+  function drawGraph() {
+    if (!graph) return;
+    var host = view.querySelector(".graph");
+    var canvas = host.querySelector(".canvas");
+    var available = Math.max(host.clientWidth, 320);
+    var links = buildLinks(graph.edges, graph.keyOf);
+    var dense = graph.nodes.length > 7 && links.length > graph.nodes.length * 1.4;
+    var columns = Math.max(1, Math.floor((available + 22) / 192));
+    columns = Math.min(columns, graph.nodes.length > 6 ? 5 : 3);
+    var nodeWidth = Math.min(dense ? 160 : 220, Math.floor((available - (columns - 1) * 22) / columns));
+    var elements = new Map();
+
+    canvas.textContent = "";
+    canvas.classList.remove("focus");
+    graph.nodes.forEach(function (node) {
+      var element = document.createElement("a");
+      element.className = "node" + (node.outside ? " outside" : "");
+      element.href = "#/" + node.target;
+      element.setAttribute(node.outside ? "data-neighbour" : "data-node", node.target);
+      element.setAttribute("data-key", node.id);
+      element.innerHTML = "<strong>" + inline(node.title) + "</strong><span>" + escapeHtml(node.meta) + "</span>";
+      element.style.width = nodeWidth + "px";
+      canvas.appendChild(element);
+      elements.set(node.id, element);
+    });
+
+    var size = dense
+      ? ring(graph.nodes, elements, links, available, nodeWidth)
+      : layered(graph.nodes, elements, links, available, columns, nodeWidth);
+
+    var paths = links.map(function (link) {
+      var ends = "";
+      if (link.two || link.forward) ends += ' marker-end="url(#tip)"';
+      if (link.two || !link.forward) ends += ' marker-start="url(#tip)"';
+      return '<g class="wire" data-pair="' + escapeHtml(link.key) + '"><path class="link" d="' + link.path + '"' + ends + '></path><path class="hit" d="' + link.path + '"><title>' + escapeHtml(link.notes.join("\n")) + "</title></path></g>";
+    }).join("");
+
+    var markers = ["tip", "tip-on"].map(function (name) {
+      return '<marker id="' + name + '" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path class="' + name + '" d="M0 0L10 5L0 10z"></path></marker>';
+    }).join("");
+    var svg = '<svg width="' + size.width + '" height="' + size.height + '" aria-hidden="true"><defs>' + markers + "</defs>" + paths + "</svg>";
+    canvas.insertAdjacentHTML("afterbegin", svg);
+    canvas.style.width = size.width + "px";
+    canvas.style.height = size.height + "px";
+  }
+
+  function highlight(matches) {
+    var canvas = view.querySelector(".canvas");
+    if (!canvas) return;
+    var any = false;
+    canvas.querySelectorAll(".wire").forEach(function (wire) {
+      var on = matches(wire.getAttribute("data-pair"));
+      wire.classList.toggle("on", on);
+      any = any || on;
+    });
+    canvas.classList.toggle("focus", any);
+  }
+
+  function trace(event) {
+    var node = event.target.closest("[data-key]");
+    var row = event.target.closest("[data-wire]");
+    var wire = event.target.closest(".wire");
+    highlight(function (pair) {
+      if (node) return pair.split(" ").indexOf(node.getAttribute("data-key")) !== -1;
+      if (row) return pair === row.getAttribute("data-wire");
+      return wire ? pair === wire.getAttribute("data-pair") : false;
+    });
+  }
+
+  function count(number, word) {
+    return number + " " + word + (number === 1 ? "" : "s");
+  }
+
+  function rootView() {
+    var identity = function (id) { return id; };
+    return {
+      crumbs: [],
+      title: model.title,
+      graph: {
+        keyOf: identity,
+        edges: model.seams,
+        nodes: model.domains.map(function (domain) {
+          return { id: domain.id, target: domain.id, title: domain.title, meta: count(domain.subdomains.length, "sub-domain") };
+        })
+      },
+      html: "<h1>" + inline(model.title) + "</h1><p>" + inline(model.summary) + '</p><div class="graph"><div class="canvas"></div></div><h2>Seams between domains</h2>' +
+        edgeTable(model.seams, null, identity) +
+        '<h2>Domains</h2><div class="index">' + model.domains.map(function (domain) {
+          return '<div class="card"><a href="#/' + escapeHtml(domain.id) + '">' + inline(domain.title) + "</a><p>" + inline(domain.summary) + "</p></div>";
+        }).join("") + "</div>"
+    };
+  }
+
+  function facts(list) {
+    return "<dl>" + list.filter(function (fact) { return fact[1]; }).map(function (fact) {
+      return "<dt>" + fact[0] + "</dt><dd>" + fact[1] + "</dd>";
+    }).join("") + "</dl>";
+  }
+
+  function domainView(domain) {
+    var edges = wiring.filter(function (edge) {
+      return domainOf(edge.from) === domain.id || domainOf(edge.to) === domain.id;
+    });
+    var keyOf = function (id) {
+      return domainOf(id) === domain.id ? id : domainOf(id);
+    };
+    var neighbours = [];
+    edges.forEach(function (edge) {
+      [edge.from, edge.to].forEach(function (id) {
+        var other = domainOf(id);
+        if (other !== domain.id && neighbours.indexOf(other) === -1) neighbours.push(other);
+      });
+    });
+    var nodes = domain.subdomains.map(function (sub) {
+      return { id: sub.id, target: sub.id, title: sub.title, meta: count(sub.events.length, "event row") };
+    }).concat(neighbours.map(function (id) {
+      return { id: id, target: id, title: titleOf(id), meta: "neighbour domain", outside: true };
+    }));
+    return {
+      crumbs: [[domain.id, domain.title]],
+      title: domain.title,
+      graph: { keyOf: keyOf, edges: edges, nodes: nodes },
+      html: "<h1>" + inline(domain.title) + "</h1><p>" + inline(domain.summary) + '</p><div class="muted">' + inline(domain.doc) + '</div><div class="graph"><div class="canvas"></div></div>' +
+        '<h2>Sub-domains</h2><div class="index">' + domain.subdomains.map(function (sub) {
+          return '<div class="card"><a href="#/' + escapeHtml(sub.id) + '">' + inline(sub.title) + "</a>" + (sub.note ? ' <span class="muted">' + inline(sub.note) + "</span>" : "") + "<p>" + inline(sub.summary) + "</p></div>";
+        }).join("") + "</div><h2>Wiring</h2>" + edgeTable(edges, domain.id, keyOf) +
+        "<h2>Notes</h2>" + (blocks(domain.notes) || '<p class="muted">None.</p>') +
+        "<h2>Events</h2>" + eventTables(domain.subdomains, true) +
+        "<h2>Ownership</h2>" + facts([["Owning paths", inline(domain.paths)], ["Primary state", inline(domain.state)]])
+    };
+  }
+
+  function subView(entry) {
+    var sub = entry.sub;
+    var domain = entry.domain;
+    var incoming = wiring.filter(function (edge) {
+      return edge.to === sub.id || (edge.twoWay && edge.from === sub.id);
+    });
+    var outgoing = wiring.filter(function (edge) {
+      return edge.from === sub.id || (edge.twoWay && edge.to === sub.id);
+    });
+    return {
+      crumbs: [[domain.id, domain.title], [sub.id, sub.title]],
+      title: sub.title,
+      html: "<h1>" + inline(sub.title) + (sub.note ? ' <span class="tag">' + inline(sub.note) + "</span>" : "") + "</h1><p>" + inline(sub.summary) + '</p><div class="muted">' + inline(sub.doc) + "</div>" +
+        "<h2>Owning paths</h2>" + blocks(sub.paths) +
+        "<h2>Core types</h2>" + blocks(sub.types) +
+        "<h2>Wiring in</h2>" + edgeTable(incoming, domain.id) +
+        "<h2>Wiring out</h2>" + edgeTable(outgoing, domain.id) +
+        "<h2>Events</h2>" + eventTables([sub])
+    };
+  }
+
+  function listedBy(name) {
+    var found = [];
+    subs.forEach(function (entry) {
+      var how = directions.filter(function (direction) {
+        return entry.sub.events.some(function (event) {
+          return event.direction === direction[0] && event.names.indexOf(name) !== -1;
+        });
+      });
+      if (how.length) {
+        found.push("<li>" + endpoint(entry.sub.id) + ' <span class="muted">' + inline(entry.domain.title) + " &middot; " + how.map(function (direction) { return direction[0]; }).join(", ") + "</span></li>");
+      }
+    });
+    return found.length ? "<ul>" + found.join("") + "</ul>" : '<p class="muted">No sub-domain lists it.</p>';
+  }
+
+  function resultsHtml(query) {
+    var needle = query.toLowerCase();
+    var names = Array.from(events.keys()).filter(function (name) {
+      return name.toLowerCase().indexOf(needle) !== -1;
+    });
+    if (events.has(query)) names = [query];
+    var cards = names.map(function (name) {
+      return '<div class="card" data-result="' + escapeHtml(name) + '"><a href="' + eventHref(name) + '"><code>' + escapeHtml(name) + "</code></a>" + events.get(name).map(function (entry) {
+        return '<span class="tag">' + (entry.bus === "orch" ? "OrchEvent" : "ServerEvent") + "</span>" +
+          facts([["Detail", inline(entry.detail)], ["Producers", inline(entry.producers)], ["Consumers", inline(entry.consumers)], ["Payload", inline(entry.payload)]]);
+      }).join("") + "<strong>Listed by</strong>" + listedBy(name) + "</div>";
+    }).join("");
+    return "<h1>Events matching <code>" + escapeHtml(query) + '</code></h1><p class="muted">' + count(names.length, "event") + '</p><div class="results">' + cards + "</div>";
+  }
+
+  function currentRoute() {
+    return location.hash || "#/";
+  }
+
+  function parseRoute(route) {
+    var path = route.replace(/^#\/?/, "");
+    try {
+      path = decodeURIComponent(path);
+    } catch (error) {
+      if (!(error instanceof URIError)) throw error;
+    }
+    return path.replace(/\/$/, "");
+  }
+
+  function show(page) {
+    var crumbs = ['<a href="#/">' + inline(model.title) + "</a>"].concat(page.crumbs.map(function (crumb) {
+      return '<a href="#/' + escapeHtml(crumb[0]) + '">' + inline(crumb[1]) + "</a>";
+    }));
+    document.getElementById("crumbs").innerHTML = crumbs.join("<span>/</span>");
+    document.title = page.title;
+    graph = page.graph || null;
+    view.innerHTML = page.html;
+    drawGraph();
+  }
+
+  function render() {
+    var route = currentRoute();
+    var path = parseRoute(route);
+    var query = search.value.trim();
+    view.setAttribute("data-route", route);
+    if (!query && path.startsWith("event/")) query = path.slice(6);
+    if (query) {
+      show({ crumbs: [], title: query, html: resultsHtml(query) });
+    } else if (subs.has(path)) {
+      show(subView(subs.get(path)));
+    } else if (domains.has(path)) {
+      show(domainView(domains.get(path)));
+    } else {
+      show(rootView());
+    }
+  }
+
+  function navigate() {
+    search.value = "";
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  document.addEventListener("click", function (event) {
+    var link = event.target.closest('a[href^="#"]');
+    if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    event.preventDefault();
+    var hash = link.getAttribute("href");
+    if (hash === currentRoute()) navigate();
+    else location.hash = hash;
+  });
+  view.addEventListener("mouseover", trace);
+  view.addEventListener("focusin", trace);
+  view.addEventListener("mouseleave", function () {
+    highlight(function () { return false; });
+  });
+  search.addEventListener("input", render);
+  window.addEventListener("hashchange", navigate);
+
+  var lastWidth = window.innerWidth;
+  window.addEventListener("resize", function () {
+    if (window.innerWidth === lastWidth) return;
+    lastWidth = window.innerWidth;
+    drawGraph();
+  });
+
+  document.getElementById("foot").textContent = "Built from commit " + model.commit;
+  render();
+})();
+</script>
+</body>
+</html>
