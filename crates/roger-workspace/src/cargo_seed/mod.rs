@@ -216,10 +216,8 @@ mod imp {
                     continue;
                 }
                 let parent = target.parent().unwrap_or(dest_debug);
-                for dir in [parent, staging] {
-                    std::fs::create_dir_all(dir)
-                        .map_err(|e| format!("create {}: {e}", dir.display()))?;
-                }
+                std::fs::create_dir_all(staging)
+                    .map_err(|e| format!("create {}: {e}", staging.display()))?;
                 staged_count += 1;
                 let staged = staging.join(staged_count.to_string());
                 match clone_tree(&source_debug.join(relative), &staged) {
@@ -230,6 +228,8 @@ mod imp {
                     }
                     Err(CloneError::Failed(e)) => return Err(e),
                 }
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
                 std::fs::rename(&staged, &target)
                     .map_err(|e| format!("move into {}: {e}", target.display()))?;
                 placed = true;
