@@ -4066,24 +4066,202 @@ async fn fetch_branch(
 }
 
 fn is_remote_merge_worktree(worktrees_dir: &Path, wt_path: &Path) -> bool {
-    let inside_root = match (
-        std::fs::canonicalize(worktrees_dir),
-        std::fs::canonicalize(wt_path),
-    ) {
-        (Ok(root), Ok(wt)) => wt.parent() == Some(root.as_path()),
-        _ => wt_path.parent() == Some(worktrees_dir),
+    let Some(name) = wt_path.file_name().and_then(|n| n.to_str()) else {
+        return false;
     };
-    inside_root
-        && wt_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name.starts_with("remote-merge-"))
+    if !name.starts_with("remote-merge-") {
+        return false;
+    }
+    let Some(parent) = wt_path.parent() else {
+        return false;
+    };
+    paths_refer_to_same_dir(worktrees_dir, parent)
 }
 
 fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
+        _ => match (a.parent(), b.parent(), a.file_name(), b.file_name()) {
+            (Some(pa), Some(pb), Some(na), Some(nb)) if na == nb => {
+                match (std::fs::canonicalize(pa), std::fs::canonicalize(pb)) {
+                    (Ok(cpa), Ok(cpb)) => cpa == cpb,
+                    _ => a == b,
+                }
+            }
+            _ => a == b,
+        },
+    }
+}
+
+#[derive(Debug, Default)]
+struct GitWorktreeEntry {
+    path: PathBuf,
+    branch: Option<String>,
+    locked: bool,
+}
+
+fn parse_worktree_list_porcelain(out: &str) -> Vec<GitWorktreeEntry> {
+    let mut entries = Vec::new();
+    let mut current: Option<GitWorktreeEntry> = None;
+    for line in out.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            if let Some(prev) = current.take() {
+                entries.push(prev);
+            }
+            current = Some(GitWorktreeEntry {
+                path: PathBuf::from(path.trim()),
+                ..Default::default()
+            });
+        } else if let Some(entry) = current.as_mut() {
+            if let Some(b) = line.strip_prefix("branch ") {
+                entry.branch = Some(b.trim().to_string());
+            } else if line.trim() == "locked" || line.starts_with("locked ") {
+                entry.locked = true;
+            } else if line.trim().is_empty() {
+                if let Some(done) = current.take() {
+                    entries.push(done);
+                }
+            }
+        }
+    }
+    if let Some(done) = current.take() {
+        entries.push(done);
+    }
+    entries
+}
+
+async fn resolve_git_common_dir(repo_dir: &Path) -> Option<PathBuf> {
+    let raw = run_git_capture(repo_dir, &["rev-parse", "--git-common-dir"])
+        .await
+        .ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        repo_dir.join(path)
+    })
+}
+
+fn resolve_worktree_git_dir(git_common_dir: Option<&Path>, wt_path: &Path) -> Option<PathBuf> {
+    let dot_git = wt_path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&dot_git) {
+            if let Some(raw) = content.trim().strip_prefix("gitdir:") {
+                let target = PathBuf::from(raw.trim());
+                return Some(if target.is_absolute() {
+                    target
+                } else {
+                    wt_path.join(target)
+                });
+            }
+        }
+    }
+    let worktrees_admin = git_common_dir?.join("worktrees");
+    let entries = std::fs::read_dir(worktrees_admin).ok()?;
+    for entry in entries.flatten() {
+        let admin_dir = entry.path();
+        if !admin_dir.is_dir() {
+            continue;
+        }
+        let Ok(recorded) = std::fs::read_to_string(admin_dir.join("gitdir")) else {
+            continue;
+        };
+        let recorded_path = Path::new(recorded.trim());
+        if let Some(recorded_wt) = recorded_path.parent() {
+            if paths_refer_to_same_dir(recorded_wt, wt_path) {
+                return Some(admin_dir);
+            }
+        }
+    }
+    None
+}
+
+fn git_dir_holds_head(wt_git_dir: &Path, head: &str) -> bool {
+    let read_trimmed = |rel: &str| -> Option<String> {
+        std::fs::read_to_string(wt_git_dir.join(rel))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if read_trimmed("HEAD")
+        .and_then(|h| h.strip_prefix("ref:").map(|r| r.trim().to_string()))
+        .as_deref()
+        == Some(head)
+    {
+        return true;
+    }
+    if read_trimmed("rebase-merge/head-name").as_deref() == Some(head)
+        || read_trimmed("rebase-apply/head-name").as_deref() == Some(head)
+    {
+        return true;
+    }
+    if let Some(short_branch) = head.strip_prefix("refs/heads/") {
+        if read_trimmed("BISECT_START").as_deref() == Some(short_branch) {
+            return true;
+        }
+    }
+    false
+}
+
+fn worktree_entry_holds_head(
+    git_common_dir: Option<&Path>,
+    entry: &GitWorktreeEntry,
+    head: &str,
+) -> bool {
+    if entry.branch.as_deref() == Some(head) {
+        return true;
+    }
+    resolve_worktree_git_dir(git_common_dir, &entry.path)
+        .is_some_and(|wt_git_dir| git_dir_holds_head(&wt_git_dir, head))
+}
+
+fn parse_refused_fetch_worktree_path(err: &str, head: &str) -> Option<PathBuf> {
+    let needle = format!("refusing to fetch into branch '{head}' checked out at '");
+    for line in err.lines() {
+        let Some(idx) = line.find(&needle) else {
+            continue;
+        };
+        let rest = &line[idx + needle.len()..];
+        let path_str = rest.strip_suffix('\'').unwrap_or(rest).trim();
+        if !path_str.is_empty() {
+            return Some(PathBuf::from(path_str));
+        }
+    }
+    None
+}
+
+pub(super) async fn cleanup_remote_merge_worktree(
+    repo_dir: &Path,
+    worktrees_dir: &Path,
+    wt_path: &Path,
+) {
+    if !is_remote_merge_worktree(worktrees_dir, wt_path) {
+        return;
+    }
+    let wt_str = wt_path.to_string_lossy().to_string();
+    let _ = run_git_capture(repo_dir, &["worktree", "unlock", &wt_str]).await;
+    if wt_path.exists() {
+        let _ = run_git_capture(
+            repo_dir,
+            &["worktree", "remove", "--force", "--force", &wt_str],
+        )
+        .await;
+        if wt_path.exists() {
+            let _ = tokio::fs::remove_dir_all(wt_path).await;
+        }
+    }
+    let _ = run_git_capture(repo_dir, &["worktree", "prune", "--expire", "now"]).await;
+    if wt_path.is_dir() {
+        let _ = run_git_capture(wt_path, &["rebase", "--abort"]).await;
+        let _ = run_git_capture(wt_path, &["bisect", "reset"]).await;
+        let _ = run_git_capture(wt_path, &["checkout", "--detach", "--force"]).await;
     }
 }
 
@@ -4103,45 +4281,33 @@ async fn find_checked_out_worktree_for_fetch(
     let mut needs_prune = false;
 
     if let Ok(out) = run_git_capture(repo_dir, &["worktree", "list", "--porcelain"]).await {
-        let mut current_path: Option<PathBuf> = None;
-        for line in out.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                current_path = Some(PathBuf::from(path.trim()));
-            } else if let Some(b) = line.strip_prefix("branch ") {
-                if b.trim() == head {
-                    if let Some(path) = current_path.clone() {
-                        if !path.is_dir() {
-                            needs_prune = true;
-                        } else if is_remote_merge_worktree(worktrees_dir, &path)
-                            && !task_wt.is_some_and(|tw| paths_refer_to_same_dir(tw, &path))
-                        {
-                            let _ = git_diff::remove_git_worktree(
-                                repo_dir,
-                                worktrees_dir,
-                                &path,
-                                None,
-                            )
-                            .await;
-                            if path.is_dir()
-                                && run_git_capture(&path, &["symbolic-ref", "HEAD"])
-                                    .await
-                                    .is_ok_and(|cur| cur.trim() == head)
-                            {
-                                checked_out = Some(path);
-                            }
-                        } else {
-                            checked_out = Some(path);
-                        }
-                    }
+        let git_common_dir = resolve_git_common_dir(repo_dir).await;
+        for entry in parse_worktree_list_porcelain(&out) {
+            if !worktree_entry_holds_head(git_common_dir.as_deref(), &entry, head) {
+                continue;
+            }
+            let is_stale_remote_merge = is_remote_merge_worktree(worktrees_dir, &entry.path)
+                && !task_wt.is_some_and(|tw| paths_refer_to_same_dir(tw, &entry.path));
+            if is_stale_remote_merge {
+                cleanup_remote_merge_worktree(repo_dir, worktrees_dir, &entry.path).await;
+                if entry.path.is_dir()
+                    && resolve_worktree_git_dir(git_common_dir.as_deref(), &entry.path)
+                        .is_some_and(|wt_git_dir| git_dir_holds_head(&wt_git_dir, head))
+                {
+                    checked_out = Some(entry.path);
                 }
-            } else if line.trim().is_empty() {
-                current_path = None;
+            } else if !entry.path.is_dir() {
+                if !entry.locked {
+                    needs_prune = true;
+                }
+            } else {
+                checked_out = Some(entry.path);
             }
         }
     }
 
     if needs_prune {
-        let _ = run_git_capture(repo_dir, &["worktree", "prune"]).await;
+        let _ = run_git_capture(repo_dir, &["worktree", "prune", "--expire", "now"]).await;
     }
 
     if checked_out.is_none() {
@@ -4169,13 +4335,33 @@ async fn fetch_branch_from_source(
     let checked_out =
         find_checked_out_worktree_for_fetch(repo_dir, worktrees_dir, task, &head).await;
     // why: git refuses to fetch into a checked out branch, and only a fast forward is safe there.
-    let Some(worktree) = checked_out else {
-        run_git_capture(repo_dir, &["fetch", "--force", source, &format!("{head}:{head}")]).await?;
+    if let Some(worktree) = checked_out {
+        run_git_capture(&worktree, &["fetch", source, &head]).await?;
+        run_git_capture(&worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
         return Ok(());
-    };
-    run_git_capture(&worktree, &["fetch", source, &head]).await?;
-    run_git_capture(&worktree, &["merge", "--ff-only", "FETCH_HEAD"]).await?;
-    Ok(())
+    }
+    let refspec = format!("{head}:{head}");
+    match run_git_capture(repo_dir, &["fetch", "--force", source, &refspec]).await {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            if let Some(blocking_wt) = parse_refused_fetch_worktree_path(&err, &head) {
+                let task_wt = task
+                    .worktree_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Path::new);
+                if is_remote_merge_worktree(worktrees_dir, &blocking_wt)
+                    && !task_wt.is_some_and(|tw| paths_refer_to_same_dir(tw, &blocking_wt))
+                {
+                    cleanup_remote_merge_worktree(repo_dir, worktrees_dir, &blocking_wt).await;
+                    run_git_capture(repo_dir, &["fetch", "--force", source, &refspec]).await?;
+                    return Ok(());
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 async fn run_git_bytes(repo_dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {

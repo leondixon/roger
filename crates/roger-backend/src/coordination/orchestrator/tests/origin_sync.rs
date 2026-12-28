@@ -1315,3 +1315,335 @@ async fn worker_reconnect_triggers_immediate_repo_sync_and_surfaces_auth_failed(
     worker_handle.abort();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn bring_home_recovers_from_locked_rebasing_and_bisecting_remote_merge_worktrees() {
+    let (_base_url, state, tmp) = spawn_test_server().await;
+    let bare_dir = tmp.join("origin.git");
+    std::fs::create_dir_all(&bare_dir).unwrap();
+    git_sync(&bare_dir, &["init", "--bare"]);
+
+    let hub_repo = tmp.join("hub-repo");
+    init_temp_git_repo(&hub_repo);
+    std::fs::write(hub_repo.join("shared.txt"), "base\n").unwrap();
+    git_sync(&hub_repo, &["add", "-A"]);
+    git_sync(&hub_repo, &["commit", "-m", "base shared"]);
+    git_sync(
+        &hub_repo,
+        &["remote", "add", "origin", bare_dir.to_str().unwrap()],
+    );
+    git_sync(&hub_repo, &["push", "-u", "origin", "main"]);
+
+    let worker_clone = tmp.join("worker-clone");
+    git_sync(
+        &tmp,
+        &[
+            "clone",
+            bare_dir.to_str().unwrap(),
+            worker_clone.to_str().unwrap(),
+        ],
+    );
+    git_sync(&worker_clone, &["config", "user.name", "Worker"]);
+    git_sync(&worker_clone, &["config", "user.email", "worker@example.com"]);
+
+    let export_state = MockExportState {
+        export_hits: Arc::new(AtomicUsize::new(0)),
+        bundle_bytes: Arc::new(Mutex::new(Vec::new())),
+        head_sha: Arc::new(Mutex::new(String::new())),
+    };
+    let worker_app = Router::new()
+        .route("/worker/tasks/{id}/export-bundle", post(mock_export_bundle))
+        .with_state(export_state.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker_addr = listener.local_addr().unwrap();
+    let worker_handle = tokio::spawn(async move {
+        axum::serve(listener, worker_app).await.unwrap();
+    });
+
+    insert_online_worker(&state, "node_edge", &format!("http://{worker_addr}"));
+
+    let project = state
+        .db
+        .create_project(CreateProjectReq {
+            name: "RemoteMergeEdgeCases".to_string(),
+            description: String::new(),
+            path: Some(hub_repo.to_string_lossy().to_string()),
+            color: "#1884fc".to_string(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: Some("node_edge".to_string()),
+        })
+        .unwrap();
+
+    let push_bundle = |branch: &str, name: &str| -> String {
+        let sha = git_stdout(&worker_clone, &["rev-parse", "HEAD"]);
+        let bundle = tmp.join(name);
+        git_sync(
+            &worker_clone,
+            &[
+                "bundle",
+                "create",
+                bundle.to_str().unwrap(),
+                &format!("refs/heads/{branch}"),
+            ],
+        );
+        *export_state.bundle_bytes.lock().unwrap() = std::fs::read(&bundle).unwrap();
+        *export_state.head_sha.lock().unwrap() = sha.clone();
+        sha
+    };
+
+    std::fs::write(hub_repo.join("shared.txt"), "main diverged\n").unwrap();
+    git_sync(&hub_repo, &["add", "-A"]);
+    git_sync(&hub_repo, &["commit", "-m", "main diverged"]);
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/rebasing-wt", "main"]);
+    std::fs::write(worker_clone.join("shared.txt"), "worker v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "worker v1"]);
+    push_bundle("roger/rebasing-wt", "rebase-v1.bundle");
+
+    let task_rebase = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Mid-rebase remote merge wt".to_string(),
+            goal: "Recover from detached mid-rebase remote-merge worktree".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/rebasing-wt".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_rebase = store::update_task(
+        &state.db,
+        &task_rebase.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_edge".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_rebase, &project)
+        .await
+        .unwrap();
+    let rebase_wt = state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task_rebase.id));
+    std::fs::create_dir_all(&state.db.worktrees_dir).unwrap();
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            rebase_wt.to_str().unwrap(),
+            "roger/rebasing-wt",
+        ],
+    );
+    let rebase_out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&rebase_wt)
+        .args(["rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(!rebase_out.status.success());
+
+    std::fs::write(worker_clone.join("shared.txt"), "worker v2\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "worker v2"]);
+    let expected_rebase_sha = push_bundle("roger/rebasing-wt", "rebase-v2.bundle");
+
+    let changed_rebase = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_rebase, &project)
+        .await
+        .unwrap();
+    assert!(changed_rebase);
+    assert!(!rebase_wt.exists());
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/rebasing-wt"]),
+        expected_rebase_sha
+    );
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/locked-wt", "main"]);
+    std::fs::write(worker_clone.join("locked.txt"), "locked v1\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "-m", "locked v1"]);
+    push_bundle("roger/locked-wt", "locked-v1.bundle");
+
+    let task_locked = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Locked remote merge wt".to_string(),
+            goal: "Recover from locked and missing-locked remote-merge worktree".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/locked-wt".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_locked = store::update_task(
+        &state.db,
+        &task_locked.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_edge".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_locked, &project)
+        .await
+        .unwrap();
+    let locked_wt = state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task_locked.id));
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            locked_wt.to_str().unwrap(),
+            "roger/locked-wt",
+        ],
+    );
+    git_sync(
+        &hub_repo,
+        &["worktree", "lock", "--reason", "stale", locked_wt.to_str().unwrap()],
+    );
+
+    std::fs::write(worker_clone.join("locked.txt"), "locked v2\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "locked v2"]);
+    let expected_locked_sha = push_bundle("roger/locked-wt", "locked-v2.bundle");
+
+    let changed_locked = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_locked, &project)
+        .await
+        .unwrap();
+    assert!(changed_locked);
+    assert!(!locked_wt.exists());
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/locked-wt"]),
+        expected_locked_sha
+    );
+
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            locked_wt.to_str().unwrap(),
+            "roger/locked-wt",
+        ],
+    );
+    git_sync(&hub_repo, &["worktree", "lock", locked_wt.to_str().unwrap()]);
+    std::fs::remove_dir_all(&locked_wt).unwrap();
+
+    std::fs::write(worker_clone.join("locked.txt"), "locked v3\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "locked v3"]);
+    let expected_locked_v3 = push_bundle("roger/locked-wt", "locked-v3.bundle");
+
+    let changed_locked_missing = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_locked, &project)
+        .await
+        .unwrap();
+    assert!(changed_locked_missing);
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/locked-wt"]),
+        expected_locked_v3
+    );
+
+    git_sync(&worker_clone, &["checkout", "-b", "roger/bisect-wt", "main"]);
+    for step in 1..=3 {
+        std::fs::write(worker_clone.join("bisect.txt"), format!("step {step}\n")).unwrap();
+        git_sync(&worker_clone, &["add", "-A"]);
+        git_sync(&worker_clone, &["commit", "-m", &format!("bisect {step}")]);
+    }
+    push_bundle("roger/bisect-wt", "bisect-v1.bundle");
+
+    let task_bisect = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Mid-bisect remote merge wt".to_string(),
+            goal: "Recover from detached mid-bisect remote-merge worktree".to_string(),
+            project_id: Some(project.id.clone()),
+            branch: Some("roger/bisect-wt".to_string()),
+            base_branch: Some("main".to_string()),
+            agent_id: "claude".to_string(),
+            model: "sonnet".to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task_bisect = store::update_task(
+        &state.db,
+        &task_bisect.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_edge".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_bisect, &project)
+        .await
+        .unwrap();
+    let bisect_wt = state
+        .db
+        .worktrees_dir
+        .join(format!("remote-merge-{}", task_bisect.id));
+    git_sync(
+        &hub_repo,
+        &[
+            "worktree",
+            "add",
+            bisect_wt.to_str().unwrap(),
+            "roger/bisect-wt",
+        ],
+    );
+    git_sync(&bisect_wt, &["bisect", "start", "HEAD", "HEAD~2"]);
+
+    std::fs::write(worker_clone.join("bisect.txt"), "step 4\n").unwrap();
+    git_sync(&worker_clone, &["add", "-A"]);
+    git_sync(&worker_clone, &["commit", "--amend", "-m", "bisect 4"]);
+    let expected_bisect_sha = push_bundle("roger/bisect-wt", "bisect-v2.bundle");
+
+    let changed_bisect = state
+        .workers
+        .export_remote_branch_to_hub(&state, &task_bisect, &project)
+        .await
+        .unwrap();
+    assert!(changed_bisect);
+    assert!(!bisect_wt.exists());
+    assert_eq!(
+        git_stdout(&hub_repo, &["rev-parse", "refs/heads/roger/bisect-wt"]),
+        expected_bisect_sha
+    );
+
+    worker_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

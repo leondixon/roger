@@ -1260,16 +1260,8 @@ pub(super) async fn prepare_merge_worktree(
             .db
             .worktrees_dir
             .join(format!("remote-merge-{}", task.id));
-        if tmp_wt.exists() {
-            let _ = git_diff::remove_git_worktree(
-                repo_dir,
-                &state.db.worktrees_dir,
-                &tmp_wt,
-                None,
-            )
+        super::nodes::cleanup_remote_merge_worktree(repo_dir, &state.db.worktrees_dir, &tmp_wt)
             .await;
-            let _ = std::fs::remove_dir_all(&tmp_wt);
-        }
         state
             .workers
             .export_remote_branch_to_hub(state, task, &project)
