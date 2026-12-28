@@ -110,7 +110,7 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         LayoutStyle::default()
             .h(launcher_extra_h)
             .min_h(0.0)
-            .grow(1.0)
+            .grow(if ctx.is_compact() { 0.0 } else { 1.0 })
             .shrink(1.0),
     );
     let bottom_spacer = Element::container(Role::Region).with_style(
