@@ -8,7 +8,10 @@ use roger_kit::{
     MenuItem,
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
-use roger_protocol::{OrchThreadProposal, ThreadProposalStatus, NO_REPO_PROJECT_ID};
+use roger_protocol::{
+    OrchTask, OrchTaskStatus, OrchThreadProposal, ThreadProposalDeliveryOutcome,
+    ThreadProposalStatus, NO_REPO_PROJECT_ID,
+};
 use roger_state::features::chats::ThreadProposalEditDraft;
 use roger_state::fields::{proposal_prompt_field, proposal_title_field};
 
@@ -51,6 +54,9 @@ fn proposal_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
 }
 
 fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    if proposal.kind.is_send_message() {
+        return pending_send_message_row(ctx, proposal);
+    }
     let tokens = ctx.tokens;
     let chats = &ctx.state.features.chats;
     let starting = chats.starting_proposals.contains(&proposal.id);
@@ -198,11 +204,219 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     row.child(actions)
 }
 
+fn pending_send_message_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    let chats = &ctx.state.features.chats;
+    let starting = chats.starting_proposals.contains(&proposal.id);
+    let target_task = proposal
+        .target_task_id
+        .as_deref()
+        .and_then(|id| ctx.state.task_by_id(id));
+    let badge = target_badge_label(ctx, proposal, target_task);
+    let header_title = if proposal.title.trim().is_empty() {
+        format!("Message to {badge}")
+    } else {
+        proposal.title.clone()
+    };
+
+    let meta = match target_task {
+        Some(task) => {
+            let (status_text, status_color) = target_status_display(ctx, task);
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center)
+                        .shrink(0.0)
+                        .clip(),
+                )
+                .child(label(
+                    "Message to",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                ))
+                .child(color_dot(status_color))
+                .child(mono_line(badge.clone(), 10.5, tokens.text_primary))
+                .child(dot_sep(ctx))
+                .child(
+                    label(
+                        task.title.clone(),
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis()
+                    .with_style(LayoutStyle::default().min_w(0.0)),
+                )
+                .child(dot_sep(ctx))
+                .child(mono_line(status_text, 10.5, status_color))
+        }
+        None => Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0)
+                    .clip(),
+            )
+            .child(color_dot(tokens.text_muted))
+            .child(label(
+                "Target thread unavailable",
+                11.0,
+                FontWeight::Medium,
+                tokens.text_muted,
+            )),
+    };
+
+    let reopen_warning = target_task.and_then(|task| match task.status {
+        OrchTaskStatus::Completed => Some("Completed — will reopen thread"),
+        OrchTaskStatus::Cancelled => Some("Cancelled — will reopen thread"),
+        _ => None,
+    });
+
+    let send_label = if starting {
+        "Sending…"
+    } else {
+        match target_task.map(|task| task.status) {
+            Some(OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval) => "Queue message",
+            Some(OrchTaskStatus::Completed | OrchTaskStatus::Cancelled) => "Reopen & send",
+            _ => "Send message",
+        }
+    };
+
+    let mut send_btn = compact_button(
+        ctx,
+        &format!("proposal-start-{}", proposal.id),
+        send_label,
+        ButtonVariant::Secondary,
+        Some(if starting {
+            IconKind::Loader2
+        } else {
+            IconKind::Send
+        }),
+        ChatsAction::StartThreadProposal {
+            proposal_id: proposal.id.clone(),
+        }
+        .into(),
+    );
+    let mut edit_btn = compact_button(
+        ctx,
+        &format!("proposal-edit-{}", proposal.id),
+        "Edit",
+        ButtonVariant::Ghost,
+        None,
+        ChatsAction::EditThreadProposal {
+            proposal_id: proposal.id.clone(),
+        }
+        .into(),
+    );
+    let mut dismiss_btn = compact_button(
+        ctx,
+        &format!("proposal-dismiss-{}", proposal.id),
+        "Dismiss",
+        ButtonVariant::Ghost,
+        None,
+        ChatsAction::DismissThreadProposal {
+            proposal_id: proposal.id.clone(),
+            dismissed: true,
+        }
+        .into(),
+    );
+    if starting {
+        send_btn = send_btn.with_disabled(true).with_effects(0.6, 0.0, 0.0);
+        edit_btn = edit_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+        dismiss_btn = dismiss_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    } else if target_task.is_none() {
+        send_btn = send_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
+
+    let actions = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(send_btn)
+        .child(edit_btn)
+        .child(dismiss_btn);
+
+    let mut row = Element::column(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(header_title.clone())
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .py(10.0)
+                .gap(5.0)
+                .shrink(0.0),
+        )
+        .child(
+            Element::text(
+                header_title,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.5,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        )
+        .child(meta);
+
+    if let Some(warning_text) = reopen_warning {
+        row = row.child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .gap(5.0)
+                        .align(Align::Center)
+                        .shrink(0.0),
+                )
+                .child(Element::icon(IconKind::AlertTriangle, tokens.warning, 11.0))
+                .child(label(
+                    warning_text,
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.warning,
+                )),
+        );
+    }
+
+    if let Some(preview) = truncate_preview(&proposal.prompt) {
+        row = row.child(
+            paragraph(preview, 12.0, tokens.text_secondary, 1.45)
+                .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        );
+    }
+
+    if let Some(err) = chats.proposal_errors.get(&proposal.id) {
+        row = row.child(error_line(ctx, &proposal.id, err));
+    }
+
+    row.child(actions)
+}
+
 fn edit_row(
     ctx: &RenderCtx<'_>,
     proposal: &OrchThreadProposal,
     draft: &ThreadProposalEditDraft,
 ) -> Element {
+    if proposal.kind.is_send_message() {
+        return edit_send_message_row(ctx, proposal);
+    }
     let tokens = ctx.tokens;
     let chats = &ctx.state.features.chats;
     let title_id = proposal_title_field(&proposal.id);
@@ -480,7 +694,131 @@ fn edit_row(
     row.child(actions)
 }
 
+fn edit_send_message_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    let chats = &ctx.state.features.chats;
+    let prompt_id = proposal_prompt_field(&proposal.id);
+    let prompt_value = ctx.state.field_text(&prompt_id);
+    let target_task = proposal
+        .target_task_id
+        .as_deref()
+        .and_then(|id| ctx.state.task_by_id(id));
+    let badge = target_badge_label(ctx, proposal, target_task);
+    let header_text = match target_task {
+        Some(task) => format!("Message to {badge} · {}", task.title),
+        None => format!("Message to {badge}"),
+    };
+
+    let prompt_input = Element::column(Role::Region)
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(8.0, 6.0))
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_composer)
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .with_radius(6.0)
+        .child(
+            text_field(
+                ctx.ui,
+                &prompt_id,
+                FieldProps {
+                    value: Some(prompt_value),
+                    placeholder: "Message to send to thread",
+                    size: 12.0,
+                    lines: 3..=6,
+                    submit_key: SubmitKey::CmdEnter,
+                    on_submit: Some(
+                        ChatsAction::SaveThreadProposal {
+                            proposal_id: proposal.id.clone(),
+                            start: true,
+                        }
+                        .into(),
+                    ),
+                    spellcheck: true,
+                    ..FieldProps::default()
+                },
+                tokens,
+            )
+            .with_label("Message to send to thread")
+            .with_style(LayoutStyle::default().w_full()),
+        );
+
+    let mut save_send_btn = compact_button(
+        ctx,
+        &format!("proposal-save-start-{}", proposal.id),
+        "Save & Send",
+        ButtonVariant::Secondary,
+        Some(IconKind::Send),
+        ChatsAction::SaveThreadProposal {
+            proposal_id: proposal.id.clone(),
+            start: true,
+        }
+        .into(),
+    );
+    if target_task.is_none() {
+        save_send_btn = save_send_btn.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+    }
+
+    let actions = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(save_send_btn)
+        .child(compact_button(
+            ctx,
+            &format!("proposal-save-{}", proposal.id),
+            "Save",
+            ButtonVariant::Ghost,
+            None,
+            ChatsAction::SaveThreadProposal {
+                proposal_id: proposal.id.clone(),
+                start: false,
+            }
+            .into(),
+        ))
+        .child(compact_button(
+            ctx,
+            &format!("proposal-cancel-{}", proposal.id),
+            "Cancel",
+            ButtonVariant::Ghost,
+            None,
+            ChatsAction::CancelThreadProposalEdit.into(),
+        ));
+
+    let mut row = Element::column(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(format!("Edit {}", proposal.title))
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .py(10.0)
+                .gap(7.0)
+                .shrink(0.0),
+        )
+        .child(
+            label(header_text, 11.5, FontWeight::SemiBold, tokens.text_strong)
+                .ellipsis()
+                .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        )
+        .child(prompt_input);
+
+    if let Some(err) = chats.proposal_errors.get(&proposal.id) {
+        row = row.child(error_line(ctx, &proposal.id, err));
+    }
+
+    row.child(actions)
+}
+
 fn started_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    if proposal.kind.is_send_message() {
+        return started_send_message_row(ctx, proposal);
+    }
     let tokens = ctx.tokens;
     let badge_text = started_badge_label(ctx, proposal);
     let mut row = Element::row(Role::Region)
@@ -525,11 +863,65 @@ fn started_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     row
 }
 
+fn started_send_message_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
+    let tokens = ctx.tokens;
+    let target_task = proposal
+        .target_task_id
+        .as_deref()
+        .and_then(|id| ctx.state.task_by_id(id));
+    let badge = target_badge_label(ctx, proposal, target_task);
+    let prefix = match proposal.delivery_outcome {
+        Some(ThreadProposalDeliveryOutcome::Queued) => "Queued",
+        _ => "Sent",
+    };
+    let summary = proposal_display_summary(proposal);
+    let mut row = Element::row(Role::Region)
+        .with_test_id(format!("thread-proposal-{}", proposal.id))
+        .with_label(summary.clone())
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .min_w(0.0)
+                .py(8.0)
+                .gap(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .child(color_dot(tokens.success))
+        .child(mono_line(
+            format!("{prefix} · {badge}"),
+            10.5,
+            tokens.text_secondary,
+        ))
+        .child(
+            label(summary, 12.0, FontWeight::Regular, tokens.text_primary)
+                .ellipsis()
+                .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+        );
+
+    if let Some(task_id) = proposal.target_task_id.as_ref() {
+        row = row.child(compact_button(
+            ctx,
+            &format!("proposal-open-{}", proposal.id),
+            "Open thread",
+            ButtonVariant::Ghost,
+            Some(IconKind::ArrowUpRight),
+            UiAction::OpenInspector {
+                task_id: task_id.clone(),
+                tab: InspectorTab::Activity,
+            },
+        ));
+    }
+
+    row
+}
+
 fn dismissed_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     let tokens = ctx.tokens;
+    let summary = proposal_display_summary(proposal);
     Element::row(Role::Region)
         .with_test_id(format!("thread-proposal-{}", proposal.id))
-        .with_label(format!("Dismissed · {}", proposal.title))
+        .with_label(format!("Dismissed · {summary}"))
         .with_style(
             LayoutStyle::row()
                 .w_full()
@@ -541,7 +933,7 @@ fn dismissed_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element 
         )
         .child(
             label(
-                format!("Dismissed · {}", proposal.title),
+                format!("Dismissed · {summary}"),
                 11.5,
                 FontWeight::Regular,
                 tokens.text_muted,
@@ -563,31 +955,92 @@ fn dismissed_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element 
         ))
 }
 
+fn proposal_display_summary(proposal: &OrchThreadProposal) -> String {
+    let title = proposal.title.trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    proposal
+        .prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Message")
+        .to_string()
+}
+
+fn task_badge_label(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<String> {
+    if let Some(key) = task
+        .work_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(key.to_string());
+    }
+    if task.ticket_number > 0 {
+        let prefix = task
+            .project_id
+            .as_deref()
+            .and_then(|pid| {
+                ctx.state
+                    .projects
+                    .iter()
+                    .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
+            })
+            .map(|p| p.ticket_prefix.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ROGER");
+        return Some(format!("{prefix}-{}", task.ticket_number));
+    }
+    None
+}
+
+fn target_badge_label(
+    ctx: &RenderCtx<'_>,
+    proposal: &OrchThreadProposal,
+    target_task: Option<&OrchTask>,
+) -> String {
+    if let Some(task) = target_task {
+        if let Some(badge) = task_badge_label(ctx, task) {
+            return badge;
+        }
+    }
+    if let Some(key) = proposal
+        .work_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return key.to_string();
+    }
+    "Thread".to_string()
+}
+
+fn target_status_display(ctx: &RenderCtx<'_>, task: &OrchTask) -> (&'static str, Color) {
+    let tokens = ctx.tokens;
+    if task.is_blocked() && task.status == OrchTaskStatus::Paused {
+        return ("Blocked", tokens.warning);
+    }
+    let color = match task.status {
+        OrchTaskStatus::Running | OrchTaskStatus::Testing | OrchTaskStatus::Shipping => {
+            tokens.accent_color
+        }
+        OrchTaskStatus::ReadyToShip | OrchTaskStatus::Completed => tokens.success,
+        OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval | OrchTaskStatus::Paused => {
+            tokens.warning
+        }
+        OrchTaskStatus::Failed => tokens.danger,
+        OrchTaskStatus::Queued | OrchTaskStatus::Cancelled => tokens.text_muted,
+    };
+    (task.status.label(), color)
+}
+
 fn started_badge_label(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> String {
     if let Some(task_id) = proposal.spawned_task_id.as_deref() {
         if let Some(task) = ctx.state.task_by_id(task_id) {
-            if let Some(key) = task
-                .work_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return key.to_string();
-            }
-            if task.ticket_number > 0 {
-                let prefix = task
-                    .project_id
-                    .as_deref()
-                    .and_then(|pid| {
-                        ctx.state
-                            .projects
-                            .iter()
-                            .find(|p| p.id == pid || p.name.eq_ignore_ascii_case(pid))
-                    })
-                    .map(|p| p.ticket_prefix.trim())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("ROGER");
-                return format!("{prefix}-{}", task.ticket_number);
+            if let Some(badge) = task_badge_label(ctx, task) {
+                return badge;
             }
         }
     }

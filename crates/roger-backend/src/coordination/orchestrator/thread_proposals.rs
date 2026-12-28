@@ -1,10 +1,10 @@
-use super::side_chat_common::{
-    deserialize_optional_nullable, err_resp, strip_tagged_edits, EditTagScanner, ScannerEvent,
-};
+use super::runner::{self, OUTSIDE_WORKTREE_REFUSAL, PROJECT_FOLDER_MISSING};
+use super::side_chat_common::{deserialize_optional_nullable, err_resp, strip_tagged_edits};
 use super::spawn::{spawn_orchestrator_task, SpawnTaskRequest};
 use super::store::{self, CreateThreadProposalParams, DismissProposalError};
 use super::types::{
-    compact_single_line, OrchEvent, OrchThreadProposal, ThreadProposalStatus,
+    compact_single_line, OrchEvent, OrchThreadProposal, ThreadProposalDeliveryOutcome,
+    ThreadProposalKind, ThreadProposalStatus,
 };
 use crate::app::AppState;
 use crate::db::Database;
@@ -26,32 +26,118 @@ use std::path::Path as FsPath;
 
 pub(super) const THREAD_PROPOSAL_OPEN: &str = "<new-thread>";
 pub(super) const THREAD_PROPOSAL_CLOSE: &str = "</new-thread>";
+pub(super) const SEND_MESSAGE_OPEN: &str = "<send-message>";
+pub(super) const SEND_MESSAGE_CLOSE: &str = "</send-message>";
 pub(super) const MAX_PROPOSALS_PER_MESSAGE: usize = 4;
 
-#[derive(Debug)]
-pub(super) struct ThreadProposalScanner(EditTagScanner);
+const PROPOSAL_TAGS: [(ThreadProposalKind, &str, &str); 2] = [
+    (
+        ThreadProposalKind::NewThread,
+        THREAD_PROPOSAL_OPEN,
+        THREAD_PROPOSAL_CLOSE,
+    ),
+    (
+        ThreadProposalKind::SendMessage,
+        SEND_MESSAGE_OPEN,
+        SEND_MESSAGE_CLOSE,
+    ),
+];
 
-impl Default for ThreadProposalScanner {
-    fn default() -> Self {
-        Self(EditTagScanner::new(
-            THREAD_PROPOSAL_OPEN,
-            THREAD_PROPOSAL_CLOSE,
-        ))
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProposalScanEvent {
+    Text(String),
+    Block {
+        kind: ThreadProposalKind,
+        raw: String,
+    },
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ThreadProposalScanner {
+    buffer: String,
+    active_tag: Option<(ThreadProposalKind, &'static str)>,
 }
 
 impl ThreadProposalScanner {
-    pub(super) fn push(&mut self, chunk: &str) -> Vec<ScannerEvent> {
-        self.0.push(chunk)
+    pub(super) fn push(&mut self, chunk: &str) -> Vec<ProposalScanEvent> {
+        self.buffer.push_str(chunk);
+        let mut out = Vec::new();
+        loop {
+            if let Some((kind, close)) = self.active_tag {
+                if let Some(pos) = self.buffer.find(close) {
+                    out.push(ProposalScanEvent::Block {
+                        kind,
+                        raw: self.buffer[..pos].to_string(),
+                    });
+                    self.buffer.drain(..pos + close.len());
+                    self.active_tag = None;
+                } else {
+                    break;
+                }
+            } else {
+                let earliest = PROPOSAL_TAGS
+                    .iter()
+                    .filter_map(|&(kind, open, close)| {
+                        self.buffer.find(open).map(|pos| (pos, kind, open, close))
+                    })
+                    .min_by_key(|(pos, _, _, _)| *pos);
+                if let Some((pos, kind, open, close)) = earliest {
+                    if pos > 0 {
+                        out.push(ProposalScanEvent::Text(self.buffer[..pos].to_string()));
+                    }
+                    self.buffer.drain(..pos + open.len());
+                    self.active_tag = Some((kind, close));
+                    continue;
+                }
+                let partial = PROPOSAL_TAGS
+                    .iter()
+                    .map(|&(_, open, _)| {
+                        (1..open.len())
+                            .rev()
+                            .find(|len| self.buffer.ends_with(&open[..*len]))
+                            .unwrap_or(0)
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let safe_len = self.buffer.len() - partial;
+                if safe_len > 0 {
+                    out.push(ProposalScanEvent::Text(self.buffer[..safe_len].to_string()));
+                    self.buffer.drain(..safe_len);
+                }
+                break;
+            }
+        }
+        out
     }
 
-    pub(super) fn finish(self) -> Vec<ScannerEvent> {
-        self.0.finish()
+    pub(super) fn finish(self) -> Vec<ProposalScanEvent> {
+        if self.active_tag.is_none() && !self.buffer.is_empty() {
+            vec![ProposalScanEvent::Text(self.buffer)]
+        } else {
+            Vec::new()
+        }
     }
 }
 
 pub(super) fn strip_thread_proposals(content: &str) -> String {
-    strip_tagged_edits(content, THREAD_PROPOSAL_OPEN, THREAD_PROPOSAL_CLOSE)
+    let without_new = strip_tagged_edits(content, THREAD_PROPOSAL_OPEN, THREAD_PROPOSAL_CLOSE);
+    strip_tagged_edits(&without_new, SEND_MESSAGE_OPEN, SEND_MESSAGE_CLOSE)
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ParsedProposal {
+    NewThread(ParsedThreadProposal),
+    SendMessage(ParsedSendMessageProposal),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct ParsedSendMessageProposal {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default, alias = "prompt")]
+    pub message: String,
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +186,42 @@ pub(super) fn parse_thread_proposal_block(raw: &str) -> Option<ParsedThreadPropo
         prompt
     };
     Some(parsed)
+}
+
+pub(super) fn parse_send_message_proposal_block(raw: &str) -> Option<ParsedSendMessageProposal> {
+    let body = unwrap_code_fence(raw);
+    let mut parsed: ParsedSendMessageProposal = serde_json::from_str(body).ok()?;
+    let message = parsed.message.trim().to_string();
+    if message.is_empty() {
+        return None;
+    }
+    parsed.message = message;
+    parsed.task_id = parsed
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let title = parsed
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| compact_single_line(&parsed.message, 80));
+    parsed.title = Some(title);
+    Some(parsed)
+}
+
+pub(super) fn parse_proposal_block(kind: ThreadProposalKind, raw: &str) -> Option<ParsedProposal> {
+    match kind {
+        ThreadProposalKind::NewThread => {
+            parse_thread_proposal_block(raw).map(ParsedProposal::NewThread)
+        }
+        ThreadProposalKind::SendMessage => {
+            parse_send_message_proposal_block(raw).map(ParsedProposal::SendMessage)
+        }
+    }
 }
 
 fn is_explicit_no_repo(raw: &str) -> bool {
@@ -177,43 +299,127 @@ pub(super) fn normalize_proposal_work_type(
     }
 }
 
+pub(super) fn resolve_target_task_id(
+    db: &Database,
+    chat_kind: &str,
+    chat_id: &str,
+    raw_task_id: Option<&str>,
+) -> Option<String> {
+    if let Some(candidate) = raw_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(Some(task)) = store::get_task(db, candidate) {
+            return Some(task.id);
+        }
+        if let Ok(tasks) = store::list_tasks(db, None, None, None) {
+            if let Some(task) = tasks.iter().find(|t| {
+                t.work_key
+                    .as_deref()
+                    .is_some_and(|k| k.trim().eq_ignore_ascii_case(candidate))
+            }) {
+                return Some(task.id.clone());
+            }
+            if let Ok(Some(task)) = store::find_task_by_internal_ticket_id(db, candidate) {
+                return Some(task.id);
+            }
+            if let Some((prefix, num)) = store::parse_internal_ticket_id(candidate) {
+                if prefix == crate::ticket_prefix::RESERVED_FALLBACK_PREFIX {
+                    if let Some(task) = tasks.iter().find(|t| t.ticket_number == num) {
+                        return Some(task.id.clone());
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    let attached = collect_source_task_ids_for_chat(db, chat_kind, chat_id);
+    if attached.len() == 1 {
+        return attached.into_iter().next();
+    }
+    None
+}
+
 pub(super) fn persist_parsed_proposals(
     state: &AppState,
     chat_kind: &str,
     chat_id: &str,
     message_id: &str,
     fallback_project_id: Option<&str>,
-    parsed: Vec<ParsedThreadProposal>,
+    parsed: Vec<ParsedProposal>,
 ) -> Vec<OrchThreadProposal> {
     let mut persisted = Vec::new();
-    for (idx, item) in parsed.into_iter().take(MAX_PROPOSALS_PER_MESSAGE).enumerate() {
-        let project_id = normalize_proposal_project_id(
-            &state.db,
-            item.project_id.as_ref().map(|o| o.as_deref()),
-            fallback_project_id,
-        );
-        let work_type =
-            normalize_proposal_work_type(&state.db, item.work_type.as_deref(), project_id.is_some());
-        let work_key = item
-            .work_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|k| store::normalize_work_key(k).ok());
-        if let Ok(proposal) = store::create_thread_proposal(
-            &state.db,
-            CreateThreadProposalParams {
-                chat_kind,
-                chat_id,
-                message_id,
-                title: &item.title,
-                prompt: &item.prompt,
-                project_id: project_id.as_deref(),
-                work_type: &work_type,
-                work_key: work_key.as_deref(),
-                position: Some(idx as i64),
-            },
-        ) {
+    for item in parsed {
+        if persisted.len() >= MAX_PROPOSALS_PER_MESSAGE {
+            break;
+        }
+        let position = Some(persisted.len() as i64);
+        let created = match item {
+            ParsedProposal::NewThread(item) => {
+                let project_id = normalize_proposal_project_id(
+                    &state.db,
+                    item.project_id.as_ref().map(|o| o.as_deref()),
+                    fallback_project_id,
+                );
+                let work_type = normalize_proposal_work_type(
+                    &state.db,
+                    item.work_type.as_deref(),
+                    project_id.is_some(),
+                );
+                let work_key = item
+                    .work_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|k| store::normalize_work_key(k).ok());
+                store::create_thread_proposal(
+                    &state.db,
+                    CreateThreadProposalParams {
+                        chat_kind,
+                        chat_id,
+                        message_id,
+                        kind: ThreadProposalKind::NewThread,
+                        title: &item.title,
+                        prompt: &item.prompt,
+                        project_id: project_id.as_deref(),
+                        work_type: &work_type,
+                        work_key: work_key.as_deref(),
+                        target_task_id: None,
+                        position,
+                    },
+                )
+                .ok()
+            }
+            ParsedProposal::SendMessage(item) => {
+                let Some(target_task_id) = resolve_target_task_id(
+                    &state.db,
+                    chat_kind,
+                    chat_id,
+                    item.task_id.as_deref(),
+                ) else {
+                    continue;
+                };
+                let title = item
+                    .title
+                    .unwrap_or_else(|| compact_single_line(&item.message, 80));
+                store::create_thread_proposal(
+                    &state.db,
+                    CreateThreadProposalParams {
+                        chat_kind,
+                        chat_id,
+                        message_id,
+                        kind: ThreadProposalKind::SendMessage,
+                        title: &title,
+                        prompt: &item.message,
+                        project_id: None,
+                        work_type: "bounded_feature",
+                        work_key: None,
+                        target_task_id: Some(&target_task_id),
+                        position,
+                    },
+                )
+                .ok()
+            }
+        };
+        if let Some(proposal) = created {
             state.orchestrator.publish_event(
                 state,
                 OrchEvent::ThreadProposalUpdated {
@@ -226,7 +432,10 @@ pub(super) fn persist_parsed_proposals(
     persisted
 }
 
-pub(super) fn build_thread_proposal_context_block(db: &Database) -> String {
+pub(super) fn build_thread_proposal_context_block(
+    db: &Database,
+    include_send_message: bool,
+) -> String {
     let mut lines = vec![
         "### Proposing New Threads".to_string(),
         "This chat is strictly read-only: you cannot edit files or spawn threads directly. Whenever the user asks to start work or you propose concrete follow-up threads, emit inline JSON blocks wrapped in `<new-thread>` and `</new-thread>` tags (at most 4 per reply) so the user can review and start each thread in one click:".to_string(),
@@ -235,6 +444,16 @@ pub(super) fn build_thread_proposal_context_block(db: &Database) -> String {
         "- Use `\"project_id\": null` for repo-less research, or pick an ID from Registered Projects below.".to_string(),
         "- Omit new-thread blocks for pure Q&A when no follow-up thread is requested or warranted.".to_string(),
     ];
+
+    if include_send_message {
+        lines.push(String::new());
+        lines.push("### Proposing Messages to Existing Threads".to_string());
+        lines.push("When the user wants to follow up with, correct, or add requirements to an existing attached or open thread, emit an inline JSON block wrapped in `<send-message>` and `</send-message>` tags (counted toward the 4-block limit per reply):".to_string());
+        lines.push(r#"<send-message>{"task_id":"<task_id>","message":"Clear, self-contained follow-up instructions for the thread","title":"Short summary"}</send-message>"#.to_string());
+        lines.push("- Use send-message blocks to follow up on an existing attached/open thread using its real `task_id` from the context above; use new-thread blocks only when proposing separate new work.".to_string());
+        lines.push("- Only use real `task_id` values present in the context above; never invent a `task_id`.".to_string());
+        lines.push("- Omit action cards for pure Q&A when no follow-up message or new thread is requested or warranted.".to_string());
+    }
 
     let projects = db.list_projects().unwrap_or_default();
     if !projects.is_empty() {
@@ -260,9 +479,9 @@ pub(super) fn build_thread_proposal_context_block(db: &Database) -> String {
     lines.join("\n")
 }
 
-fn collect_source_task_ids(db: &Database, proposal: &OrchThreadProposal) -> Vec<String> {
-    let raw_ids: Vec<String> = match proposal.chat_kind.as_str() {
-        "standalone" => store::get_standalone_chat(db, &proposal.chat_id)
+fn collect_source_task_ids_for_chat(db: &Database, chat_kind: &str, chat_id: &str) -> Vec<String> {
+    let raw_ids: Vec<String> = match chat_kind {
+        "standalone" => store::get_standalone_chat(db, chat_id)
             .ok()
             .flatten()
             .map(|chat| {
@@ -274,27 +493,32 @@ fn collect_source_task_ids(db: &Database, proposal: &OrchThreadProposal) -> Vec<
                     .collect()
             })
             .unwrap_or_default(),
-        "plan_side" => store::get_plan_side_chat(db, &proposal.chat_id)
+        "plan_side" => store::get_plan_side_chat(db, chat_id)
             .ok()
             .flatten()
             .map(|chat| vec![chat.task_id])
             .unwrap_or_default(),
-        "artifact_side" => store::get_artifact_side_chat(db, &proposal.chat_id)
+        "artifact_side" => store::get_artifact_side_chat(db, chat_id)
             .ok()
             .flatten()
             .map(|chat| vec![chat.task_id])
             .unwrap_or_default(),
-        "decision" => store::get_decision(db, &proposal.chat_id)
+        "decision" => store::get_decision(db, chat_id)
             .ok()
             .flatten()
             .map(|dec| vec![dec.task_id])
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    let mut seen = std::collections::HashSet::new();
     raw_ids
         .into_iter()
-        .filter(|id| store::get_task(db, id).ok().flatten().is_some())
+        .filter(|id| seen.insert(id.clone()) && store::get_task(db, id).ok().flatten().is_some())
         .collect()
+}
+
+fn collect_source_task_ids(db: &Database, proposal: &OrchThreadProposal) -> Vec<String> {
+    collect_source_task_ids_for_chat(db, &proposal.chat_kind, &proposal.chat_id)
 }
 
 fn apply_proposal_patch(
@@ -302,6 +526,19 @@ fn apply_proposal_patch(
     existing: &OrchThreadProposal,
     body: &PatchThreadProposalBody,
 ) -> Result<Option<OrchThreadProposal>, (StatusCode, String)> {
+    if existing.kind == ThreadProposalKind::SendMessage {
+        return store::update_thread_proposal(
+            db,
+            &existing.id,
+            body.title.as_deref(),
+            body.prompt.as_deref(),
+            None,
+            None,
+            None,
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e));
+    }
+
     let project_patch: Option<Option<String>> = match body.project_id.as_ref() {
         Some(None) => Some(None),
         Some(Some(raw)) => {
@@ -404,6 +641,25 @@ pub(super) async fn api_patch_thread_proposal(
     Json(ThreadProposalResponse { proposal: updated }).into_response()
 }
 
+fn send_message_error_status(error: &str) -> StatusCode {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("not found") {
+        StatusCode::NOT_FOUND
+    } else if lower.contains("blocked")
+        || lower.contains("already running")
+        || lower.contains("merging")
+        || lower.contains("runs on ")
+        || lower.contains("away")
+        || lower.contains("conflict")
+        || error.starts_with(PROJECT_FOLDER_MISSING)
+        || error.starts_with(OUTSIDE_WORKTREE_REFUSAL)
+    {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
 pub(super) async fn api_start_thread_proposal(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -454,6 +710,59 @@ pub(super) async fn api_start_thread_proposal(
         }
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+
+    if claimed.kind == ThreadProposalKind::SendMessage {
+        let Some(target_task_id) = claimed
+            .target_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            let _ = store::release_thread_proposal_start_claim(&state.db, &id);
+            return err_resp(StatusCode::NOT_FOUND, "Target thread no longer exists");
+        };
+
+        let send_result = runner::send_or_queue_task_message(
+            state.clone(),
+            target_task_id.clone(),
+            claimed.prompt.clone(),
+            Vec::new(),
+        )
+        .await
+        .map_err(|msg| (send_message_error_status(&msg), msg));
+
+        return match send_result {
+            Ok((task, queued)) => {
+                let outcome = if queued {
+                    ThreadProposalDeliveryOutcome::Queued
+                } else {
+                    ThreadProposalDeliveryOutcome::Started
+                };
+                let updated =
+                    match store::complete_thread_proposal_send(&state.db, &id, outcome) {
+                        Ok(Some(p)) => p,
+                        Ok(None) => claimed,
+                        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+                    };
+                state.orchestrator.publish_event(
+                    &state,
+                    OrchEvent::ThreadProposalUpdated {
+                        proposal: Box::new(updated.clone()),
+                    },
+                );
+                Json(json!({
+                    "proposal": updated,
+                    "task": task,
+                }))
+                .into_response()
+            }
+            Err((status, msg)) => {
+                let _ = store::release_thread_proposal_start_claim(&state.db, &id);
+                err_resp(status, msg)
+            }
+        };
+    }
 
     let source_task_ids = collect_source_task_ids(&state.db, &claimed);
     let spawn_req = SpawnTaskRequest {
@@ -538,11 +847,14 @@ pub(super) async fn api_dismiss_thread_proposal(
 mod tests {
     use super::*;
     use crate::coordination::orchestrator::artifact_side_chat::strip_artifact_edits;
+    use crate::coordination::orchestrator::blockers;
     use crate::coordination::orchestrator::decision_chat::read_only_settings;
     use crate::coordination::orchestrator::plan_side_chat::strip_plan_edits;
+    use crate::coordination::orchestrator::side_chat_common::{EditTagScanner, ScannerEvent};
     use crate::coordination::orchestrator::store::{
-        CreateOrchStandaloneChatParams, CreateOrchTaskParams,
+        CreateOrchStandaloneChatParams, CreateOrchTaskParams, UpdateOrchTaskParams,
     };
+    use crate::coordination::orchestrator::types::OrchTaskStatus;
     use crate::http::build_router;
     use crate::models::{AttachedContextItem, CreateProjectReq};
     use crate::runtime::agent_registry::AgentRegistry;
@@ -587,11 +899,16 @@ mod tests {
         assert_eq!(ro.antigravity_permission_mode, "plan");
         assert_eq!(ro.claude_permission_mode, "plan");
 
-        let ctx_block = build_thread_proposal_context_block(&state.db);
+        let ctx_block = build_thread_proposal_context_block(&state.db, true);
         assert!(ctx_block.contains("Alpha Service"));
         assert!(ctx_block.contains(&project.id));
         assert!(ctx_block.contains("<new-thread>"));
+        assert!(ctx_block.contains("<send-message>"));
         assert!(ctx_block.contains("bounded_feature"));
+
+        let side_ctx_block = build_thread_proposal_context_block(&state.db, false);
+        assert!(side_ctx_block.contains("<new-thread>"));
+        assert!(!side_ctx_block.contains("<send-message>"));
 
         let client = reqwest::Client::new();
         let created: Value = client
@@ -758,11 +1075,13 @@ mod tests {
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
+                kind: ThreadProposalKind::NewThread,
                 title: "Initial title",
                 prompt: "Initial prompt",
                 project_id: None,
                 work_type: "codebase_research",
                 work_key: None,
+                target_task_id: None,
                 position: Some(0),
             },
         )
@@ -773,11 +1092,13 @@ mod tests {
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
+                kind: ThreadProposalKind::NewThread,
                 title: "Second proposal",
                 prompt: "Second prompt",
                 project_id: Some(&project.id),
                 work_type: "bounded_feature",
                 work_key: None,
+                target_task_id: None,
                 position: Some(1),
             },
         )
@@ -909,9 +1230,9 @@ mod tests {
                     ScannerEvent::Text(t) => {
                         for pev in proposal_scanner.push(&t) {
                             match pev {
-                                ScannerEvent::Text(clean) => streamed_text.push_str(&clean),
-                                ScannerEvent::EditBlock(b) => {
-                                    if let Some(p) = parse_thread_proposal_block(&b) {
+                                ProposalScanEvent::Text(clean) => streamed_text.push_str(&clean),
+                                ProposalScanEvent::Block { kind, raw: b } => {
+                                    if let Some(p) = parse_proposal_block(kind, &b) {
                                         proposals.push(p);
                                     }
                                 }
@@ -926,9 +1247,9 @@ mod tests {
             if let ScannerEvent::Text(t) = ev {
                 for pev in proposal_scanner.push(&t) {
                     match pev {
-                        ScannerEvent::Text(clean) => streamed_text.push_str(&clean),
-                        ScannerEvent::EditBlock(b) => {
-                            if let Some(p) = parse_thread_proposal_block(&b) {
+                        ProposalScanEvent::Text(clean) => streamed_text.push_str(&clean),
+                        ProposalScanEvent::Block { kind, raw: b } => {
+                            if let Some(p) = parse_proposal_block(kind, &b) {
                                 proposals.push(p);
                             }
                         }
@@ -937,14 +1258,19 @@ mod tests {
             }
         }
         for pev in proposal_scanner.finish() {
-            if let ScannerEvent::Text(clean) = pev {
+            if let ProposalScanEvent::Text(clean) = pev {
                 streamed_text.push_str(&clean);
             }
         }
 
         assert_eq!(plan_blocks.len(), 1);
         assert_eq!(proposals.len(), 1);
-        assert_eq!(proposals[0].title, "Follow-up A");
+        match &proposals[0] {
+            ParsedProposal::NewThread(p) => assert_eq!(p.title, "Follow-up A"),
+            other @ ParsedProposal::SendMessage(_) => {
+                panic!("expected NewThread proposal, got {other:?}")
+            }
+        }
         assert_eq!(streamed_text, "Intro prose.  Middle prose.  Trailing prose.");
         assert_eq!(
             strip_thread_proposals(&strip_plan_edits(raw)),
@@ -962,5 +1288,488 @@ mod tests {
             strip_thread_proposals(&strip_artifact_edits(artifact_raw)),
             "Before  Between  After"
         );
+    }
+
+    #[test]
+    fn multi_tag_scanner_interleaved_order_chunk_boundaries_and_strip() {
+        let raw = concat!(
+            "Intro. ",
+            "<send-message>{\"task_id\":\"otask_1\",\"message\":\"Add retry logic\",\"title\":\"Retry\"}</send-message>",
+            " Mid. ",
+            "<new-thread>{\"title\":\"Docs\",\"prompt\":\"Write docs\"}</new-thread>",
+            " Between. ",
+            "<send-message>{\"task_id\":\"otask_2\",\"prompt\":\"Check edge cases\"}</send-message>",
+            " Outro."
+        );
+
+        for chunk_size in [1usize, 3, 5, 11, 29] {
+            let mut scanner = ThreadProposalScanner::default();
+            let mut text = String::new();
+            let mut parsed = Vec::new();
+            for chunk in raw.as_bytes().chunks(chunk_size) {
+                let s = std::str::from_utf8(chunk).unwrap();
+                for ev in scanner.push(s) {
+                    match ev {
+                        ProposalScanEvent::Text(t) => text.push_str(&t),
+                        ProposalScanEvent::Block { kind, raw } => {
+                            if let Some(p) = parse_proposal_block(kind, &raw) {
+                                parsed.push(p);
+                            }
+                        }
+                    }
+                }
+            }
+            for ev in scanner.finish() {
+                if let ProposalScanEvent::Text(t) = ev {
+                    text.push_str(&t);
+                }
+            }
+
+            assert_eq!(text, "Intro.  Mid.  Between.  Outro.");
+            assert_eq!(parsed.len(), 3);
+            match &parsed[0] {
+                ParsedProposal::SendMessage(p) => {
+                    assert_eq!(p.task_id.as_deref(), Some("otask_1"));
+                    assert_eq!(p.message, "Add retry logic");
+                    assert_eq!(p.title.as_deref(), Some("Retry"));
+                }
+                other @ ParsedProposal::NewThread(_) => {
+                    panic!("expected SendMessage at 0, got {other:?}")
+                }
+            }
+            match &parsed[1] {
+                ParsedProposal::NewThread(p) => assert_eq!(p.title, "Docs"),
+                other @ ParsedProposal::SendMessage(_) => {
+                    panic!("expected NewThread at 1, got {other:?}")
+                }
+            }
+            match &parsed[2] {
+                ParsedProposal::SendMessage(p) => {
+                    assert_eq!(p.task_id.as_deref(), Some("otask_2"));
+                    assert_eq!(p.message, "Check edge cases");
+                    assert_eq!(p.title.as_deref(), Some("Check edge cases"));
+                }
+                other @ ParsedProposal::NewThread(_) => {
+                    panic!("expected SendMessage at 2, got {other:?}")
+                }
+            }
+        }
+
+        let fenced = concat!(
+            "Start\n```json\n",
+            "<send-message>{\"task_id\":\"otask_1\",\"message\":\"Hi\"}</send-message>\n",
+            "```\nMiddle\n```xml\n",
+            "<new-thread>{\"title\":\"T\",\"prompt\":\"P\"}</new-thread>\n",
+            "```\nEnd"
+        );
+        assert_eq!(strip_thread_proposals(fenced), "Start\n\nMiddle\n\nEnd");
+        assert!(parse_send_message_proposal_block("{\"task_id\":\"otask_1\",\"message\":\"   \"}").is_none());
+    }
+
+    #[tokio::test]
+    async fn send_message_target_resolution_and_interleaved_positions() {
+        let (_base, state, tmp) = spawn_test_server().await;
+        let repo_dir = tmp.join("resolve-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let project = state
+            .db
+            .create_project(
+                serde_json::from_value::<CreateProjectReq>(json!({
+                    "name": "Resolve Repo",
+                    "path": repo_dir.to_str().unwrap(),
+                    "ticket_prefix": "RES"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let t1 = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "First target".to_string(),
+                goal: "Goal 1".to_string(),
+                project_id: Some(project.id.clone()),
+                work_key: Some("ENG-101".to_string()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let t2 = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Second target".to_string(),
+                goal: "Goal 2".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let chat = store::create_standalone_chat(
+            &state.db,
+            CreateOrchStandaloneChatParams {
+                project_id: Some(&project.id),
+                title: "Single attached",
+                model_override: Some("mock::mock-default"),
+                context_items: &[AttachedContextItem {
+                    id: "ctx_single".to_string(),
+                    kind: "thread".to_string(),
+                    ref_id: t1.id.clone(),
+                    title: t1.title.clone(),
+                    subtitle: String::new(),
+                    snippet: String::new(),
+                    url: None,
+                    metadata: None,
+                }],
+            },
+        )
+        .unwrap();
+        let msg = store::add_standalone_chat_message(
+            &state.db,
+            &chat.id,
+            "assistant",
+            "Proposals",
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let ticket_key = format!("RES-{}", t2.ticket_number);
+        let fallback_r_key = format!("R-{}", t2.ticket_number);
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, Some(&t1.id)),
+            Some(t1.id.clone())
+        );
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, Some("eng-101")),
+            Some(t1.id.clone())
+        );
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, Some(&ticket_key)),
+            Some(t2.id.clone())
+        );
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, Some(&fallback_r_key)),
+            Some(t2.id.clone())
+        );
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, None),
+            Some(t1.id.clone())
+        );
+        assert_eq!(
+            resolve_target_task_id(&state.db, "standalone", &chat.id, Some("otask_missing")),
+            None
+        );
+
+        let persisted = persist_parsed_proposals(
+            &state,
+            "standalone",
+            &chat.id,
+            &msg.id,
+            Some(&project.id),
+            vec![
+                ParsedProposal::SendMessage(ParsedSendMessageProposal {
+                    task_id: Some("otask_nonexistent".to_string()),
+                    message: "Should be dropped".to_string(),
+                    title: Some("Dropped".to_string()),
+                }),
+                ParsedProposal::SendMessage(ParsedSendMessageProposal {
+                    task_id: None,
+                    message: "Follow up on attached thread".to_string(),
+                    title: None,
+                }),
+                ParsedProposal::NewThread(ParsedThreadProposal {
+                    title: "New companion thread".to_string(),
+                    prompt: "Build companion".to_string(),
+                    project_id: None,
+                    work_type: None,
+                    work_key: None,
+                }),
+                ParsedProposal::SendMessage(ParsedSendMessageProposal {
+                    task_id: Some("eng-101".to_string()),
+                    message: "Second follow up".to_string(),
+                    title: Some("Keyed follow up".to_string()),
+                }),
+            ],
+        );
+
+        assert_eq!(persisted.len(), 3);
+        assert_eq!(persisted[0].kind, ThreadProposalKind::SendMessage);
+        assert_eq!(persisted[0].target_task_id.as_deref(), Some(t1.id.as_str()));
+        assert_eq!(persisted[0].position, 0);
+        assert_eq!(persisted[1].kind, ThreadProposalKind::NewThread);
+        assert_eq!(persisted[1].position, 1);
+        assert_eq!(persisted[2].kind, ThreadProposalKind::SendMessage);
+        assert_eq!(persisted[2].target_task_id.as_deref(), Some(t1.id.as_str()));
+        assert_eq!(persisted[2].position, 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn send_message_proposal_start_queued_blocked_missing_and_patched() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let repo_dir = tmp.join("send-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let project = state
+            .db
+            .create_project(
+                serde_json::from_value::<CreateProjectReq>(json!({
+                    "name": "Send Repo",
+                    "path": repo_dir.to_str().unwrap()
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let busy_task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Busy target".to_string(),
+                goal: "Working".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _busy_guard = state.orchestrator.register_loop_check(&busy_task.id).await;
+
+        let blocker_task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Blocker thread".to_string(),
+                goal: "Blocks another".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let blocked_task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Blocked target".to_string(),
+                goal: "On hold".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        blockers::block(
+            &state,
+            &blocked_task.id,
+            std::slice::from_ref(&blocker_task.id),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let deleted_task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Doomed target".to_string(),
+                goal: "Will be deleted".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let completed_task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: "Completed target".to_string(),
+                goal: "Done".to_string(),
+                project_id: Some(project.id.clone()),
+                agent_id: "mock".to_string(),
+                model: "mock-default".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &state.db,
+            &completed_task.id,
+            UpdateOrchTaskParams {
+                status: Some(OrchTaskStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let chat = store::create_standalone_chat(
+            &state.db,
+            CreateOrchStandaloneChatParams {
+                project_id: Some(&project.id),
+                title: "Send chat",
+                model_override: Some("mock::mock-default"),
+                context_items: &[],
+            },
+        )
+        .unwrap();
+        let msg = store::add_standalone_chat_message(
+            &state.db,
+            &chat.id,
+            "assistant",
+            "Send cards",
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let p_busy = store::create_thread_proposal(
+            &state.db,
+            CreateThreadProposalParams {
+                chat_kind: "standalone",
+                chat_id: &chat.id,
+                message_id: &msg.id,
+                kind: ThreadProposalKind::SendMessage,
+                title: "Queue on busy",
+                prompt: "Original busy prompt",
+                project_id: None,
+                work_type: "bounded_feature",
+                work_key: None,
+                target_task_id: Some(&busy_task.id),
+                position: Some(0),
+            },
+        )
+        .unwrap();
+        let p_blocked = store::create_thread_proposal(
+            &state.db,
+            CreateThreadProposalParams {
+                chat_kind: "standalone",
+                chat_id: &chat.id,
+                message_id: &msg.id,
+                kind: ThreadProposalKind::SendMessage,
+                title: "Send to blocked",
+                prompt: "Should conflict",
+                project_id: None,
+                work_type: "bounded_feature",
+                work_key: None,
+                target_task_id: Some(&blocked_task.id),
+                position: Some(1),
+            },
+        )
+        .unwrap();
+        let p_deleted = store::create_thread_proposal(
+            &state.db,
+            CreateThreadProposalParams {
+                chat_kind: "standalone",
+                chat_id: &chat.id,
+                message_id: &msg.id,
+                kind: ThreadProposalKind::SendMessage,
+                title: "Send to deleted",
+                prompt: "Should 404",
+                project_id: None,
+                work_type: "bounded_feature",
+                work_key: None,
+                target_task_id: Some(&deleted_task.id),
+                position: Some(2),
+            },
+        )
+        .unwrap();
+        let p_completed = store::create_thread_proposal(
+            &state.db,
+            CreateThreadProposalParams {
+                chat_kind: "standalone",
+                chat_id: &chat.id,
+                message_id: &msg.id,
+                kind: ThreadProposalKind::SendMessage,
+                title: "Reopen completed",
+                prompt: "Old draft",
+                project_id: None,
+                work_type: "bounded_feature",
+                work_key: None,
+                target_task_id: Some(&completed_task.id),
+                position: Some(3),
+            },
+        )
+        .unwrap();
+
+        store::delete_task(&state.db, &deleted_task.id).unwrap();
+
+        let client = reqwest::Client::new();
+
+        let patched: Value = client
+            .patch(format!("{base}/api/orchestrator/thread-proposals/{}", p_busy.id))
+            .json(&json!({
+                "title": "Edited busy title",
+                "prompt": "Updated queued follow-up"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(patched["proposal"]["title"], "Edited busy title");
+        assert_eq!(patched["proposal"]["prompt"], "Updated queued follow-up");
+
+        let busy_resp = client
+            .post(format!("{base}/api/orchestrator/thread-proposals/{}/start", p_busy.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(busy_resp.status(), StatusCode::OK);
+        let busy_json: Value = busy_resp.json().await.unwrap();
+        assert_eq!(busy_json["proposal"]["status"], "started");
+        assert_eq!(busy_json["proposal"]["delivery_outcome"], "queued");
+        assert_eq!(busy_json["task"]["id"], busy_task.id);
+        let queued_msgs = store::list_queued_messages(&state.db, &busy_task.id).unwrap();
+        assert_eq!(queued_msgs.len(), 1);
+        assert_eq!(queued_msgs[0].content, "Updated queued follow-up");
+
+        let blocked_resp = client
+            .post(format!("{base}/api/orchestrator/thread-proposals/{}/start", p_blocked.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked_resp.status(), StatusCode::CONFLICT);
+        let p_blocked_after = store::get_thread_proposal(&state.db, &p_blocked.id).unwrap().unwrap();
+        assert_eq!(p_blocked_after.status, ThreadProposalStatus::Pending);
+        assert_eq!(p_blocked_after.delivery_outcome, None);
+
+        let deleted_resp = client
+            .post(format!("{base}/api/orchestrator/thread-proposals/{}/start", p_deleted.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted_resp.status(), StatusCode::NOT_FOUND);
+        let p_deleted_after = store::get_thread_proposal(&state.db, &p_deleted.id).unwrap().unwrap();
+        assert_eq!(p_deleted_after.status, ThreadProposalStatus::Pending);
+        assert_eq!(p_deleted_after.delivery_outcome, None);
+
+        let completed_resp = client
+            .post(format!("{base}/api/orchestrator/thread-proposals/{}/start", p_completed.id))
+            .json(&json!({ "prompt": "Reopen and verify fix" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(completed_resp.status(), StatusCode::OK);
+        let completed_json: Value = completed_resp.json().await.unwrap();
+        assert_eq!(completed_json["proposal"]["status"], "started");
+        assert_eq!(completed_json["proposal"]["delivery_outcome"], "started");
+        assert_eq!(completed_json["proposal"]["prompt"], "Reopen and verify fix");
+        assert_eq!(completed_json["task"]["id"], completed_task.id);
+        let task_msgs = store::list_task_messages(&state.db, &completed_task.id).unwrap();
+        assert!(task_msgs.iter().any(|m| m.role == "user" && m.content == "Reopen and verify fix"));
+
+        state.orchestrator.unregister_loop_check(&busy_task.id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

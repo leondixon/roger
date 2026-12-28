@@ -8,7 +8,8 @@ pub use roger_protocol::{
     OrchArtifactRevision, OrchArtifactSideChatEdit, OrchDecision, OrchDecisionOption,
     OrchDecisionQuestion, OrchEventRecord, OrchLoopCheckResult, OrchPlanChange, OrchPlanEdit,
     OrchPlanQuestionUpdate, OrchPlanSideChatEdit, OrchRoutingFeedback, OrchSideChatQuote,
-    OrchThreadProposal, RoutingSlot, ThreadProposalStatus, WorkTypeEntry,
+    OrchThreadProposal, RoutingSlot, ThreadProposalDeliveryOutcome, ThreadProposalKind,
+    ThreadProposalStatus, WorkTypeEntry,
 };
 use serde::{Deserialize, Serialize};
 

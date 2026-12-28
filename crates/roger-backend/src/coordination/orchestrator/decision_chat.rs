@@ -33,10 +33,10 @@ const MAX_ANCHORED_SECTION_CHARS: usize = 3_500;
 const MAX_PLAN_SPEC_CONTEXT_CHARS: usize = 6_000;
 const MAX_NOTE_CONTEXT_CHARS: usize = 1_000;
 
-use super::side_chat_common::{emit_sse, err_resp, ScannerEvent};
+use super::side_chat_common::{emit_sse, err_resp};
 use super::thread_proposals::{
-    build_thread_proposal_context_block, parse_thread_proposal_block, persist_parsed_proposals,
-    strip_thread_proposals, ParsedThreadProposal, ThreadProposalScanner,
+    build_thread_proposal_context_block, parse_proposal_block, persist_parsed_proposals,
+    strip_thread_proposals, ParsedProposal, ProposalScanEvent, ThreadProposalScanner,
 };
 
 #[derive(Debug, Deserialize, Default)]
@@ -545,7 +545,7 @@ pub async fn api_stream_decision_chat(
         domain_map.as_deref(),
     );
     context_block.push_str("\n\n");
-    context_block.push_str(&build_thread_proposal_context_block(&state.db));
+    context_block.push_str(&build_thread_proposal_context_block(&state.db, false));
 
     let project = task
         .project_id
@@ -592,7 +592,7 @@ pub async fn api_stream_decision_chat(
         let mut cancel_tx_opt = Some(cancel_tx);
         let mut client_cancelled = false;
         let mut proposal_scanner = ThreadProposalScanner::default();
-        let mut pending_proposals: Vec<ParsedThreadProposal> = Vec::new();
+        let mut pending_proposals: Vec<ParsedProposal> = Vec::new();
         let mut raw_accumulated = String::new();
         let mut thoughts: Vec<String> = Vec::new();
         let mut tool_calls: Vec<ToolCallRecord> = Vec::new();
@@ -614,11 +614,11 @@ pub async fn api_stream_decision_chat(
                             raw_accumulated.push_str(&text);
                             for prop_ev in proposal_scanner.push(&text) {
                                 match prop_ev {
-                                    ScannerEvent::Text(clean) => {
+                                    ProposalScanEvent::Text(clean) => {
                                         emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
                                     }
-                                    ScannerEvent::EditBlock(raw_prop) => {
-                                        if let Some(parsed) = parse_thread_proposal_block(&raw_prop) {
+                                    ProposalScanEvent::Block { kind, raw } => {
+                                        if let Some(parsed) = parse_proposal_block(kind, &raw) {
                                             pending_proposals.push(parsed);
                                         }
                                     }
@@ -647,7 +647,7 @@ pub async fn api_stream_decision_chat(
         let join_res = turn_handle.await;
 
         for prop_ev in proposal_scanner.finish() {
-            if let ScannerEvent::Text(clean) = prop_ev {
+            if let ProposalScanEvent::Text(clean) = prop_ev {
                 emit_sse(&sse_tx, "delta", json!({ "text": clean }).to_string()).await;
             }
         }
