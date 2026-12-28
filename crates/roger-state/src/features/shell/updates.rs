@@ -6,8 +6,8 @@ use crate::logic::threads::toast::ToastVariant as NoticeVariant;
 use crate::{AppState, BackendEffect};
 use roger_core::{AppUpdateState, NativeAction, ToastVariant};
 use roger_protocol::{
-    AgentUpdateOutcome, SettingsCommand, SyncState, WorkerMismatchKind, WorkerNodeView,
-    WorkerUpdateState,
+    AgentUpdateOutcome, SettingsCommand, SyncState, WorkerMismatchKind, WorkerNodeStatus,
+    WorkerNodeView, WorkerUpdateState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +168,12 @@ impl AppState {
 }
 
 fn worker_needs_alert(worker: &WorkerNodeView) -> bool {
+    if matches!(
+        worker.status,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown
+    ) {
+        return worker.update_status.state == WorkerUpdateState::Restarting;
+    }
     worker.mismatch.is_some()
         || worker.update_available
         || matches!(
@@ -372,6 +378,7 @@ mod tests {
         state.workers.push(WorkerNodeView {
             id: "mini".into(),
             name: "Mac Mini".into(),
+            status: WorkerNodeStatus::Online,
             mismatch: Some(WorkerMismatchKind::BuildMismatch),
             update_available: true,
             ..Default::default()
@@ -395,6 +402,7 @@ mod tests {
         state.workers.push(WorkerNodeView {
             id: "studio".into(),
             name: "Mac Studio".into(),
+            status: WorkerNodeStatus::Online,
             mismatch: Some(WorkerMismatchKind::ProtocolMismatch),
             ..Default::default()
         });
@@ -462,6 +470,7 @@ mod tests {
         state.workers.push(WorkerNodeView {
             id: "old".into(),
             name: "Old Mini".into(),
+            status: WorkerNodeStatus::Online,
             update_status: WorkerUpdateStatus {
                 state: WorkerUpdateState::Unsupported,
                 error: Some("404 not found".into()),
@@ -482,6 +491,7 @@ mod tests {
         state.workers.push(WorkerNodeView {
             id: "mini".into(),
             name: "Mac Mini".into(),
+            status: WorkerNodeStatus::Online,
             mismatch: Some(WorkerMismatchKind::WorkerNewer),
             ..Default::default()
         });
@@ -520,6 +530,7 @@ mod tests {
         state.workers.push(WorkerNodeView {
             id: "omarchy".into(),
             name: "omarchy".into(),
+            status: WorkerNodeStatus::Online,
             mismatch: Some(WorkerMismatchKind::BuildMismatch),
             update_available: true,
             update_status: WorkerUpdateStatus {
@@ -532,5 +543,44 @@ mod tests {
         assert_eq!(alert.severity, WorkerAlertSeverity::Warning);
         assert_eq!(alert.title, "omarchy: updating Roger");
         assert!(alert.detail.contains("origin/main"));
+    }
+
+    #[test]
+    fn worker_mismatch_alert_ignores_offline_and_unknown_workers() {
+        let mut state = live_state();
+        state.workers.push(WorkerNodeView {
+            id: "omarchy".into(),
+            name: "omarchy".into(),
+            status: WorkerNodeStatus::Offline,
+            mismatch: Some(WorkerMismatchKind::BuildMismatch),
+            update_available: true,
+            ..Default::default()
+        });
+        state.workers.push(WorkerNodeView {
+            id: "unknown-box".into(),
+            name: "Unknown Box".into(),
+            status: WorkerNodeStatus::Unknown,
+            mismatch: Some(WorkerMismatchKind::ProtocolMismatch),
+            update_status: WorkerUpdateStatus {
+                state: WorkerUpdateState::Failed,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(state.worker_mismatch_alert(), None);
+
+        state.workers.push(WorkerNodeView {
+            id: "mini".into(),
+            name: "Mac Mini".into(),
+            status: WorkerNodeStatus::Online,
+            mismatch: Some(WorkerMismatchKind::BuildMismatch),
+            update_available: true,
+            ..Default::default()
+        });
+        let alert = state
+            .worker_mismatch_alert()
+            .expect("online worker still alerts");
+        assert_eq!(alert.count, 1);
+        assert!(alert.title.contains("Mac Mini"));
     }
 }
