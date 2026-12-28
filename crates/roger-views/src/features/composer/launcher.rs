@@ -3,7 +3,7 @@ use crate::main_view::RenderCtx;
 use roger_core::{
     Anchor, AnchorTo, Border, Color, ComposerAction, CursorKind, Edges, FontKind, FontWeight,
     IconKind, LayerKind, Role, SettingsAction, SettingsSection, Shadow, ShellAction, TextAlign,
-    TextStyle, UiAction, UiCommand,
+    TextStyle, UiAction, UiCommand, Wave,
 };
 use roger_kit::{
     label, menu, paragraph, popover, scroll_area, spacer, text_field, ButtonVariant, FieldProps,
@@ -149,9 +149,8 @@ fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
         tokens.text_muted
     };
     let mut dot = dot_of(ink);
-    if live && !ctx.ui.motion.reduced {
-        let alpha = 0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.6).cos();
-        dot = dot.with_effects(alpha, 0.0, 0.0);
+    if live {
+        dot = ctx.pulsing(dot, Wave::breathing(1.6));
     }
     Some(
         Element::row(Role::Region)

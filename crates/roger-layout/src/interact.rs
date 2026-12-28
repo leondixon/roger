@@ -4,8 +4,8 @@ use crate::floating::Placement;
 use crate::{Element, ElementKind};
 use roger_core::{
     Anchor, Color, CursorKind, Ease, EditorBlock, EditorSpan, EditorSpanAction, Gestures,
-    LayerKind, MotionTarget, Point, Role, RowWindow, ScrollAxis, Secrecy, SubmitKey, TextStyle,
-    UiAction,
+    LayerKind, LiveMotion, MotionTarget, Point, Role, RowWindow, ScrollAxis, Secrecy, SubmitKey,
+    TextStyle, UiAction,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,8 @@ pub struct Interact {
     pub key_capture: bool,
     pub text_region: Option<String>,
     pub press_guard: Option<String>,
+    #[serde(default)]
+    pub live: Option<(LiveMotion, f32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,6 +238,11 @@ impl Element {
             ms,
             ease,
         });
+        self
+    }
+
+    pub fn with_live(mut self, motion: LiveMotion, now: f32) -> Self {
+        self.interact_mut().live = Some((motion, now));
         self
     }
 

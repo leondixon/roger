@@ -590,6 +590,9 @@ impl PageSelection {
         for editor in &mut frame.interaction.editors {
             editor.caret_command = editor.caret_command.map(|i| i - before(i));
         }
+        for live in &mut frame.interaction.live {
+            live.command -= before(live.command);
+        }
         for region in &mut frame.interaction.text_regions {
             let (from, to) = region.commands;
             region.commands = (from - before(from), to - before(to));
@@ -612,6 +615,9 @@ impl PageSelection {
         let below = |index: usize| inserted.partition_point(|at| *at < index);
         for editor in &mut frame.interaction.editors {
             editor.caret_command = editor.caret_command.map(|i| i + up_to(i));
+        }
+        for live in &mut frame.interaction.live {
+            live.command += up_to(live.command);
         }
         for region in &mut frame.interaction.text_regions {
             let (from, to) = region.commands;
