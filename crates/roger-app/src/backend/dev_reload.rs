@@ -6,6 +6,7 @@ use roger_core::{DevBackendState, DevBackendStatus};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -32,8 +33,10 @@ const DEV_BUILD_NICE: &str = "10";
 const DEV_BUILD_MAX_JOBS: usize = 4;
 const DEV_BUILD_JOBS_ENV: &str = "ROGER_DEV_BUILD_JOBS";
 const CARGO_BUILD_JOBS_ENV: &str = "CARGO_BUILD_JOBS";
+const SKIP_LINUX_BACKEND_ENV: &str = "SKIP_LINUX_BACKEND";
 
 static LAST_LINUX_BUILD_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static LINUX_BUILD_NEEDS_RETRY: AtomicBool = AtomicBool::new(false);
 
 fn set_linux_build_error(error: Option<String>) {
     let mut guard = LAST_LINUX_BUILD_ERROR
@@ -542,6 +545,7 @@ impl DevBuild {
         match target {
             Backend => {
                 set_linux_build_error(None);
+                let retry_linux_build = LINUX_BUILD_NEEDS_RETRY.load(Ordering::Acquire);
                 let profile_dir = self.exe.parent().context("the app has no folder")?;
                 let built_binary = if !build_profile_args(profile_dir).is_empty() {
                     profile_dir.join("roger-backend")
@@ -564,12 +568,17 @@ impl DevBuild {
                     .and_then(|p| modified(p).ok());
                 let after_built = modified(&built_binary).ok();
                 let changed = before_backend != after_backend || before_built != after_built;
-                if changed {
+                if changed || retry_linux_build {
                     if let Err(err) = self.build_linux_backend().await {
                         let message = format_linux_build_error(&err);
                         eprintln!("[dev-build] {message}");
                         set_linux_build_error(Some(message));
+                        LINUX_BUILD_NEEDS_RETRY.store(true, Ordering::Release);
+                    } else {
+                        LINUX_BUILD_NEEDS_RETRY.store(false, Ordering::Release);
                     }
+                }
+                if changed {
                     Ok(Built::Backend)
                 } else {
                     Ok(Built::BackendIsCurrent)
@@ -638,6 +647,10 @@ impl DevBuild {
     }
 
     async fn build_linux_backend(&self) -> Result<()> {
+        let skip_env = std::env::var(SKIP_LINUX_BACKEND_ENV).ok();
+        if !should_run_linux_cross_build(cfg!(target_os = "macos"), skip_env.as_deref()) {
+            return Ok(());
+        }
         let script = self.root.join("scripts/build-linux-backend.sh");
         if !script.is_file() {
             return Ok(());
@@ -689,7 +702,7 @@ impl DevBuild {
             .context("failed to wait for scripts/build-linux-backend.sh")?;
         if !status.success() {
             bail!(
-                cargo_error_summary(&output)
+                linux_build_error_summary(&output)
                     .unwrap_or_else(|| format!("build-linux-backend.sh stopped with {status}"))
             );
         }
@@ -737,6 +750,30 @@ fn linux_build_layout(
         mac_binary: debug_dir.join("roger-backend"),
         profile: "dev",
     })
+}
+
+fn should_run_linux_cross_build(is_macos: bool, skip_env: Option<&str>) -> bool {
+    is_macos && skip_env != Some("1")
+}
+
+fn linux_build_error_summary(lines: &[String]) -> Option<String> {
+    let trimmed: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let Some(missing) = trimmed
+        .iter()
+        .find(|l| l.starts_with("Missing Linux cross-build prerequisites:"))
+    {
+        let install = trimmed.last().filter(|last| *last != missing);
+        let summary = match install {
+            Some(cmd) => format!("{missing} — {cmd}"),
+            None => (*missing).to_string(),
+        };
+        return Some(summary.chars().take(MAX_ERROR_CHARS).collect());
+    }
+    cargo_error_summary(lines)
 }
 
 fn format_linux_build_error(err: &anyhow::Error) -> String {
@@ -1307,5 +1344,28 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|e| e.contains("Linux backend cross-build failed")));
+    }
+
+    #[test]
+    fn linux_cross_build_only_runs_on_macos_unless_skipped() {
+        assert!(should_run_linux_cross_build(true, None));
+        assert!(should_run_linux_cross_build(true, Some("0")));
+        assert!(!should_run_linux_cross_build(true, Some("1")));
+        assert!(!should_run_linux_cross_build(false, None));
+    }
+
+    #[test]
+    fn linux_build_error_summary_keeps_missing_prerequisites_and_install_command() {
+        let lines: Vec<String> = [
+            "Missing Linux cross-build prerequisites: zig cargo-zigbuild",
+            "Install them with:",
+            "  brew install zig && cargo install cargo-zigbuild && rustup target add x86_64-unknown-linux-gnu",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let summary = linux_build_error_summary(&lines).unwrap();
+        assert!(summary.contains("Missing Linux cross-build prerequisites: zig cargo-zigbuild"));
+        assert!(summary.contains("brew install zig"));
     }
 }
