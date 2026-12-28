@@ -1413,14 +1413,21 @@ async fn push_branch_handler(
     };
     let lock = state.repo_write_lock(&lock_key).await;
     let _writing = lock.lock().await;
-    if let Some((kp, _, _, wt_path)) = state.task_worktrees.lock().await.get(&task_id).cloned() {
-        if !kp.is_empty() {
-            if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
-                return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
-            }
+    let wt_path = state
+        .task_worktrees
+        .lock()
+        .await
+        .get(&task_id)
+        .filter(|(project_id, _, _, path)| !project_id.is_empty() && path.is_dir())
+        .map(|(_, _, _, path)| path.clone())
+        // why: the map is empty after a restart, and checkouts are keyed by a repo id the hub does not send.
+        .or_else(|| git_sync::find_thread_worktree(&state.data_dir, &req.branch));
+    let push_res = if let Some(wt_path) = wt_path {
+        if let Err(e) = git_sync::commit_dirty_worktree(&wt_path).await {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response();
         }
-    }
-    let push_res = if let Some(checkout_path) = checkout_path {
+        git_sync::push_branch_to_origin_in_repo(&wt_path, &req.branch).await
+    } else if let Some(checkout_path) = checkout_path {
         git_sync::push_branch_to_origin_in_repo(&checkout_path, &req.branch).await
     } else {
         git_sync::push_branch_to_origin(&state.data_dir, &req.project_id, &req.branch).await
@@ -1531,8 +1538,6 @@ async fn export_bundle_handler(
             match wt_path {
                 Some(path) => {
                     git_sync::export_task_bundle_at_path(
-                        &state.data_dir,
-                        &p,
                         &path,
                         &b,
                         req.base_sha.as_deref(),
@@ -3665,6 +3670,103 @@ for raw in sys.stdin:
         assert_eq!(second_resp.status(), StatusCode::OK);
         let second_body: WorkerCheckoutResp = second_resp.json().await.unwrap();
         assert!(matches!(second_body.state, CheckoutState::Ready { .. }));
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn restarted_worker_brings_back_branch_from_checkout_linked_by_repo_id() {
+        let root = std::env::temp_dir().join(format!("roger-worker-push-{}", uuid::Uuid::new_v4()));
+        let data_dir = root.join("data");
+        let checkout = root.join("checkout");
+        let origin = root.join("origin.git");
+        for dir in [&data_dir, &checkout, &origin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let git = |cwd: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&origin, &["init", "--bare", "-b", "main"]);
+        git(&checkout, &["init", "-b", "main"]);
+        std::fs::write(checkout.join("README.md"), "hello\n").unwrap();
+        git(&checkout, &["add", "-A"]);
+        git(&checkout, &["commit", "-m", "init"]);
+        git(&checkout, &["remote", "add", "origin", &origin.to_string_lossy()]);
+        git(&checkout, &["push", "origin", "main"]);
+        let base_sha = git(&checkout, &["rev-parse", "HEAD"]);
+        let bare = git_sync::repo_dir(&data_dir, "proj1").unwrap();
+        git(&root, &["clone", "--bare", &origin.to_string_lossy(), &bare.to_string_lossy()]);
+
+        let branch = "roger/linked-otask123";
+        let worktree = git_sync::ensure_task_worktree_from_checkout(
+            &data_dir, &checkout, "demo", branch, Some("main"), &base_sha, None,
+        )
+        .await
+        .unwrap();
+        std::fs::write(worktree.join("worker.txt"), "from worker\n").unwrap();
+
+        let token = "rgw_push_after_restart".to_string();
+        let (addr, handle) = spawn_worker_server_for_test(data_dir.clone(), token.clone(), false)
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}/worker");
+        let linked = client
+            .put(format!("{base}/repos/gh-demo/path"))
+            .bearer_auth(&token)
+            .json(&WorkerSetRepoPathReq {
+                path: checkout.to_string_lossy().to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), StatusCode::OK);
+
+        let export = client
+            .post(format!("{base}/tasks/otask_123/export-bundle"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "project_id": "proj1",
+                "repo_slug": "demo",
+                "branch": branch,
+                "base_sha": base_sha,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(export.status(), StatusCode::OK);
+        assert!(!export.bytes().await.unwrap().is_empty());
+
+        std::fs::write(worktree.join("worker.txt"), "edited later\n").unwrap();
+        let push = client
+            .post(format!("{base}/tasks/otask_123/push-branch"))
+            .bearer_auth(&token)
+            .json(&WorkerPushBranchReq {
+                project_id: "proj1".to_string(),
+                branch: branch.to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        let status = push.status();
+        let body = push.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            git(&origin, &["show", &format!("{branch}:worker.txt")]),
+            "edited later"
+        );
 
         handle.abort();
         let _ = std::fs::remove_dir_all(&root);

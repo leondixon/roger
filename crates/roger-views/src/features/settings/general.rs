@@ -57,7 +57,7 @@ pub(super) fn build(view: &View<'_>) -> Section {
             (
                 "Blue",
                 AccentName::Blue,
-                Color::from_rgba8(0x25, 0x84, 0xf4, 0xff),
+                Color::from_rgba8(0x1a, 0x73, 0xe8, 0xff),
             ),
             (
                 "Graphite",

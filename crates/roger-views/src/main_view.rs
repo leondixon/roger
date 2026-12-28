@@ -149,7 +149,7 @@ fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
     let dock_expanded = crate::features::dock::is_expanded(ctx);
     let plain = ctx.state.prefs.plain_view;
 
-    let glow_tint = Color::from_rgba8(94, 106, 210, 255);
+    let glow_tint = tokens.accent_color;
     let top_glow = Element::radial_glow(0.5, -0.12, 602.0, 266.0, glow_tint.with_alpha(0.08))
         .with_style(LayoutStyle::default().pos_absolute(AbsoluteInset::fill()));
 

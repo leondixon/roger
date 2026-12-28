@@ -190,7 +190,7 @@ pub(crate) fn text_button(text: &str, action: UiAction, tokens: &ResolvedTokens)
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .with_background(pick(tokens, hex_a(0xffffff, 0.08), hex_a(0, 0.06)))
+        .with_background(tokens.code_button_bg)
         .with_radius(6.0)
         .with_action(action)
         .child(label(text, 11.0, FontWeight::Medium, tokens.text_primary))
@@ -216,12 +216,12 @@ pub(crate) fn code_panel(
     Element::column(Role::CodeBlock)
         .with_label(lang)
         .with_style(LayoutStyle::column().w_full().clip())
-        .with_background(pick(tokens, hex(0x141414), hex(0xf4f4f5)))
+        .with_background(tokens.code_bg)
         .with_radius(9.0)
         .child(
             Element::column(Role::Region)
                 .with_style(LayoutStyle::column().w_full().shrink(0.0))
-                .with_background(pick(tokens, hex_a(0xffffff, 0.04), hex(0xe4e4e7)))
+                .with_background(tokens.code_header_bg)
                 .with_radii(CornerRadii {
                     tl: 9.0,
                     tr: 9.0,
@@ -245,7 +245,7 @@ pub(crate) fn code_panel(
                 .child(
                     Element::container(Role::Separator)
                         .with_style(LayoutStyle::default().w_full().h(1.0).shrink(0.0))
-                        .with_background(pick(tokens, hex_a(0xffffff, 0.07), hex_a(0, 0.08))),
+                        .with_background(tokens.code_divider),
                 ),
         )
         .child(body)
@@ -569,7 +569,7 @@ pub fn diff_view(unified_diff: &str, tokens: &ResolvedTokens) -> Element {
     Element::column(Role::CodeBlock)
         .with_label("diff")
         .with_style(LayoutStyle::column().w_full().clip())
-        .with_background(pick(tokens, hex(0x141519), Color::WHITE))
+        .with_background(tokens.code_bg)
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .children(elements)
