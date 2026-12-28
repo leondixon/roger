@@ -123,13 +123,6 @@ fn message(ctx: &RenderCtx<'_>, test_id: &str, text: &str) -> Element {
     empty_state(ctx, test_id, text, "", Vec::new())
 }
 
-fn amber(theme: ThemeMode) -> Color {
-    match theme {
-        ThemeMode::Dark => Color::rgb(217.0 / 255.0, 155.0 / 255.0, 82.0 / 255.0),
-        ThemeMode::Light => Color::rgb(158.0 / 255.0, 101.0 / 255.0, 29.0 / 255.0),
-    }
-}
-
 fn mini_btn(
     ctx: &RenderCtx<'_>,
     id: &str,
@@ -223,7 +216,7 @@ fn tone(kind: ChangeKind) -> (Tone, &'static str) {
 fn colour(ctx: &RenderCtx<'_>, kind: ChangeKind) -> Color {
     match kind {
         ChangeKind::Added => ctx.tokens.success,
-        ChangeKind::Modified => amber(ctx.tokens.theme),
+        ChangeKind::Modified => ctx.tokens.spark,
         ChangeKind::Deleted => ctx.tokens.danger,
     }
 }
@@ -248,7 +241,7 @@ fn layer_color(layer: &str, tokens: &roger_core::ResolvedTokens) -> Color {
         "infra" => Color::rgb(232.0 / 255.0, 152.0 / 255.0, 108.0 / 255.0),
         "tools" => Color::rgb(112.0 / 255.0, 204.0 / 255.0, 168.0 / 255.0),
         "docs" => tokens.text_muted,
-        _ => amber(tokens.theme),
+        _ => tokens.spark,
     }
 }
 
@@ -278,7 +271,7 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
         impact.total_files,
         files_word(impact.total_files),
     );
-    let accent = amber(tokens.theme);
+    let accent = tokens.spark;
     let mode_badge = Element::row(Role::Badge)
         .with_label("Change Impact")
         .with_style(
@@ -666,7 +659,7 @@ fn canvas(
             let touched_edge = map.impact.domain(&index.domains[from].id).is_some()
                 && map.impact.domain(&index.domains[to].id).is_some();
             let color = if touched_edge {
-                amber(tokens.theme).with_alpha(0.55)
+                tokens.spark.with_alpha(0.55)
             } else {
                 tokens.border_subtle
             };

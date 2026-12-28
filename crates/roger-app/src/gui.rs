@@ -4,6 +4,7 @@ mod frame;
 mod hub;
 mod images;
 mod input_dispatch;
+mod layout_stats;
 mod native;
 mod prefs;
 mod window;
@@ -14,8 +15,9 @@ use crate::backend::BackendHandle;
 use crate::hot_loader::HotViewEngine;
 use crate::input::Input;
 use anyhow::Result;
-use effects::BackendLink;
+use effects::{BackendLink, EventReplay};
 use frame::frame_interval_for_refresh;
+use layout_stats::{LayoutCause, LayoutDue, LayoutStats};
 use native::{NativeAppEvent, NativeRequest, SessionId};
 use roger_core::{CursorKind, FrameOutput, Point, Size, ThemeMode};
 use roger_gpu::{wgpu, FrameCapture, GpuDevice, OffscreenRenderer, UiRenderer};
@@ -32,8 +34,9 @@ use std::time::{Duration, Instant};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::Window;
 
-// why: a pulse needs the whole view laid out again, which is too costly at the display's rate.
 const PULSE_INTERVAL: Duration = Duration::from_millis(80);
+// why: ages and timers beside live work are only worked out by a layout.
+const LIVE_LAYOUT_INTERVAL: Duration = Duration::from_secs(1);
 const STREAM_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 const HOT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const SYSTEM_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -116,7 +119,8 @@ struct RogerAppHandler {
     last_frame: FrameOutput,
     last_viewport: Size,
     last_cursor: CursorKind,
-    layout_dirty: bool,
+    layout_due: LayoutDue,
+    layout_stats: LayoutStats,
     redraw_needed: bool,
     titlebar_drag_origin: Option<Point>,
     last_titlebar_click: Option<(Instant, Point)>,
@@ -129,13 +133,14 @@ struct RogerAppHandler {
     last_anim_tick: Instant,
     next_anim_frame: Instant,
     next_pulse_frame: Instant,
+    last_layout_at: Instant,
     stream_dirty: bool,
     next_stream_draw: Instant,
     window_focused: bool,
     window_occluded: bool,
     frame_interval: Duration,
     fps_override: Option<f32>,
-    last_orbit_planet_pos: Vec<(i32, i32)>,
+    last_orbit_pos: Vec<(i32, i32)>,
     last_hot_check: Instant,
     last_layout_ms: f64,
     first_picture_ms: Option<f64>,
@@ -145,6 +150,7 @@ struct RogerAppHandler {
     last_system_check: Option<Instant>,
     live_client: Option<BackendClient>,
     link: Option<BackendLink>,
+    replay: Option<EventReplay>,
     backend: Option<Rc<BackendHandle>>,
     failed_images: images::Failures,
 }
@@ -181,6 +187,8 @@ impl RogerAppHandler {
         views.set_wake(Arc::clone(&wake));
 
         let last_dark_mode = matches!(state.theme, ThemeMode::Dark);
+        let mut first_layout = LayoutDue::default();
+        first_layout.mark(LayoutCause::Window);
         Self {
             id,
             correction: None,
@@ -199,7 +207,8 @@ impl RogerAppHandler {
             last_frame: FrameOutput::default(),
             last_viewport: Size::new(0.0, 0.0),
             last_cursor: CursorKind::Default,
-            layout_dirty: true,
+            layout_due: first_layout,
+            layout_stats: LayoutStats::default(),
             redraw_needed: true,
             titlebar_drag_origin: None,
             last_titlebar_click: None,
@@ -212,13 +221,14 @@ impl RogerAppHandler {
             last_anim_tick: Instant::now(),
             next_anim_frame: Instant::now(),
             next_pulse_frame: Instant::now(),
+            last_layout_at: Instant::now(),
             stream_dirty: false,
             next_stream_draw: Instant::now(),
             window_focused: true,
             window_occluded: false,
             frame_interval: frame_interval_for_refresh(opts.fps_override, None),
             fps_override: opts.fps_override,
-            last_orbit_planet_pos: Vec::new(),
+            last_orbit_pos: Vec::new(),
             last_hot_check: Instant::now(),
             last_layout_ms: 0.0,
             first_picture_ms: None,
@@ -228,13 +238,14 @@ impl RogerAppHandler {
             last_system_check: None,
             live_client,
             link,
+            replay: None,
             backend: opts.backend,
             failed_images: images::Failures::default(),
         }
     }
 
-    fn mark_dirty(&mut self) {
-        self.layout_dirty = true;
+    fn mark_dirty(&mut self, cause: LayoutCause) {
+        self.layout_due.mark(cause);
         self.redraw_needed = true;
         if let Some(ws) = &self.window_state {
             ws.window.request_redraw();
@@ -290,7 +301,7 @@ impl RogerAppHandler {
         self.state.set_system_theme(theme);
         if self.state.theme != before {
             self.sync_window_theme();
-            self.mark_dirty();
+            self.mark_dirty(LayoutCause::Native);
         }
     }
 }

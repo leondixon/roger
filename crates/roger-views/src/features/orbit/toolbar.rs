@@ -3,7 +3,7 @@ use crate::features::cards::build_card_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CanvasMode, CanvasStyle, Color, CursorKind, Edges, FontWeight, IconKind,
-    PixelSpriteKind, RobotFace, Role, UiAction,
+    PixelSpriteKind, RobotFace, Role, UiAction, Wave,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
@@ -356,7 +356,7 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         let pill_surface = tokens.glass_pill_bg;
         let (pill_border, text_col) = if forging {
             (
-                Color::rgba(0.851, 0.608, 0.322, 0.42),
+                tokens.spark.with_alpha(0.42),
                 tokens.text_primary,
             )
         } else if running > 0 {
@@ -391,13 +391,8 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 ))
                 .child(label("Roger dispatching…", 11.0, FontWeight::Medium, text_col));
         } else if running > 0 {
-            let dot_alpha = if ctx.ui.motion.reduced {
-                1.0
-            } else {
-                0.675 + 0.325 * (ctx.wall_time_sec() * std::f32::consts::TAU / 1.8).cos()
-            };
             status_pill = status_pill
-                .child(dot_el(tokens.success, 6.0).with_effects(dot_alpha, 0.0, 0.0))
+                .child(ctx.pulsing(dot_el(tokens.success, 6.0), Wave::breathing(1.8)))
                 .child(label(
                     format!("{running} active · 2.5D Orbit"),
                     11.0,

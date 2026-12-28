@@ -2,6 +2,7 @@ pub mod content;
 pub mod document;
 pub mod image_diff;
 pub mod interaction;
+pub mod live;
 pub mod features;
 pub mod native;
 pub mod orbit;
@@ -22,6 +23,7 @@ pub use interaction::{
     MotionTarget, NodeSpan, PointerButton, PressGuard, RowWindow, ScrollAxis, ScrollRegion, SubmitKey,
     EditorSpan, EditorSpanAction, Secrecy, TextNode, TextRegion, UiCommand,
 };
+pub use live::{arc_path, robot_tick, LiveCommand, LiveMotion, Wave};
 pub use native::{
     AppUpdateState, AppUpdateStatus, CaptureState, CaptureStatus, NativeAction, NativeEvent,
     PerfProcessUsage, PerfSample, PickedFile, QuickEntryStatus,
@@ -45,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub const HOT_VIEW_ABI_VERSION: u32 = 3;
+pub const HOT_VIEW_ABI_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Point {
@@ -1021,6 +1023,32 @@ pub enum PaintCommand {
     PopOpacity,
 }
 
+impl PaintCommand {
+    pub fn fade(&mut self, opacity: f32) {
+        match self {
+            Self::Rect {
+                fill,
+                border,
+                shadow,
+                ..
+            } => {
+                fill.a *= opacity;
+                if let Some(border) = border {
+                    border.color.a *= opacity;
+                }
+                if let Some(shadow) = shadow {
+                    shadow.color.a *= opacity;
+                }
+            }
+            Self::Text { style, .. } => style.color.a *= opacity,
+            Self::Icon { color, .. } | Self::RadialGlow { color, .. } => {
+                color.a *= opacity;
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PaintList {
     pub commands: Vec<PaintCommand>,
@@ -1603,6 +1631,11 @@ pub struct ResolvedTokens {
     pub bg_track: Color,
     pub bg_track_active: Color,
     pub bg_composer: Color,
+    pub code_bg: Color,
+    pub code_header_bg: Color,
+    pub code_divider: Color,
+    pub code_button_bg: Color,
+    pub inline_code_bg: Color,
     pub bg_elevated: Color,
     pub bg_selected: Color,
     pub sidebar_row_hover: Color,

@@ -1,15 +1,15 @@
 use super::brand::{brand_logo, side_chat_effort_controls, side_chat_model_popover};
 use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
-use crate::features::cards::box_composer;
+use crate::features::cards::{box_composer, side_chat_footer_style, side_chat_tab_bar, SideChatTab};
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
-    InspectorAction, InspectorTab, Role, ScrollAxis, ThemeMode, UiAction, UiCommand,
+    InspectorAction, InspectorTab, Role, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
-    button, divider, label, popover, scroll_area, scroll_axis, scroll_into_view, spacer,
+    button, divider, label, popover, scroll_area, spacer,
     ButtonVariant,
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
@@ -106,108 +106,50 @@ fn xs_button(
 fn topbar(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Element {
     let tokens = ctx.tokens;
     let area = scroll_area(ctx.ui, "standalone-tabs", tokens);
-    let mut tabs = scroll_into_view(
-        scroll_axis(area, ScrollAxis::Horizontal),
+    let tab_specs = ctx
+        .state
+        .open_standalone_chats()
+        .into_iter()
+        .map(|tab| {
+            let streaming = StreamTarget::StandaloneChat {
+                chat_id: tab.id.clone(),
+            };
+            let test_id = standalone_tab(&tab.id);
+            SideChatTab {
+                hovered: ctx.is_hovered(&test_id),
+                test_id,
+                title: strip_status_refs(&tab.title).into_owned(),
+                selected: tab.id == chat.id,
+                leading: ctx
+                    .state
+                    .features
+                    .chats
+                    .live_reply(&streaming)
+                    .is_some()
+                    .then(|| Element::icon(IconKind::Loader2, tokens.accent_text, 9.0)),
+                tooltip: true,
+                action: UiAction::SelectStandaloneChat(tab.id.clone()),
+            }
+        })
+        .collect();
+    let new_tab = Element::row(Role::Region)
+        .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
+        .child(icon_button(
+            ctx,
+            "standalone-new-tab",
+            "New chat tab",
+            IconKind::Plus,
+            ChatsAction::NewStandaloneTab.into(),
+        ));
+    let bar = side_chat_tab_bar(
+        ctx,
+        area,
         standalone_tab(&chat.id),
-    )
-        .with_role(Role::TabList)
-        .with_label("Standalone chats")
-        .with_style(
-            LayoutStyle::row()
-                .grow(1.0)
-                .shrink(1.0)
-                .min_w(0.0)
-                .gap(10.0)
-                .align(Align::Stretch)
-                .clip(),
-        )
-        .arrow_navigation(true);
-    if let Some(scroll) = tabs.interact_mut().scroll.as_mut() {
-        scroll.thumb = Color::TRANSPARENT;
-    }
-    for tab in ctx.state.open_standalone_chats() {
-        let selected = tab.id == chat.id;
-        let title = strip_status_refs(&tab.title).into_owned();
-        let streaming = StreamTarget::StandaloneChat {
-            chat_id: tab.id.clone(),
-        };
-        let test_id = standalone_tab(&tab.id);
-        let hovered = ctx.is_hovered(&test_id);
-        let fg = if selected {
-            tokens.text_strong
-        } else if hovered {
-            tokens.text_primary
-        } else {
-            tokens.text_muted
-        };
-        let weight = if selected {
-            FontWeight::SemiBold
-        } else {
-            FontWeight::Medium
-        };
-        let mut label_row = Element::row(Role::Region)
-            .with_style(
-                LayoutStyle::row()
-                    .align(Align::Center)
-                    .gap(6.0)
-                    .min_w(0.0)
-                    .shrink(1.0)
-                    .clip(),
-            );
-        if ctx.state.features.chats.live_reply(&streaming).is_some() {
-            label_row = label_row.child(Element::icon(IconKind::Loader2, tokens.accent_text, 9.0));
-        }
-        label_row = label_row.child(label(title.clone(), 11.0, weight, fg).ellipsis());
-        let underline = Element::container(Role::Region)
-            .with_style(LayoutStyle::default().w_full().h(2.0).shrink(0.0))
-            .with_background(if selected {
-                tokens.accent_color
-            } else {
-                Color::TRANSPARENT
-            });
-        let mut tab_el = Element::column(Role::Tab)
-            .with_test_id(&test_id)
-            .with_label(title.clone())
-            .with_tooltip(title)
-            .with_selected(selected)
-            .with_action(UiAction::SelectStandaloneChat(tab.id.clone()))
-            .with_focusable(true)
-            .with_cursor(CursorKind::Pointer)
-            .with_style(
-                LayoutStyle::column()
-                    .padding(Edges::new(10.0, 2.0, 0.0, 2.0))
-                    .gap(8.0)
-                    .align(Align::Stretch)
-                    .shrink(0.0)
-                    .clip(),
-            )
-            .child(label_row)
-            .child(underline);
-        tab_el.style.max_width = Dim::Px(156.0);
-        tabs = tabs.child(tab_el);
-    }
-    tabs = tabs.child(
-        Element::row(Role::Region)
-            .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
-            .child(icon_button(
-                ctx,
-                "standalone-new-tab",
-                "New chat tab",
-                IconKind::Plus,
-                ChatsAction::NewStandaloneTab.into(),
-            )),
+        "Standalone chats",
+        tab_specs,
+        vec![new_tab],
+        true,
     );
-    let bar = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .min_h(40.0)
-                .shrink(0.0)
-                .padding(Edges::new(0.0, 12.0, 0.0, 18.0))
-                .gap(10.0)
-                .align(Align::Center),
-        )
-        .child(tabs);
 
     let archived = ctx.state.archived_standalone_chats();
     let mut controls = Element::row(Role::Region)
@@ -901,19 +843,12 @@ fn footer(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> Ele
         }
     };
     let mut footer = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(18.0, 11.0))
-                .gap(8.0)
-                .align(Align::Center),
-        )
+        .with_style(side_chat_footer_style())
         .child(blocked(xs_button(
             ctx,
             "standalone-close-tab",
             "Close tab",
-            ButtonVariant::Ghost,
+            ButtonVariant::Secondary,
             None,
             UiAction::DiscardStandaloneChat(chat.id.clone()),
         )))

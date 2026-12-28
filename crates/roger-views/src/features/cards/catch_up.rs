@@ -2,7 +2,7 @@ use super::head::{head_text_style, meta_sep};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
-    ResolvedTokens, Role, TextAlign, TextStyle, ThemeMode,
+    ResolvedTokens, Role, TextAlign, TextStyle, ThemeMode, Wave,
 };
 use roger_kit::{label, spacer};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
@@ -313,27 +313,27 @@ fn loaded_body(
 
 fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
-    let pulse = if ctx.ui.motion.reduced {
-        0.775
-    } else {
-        0.65 + 0.25 * (0.5 + 0.5 * (ctx.wall_time_sec() * 2.4).sin())
-    };
+    let wave = Wave::skeleton();
+    let resting = if ctx.ui.motion.reduced { wave.mid } else { 1.0 };
     let base_fill = match tokens.theme {
-        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09 * pulse),
-        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.08 * pulse),
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.09 * resting),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.08 * resting),
     };
     let dot_fill = match tokens.theme {
-        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.14 * pulse),
-        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.14 * pulse),
+        ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.14 * resting),
+        ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.14 * resting),
     };
 
     let bar = |pct: f32, height: f32| {
         let mut style = LayoutStyle::default().h(height).shrink(0.0);
         style.width = Dim::Percent(pct);
-        Element::container(Role::Region)
-            .with_style(style)
-            .with_background(base_fill)
-            .with_radius(4.0)
+        ctx.pulsing(
+            Element::container(Role::Region)
+                .with_style(style)
+                .with_background(base_fill)
+                .with_radius(4.0),
+            wave,
+        )
     };
 
     let purpose_row = Element::row(Role::Region)
@@ -358,12 +358,13 @@ fn skeleton_body(ctx: &RenderCtx<'_>) -> Element {
                     .gap(8.0)
                     .shrink(0.0),
             )
-            .child(
+            .child(ctx.pulsing(
                 Element::container(Role::Region)
                     .with_style(LayoutStyle::default().w(4.0).h(4.0).shrink(0.0))
                     .with_background(dot_fill)
                     .with_radius(2.0),
-            )
+                wave,
+            ))
             .child(bar(pct, 9.0));
         points = points.child(row);
     }

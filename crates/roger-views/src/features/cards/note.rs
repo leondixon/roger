@@ -4,8 +4,8 @@ use crate::features::composer::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, RichText, Role, Selectable, SubmitKey,
-    TextSpan, UiAction, UiCommand,
+    BlockBreak, Border, CardsAction, Color, CursorKind, Edges, RichText, Role, Selectable, Shadow,
+    SubmitKey, TextSpan, UiAction, UiCommand,
 };
 use roger_layout::{Align, Direction, Element, ElementKind, LayoutStyle};
 use roger_state::features::cards::{decision_draft_key, decision_question_draft_key};
@@ -36,16 +36,7 @@ pub(crate) fn box_composer(ctx: &RenderCtx<'_>, props: &Composer<'_>) -> Element
             id: props.field.to_string(),
         }))
         .accepts_files()
-        .with_background(tokens.bg_composer)
-        .with_border(Border::new(
-            1.0,
-            if focused {
-                tokens.accent_border
-            } else {
-                tokens.border_subtle
-            },
-        ))
-        .with_radius(8.0);
+        .with_composer_surface(tokens, focused);
     if let Some(chips) = chips {
         box_el = box_el.child(chips);
     }
@@ -465,4 +456,30 @@ pub(crate) fn flat_step_note(
         catch_all: false,
     };
     flat_decision_note_composer(ctx, &props, show_send)
+}
+
+pub(crate) trait ComposerSurface: Sized {
+    fn with_composer_surface(self, tokens: &roger_core::ResolvedTokens, focused: bool) -> Self;
+}
+
+impl ComposerSurface for Element {
+    fn with_composer_surface(self, tokens: &roger_core::ResolvedTokens, focused: bool) -> Self {
+        self.with_background(tokens.bg_elevated)
+            .with_border(Border::new(
+                1.0,
+                if focused {
+                    tokens.accent_border
+                } else {
+                    tokens.border_medium
+                },
+            ))
+            .with_radius(tokens.radius_md)
+            .with_shadow(Shadow {
+                offset_x: 0.0,
+                offset_y: 2.0,
+                blur: 10.0,
+                spread: 0.0,
+                color: tokens.shadow_pop,
+            })
+    }
 }
