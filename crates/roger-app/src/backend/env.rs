@@ -51,6 +51,7 @@ pub fn augmented_path(home: &Path, current: Option<OsString>) -> OsString {
         home.join(".bun/bin"),
         home.join(".volta/bin"),
         home.join(".local/bin"),
+        home.join(".cargo/bin"),
         home.join(".asdf/shims"),
         home.join(".mise/shims"),
         home.join(".antigravity/bin"),
