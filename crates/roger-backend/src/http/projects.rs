@@ -172,6 +172,10 @@ struct CreateProjectBody {
     run_commands: Option<Vec<RunCommandSpec>>,
     #[serde(default)]
     default_node_id: Option<String>,
+    #[serde(default)]
+    vault_secret_keys: Option<Vec<String>>,
+    #[serde(default)]
+    vault_project_id: Option<String>,
 }
 
 async fn create_project(
@@ -191,6 +195,8 @@ async fn create_project(
         ticket_prefix: body.ticket_prefix,
         run_commands: body.run_commands,
         default_node_id: body.default_node_id,
+        vault_secret_keys: body.vault_secret_keys,
+        vault_project_id: body.vault_project_id,
     };
     if let Some(raw_gh) = req.github.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let Some(gh) = parse_github_repo(raw_gh) else {

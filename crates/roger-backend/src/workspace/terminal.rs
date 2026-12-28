@@ -296,7 +296,7 @@ fn spawn_pty_process(
             &mut slave_fd,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut ws,
+            &raw mut ws,
         )
     };
     if rc != 0 {
@@ -383,6 +383,15 @@ pub(crate) fn spawn_pty_shell(
     cols: u16,
     rows: u16,
 ) -> Result<(RawFd, RawFd, Child), String> {
+    spawn_pty_shell_with_env(cwd, cols, rows, &[])
+}
+
+fn spawn_pty_shell_with_env(
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+    extra_env: &[(&str, &str)],
+) -> Result<(RawFd, RawFd, Child), String> {
     let shell = default_shell();
     let mut cmd = Command::new(&shell);
     if shell.ends_with("zsh") || shell.ends_with("bash") {
@@ -393,6 +402,9 @@ pub(crate) fn spawn_pty_shell(
         .env_remove("ROGER_AUTH_TOKEN")
         .env_remove("ROGER_SESSION_TOKEN")
         .env_remove("ROGER_WORKER_TOKEN");
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     spawn_pty_process(cmd, cols, rows, &format!("shell {shell}"))
 }
 
@@ -674,6 +686,14 @@ impl TerminalManager {
         &self,
         req: CreateTerminalReq,
     ) -> Result<TerminalSessionInfo, String> {
+        self.create_session_with_env(req, &[]).await
+    }
+
+    async fn create_session_with_env(
+        &self,
+        req: CreateTerminalReq,
+        extra_env: &[(&str, &str)],
+    ) -> Result<TerminalSessionInfo, String> {
         let cwd = resolve_cwd(req.cwd.as_deref());
         let cols = req.cols.unwrap_or(DEFAULT_COLS).clamp(10, 500);
         let rows = req.rows.unwrap_or(DEFAULT_ROWS).clamp(2, 200);
@@ -682,7 +702,7 @@ impl TerminalManager {
             .as_deref()
             .and_then(extract_runnable_command);
 
-        let (master_fd, read_fd, mut child) = spawn_pty_shell(&cwd, cols, rows)?;
+        let (master_fd, read_fd, mut child) = spawn_pty_shell_with_env(&cwd, cols, rows, extra_env)?;
         let child_pid = child.id();
         // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
@@ -1168,16 +1188,22 @@ mod tests {
 
     #[tokio::test]
     async fn pty_session_runs_command_and_captures_output() {
+        let zdotdir = std::env::temp_dir().join(format!("roger-pty-zdot-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&zdotdir).expect("create temp ZDOTDIR");
+        let zdotdir_str = zdotdir.to_string_lossy().to_string();
         let events = EventHub::new();
         let mgr = TerminalManager::new(events);
         let info = mgr
-            .create_session(CreateTerminalReq {
-                chat_id: Some("chat-1".to_string()),
-                cwd: Some("/tmp".to_string()),
-                initial_command: Some("echo ROGER_PTY_OK && exit 0".to_string()),
-                cols: Some(80),
-                rows: Some(24),
-            })
+            .create_session_with_env(
+                CreateTerminalReq {
+                    chat_id: Some("chat-1".to_string()),
+                    cwd: Some("/tmp".to_string()),
+                    initial_command: Some("echo ROGER_PTY_OK && exit 0".to_string()),
+                    cols: Some(80),
+                    rows: Some(24),
+                },
+                &[("ZDOTDIR", &zdotdir_str)],
+            )
             .await
             .expect("create_session");
 
@@ -1197,6 +1223,7 @@ mod tests {
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(&zdotdir);
         assert!(saw_marker, "expected PTY output marker and clean exit");
         assert!(mgr.delete_session(&info.id).await);
     }

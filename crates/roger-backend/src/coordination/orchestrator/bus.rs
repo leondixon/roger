@@ -328,6 +328,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WorkerPairCardUpdated { .. }
             | OrchEvent::TerminalCardUpdated { .. }
+            | OrchEvent::VaultCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. }
@@ -1967,6 +1968,7 @@ mod tests {
                     ticket_prefix: None,
                     run_commands: None,
                     default_node_id: None,
+                    ..Default::default()
                 })
                 .unwrap();
             state

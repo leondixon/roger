@@ -215,7 +215,6 @@ mod imp {
                 if target.exists() {
                     continue;
                 }
-                let parent = target.parent().unwrap_or(dest_debug);
                 std::fs::create_dir_all(staging)
                     .map_err(|e| format!("create {}: {e}", staging.display()))?;
                 staged_count += 1;
@@ -228,6 +227,7 @@ mod imp {
                     }
                     Err(CloneError::Failed(e)) => return Err(e),
                 }
+                let parent = target.parent().unwrap_or(dest_debug);
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("create {}: {e}", parent.display()))?;
                 std::fs::rename(&staged, &target)

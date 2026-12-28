@@ -841,6 +841,7 @@ async fn stream_reply_turn(
         context_block,
         settings,
         attachments_dir: state.db.attachments_dir.clone(),
+        env_overrides: Default::default(),
     };
     let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
     let manager = state.acp_manager.clone();

@@ -121,12 +121,20 @@ fn hub_cli_init_status_and_install_print_work_end_to_end() {
     assert_eq!(print_out.status.code(), Some(0));
     let service = String::from_utf8_lossy(&print_out.stdout);
     let expected: &[&str] = if cfg!(target_os = "macos") {
-        &["<string>com.roger.hub</string>", "<key>KeepAlive</key>", "<key>RunAtLoad</key>"]
+        &[
+            "<string>com.roger.hub</string>",
+            "<key>KeepAlive</key>",
+            "<key>RunAtLoad</key>",
+        ]
     } else {
-        &["Description=Roger hub", "hub serve --config", "Restart="]
+        &[
+            "Description=Roger hub",
+            "Restart=on-failure",
+            "WantedBy=default.target",
+        ]
     };
     for line in expected {
-        assert!(service.contains(line), "{line} is missing from {service}");
+        assert!(service.contains(line), "missing {line} in {service}");
     }
     assert!(!service.contains(&token));
 

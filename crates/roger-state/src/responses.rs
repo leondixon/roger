@@ -86,6 +86,9 @@ impl AppState {
             (ApiCommand::Worker(command), ApiResponse::Worker(reply)) => {
                 self.apply_worker_reply(command, reply);
             }
+            (ApiCommand::Vault(command), ApiResponse::Vault(reply)) => {
+                self.apply_vault_reply(command, reply);
+            }
             (command, _) => {
                 debug_assert!(false, "{} was answered by another group", command.key());
             }
@@ -1177,6 +1180,65 @@ impl AppState {
         }
     }
 
+    fn apply_vault_reply(&mut self, command: &VaultCommand, reply: VaultReply) {
+        match reply {
+            VaultReply::Status(status) => {
+                self.features.settings.vault_status = *status;
+            }
+            VaultReply::SaveConfig(status) => {
+                self.features.settings.vault_status = *status;
+                self.features.settings.vault_busy = false;
+                self.features.settings.vault_error = None;
+                self.features
+                    .shell
+                    .fields
+                    .remove(crate::features::settings::field::BWS_DEFAULT_PROJECT_ID);
+                self.set_success_toast("Bitwarden Vault settings saved");
+            }
+            VaultReply::ClearConfig(status) => {
+                self.features.settings.vault_status = *status;
+                self.features.settings.vault_busy = false;
+                self.features.settings.vault_error = None;
+                self.features.settings.vault_test = None;
+                self.features.settings.vault_projects.clear();
+                self.set_info_toast("Bitwarden Vault settings cleared");
+            }
+            VaultReply::Test(resp) => {
+                let resp = *resp;
+                self.features.settings.vault_busy = false;
+                if resp.ok {
+                    self.features.settings.vault_error = None;
+                    self.set_success_toast(format!(
+                        "Bitwarden connected ({})",
+                        counted(resp.project_count, "project")
+                    ));
+                } else {
+                    self.features.settings.vault_error = resp.error.clone();
+                }
+                self.features.settings.vault_test = Some(resp);
+            }
+            VaultReply::ListProjects(projects) => {
+                self.features.settings.vault_projects = *projects;
+            }
+            VaultReply::ListSecrets(_) => {}
+            VaultReply::ListCards(cards) => {
+                self.features.settings.vault_cards = cards
+                    .into_iter()
+                    .filter(|card| card.status == VaultCardStatus::Pending)
+                    .collect();
+                self.prune_vault_card_drafts();
+            }
+            VaultReply::SubmitCard(card) | VaultReply::ApproveCard(card) => {
+                self.vault_card_replied(*card);
+            }
+            VaultReply::DismissCard(_) => {
+                if let VaultCommand::DismissCard { id } = command {
+                    self.forget_vault_card(id);
+                }
+            }
+        }
+    }
+
     pub(crate) fn failure_handled(&mut self, command: &ApiCommand, error: &ApiError) -> bool {
         self.settle_slack_delivery(&command.key(), Some(&error.message));
         if let ApiCommand::Mcp(command) = command {
@@ -1192,6 +1254,21 @@ impl AppState {
         if let ApiCommand::Run(command) = command {
             if self.terminal_card_failed(command, &error.message) {
                 return true;
+            }
+        }
+        if let ApiCommand::Vault(command) = command {
+            if self.vault_card_failed(command, &error.message) {
+                return true;
+            }
+            match command {
+                VaultCommand::SaveConfig { .. }
+                | VaultCommand::ClearConfig {}
+                | VaultCommand::Test {} => {
+                    self.features.settings.vault_busy = false;
+                    self.features.settings.vault_error = Some(error.message.clone());
+                    return true;
+                }
+                _ => {}
             }
         }
         if let ApiCommand::Review(ReviewCommand::Diff { task_id }) = command {

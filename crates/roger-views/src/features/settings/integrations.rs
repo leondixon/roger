@@ -276,6 +276,193 @@ fn statuses(view: &View<'_>) -> Element {
     block
 }
 
+fn bitwarden_vault(view: &View<'_>) -> Element {
+    let settings = &view.state.features.settings;
+    let status = &settings.vault_status;
+    let busy = settings.vault_busy;
+
+    let mut badges = Vec::new();
+    let (mode_tone, mode_label) = if status.configured {
+        (Tone::Success, "Configured")
+    } else {
+        (Tone::Neutral, "Local fallback")
+    };
+    badges.push(
+        view.status_badge(mode_tone, mode_label)
+            .with_test_id("vault-status-pill")
+            .with_label(mode_label),
+    );
+    let (bws_tone, bws_label) = if status.bws_available {
+        (Tone::Success, "bws found")
+    } else {
+        (Tone::Warning, "bws not found")
+    };
+    badges.push(
+        view.status_badge(bws_tone, bws_label)
+            .with_test_id("vault-bws-pill")
+            .with_label(bws_label),
+    );
+    if status.local_fallback_count > 0 {
+        let local_label = format!("{} local", status.local_fallback_count);
+        badges.push(
+            view.status_badge(Tone::Neutral, &local_label)
+                .with_test_id("vault-local-count-pill")
+                .with_label(local_label),
+        );
+    }
+
+    let mut card = view
+        .card("bitwarden-vault-card")
+        .child(view.card_header(IconKind::Lock, "Bitwarden Vault (bws)", badges))
+        .child(view.card_detail_code(&[
+            (
+                "Secrets broker backed by Bitwarden Secrets Manager (",
+                false,
+            ),
+            ("bws", true),
+            (
+                "). Values are injected blindly into subprocesses and never exposed to agents.",
+                false,
+            ),
+        ]));
+
+    let mut rows = Vec::new();
+    if view.show("vault-token") {
+        let info = super::search::entry("vault-token");
+        let shown = view
+            .state
+            .features
+            .settings
+            .draft
+            .revealed
+            .iter()
+            .any(|revealed| revealed == field::BWS_ACCESS_TOKEN);
+        // why: a revealed token stays out of the accessibility tree via Secrecy::Private.
+        let secrecy = if shown {
+            Secrecy::Private
+        } else {
+            Secrecy::Masked
+        };
+        let verb = if shown { "Hide" } else { "Show" };
+        let placeholder = if status.configured {
+            "Configured — paste new token to replace"
+        } else {
+            "0.xxxx…"
+        };
+        let control = row(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .gap(6.0)
+                    .w(276.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(
+                view.field(
+                    Field::new(field::BWS_ACCESS_TOKEN, info.label, placeholder)
+                        .mono()
+                        .secrecy(secrecy)
+                        .submit(SettingsAction::SaveVaultConfig),
+                ),
+            )
+            .child(view.surface_icon_button(
+                "reveal-vault-token",
+                &format!("{verb} {}", info.label),
+                if shown { IconKind::EyeOff } else { IconKind::Eye },
+                SettingsAction::ToggleReveal(field::BWS_ACCESS_TOKEN.to_string()),
+            ));
+        rows.push(view.setting_custom(info.label, info.description, control, true));
+    }
+
+    if view.show("vault-project") {
+        let info = super::search::entry("vault-project");
+        let control = row(6.0)
+            .with_style(
+                LayoutStyle::row()
+                    .gap(6.0)
+                    .w(276.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .child(
+                view.field(
+                    Field::new(
+                        field::BWS_DEFAULT_PROJECT_ID,
+                        info.label,
+                        "00000000-0000-0000-0000-000000000000",
+                    )
+                    .mono()
+                    .submit(SettingsAction::SaveVaultConfig),
+                ),
+            );
+        rows.push(view.setting_custom(info.label, info.description, control, true));
+    }
+
+    if !rows.is_empty() {
+        card = card.child(view.rows(rows));
+    }
+
+    if let Some(error) = settings.vault_error.as_deref().filter(|e| !e.is_empty()) {
+        card = card.child(view.error(error));
+    } else if let Some(test) = &settings.vault_test {
+        let msg = if test.ok {
+            format!("Connection OK ({} projects visible)", test.project_count)
+        } else {
+            test.error
+                .clone()
+                .unwrap_or_else(|| "Bitwarden connection failed".to_string())
+        };
+        let color = if test.ok {
+            view.tokens.success
+        } else {
+            view.tokens.danger
+        };
+        card = card.child(view.status(&msg, color).with_test_id("vault-test-result"));
+    }
+
+    let clear_btn = if busy || (!status.configured && status.default_project_id.is_none()) {
+        view.disabled_button_sized("vault-clear", "Clear", ButtonVariant::Ghost, BtnSize::Md, false)
+    } else {
+        view.button_md(
+            "vault-clear",
+            "Clear",
+            ButtonVariant::Ghost,
+            None,
+            SettingsAction::ClearVaultConfig,
+        )
+    };
+    let test_btn = if busy {
+        view.disabled_button_sized("vault-test", "Testing…", ButtonVariant::Secondary, BtnSize::Md, false)
+    } else {
+        view.button_md(
+            "vault-test",
+            "Test",
+            ButtonVariant::Secondary,
+            None,
+            SettingsAction::TestVaultConnection,
+        )
+    };
+    let save_btn = if busy {
+        view.disabled_button_sized("vault-save", "Saving…", ButtonVariant::Primary, BtnSize::Md, false)
+    } else {
+        view.button_md(
+            "vault-save",
+            "Save",
+            ButtonVariant::Primary,
+            None,
+            SettingsAction::SaveVaultConfig,
+        )
+    };
+
+    card.child(
+        row(8.0)
+            .child(clear_btn)
+            .child(fill(0.0))
+            .child(test_btn)
+            .child(save_btn),
+    )
+}
+
 pub(super) fn build(view: &View<'_>) -> Section {
     let command = SettingsCommand::ExternalStatus {};
     let refresh = if view.state.is_loading(command) {
@@ -292,6 +479,9 @@ pub(super) fn build(view: &View<'_>) -> Section {
     let mut blocks = Vec::new();
     if view.show("linear-key") || view.show("slack-token") {
         blocks.push(credentials(view));
+    }
+    if view.show("vault-token") || view.show("vault-project") {
+        blocks.push(bitwarden_vault(view));
     }
     if view.show("integration-status") {
         blocks.push(statuses(view));

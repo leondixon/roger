@@ -19,6 +19,7 @@ fn test_project_crud_and_unlink_on_delete() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     let chat = db
@@ -53,6 +54,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
             ticket_prefix: None,
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(roger.ticket_prefix, "ROGER");
@@ -71,6 +73,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
             ticket_prefix: Some(" eng ".into()),
             run_commands: None,
             default_node_id: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(custom.ticket_prefix, "ENG");
@@ -88,6 +91,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
         ticket_prefix: Some("R".into()),
         run_commands: None,
         default_node_id: None,
+        ..Default::default()
     });
     assert!(matches!(invalid, Err(ProjectWriteError::Invalid(_))));
 
@@ -104,6 +108,7 @@ fn create_and_update_project_ticket_prefix_validation_and_conflicts() {
         ticket_prefix: Some("roger".into()),
         run_commands: None,
         default_node_id: None,
+        ..Default::default()
     });
     assert!(matches!(conflict, Err(ProjectWriteError::Conflict(_))));
 

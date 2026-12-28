@@ -112,6 +112,8 @@ fn default_one() -> f32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrbitBotInput {
+    #[serde(default)]
+    pub task_id: String,
     pub bot_idx: u8,
     #[serde(default)]
     pub palette_idx: u8,

@@ -8,8 +8,10 @@ use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
 use crate::{AppState, BackendEffect};
-use roger_core::{McpCardAction, ResultsAction, TerminalCardAction, WorkerPairCardAction};
-use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus};
+use roger_core::{
+    McpCardAction, ResultsAction, TerminalCardAction, VaultCardAction, WorkerPairCardAction,
+};
+use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus, VaultCardKind, VaultCardStatus};
 use std::collections::{HashMap, HashSet};
 
 pub const CHAT_CARD_ID: &str = "standalone_chat";
@@ -28,6 +30,7 @@ pub enum DeckCardKind {
     McpSetup,
     WorkerPair,
     Terminal,
+    VaultSecret,
     Results,
     Plan,
     Decision,
@@ -48,6 +51,7 @@ impl DeckCardKind {
             Self::McpSetup => "MCP setup",
             Self::WorkerPair => "Pair worker",
             Self::Terminal => "Terminal",
+            Self::VaultSecret => "Secret",
             Self::Results => "Results",
             Self::Plan => "Plan",
             Self::Decision => "Decision",
@@ -65,7 +69,7 @@ impl DeckCardKind {
         match self {
             Self::Chat => 0,
             Self::Reply => 1,
-            Self::McpSetup | Self::WorkerPair | Self::Terminal => 2,
+            Self::McpSetup | Self::WorkerPair | Self::Terminal | Self::VaultSecret => 2,
             Self::Results | Self::Plan | Self::Decision => 3,
             Self::Permission => 4,
             Self::Approval => 5,
@@ -560,6 +564,43 @@ impl AppState {
             ));
         }
 
+        for (at, vault_card) in (0_i64..).zip(
+            self.features
+                .settings
+                .vault_cards
+                .iter()
+                .filter(|c| c.status == VaultCardStatus::Pending),
+        ) {
+            let card_id = format!("vault_card:{}", vault_card.id);
+            let title = if vault_card.key.trim().is_empty() {
+                DeckCardKind::VaultSecret.label().to_string()
+            } else {
+                vault_card.key.clone()
+            };
+            let subtitle = match vault_card.kind {
+                VaultCardKind::RequestSecret => "Request secret".to_string(),
+                VaultCardKind::AddToVault => "Add to vault".to_string(),
+            };
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::VaultSecret,
+                task_id: vault_card.task_id.clone(),
+                ticket_number: 0,
+                decision_id: None,
+                title,
+                subtitle,
+                summary: vault_card.reason.clone(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::VaultSecret.sort_rank(),
+                at,
+                vault_card.created_at.clone(),
+                card_id,
+                card,
+            ));
+        }
+
         entries.sort_by_key(|a| a.0);
 
         entries.into_iter().map(|(_, _, _, _, card)| card).collect()
@@ -723,6 +764,12 @@ impl AppState {
                 return self.apply_terminal_card(
                     card.id.strip_prefix("terminal_card:")?,
                     TerminalCardAction::Dismiss,
+                );
+            }
+            (DeckCardKind::VaultSecret, _) => {
+                return self.apply_vault_card(
+                    card.id.strip_prefix("vault_card:")?,
+                    VaultCardAction::Dismiss,
                 );
             }
             (DeckCardKind::Chat, _) => {
