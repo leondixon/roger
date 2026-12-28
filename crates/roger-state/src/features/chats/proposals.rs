@@ -349,9 +349,23 @@ impl AppState {
             return None;
         }
 
+        let existing = self.find_thread_proposal(&proposal_id).cloned();
+        let body = if !self.workers.is_empty() {
+            existing
+                .as_ref()
+                .filter(|p| !p.kind.is_send_message() && p.requested_node_id.is_none())
+                .map(|p| PatchThreadProposalBody {
+                    requested_node_id: Some(Some(self.resolved_proposal_node(p))),
+                    ..Default::default()
+                })
+                .unwrap_or_default()
+        } else {
+            PatchThreadProposalBody::default()
+        };
+
         let effect = self.request(ChatCommand::StartThreadProposal {
             proposal_id: proposal_id.clone(),
-            body: PatchThreadProposalBody::default(),
+            body,
         });
         if effect.is_some() {
             self.features.chats.starting_proposals.insert(proposal_id);
@@ -416,8 +430,12 @@ impl AppState {
                     .max()
                     .unwrap_or(0)
                     + 1;
-                let node_name = proposal
-                    .requested_node_id
+                let resolved_node = if proposal.requested_node_id.is_some() || !self.workers.is_empty() {
+                    Some(self.resolved_proposal_node(&proposal))
+                } else {
+                    None
+                };
+                let node_name = resolved_node
                     .as_deref()
                     .filter(|id| *id != "local")
                     .and_then(|id| self.workers.iter().find(|w| w.id == id))
@@ -434,7 +452,7 @@ impl AppState {
                     work_type: (!preview.work_type.is_empty()).then_some(preview.work_type),
                     routing_slot: Some(preview.slot),
                     work_key: proposal.work_key.clone(),
-                    requested_node_id: proposal.requested_node_id.clone(),
+                    requested_node_id: resolved_node,
                     node_name,
                     latest_summary: "Started from chat proposal.".to_string(),
                     current_activity: Some(format!("Starting · {}", preview.model_label)),

@@ -901,6 +901,7 @@ mod tests {
         roger_protocol::WorkerNodeView {
             id: "worker_omarchy".to_string(),
             name: "omarchy".to_string(),
+            enabled: true,
             status: WorkerNodeStatus::Online,
             max_slots_override: Some(4),
             ..Default::default()
@@ -1016,14 +1017,19 @@ mod tests {
         let viewport = Size::new(1440.0, 900.0);
 
         let frame = render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let initial_review_chip = frame
+            .ui_tree
+            .find_by_test_id("audit-target-node-chip")
+            .expect("review suggestions should render machine selector");
+        assert_eq!(initial_review_chip.label, "Target machine: omarchy");
         match click_action(&frame, "audit-target-node-chip") {
             UiAction::Ui(cmd) => ui.command(cmd, &frame),
             other => panic!("expected TogglePopover, got {other:?}"),
         }
         let open_frame =
             render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
-        let pick_worker = click_action(&open_frame, "audit-target-node-opt-worker_omarchy");
-        state.apply_action(pick_worker);
+        let pick_local = click_action(&open_frame, "audit-target-node-opt-local");
+        state.apply_action(pick_local);
         ui.command(
             UiCommand::ClosePopover {
                 id: "review-node-menu".to_string(),
@@ -1032,7 +1038,7 @@ mod tests {
         );
 
         let audit_task = state.task_by_id(&audit_task_id).unwrap();
-        assert_eq!(state.review_target_node(audit_task), Some("worker_omarchy"));
+        assert_eq!(state.review_target_node(audit_task), Some("local"));
         let selected: Vec<_> = audit_task.suggested_actions.iter().take(1).collect();
         let reqs = build_followup_requests(FollowupDraft {
             selected_actions: &selected,
@@ -1040,23 +1046,26 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(reqs.len(), 1);
-        assert_eq!(
-            reqs[0].requested_node_id.as_deref(),
-            Some("worker_omarchy")
-        );
+        assert_eq!(reqs[0].requested_node_id.as_deref(), Some("local"));
 
         state.apply_action(ChatsAction::SetStandaloneOpen(true).into());
         let chat_frame =
             render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
+        let initial_prop_btn = chat_frame
+            .ui_tree
+            .find_by_test_id("proposal-node-btn-tprop_demo_1")
+            .expect("thread proposal card should render routed machine chip");
+        assert_eq!(initial_prop_btn.label, "Execution machine: omarchy");
+
         match click_action(&chat_frame, "proposal-node-btn-tprop_demo_1") {
             UiAction::Ui(cmd) => ui.command(cmd, &chat_frame),
             other => panic!("expected TogglePopover, got {other:?}"),
         }
         let open_prop_frame =
             render_view_with(&state, &tokens, viewport, ViewMode::Main, 0.0, &ui, 0, &engine);
-        let prop_worker_action =
-            click_action(&open_prop_frame, "proposal-node-opt-tprop_demo_1-worker_omarchy");
-        state.apply_action(prop_worker_action);
+        let prop_local_action =
+            click_action(&open_prop_frame, "proposal-node-opt-tprop_demo_1-local");
+        state.apply_action(prop_local_action);
         ui.command(
             UiCommand::ClosePopover {
                 id: "proposal-node-menu-tprop_demo_1".to_string(),
@@ -1070,7 +1079,7 @@ mod tests {
                 .unwrap()
                 .requested_node_id
                 .as_deref(),
-            Some("worker_omarchy")
+            Some("local")
         );
 
         state.apply_action(
@@ -1086,8 +1095,23 @@ mod tests {
             .clone()
             .unwrap();
         let spawned = state.task_by_id(&spawned_id).unwrap();
+        assert_eq!(spawned.requested_node_id.as_deref(), Some("local"));
+
+        state.apply_action(
+            ChatsAction::StartThreadProposal {
+                proposal_id: "tprop_demo_2".to_string(),
+            }
+            .into(),
+        );
+        let routed_spawned_id = state
+            .find_thread_proposal("tprop_demo_2")
+            .unwrap()
+            .spawned_task_id
+            .clone()
+            .unwrap();
+        let routed_spawned = state.task_by_id(&routed_spawned_id).unwrap();
         assert_eq!(
-            spawned.requested_node_id.as_deref(),
+            routed_spawned.requested_node_id.as_deref(),
             Some("worker_omarchy")
         );
     }

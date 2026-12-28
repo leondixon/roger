@@ -326,6 +326,15 @@ impl AppState {
             .and_then(|c| c.target_node_id.as_deref())
     }
 
+    pub fn review_effective_node(&self, task: &OrchTask) -> String {
+        if let Some(explicit) = self.review_target_node(task) {
+            return explicit.to_string();
+        }
+        let project = self.review_target_project(task);
+        let project_opt = (!project.is_empty()).then_some(project.as_str());
+        self.preview_target_node(project_opt)
+    }
+
     pub fn review_primary_action(&self, task_id: &str) -> Option<UiAction> {
         let task = self.task_by_id(task_id)?;
         let facts = self.review_facts(task);
@@ -808,7 +817,9 @@ impl AppState {
         let findings = (has_findings && task.suggested_actions.is_empty())
             .then_some(task.title.as_str());
         let target = self.review_target_project(task);
-        let target_node = self.review_target_node(task).map(str::to_string);
+        let target_node = self.review_target_node(task).map(str::to_string).or_else(|| {
+            (!self.workers.is_empty()).then(|| self.review_effective_node(task))
+        });
         let picked = self
             .review_card(task_id)
             .is_some_and(|card| card.target_project.is_some());
