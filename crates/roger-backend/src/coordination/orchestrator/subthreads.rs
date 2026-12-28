@@ -310,7 +310,7 @@ async fn start_subthread(
     let started = if build_teams::is_writer(&task) && !turbo::leads(&state.db, &task) {
         spawn_task_turn(state.clone(), task.id.clone(), prompt).await
     } else {
-        start_new_thread(state, &task.id, prompt, Vec::new()).await
+        Box::pin(start_new_thread(state, &task.id, prompt, Vec::new())).await
     };
     match started {
         Ok(started) => Ok(started),
