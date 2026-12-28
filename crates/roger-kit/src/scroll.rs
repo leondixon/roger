@@ -352,11 +352,63 @@ impl ScrollState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScrollSnapshot {
+    pub offset: Point,
+    pub pinned: bool,
+    pub pin_key: Option<String>,
+    pub scope_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scrolls(pub(crate) HashMap<String, ScrollState>);
 
 impl Scrolls {
     pub fn get(&self, id: &str) -> Option<&ScrollState> {
         self.0.get(id)
+    }
+
+    pub fn snapshot(&self) -> HashMap<String, ScrollSnapshot> {
+        self.0
+            .iter()
+            .filter(|(_, state)| state.offset.x > 0.0 || state.offset.y > 0.0 || !state.pinned)
+            .map(|(id, state)| {
+                (
+                    id.clone(),
+                    ScrollSnapshot {
+                        offset: state.offset,
+                        pinned: state.pinned,
+                        pin_key: state.pin_key.clone(),
+                        scope_key: state.scope_key.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn apply_snapshot(&mut self, snap: &HashMap<String, ScrollSnapshot>) -> usize {
+        let mut remaining = 0;
+        for (id, saved) in snap {
+            let Some(state) = self.0.get_mut(id) else {
+                remaining += 1;
+                continue;
+            };
+            if state.content.height <= 0.0 && state.content.width <= 0.0 {
+                remaining += 1;
+                continue;
+            }
+            if saved.scope_key.is_some() && state.scope_key != saved.scope_key {
+                continue;
+            }
+            state.glide = None;
+            state.pinned = saved.pinned;
+            if state.sticks && saved.pinned {
+                state.offset.y = state.max().y;
+            } else {
+                state.offset = state.clamp(saved.offset);
+            }
+        }
+        remaining
     }
 
     pub(crate) fn entry(&mut self, id: &str) -> &mut ScrollState {

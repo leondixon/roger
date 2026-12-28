@@ -6,6 +6,7 @@ mod headless;
 mod menu;
 mod quick_entry;
 mod restart;
+mod safe_point;
 mod session;
 mod updates;
 
@@ -177,6 +178,10 @@ struct NativeApp {
     runtime: Runtime,
     /// why: the backend is then kept for the next run of the app.
     is_restarting: bool,
+    apply_pending: bool,
+    context_menu_open: bool,
+    last_waiting_reason: Option<String>,
+    safe_point_deadline: Option<Instant>,
     restart: restart::Restart,
     step: Option<PendingStep>,
     next_step: Option<std::sync::mpsc::Sender<()>>,
@@ -195,6 +200,8 @@ pub(super) fn run(opts: GuiLaunchOptions, native: NativeOptions) -> Result<()> {
         builder.with_default_menu(false);
         if native.headless.is_some() {
             builder.with_activation_policy(ActivationPolicy::Prohibited);
+            builder.with_activate_ignoring_other_apps(false);
+        } else if !restart::Restart::should_activate_on_launch(opts.backend.as_deref()) {
             builder.with_activate_ignoring_other_apps(false);
         }
     }
@@ -263,6 +270,10 @@ impl NativeApp {
             runtime: Runtime::new().context("failed to start the runtime for native work")?,
             proxy,
             is_restarting: false,
+            apply_pending: false,
+            context_menu_open: false,
+            last_waiting_reason: None,
+            safe_point_deadline: None,
             step: None,
             next_step: None,
             failure: None,
@@ -279,6 +290,11 @@ impl NativeApp {
     }
 
     fn start(&mut self) -> Result<()> {
+        if let Some(backend) = self.backend.as_ref().filter(|b| b.is_dev()) {
+            if std::env::var_os("ROGER_DEV_AUTO_SYNC").is_none() {
+                backend.set_auto_sync(self.prefs.prefs.dev_auto_sync_enabled());
+            }
+        }
         if !self.template.state.connection.is_demo() {
             let sender = self.hub_sender();
             self.hub
@@ -344,6 +360,17 @@ impl NativeApp {
     }
 
     fn open_main_window(&mut self, event_loop: &ActiveEventLoop) -> SessionId {
+        let geometry = self.restart.first_window_geometry();
+        let activate = self.restart.was_app_focused();
+        self.open_main_window_with_geometry(event_loop, geometry.as_ref(), activate)
+    }
+
+    fn open_main_window_with_geometry(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        geometry: Option<&restart::WindowSnapshot>,
+        activate: bool,
+    ) -> SessionId {
         let id = self.next_session_id();
         let opts = self.first.take().unwrap_or_else(|| {
             let (tokens, views) = (self.native.open_views)();
@@ -377,12 +404,21 @@ impl NativeApp {
 
         let others = self.main_windows().count();
         let is_main_view = session.state.view_mode == ViewMode::Main;
-        let placement = self
-            .native
-            .data_dir
-            .as_deref()
-            .filter(|_| is_main_view && self.native.headless.is_none())
-            .map(|dir| WindowState::load(dir, &displays(event_loop)));
+        let placement = geometry
+            .map(|geo| WindowState {
+                width: geo.width,
+                height: geo.height,
+                x: geo.x,
+                y: geo.y,
+                is_maximized: geo.is_maximized,
+            })
+            .or_else(|| {
+                self.native
+                    .data_dir
+                    .as_deref()
+                    .filter(|_| is_main_view && self.native.headless.is_none())
+                    .map(|dir| WindowState::load(dir, &displays(event_loop)))
+            });
         if let Some(headless) = &self.native.headless {
             match Offscreen::new(headless) {
                 Ok(mut offscreen) => {
@@ -401,22 +437,33 @@ impl NativeApp {
             self.main = Some(id);
             return id;
         }
-        session.open_window(event_loop, |attributes| match placement {
-            Some(state) => {
-                let attributes =
-                    attributes.with_inner_size(LogicalSize::new(state.width, state.height));
-                match state.x.zip(state.y) {
-                    Some((x, y)) => {
-                        let offset = (others as f64 * WINDOW_OFFSET).min(MAX_WINDOW_OFFSET);
-                        attributes.with_position(LogicalPosition::new(x + offset, y + offset))
+        session.open_window(event_loop, |attributes| {
+            let attributes = if !activate {
+                attributes.with_active(false)
+            } else {
+                attributes
+            };
+            match placement {
+                Some(state) => {
+                    let attributes =
+                        attributes.with_inner_size(LogicalSize::new(state.width, state.height));
+                    match state.x.zip(state.y) {
+                        Some((x, y)) => {
+                            let offset = if geometry.is_some() {
+                                0.0
+                            } else {
+                                (others as f64 * WINDOW_OFFSET).min(MAX_WINDOW_OFFSET)
+                            };
+                            attributes.with_position(LogicalPosition::new(x + offset, y + offset))
+                        }
+                        None => attributes,
                     }
-                    None => attributes,
                 }
+                None => attributes,
             }
-            None => attributes,
         });
         if let (Some(window), Some(state)) = (session.window(), placement) {
-            if state.is_maximized && others == 0 {
+            if state.is_maximized && (others == 0 || geometry.is_some()) {
                 window.set_maximized(true);
             }
         }
@@ -544,9 +591,24 @@ impl NativeApp {
             .as_ref()
             .and_then(|backend| backend.try_event())
         {
-            if matches!(event, BackendEvent::RestartApp) {
-                self.is_restarting = true;
-                event_loop.exit();
+            match &event {
+                BackendEvent::RestartApp => {
+                    self.apply_pending = false;
+                    self.safe_point_deadline = None;
+                    self.is_restarting = true;
+                    event_loop.exit();
+                }
+                BackendEvent::ApplyReady => {
+                    self.apply_pending = true;
+                }
+                BackendEvent::DevStatus(status)
+                    if status.state != roger_core::DevBackendState::WaitingSafePoint =>
+                {
+                    self.apply_pending = false;
+                    self.safe_point_deadline = None;
+                    self.last_waiting_reason = None;
+                }
+                _ => {}
             }
             if matches!(
                 event,
@@ -569,6 +631,8 @@ impl NativeApp {
         }
         self.deliver_waiting();
         self.restore_screens();
+        self.restore_post_layout();
+        self.check_safe_point();
         let delivered = self.deliver_quick_entry(event_loop);
         if let Some(id) = self.quick {
             self.report(id, delivered);
@@ -826,10 +890,42 @@ impl NativeApp {
             },
             on_close,
         )?;
+        self.context_menu_open = true;
         if is_quick {
             self.quick_visibility.set_menu_open(true);
         }
         Ok(())
+    }
+
+    fn check_safe_point(&mut self) {
+        if !self.apply_pending || self.is_restarting {
+            return;
+        }
+        let Some(backend) = &self.backend else {
+            return;
+        };
+        match safe_point::evaluate(
+            &self.sessions,
+            self.recording.is_some(),
+            self.encoding_capture,
+            self.context_menu_open,
+            super::now_ms(),
+        ) {
+            None => {
+                self.apply_pending = false;
+                self.safe_point_deadline = None;
+                self.last_waiting_reason = None;
+                backend.safe_point_ready();
+            }
+            Some(blocker) => {
+                self.safe_point_deadline = Some(Instant::now() + blocker.next_check_delay());
+                let reason = blocker.reason();
+                if self.last_waiting_reason.as_deref() != Some(reason.as_str()) {
+                    self.last_waiting_reason = Some(reason.clone());
+                    backend.set_waiting_reason(Some(reason));
+                }
+            }
+        }
     }
 
     fn native_event(&mut self, event_loop: &ActiveEventLoop, event: NativeAppEvent) {
@@ -902,7 +998,10 @@ impl NativeApp {
                     }
                 }
             },
-            NativeAppEvent::ContextMenuClosed => self.quick_visibility.set_menu_open(false),
+            NativeAppEvent::ContextMenuClosed => {
+                self.context_menu_open = false;
+                self.quick_visibility.set_menu_open(false);
+            }
             NativeAppEvent::ToggleQuickEntry => self.toggle_quick_entry(event_loop)?,
             NativeAppEvent::DockClicked | NativeAppEvent::OpenedAgain => {
                 self.focus_main_window(event_loop);
@@ -1121,6 +1220,8 @@ impl ApplicationHandler<AppUserEvent> for NativeApp {
             self.perf_watcher.map(|(_, due)| due),
             self.quick_submits.front().map(|(_, until)| *until),
             self.recording_deadline(),
+            self.safe_point_deadline,
+            self.restart.post_layout_deadline(),
         ];
         for deadline in own_deadlines.into_iter().flatten() {
             next = sooner(next, ControlFlow::WaitUntil(deadline));

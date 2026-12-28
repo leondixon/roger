@@ -14,14 +14,14 @@ use crash_reports::{AppPanic, BackendLog, CrashReport};
 use dev_reload::{Built, Change, DevBuild, DevProgress, SourceTimes};
 use env::augmented_path;
 use reqwest::StatusCode;
-use process::{Handover, ReceivedHandover, Running};
+use process::{Handover, ReceivedHandover, RestartGuard, Running};
 use roger_core::{DevBackendStatus, DevBuildTarget};
 use roger_state::{AppState, WakeCallback};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, watch};
@@ -38,6 +38,8 @@ const PREPARE_RELOAD_TIMEOUT: Duration = Duration::from_secs(12);
 /// why: creating a fix thread also creates its worktree, which takes a while.
 const PANIC_REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+const AUTO_SYNC_ENV: &str = "ROGER_DEV_AUTO_SYNC";
+const CRASH_LOOP_WINDOW_SECS: u64 = 15;
 
 #[derive(Debug, Clone)]
 pub struct BackendOptions {
@@ -56,6 +58,7 @@ pub enum BackendEvent {
         status: DevBackendStatus,
     },
     ViewsBuilt,
+    ApplyReady,
     /// why: the app has to end its event loop and then call `BackendHandle::restart_app`.
     RestartApp,
 }
@@ -72,7 +75,7 @@ impl BackendEvent {
                 resumed_threads: Err(error),
                 status,
             } => state.apply_dev_backend_reload_result(false, Some(error), 0, Some(status)),
-            Self::ViewsBuilt | Self::RestartApp => return,
+            Self::ViewsBuilt | Self::ApplyReady | Self::RestartApp => return,
         }
         state.bump_rev();
     }
@@ -80,6 +83,10 @@ impl BackendEvent {
 
 enum Message {
     ReloadRequested(DevBuildTarget),
+    SafePointReady,
+    ApplyNow,
+    SetAutoSync(bool),
+    WaitingReason(Option<String>),
     Built(DevBuildTarget, Result<Built>),
     FilesChanged(Vec<Change>),
     HandOver(std::sync::mpsc::Sender<Handover>),
@@ -110,6 +117,7 @@ struct Supervisor {
     running: Option<Running>,
     dev: DevProgress,
     dev_build: Option<DevBuild>,
+    restart_guard: RestartGuard,
     log: BackendLog,
     is_up: bool,
     held_reports: Vec<HeldReport>,
@@ -124,6 +132,7 @@ pub struct BackendHandle {
     log: BackendLog,
     views_dylib: Option<PathBuf>,
     carried: Option<String>,
+    was_auto_restarted: bool,
     messages: mpsc::UnboundedSender<Message>,
     events: std::sync::mpsc::Receiver<BackendEvent>,
     wake: Arc<OnceLock<WakeCallback>>,
@@ -140,6 +149,9 @@ impl BackendHandle {
             None => None,
         };
         let carried = handover.as_ref().and_then(|h| h.ui().map(str::to_string));
+        let was_auto_restarted = handover
+            .as_ref()
+            .is_some_and(|h| h.guard().consecutive_auto_restarts > 0);
         let runtime = Runtime::new().context("failed to start the backend supervisor")?;
         let url = format!("http://127.0.0.1:{}", options.port);
         let token = match (&handover, &options.token) {
@@ -149,8 +161,14 @@ impl BackendHandle {
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
         let dev_root = options.dev_root.clone();
+        let backend_binary = options
+            .binaries
+            .iter()
+            .find(|path| path.is_file())
+            .cloned()
+            .or_else(|| options.binaries.first().cloned());
         let dev_build = match dev_root.clone() {
-            Some(root) => Some(DevBuild::of_running_app(root, home.clone())?),
+            Some(root) => Some(DevBuild::of_running_app(root, home.clone(), backend_binary)?),
             None => None,
         };
         let views_dylib = dev_build.as_ref().map(|build| build.views_dylib.clone());
@@ -159,6 +177,8 @@ impl BackendHandle {
         let (quit, quit_rx) = watch::channel(false);
         let wake = Arc::new(OnceLock::new());
         let log = BackendLog::new(&token);
+        let mut dev = DevProgress::default();
+        dev.set_auto_sync(initial_auto_sync_enabled());
         let mut supervisor = Supervisor {
             options,
             url: url.clone(),
@@ -169,8 +189,9 @@ impl BackendHandle {
                 .build()
                 .context("failed to create the backend HTTP client")?,
             running: None,
-            dev: DevProgress::default(),
+            dev,
             dev_build,
+            restart_guard: RestartGuard::default(),
             log: log.clone(),
             is_up: true,
             held_reports: Vec::new(),
@@ -204,6 +225,7 @@ impl BackendHandle {
             log,
             views_dylib,
             carried,
+            was_auto_restarted,
             messages,
             events: event_rx,
             wake,
@@ -244,6 +266,26 @@ impl BackendHandle {
 
     pub fn reload_dev(&self, target: DevBuildTarget) {
         let _ = self.messages.send(Message::ReloadRequested(target));
+    }
+
+    pub fn set_auto_sync(&self, enabled: bool) {
+        let _ = self.messages.send(Message::SetAutoSync(enabled));
+    }
+
+    pub fn safe_point_ready(&self) {
+        let _ = self.messages.send(Message::SafePointReady);
+    }
+
+    pub fn apply_now(&self) {
+        let _ = self.messages.send(Message::ApplyNow);
+    }
+
+    pub fn set_waiting_reason(&self, reason: Option<String>) {
+        let _ = self.messages.send(Message::WaitingReason(reason));
+    }
+
+    pub fn was_auto_restarted(&self) -> bool {
+        self.was_auto_restarted
     }
 
     pub fn carried(&self) -> Option<&str> {
@@ -308,9 +350,71 @@ impl Supervisor {
                         self.dev.request_build(target);
                         self.build_next();
                     }
+                    Some(Message::SafePointReady) => {
+                        if self.dev.can_auto_restart_app() {
+                            self.trigger_app_restart();
+                        }
+                    }
+                    Some(Message::ApplyNow) => {
+                        if self.dev.can_restart_app() {
+                            if self.dev.is_backend_stale() {
+                                self.dev.request_restart_with_backend();
+                                self.build_next();
+                            } else {
+                                self.trigger_app_restart();
+                            }
+                        }
+                    }
+                    Some(Message::SetAutoSync(enabled)) => {
+                        self.dev.set_auto_sync(enabled);
+                        self.build_next();
+                        if self.dev.can_auto_restart_app() {
+                            self.publish(BackendEvent::ApplyReady);
+                        }
+                    }
+                    Some(Message::WaitingReason(reason)) => {
+                        self.dev.set_waiting_safe_point(reason);
+                        self.publish_dev_status();
+                    }
                     Some(Message::FilesChanged(changes)) => {
                         self.dev.files_changed(changes);
                         self.build_next();
+                    }
+                    Some(Message::Built(DevBuildTarget::Backend, Ok(Built::BackendIsCurrent))) => {
+                        restarts = 0;
+                        if let Some(build) = &mut self.dev_build {
+                            build.mark_backend_reloaded();
+                        }
+                        self.dev.backend_reloaded();
+                        self.publish_dev_status();
+                        self.build_next();
+                        if self.dev.can_restart_app()
+                            && !self.dev.is_backend_stale()
+                            && self.dev.take_pending_app_restart()
+                        {
+                            self.trigger_app_restart();
+                        } else if self.dev.can_auto_restart_app() {
+                            self.publish_dev_status();
+                            self.publish(BackendEvent::ApplyReady);
+                        }
+                    }
+                    Some(Message::Built(DevBuildTarget::Backend, Ok(Built::Backend))) => {
+                        restarts = 0;
+                        if self.dev.has_newer_backend_edits() {
+                            self.dev.coalesce_backend();
+                            self.dev.request_build(DevBuildTarget::Backend);
+                            self.build_next();
+                        } else {
+                            self.finish_reload(Ok(())).await;
+                            if let Some(build) = &mut self.dev_build {
+                                build.mark_backend_reloaded();
+                            }
+                            self.build_next();
+                            if self.dev.can_auto_restart_app() {
+                                self.publish_dev_status();
+                                self.publish(BackendEvent::ApplyReady);
+                            }
+                        }
                     }
                     Some(Message::Built(DevBuildTarget::Backend, built)) => {
                         restarts = 0;
@@ -322,11 +426,18 @@ impl Supervisor {
                         self.build_next();
                     }
                     Some(Message::HandOver(reply)) => {
+                        let guard = next_restart_guard(
+                            &self.restart_guard,
+                            self.dev.auto_sync_enabled(),
+                            unix_now_secs(),
+                            self.dev_build.as_ref().and_then(DevBuild::app_exe_mtime_nanos),
+                        );
                         let _ = reply.send(Handover {
                             token: self.token.clone(),
                             stale_backend_files: self.dev.stale_backend_files(),
                             ui: None,
                             running: self.running.take(),
+                            guard,
                         });
                     }
                     Some(Message::AppPanicked { panic, reported }) => {
@@ -370,6 +481,19 @@ impl Supervisor {
 
     async fn take_over(&mut self, handover: ReceivedHandover) -> Result<()> {
         let handover = handover.accept(&self.log)?;
+        self.restart_guard = handover.guard;
+        let current_exe_mtime_nanos = self
+            .dev_build
+            .as_ref()
+            .and_then(DevBuild::app_exe_mtime_nanos);
+        if should_trip_restart_guard(&self.restart_guard, unix_now_secs(), current_exe_mtime_nanos)
+        {
+            eprintln!(
+                "[dev-reload] crash-loop guard triggered (consecutive_auto_restarts={}); pausing auto-sync",
+                self.restart_guard.consecutive_auto_restarts
+            );
+            self.dev.set_auto_sync(false);
+        }
         let stale = handover.stale_backend_files.into_iter();
         self.dev
             .files_changed(stale.map(|name| (DevBuildTarget::Backend, name)).collect());
@@ -523,9 +647,12 @@ impl Supervisor {
                     && self.dev.take_pending_app_restart()
                 {
                     self.trigger_app_restart();
+                } else if self.dev.can_auto_restart_app() {
+                    self.publish_dev_status();
+                    self.publish(BackendEvent::ApplyReady);
                 }
             }
-            Ok(Built::Backend) => self.dev.backend_reloaded(),
+            Ok(Built::Backend | Built::BackendIsCurrent) => self.dev.backend_reloaded(),
             Err(err) => self.dev.failed(target, format!("{err:#}")),
         }
     }
@@ -685,6 +812,53 @@ async fn watch_sources(
         {
             return;
         }
+    }
+}
+
+fn initial_auto_sync_enabled() -> bool {
+    match std::env::var(AUTO_SYNC_ENV) {
+        Ok(value) => !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false"),
+        Err(_) => true,
+    }
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn should_trip_restart_guard(
+    guard: &RestartGuard,
+    now_unix: u64,
+    current_exe_mtime_nanos: Option<u128>,
+) -> bool {
+    let rapid_loop = guard.consecutive_auto_restarts >= 2
+        && now_unix.saturating_sub(guard.last_auto_restart_unix) <= CRASH_LOOP_WINDOW_SECS;
+    let same_binary_loop = guard.consecutive_auto_restarts >= 1
+        && guard.last_app_mtime_nanos.is_some()
+        && guard.last_app_mtime_nanos == current_exe_mtime_nanos;
+    rapid_loop || same_binary_loop
+}
+
+fn next_restart_guard(
+    prev: &RestartGuard,
+    auto_sync_enabled: bool,
+    now_unix: u64,
+    current_exe_mtime_nanos: Option<u128>,
+) -> RestartGuard {
+    let consecutive_auto_restarts = if auto_sync_enabled
+        && prev.consecutive_auto_restarts > 0
+        && now_unix.saturating_sub(prev.last_auto_restart_unix) <= CRASH_LOOP_WINDOW_SECS
+    {
+        prev.consecutive_auto_restarts.saturating_add(1)
+    } else {
+        1
+    };
+    RestartGuard {
+        consecutive_auto_restarts,
+        last_auto_restart_unix: now_unix,
+        last_app_mtime_nanos: current_exe_mtime_nanos,
     }
 }
 

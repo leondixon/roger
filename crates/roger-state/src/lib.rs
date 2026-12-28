@@ -732,6 +732,31 @@ impl AppState {
         self.dev_mode || self.dev_backend_status.enabled
     }
 
+    pub fn is_dragging_canvas_or_terminal(&self) -> bool {
+        self.features.canvas.orbit_drag.is_some() || self.features.terminal.pressed.is_some()
+    }
+
+    pub fn is_file_picker_open(&self) -> bool {
+        self.features.composer.picking.is_some()
+    }
+
+    pub fn has_in_flight_mutation(&self) -> bool {
+        let has_upload = self
+            .features
+            .composer
+            .extras
+            .values()
+            .flat_map(|e| &e.attachments)
+            .any(|a| a.state == features::composer::UploadState::Uploading);
+        self.features.composer.sending.is_some()
+            || has_upload
+            || self.features.artifacts.documents.saving.is_some()
+    }
+
+    pub fn last_activity_ms(&self) -> i64 {
+        self.features.cards.catch_up.last_activity_ms.unwrap_or(0)
+    }
+
     pub fn project_name_for(&self, project_id: Option<&str>) -> Option<String> {
         let pid = project_id.map(str::trim).filter(|s| !s.is_empty())?;
         if pid == NO_REPO_PROJECT_ID {
@@ -869,6 +894,7 @@ impl AppState {
     pub fn load_prefs(&mut self, prefs: UiPrefs, writable: bool) {
         self.prefs = prefs;
         self.prefs_writable = writable;
+        self.dev_backend_status.auto_sync_enabled = self.prefs.dev_auto_sync_enabled();
         self.restore_canvas();
         self.restore_reply_cards();
         self.restore_hub_from_prefs();

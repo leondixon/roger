@@ -1028,11 +1028,56 @@ impl<'a> Geometry<'a> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorCaretSnapshot {
+    pub anchor: usize,
+    pub head: usize,
+    pub scroll: Point,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Editors(pub(crate) HashMap<String, EditorState>);
 
 impl Editors {
     pub fn get(&self, id: &str) -> Option<&EditorState> {
         self.0.get(id)
+    }
+
+    pub fn snapshot_carets(&self) -> HashMap<String, EditorCaretSnapshot> {
+        self.0
+            .iter()
+            .map(|(id, state)| {
+                (
+                    id.clone(),
+                    EditorCaretSnapshot {
+                        anchor: state.anchor,
+                        head: state.head,
+                        scroll: state.scroll,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn apply_caret_snapshot(&mut self, snap: &HashMap<String, EditorCaretSnapshot>) {
+        for (id, saved) in snap {
+            let Some(state) = self.0.get_mut(id) else {
+                continue;
+            };
+            let len = state.text.len();
+            let clamp_char = |idx: usize| {
+                let mut pos = idx.min(len);
+                while pos > 0 && !state.text.is_char_boundary(pos) {
+                    pos -= 1;
+                }
+                pos
+            };
+            state.anchor = clamp_char(saved.anchor);
+            state.head = clamp_char(saved.head);
+            state.scroll = saved.scroll;
+            state.goal_x = None;
+            state.reveal = true;
+        }
     }
 
     pub fn text(&self, id: &str) -> &str {

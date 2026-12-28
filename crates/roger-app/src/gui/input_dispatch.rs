@@ -239,9 +239,22 @@ impl RogerAppHandler {
                 }
                 self.state.bump_rev();
             }
+            BackendEffect::SetDevAutoSync(enabled) => {
+                if let Some(backend) = self.dev_backend() {
+                    backend.set_auto_sync(enabled);
+                }
+            }
             BackendEffect::ReloadDevBackend if self.dev_backend().is_some() => {
                 let target = self.state.dev_backend_status.target;
-                self.dev_backend().inspect(|backend| backend.reload_dev(target));
+                let waiting = self.state.dev_backend_status.state
+                    == roger_core::DevBackendState::WaitingSafePoint;
+                self.dev_backend().inspect(|backend| {
+                    if waiting {
+                        backend.apply_now();
+                    } else {
+                        backend.reload_dev(target);
+                    }
+                });
             }
             BackendEffect::ReloadDevBackend => {
                 match self.views.force_reload() {

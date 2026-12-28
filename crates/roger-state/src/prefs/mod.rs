@@ -30,6 +30,8 @@ pub struct UiPrefs {
     pub thread_last_seen_ms: BTreeMap<String, i64>,
     pub setup_seen: bool,
     pub hub: HubPrefs,
+    #[serde(default)]
+    pub dev_auto_sync: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +63,7 @@ impl Default for UiPrefs {
             thread_last_seen_ms: BTreeMap::new(),
             setup_seen: false,
             hub: HubPrefs::default(),
+            dev_auto_sync: None,
         }
     }
 }
@@ -75,6 +78,10 @@ pub struct LinearPanePrefs {
 }
 
 impl UiPrefs {
+    pub fn dev_auto_sync_enabled(&self) -> bool {
+        self.dev_auto_sync.unwrap_or(true)
+    }
+
     pub fn revoke_rule(&mut self, id: &str) -> bool {
         let Some(index) = self.approvals.iter().position(|rule| rule.id == id) else {
             return false;

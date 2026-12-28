@@ -139,6 +139,7 @@ impl BackendLink {
             | BackendEffect::ReloadTokens
             | BackendEffect::ReloadViews
             | BackendEffect::ReloadDevBackend
+            | BackendEffect::SetDevAutoSync(_)
             | BackendEffect::ToggleQuickEntry
             | BackendEffect::Native(_)
             | BackendEffect::Ui(_) => unreachable!("the window carries this out itself"),
