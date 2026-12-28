@@ -32,6 +32,7 @@ pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
 pub use effect::{BackendEffect, HubEffect};
 pub use features::chats::ThreadProposalEditDraft;
 pub use features::settings::HubEvent;
+pub use features::shell::{WorkerAlertSeverity, WorkerMismatchAlert};
 pub use features::FeatureState;
 pub use logic::threads::routing_feedback::WorkTypeRoutingPreview;
 pub use native::{ChatNotification, NativeState, WebSurfaceState};
