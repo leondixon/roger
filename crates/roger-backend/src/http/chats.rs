@@ -350,13 +350,9 @@ pub async fn resume_after_restart(state: AppState) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-        let req = SendChatMessageReq {
+        let req = SendChatMessageInput {
             content: DEV_RELOAD_RESUME_PROMPT.to_string(),
-            model: None,
-            agent_id: None,
-            attachments: Vec::new(),
-            context_items: Vec::new(),
-            requested_node_id: None,
+            ..Default::default()
         };
         let prepared = match prepare_chat_send(&state, chat, req) {
             Ok(p) => p,
@@ -425,6 +421,24 @@ async fn emit_sse(
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+struct SendChatMessageInput {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    #[serde(default)]
+    context_items: Vec<AttachedContextItem>,
+    #[serde(default)]
+    requested_node_id: Option<String>,
+    #[serde(default)]
+    repo_id: Option<String>,
+}
+
 struct PreparedChatSend {
     chat: Chat,
     user_message: ChatMessage,
@@ -439,7 +453,7 @@ struct PreparedChatSend {
 fn prepare_chat_send(
     state: &AppState,
     mut chat: Chat,
-    req: SendChatMessageReq,
+    req: SendChatMessageInput,
 ) -> Result<PreparedChatSend, Response> {
     let requested_model = req
         .model
@@ -517,6 +531,9 @@ fn prepare_chat_send(
         state
             .workers
             .set_pending_launcher_node(requested_node_id.clone());
+        state
+            .workers
+            .set_pending_launcher_repo(req.repo_id.clone());
     }
     let context_items = req.context_items.clone();
     let user_message = state
@@ -1094,7 +1111,7 @@ async fn send_chat_message(
     State(state): State<AppState>,
     auth_ext: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
-    Json(req): Json<SendChatMessageReq>,
+    Json(req): Json<SendChatMessageInput>,
 ) -> Response {
     // Attached Slack context is prefetched without the DM gate, so an agent must not reach this.
     if let Err(resp) = require_user(auth_ext.as_ref()) {
@@ -1166,7 +1183,7 @@ async fn send_chat_message(
 async fn stream_chat_message(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(req): Json<SendChatMessageReq>,
+    Json(req): Json<SendChatMessageInput>,
 ) -> Response {
     if req.content.trim().is_empty()
         && req.attachments.is_empty()

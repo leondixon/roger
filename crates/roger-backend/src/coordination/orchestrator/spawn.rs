@@ -1,8 +1,12 @@
 use super::blockers;
+use super::checkout_queue::{
+    self, resolve_task_repo, resolve_task_repo_default_branch, resolve_task_repo_name,
+    resolve_task_repo_path,
+};
 use super::handoff;
 use super::linear_blockers;
 use super::routes::discard_unstarted_task;
-use super::runner::require_project_folder;
+use super::runner::require_task_repo_folder;
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::types::{
@@ -253,8 +257,25 @@ pub async fn spawn_orchestrator_task(
     } else {
         None
     };
-    if let Some(Err(e)) = loaded_project.as_ref().map(require_project_folder) {
-        return Err(SpawnTaskError::BadRequest(e));
+    let pending_launcher_repo = req
+        .consume_pending_launcher_node
+        .then(|| state.workers.take_pending_launcher_repo())
+        .flatten();
+    let repo_id = pending_launcher_repo.and_then(|rid| {
+        loaded_project
+            .as_ref()
+            .and_then(|p| p.repo_by_id(&rid))
+            .map(|r| r.repo_id.clone())
+    });
+
+    if let Some(proj) = loaded_project.as_ref() {
+        let is_github_repo =
+            resolve_task_repo(proj, repo_id.as_deref()).is_some_and(|r| r.github_repo.is_some());
+        if !is_github_repo {
+            if let Err(e) = require_task_repo_folder(proj, repo_id.as_deref()) {
+                return Err(SpawnTaskError::BadRequest(e));
+            }
+        }
     }
 
     let suggested_slug = req.suggested_slug.unwrap_or_default();
@@ -333,11 +354,16 @@ pub async fn spawn_orchestrator_task(
                 .iter()
                 .any(|n| n.enabled));
 
+    let needs_local_checkout = loaded_project
+        .as_ref()
+        .is_some_and(|p| checkout_queue::repo_needs_local_checkout(p, repo_id.as_deref()));
+
     let repo_default_worktree = match loaded_project {
         Some(ref proj) => {
+            let rp = resolve_task_repo_path(proj, repo_id.as_deref());
             proj.default_use_worktree
-                && !proj.path.trim().is_empty()
-                && git_diff::is_git_repo(&PathBuf::from(proj.path.trim())).await
+                && !rp.is_empty()
+                && git_diff::is_git_repo(&PathBuf::from(rp)).await
         }
         None => false,
     };
@@ -353,48 +379,56 @@ pub async fn spawn_orchestrator_task(
                 "project_id is required when use_worktree=true".to_string(),
             ));
         };
-        let repo_path = PathBuf::from(proj.path.trim());
-        if proj.path.trim().is_empty() || !repo_path.is_dir() {
-            return Err(SpawnTaskError::BadRequest(
-                "Cannot create a worktree: selected project has no valid folder path".to_string(),
-            ));
-        }
-        let resolved_base = branch
-            .clone()
-            .or_else(|| {
-                proj.default_branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
-            .or(git_diff::current_git_branch(&repo_path).await);
-        if (has_blockers && repo_default_worktree) || defer_for_remote_placement {
+        let resolved_repo_path = resolve_task_repo_path(proj, repo_id.as_deref());
+        let repo_path = PathBuf::from(resolved_repo_path);
+        if needs_local_checkout {
+            let resolved_base = branch.clone().or_else(|| {
+                resolve_task_repo_default_branch(proj, repo_id.as_deref()).map(str::to_string)
+            });
             base_branch = resolved_base;
             branch = None;
         } else {
-            let hint = req.worktree_hint.as_deref().unwrap_or(title.as_str());
-            match git_diff::create_git_worktree(
-                &repo_path,
-                &state.db.worktrees_dir,
-                &proj.name,
-                resolved_base.as_deref(),
-                Some(hint),
-            )
-            .await
-            {
-                Ok(wt) => {
-                    base_branch = resolved_base;
-                    created_worktree = Some((repo_path, wt.path.clone(), wt.branch.clone()));
-                    branch = Some(wt.branch);
-                    worktree_path = Some(wt.path.to_string_lossy().to_string());
+            if resolved_repo_path.is_empty() || !repo_path.is_dir() {
+                return Err(SpawnTaskError::BadRequest(
+                    "Cannot create a worktree: selected project has no valid folder path"
+                        .to_string(),
+                ));
+            }
+            let resolved_base = branch
+                .clone()
+                .or_else(|| {
+                    resolve_task_repo_default_branch(proj, repo_id.as_deref()).map(str::to_string)
+                })
+                .or(git_diff::current_git_branch(&repo_path).await);
+            if (has_blockers && repo_default_worktree) || defer_for_remote_placement {
+                base_branch = resolved_base;
+                branch = None;
+            } else {
+                let hint = req.worktree_hint.as_deref().unwrap_or(title.as_str());
+                let repo_name = resolve_task_repo_name(proj, repo_id.as_deref());
+                match git_diff::create_git_worktree(
+                    &repo_path,
+                    &state.db.worktrees_dir,
+                    repo_name,
+                    resolved_base.as_deref(),
+                    Some(hint),
+                )
+                .await
+                {
+                    Ok(wt) => {
+                        base_branch = resolved_base;
+                        created_worktree = Some((repo_path, wt.path.clone(), wt.branch.clone()));
+                        branch = Some(wt.branch);
+                        worktree_path = Some(wt.path.to_string_lossy().to_string());
+                    }
+                    Err(e) => return Err(SpawnTaskError::Internal(e)),
                 }
-                Err(e) => return Err(SpawnTaskError::Internal(e)),
             }
         }
     } else if let Some(ref proj) = loaded_project {
-        let repo_path = PathBuf::from(proj.path.trim());
-        if !proj.path.trim().is_empty() && repo_path.is_dir() && branch.is_none() {
+        let resolved_repo_path = resolve_task_repo_path(proj, repo_id.as_deref());
+        let repo_path = PathBuf::from(resolved_repo_path);
+        if !resolved_repo_path.is_empty() && repo_path.is_dir() && branch.is_none() {
             branch = git_diff::current_git_branch(&repo_path).await;
         }
     }
@@ -405,7 +439,7 @@ pub async fn spawn_orchestrator_task(
             title,
             goal,
             project_id,
-            repo_id: None,
+            repo_id,
             branch,
             base_branch,
             worktree_path,

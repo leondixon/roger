@@ -1,3 +1,4 @@
+use super::checkout_queue::{resolve_task_repo_default_branch, resolve_task_repo_path};
 use super::types::OrchEvent;
 use crate::app::AppState;
 use crate::worker::protocol::{
@@ -109,7 +110,7 @@ pub async fn list_origin_statuses(state: &AppState) -> Vec<ProjectOriginStatus> 
             out.push(status);
             continue;
         }
-        let path = project.path.trim();
+        let path = resolve_task_repo_path(&project, None);
         let origin_url = if !path.is_empty() && Path::new(path).is_dir() {
             git_diff::get_origin_url(Path::new(path)).await
         } else {
@@ -149,7 +150,7 @@ pub async fn sync_project_origin_for_branch(
         .db
         .get_project(project_id)?
         .ok_or_else(|| format!("Project '{project_id}' not found"))?;
-    let trimmed_path = project.path.trim();
+    let trimmed_path = resolve_task_repo_path(&project, None);
     if trimmed_path.is_empty() {
         return Err("Project has no folder path".to_string());
     }
@@ -158,8 +159,12 @@ pub async fn sync_project_origin_for_branch(
         return Err(format!("Project folder not found: {}", repo_path.display()));
     }
 
-    let base_branch =
-        resolve_base_branch(project.default_branch.as_deref(), &repo_path, base_branch_hint).await;
+    let base_branch = resolve_base_branch(
+        resolve_task_repo_default_branch(&project, None),
+        &repo_path,
+        base_branch_hint,
+    )
+    .await;
 
     let hub = git_diff::sync_primary_base_with_origin(&repo_path, &base_branch).await;
     let origin_url = git_diff::get_origin_url(&repo_path).await;
@@ -201,7 +206,7 @@ pub async fn sync_worker_projects_origin(state: &AppState, node_id: &str) {
     }
     let projects = state.db.list_projects().unwrap_or_default();
     for project in projects {
-        let path = project.path.trim();
+        let path = resolve_task_repo_path(&project, None);
         if path.is_empty() || !Path::new(path).is_dir() {
             continue;
         }
@@ -210,7 +215,8 @@ pub async fn sync_worker_projects_origin(state: &AppState, node_id: &str) {
             continue;
         };
         let base_branch =
-            resolve_base_branch(project.default_branch.as_deref(), repo_path, None).await;
+            resolve_base_branch(resolve_task_repo_default_branch(&project, None), repo_path, None)
+                .await;
         let outcome =
             sync_single_worker_origin(state, &node, &project.id, &origin_url, &base_branch).await;
         let cached = state.workers.list_cached_origin_statuses().await;
@@ -241,7 +247,7 @@ pub async fn set_project_origin(
         .db
         .get_project(project_id)?
         .ok_or_else(|| format!("Project '{project_id}' not found"))?;
-    let trimmed_path = project.path.trim();
+    let trimmed_path = resolve_task_repo_path(&project, None);
     if trimmed_path.is_empty() {
         return Err("Project has no folder path".to_string());
     }
@@ -284,7 +290,7 @@ pub(crate) fn spawn_origin_sync_poller_with_interval(
             }
             let projects = state.db.list_projects().unwrap_or_default();
             for project in projects {
-                let path = project.path.trim();
+                let path = resolve_task_repo_path(&project, None);
                 if path.is_empty() || !Path::new(path).is_dir() {
                     continue;
                 }

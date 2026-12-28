@@ -1,6 +1,9 @@
 use super::activity_summary::{self, SummaryRefreshPriority};
 use super::build_teams;
 use super::bus::{FinishTaskOutcome, SUPERSEDE_RELEASE_TIMEOUT};
+use super::checkout_queue::{
+    self, resolve_task_repo_default_branch, resolve_task_repo_name, resolve_task_repo_path,
+};
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback::{self, Retarget};
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
@@ -86,7 +89,7 @@ async fn give_task_worktree(
             .db
             .get_project(pid)?
             .ok_or_else(|| format!("Project '{pid}' not found"))?;
-        let trimmed = proj.path.trim();
+        let trimmed = resolve_task_repo_path(&proj, task.repo_id.as_deref());
         if trimmed.is_empty() {
             return Err(
                 "Cannot create a worktree: selected project has no valid folder path".to_string(),
@@ -99,7 +102,10 @@ async fn give_task_worktree(
                 dir.display()
             ));
         }
-        (dir, proj.name, proj.default_branch)
+        let repo_name = resolve_task_repo_name(&proj, task.repo_id.as_deref()).to_string();
+        let default_branch =
+            resolve_task_repo_default_branch(&proj, task.repo_id.as_deref()).map(str::to_string);
+        (dir, repo_name, default_branch)
     } else {
         return Err(
             "Cannot create a worktree: task has no associated project or repository folder"
@@ -245,10 +251,8 @@ async fn give_task_worktree(
 pub(super) const PROJECT_FOLDER_MISSING: &str = "Project folder not found";
 pub(super) const OUTSIDE_WORKTREE_REFUSAL: &str = "Refusing to run thread outside a worktree";
 
-/// A saved folder that has gone missing must not look like "not a git repo", or the thread runs
-/// in the default working folder, which may be another project.
-pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
-    let path = proj.path.trim();
+pub(crate) fn require_task_repo_folder(proj: &Project, repo_id: Option<&str>) -> Result<(), String> {
+    let path = resolve_task_repo_path(proj, repo_id);
     if path.is_empty() || Path::new(path).is_dir() {
         return Ok(());
     }
@@ -256,6 +260,13 @@ pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
         "{PROJECT_FOLDER_MISSING}: {path}. Update the folder for \"{}\", then try again.",
         proj.name
     ))
+}
+
+/// A saved folder that has gone missing must not look like "not a git repo", or the thread runs
+/// in the default working folder, which may be another project.
+#[allow(dead_code)]
+pub(crate) fn require_project_folder(proj: &Project) -> Result<(), String> {
+    require_task_repo_folder(proj, None)
 }
 
 /// Every thread on a git repo runs in its own worktree, so agent edits never land in the
@@ -289,13 +300,13 @@ pub async fn ensure_task_worktree(state: &AppState, task: &OrchTask) -> Result<O
             let Some(proj) = state.db.get_project(pid)? else {
                 return Ok(None);
             };
-            require_project_folder(&proj)?;
+            require_task_repo_folder(&proj, task.repo_id.as_deref())?;
             // A merged thread lost its worktree to the merge, so it gets one back even if the
             // repo has since opted out.
             if !proj.default_use_worktree && task.merged_at.is_none() {
                 return Ok(None);
             }
-            PathBuf::from(proj.path.trim())
+            PathBuf::from(resolve_task_repo_path(&proj, task.repo_id.as_deref()))
         }
         None => return Ok(None),
     };
@@ -337,7 +348,7 @@ pub fn resolve_task_workspace(state: &AppState, task: &OrchTask, settings: &AppS
         return fallback;
     };
     if let Ok(Some(proj)) = state.db.get_project(pid) {
-        let p = proj.path.trim();
+        let p = resolve_task_repo_path(&proj, task.repo_id.as_deref());
         if !p.is_empty() && Path::new(p).is_dir() {
             return PathBuf::from(p);
         }
@@ -1094,6 +1105,12 @@ async fn start_turn(
     let effective_prompt = match push_failure_section(&existing) {
         Some(section) => format!("{effective_prompt}\n\n{section}"),
         None => effective_prompt,
+    };
+    let extra_repo_notes = checkout_queue::take_extra_repo_notes(&task_id);
+    let effective_prompt = if extra_repo_notes.is_empty() {
+        effective_prompt
+    } else {
+        format!("{effective_prompt}\n\n{}", extra_repo_notes.join("\n"))
     };
 
     // Reopening a closed thread must not take its item back from the thread that has it now.

@@ -1,3 +1,4 @@
+use super::checkout_queue;
 use super::turbo;
 use super::nodes::{NodePlacement, WorkerNodeManager};
 use super::runner::{
@@ -408,12 +409,13 @@ pub(super) async fn start_or_hold(
     };
 
     let mut wait_offline_node: Option<(String, String)> = None;
-    let wait = match WorkerNodeManager::select_node_for_task(
+    let placement = WorkerNodeManager::select_node_for_task(
         state,
         &task,
         project.as_ref(),
         local_err.as_deref(),
-    ) {
+    );
+    let wait = match &placement {
         NodePlacement::Remote(node_id) => {
             if task.node_id.as_deref() != Some(node_id.as_str()) {
                 let _ = store::update_task(
@@ -425,17 +427,40 @@ pub(super) async fn start_or_hold(
                     },
                 );
             }
-            state.workers.record_dispatch(&node_id, task_id);
             None
         }
         NodePlacement::WaitForNode { node_id, reason } => {
-            wait_offline_node = Some((node_id, reason.clone()));
-            Some(reason)
+            wait_offline_node = Some((node_id.clone(), reason.clone()));
+            Some(reason.clone())
         }
         NodePlacement::Local => local_err,
     };
 
     let Some(reason) = wait else {
+        if let Some(plan) =
+            checkout_queue::plan_checkouts(state, &task, project.as_ref(), &placement)
+        {
+            let prompt = if !prompt.trim().is_empty() {
+                prompt
+            } else if !start.attachments.is_empty() {
+                "See attached files.".to_string()
+            } else {
+                return Err("Task prompt cannot be empty".to_string());
+            };
+            store::hold_prompt(&state.db, task_id, &prompt)?;
+            store::set_queued_start(&state.db, task_id, &start)?;
+            let queued_task = wait_in_line(state, task_id, &plan.queue_reason)?;
+            checkout_queue::spawn_checkout_and_start(
+                state.clone(),
+                task_id.to_string(),
+                plan,
+                false,
+            );
+            return Ok(queued_task);
+        }
+        if let NodePlacement::Remote(ref node_id) = placement {
+            state.workers.record_dispatch(node_id, task_id);
+        }
         let (state, id) = (state.clone(), task_id.to_string());
         return if start.restart_resume {
             spawn_restart_resume_turn(state, id, prompt).await
@@ -490,8 +515,13 @@ pub(super) async fn start_held_or_wait(
         .as_deref()
         .and_then(|pid| state.db.get_project(pid).ok().flatten());
     let local_err = evaluate_thread_cap(&settings, turbo::running_here(state)).err();
-    match WorkerNodeManager::select_node_for_task(state, task, project.as_ref(), local_err.as_deref())
-    {
+    let placement = WorkerNodeManager::select_node_for_task(
+        state,
+        task,
+        project.as_ref(),
+        local_err.as_deref(),
+    );
+    match &placement {
         NodePlacement::Remote(node_id) => {
             if task.node_id.as_deref() != Some(node_id.as_str()) {
                 let _ = store::update_task(
@@ -503,12 +533,11 @@ pub(super) async fn start_held_or_wait(
                     },
                 );
             }
-            state.workers.record_dispatch(&node_id, &task.id);
         }
         NodePlacement::WaitForNode { reason, .. } => {
-            if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(&reason)
+            if task.status != OrchTaskStatus::Queued || task.queue_reason.as_ref() != Some(reason)
             {
-                wait_in_line(state, &task.id, &reason)?;
+                wait_in_line(state, &task.id, reason)?;
             }
             return Ok(false);
         }
@@ -522,6 +551,18 @@ pub(super) async fn start_held_or_wait(
                 return Ok(false);
             }
         }
+    }
+    if let Some(plan) = checkout_queue::plan_checkouts(state, task, project.as_ref(), &placement) {
+        if task.status != OrchTaskStatus::Queued
+            || task.queue_reason.as_deref() != Some(plan.queue_reason.as_str())
+        {
+            wait_in_line(state, &task.id, &plan.queue_reason)?;
+        }
+        checkout_queue::spawn_checkout_and_start(state.clone(), task.id.clone(), plan, false);
+        return Ok(false);
+    }
+    if let NodePlacement::Remote(ref node_id) = placement {
+        state.workers.record_dispatch(node_id, &task.id);
     }
     start_held(state, task, start.restart_resume).await?;
     Ok(true)
@@ -601,6 +642,7 @@ async fn can_leave_queue_avoiding_paused_nodes(
     };
     placed
         && !task.is_blocked()
+        && !checkout_queue::is_checkout_in_flight(&task.id)
         && !state.orchestrator.is_task_busy(&task.id).await
         && !state.orchestrator.is_merge_active(&task.id).await
 }
@@ -633,13 +675,16 @@ pub async fn admit_or_queue_task(
         .err();
 
     let mut wait_offline_node: Option<(String, String)> = None;
+    let mut chosen_placement = NodePlacement::Local;
     let wait_reason = if let Some(ref task) = task {
-        match WorkerNodeManager::select_node_for_task(
+        let placement = WorkerNodeManager::select_node_for_task(
             state,
             task,
             project.as_ref(),
             local_err.as_deref(),
-        ) {
+        );
+        chosen_placement = placement.clone();
+        match placement {
             NodePlacement::Remote(node_id) => {
                 if task.node_id.as_deref() != Some(node_id.as_str()) {
                     let _ = store::update_task(
@@ -651,7 +696,6 @@ pub async fn admit_or_queue_task(
                         },
                     );
                 }
-                state.workers.record_dispatch(&node_id, task_id);
                 None
             }
             NodePlacement::WaitForNode { node_id, reason } => {
@@ -678,6 +722,33 @@ pub async fn admit_or_queue_task(
         return Ok(true);
     }
 
+    if let Some(ref t) = task {
+        if let Some(plan) =
+            checkout_queue::plan_checkouts(state, t, project.as_ref(), &chosen_placement)
+        {
+            store::hold_prompt(&state.db, task_id, &prompt)?;
+            store::set_queued_start(
+                &state.db,
+                task_id,
+                &QueuedStart {
+                    attachments: Vec::new(),
+                    restart_resume: false,
+                },
+            )?;
+            wait_in_line(state, task_id, &plan.queue_reason)?;
+            checkout_queue::spawn_checkout_and_start(
+                state.clone(),
+                task_id.to_string(),
+                plan,
+                false,
+            );
+            return Ok(true);
+        }
+    }
+
+    if let NodePlacement::Remote(ref node_id) = chosen_placement {
+        state.workers.record_dispatch(node_id, task_id);
+    }
     store::set_queue_reason(&state.db, task_id, None)?;
     state.compute.record_spawn();
     spawn_task_turn(state.clone(), task_id.to_string(), prompt).await?;
@@ -1079,6 +1150,46 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
     let was_compute_paused = task.compute_paused_at.is_some();
     let restart_resume =
         store::queued_start(&state.db, &task.id)?.is_some_and(|s| s.restart_resume);
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let placement = match task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(node_id) => NodePlacement::Remote(node_id.to_string()),
+        None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
+    };
+    if let Some(plan) = checkout_queue::plan_checkouts(state, &task, project.as_ref(), &placement) {
+        if checkout_queue::is_checkout_in_flight(&task.id) {
+            return Ok(task);
+        }
+        if store::queued_start(&state.db, &task.id)?.is_none() {
+            store::set_queued_start(
+                &state.db,
+                &task.id,
+                &QueuedStart {
+                    attachments: Vec::new(),
+                    restart_resume,
+                },
+            )?;
+        }
+        let _ = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                error: Some(None),
+                ..Default::default()
+            },
+        );
+        let queued = wait_in_line(state, &task.id, &plan.queue_reason)?;
+        checkout_queue::spawn_checkout_and_start(state.clone(), task.id.clone(), plan, true);
+        return Ok(queued);
+    }
+
     let prompt = resolve_held_or_goal_prompt(state, &task)?;
     if let Some(ref node_id) = task.node_id {
         if !node_id.trim().is_empty() {
@@ -1097,6 +1208,86 @@ pub async fn force_start_queued_task(state: &AppState, task_id: &str) -> Result<
     state.compute.notify_change();
     store::get_task(&state.db, &task.id)?
         .ok_or_else(|| format!("Task '{task_id}' vanished after start"))
+}
+
+pub(super) async fn resume_after_checkout(
+    state: &AppState,
+    task_id: &str,
+) -> Result<bool, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let Some(task) = store::get_task(&state.db, task_id)? else {
+        return Ok(false);
+    };
+    if task.status != OrchTaskStatus::Queued
+        || task.is_blocked()
+        || state.orchestrator.is_task_busy(task_id).await
+    {
+        return Ok(false);
+    }
+    let start = store::queued_start(&state.db, task_id)?.unwrap_or(QueuedStart {
+        attachments: Vec::new(),
+        restart_resume: false,
+    });
+    let started = start_held_or_wait(state, &task, &start).await?;
+    if started {
+        state.compute.notify_change();
+    }
+    Ok(started)
+}
+
+pub async fn retry_checkout_for_resume(
+    state: &AppState,
+    task_id: &str,
+    prompt: &str,
+) -> Result<Option<OrchTask>, String> {
+    let _starts = state.orchestrator.lock_starts().await;
+    let Some(task) = store::get_task(&state.db, task_id)? else {
+        return Ok(None);
+    };
+    let project = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten());
+    let placement = match task
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(node_id) => NodePlacement::Remote(node_id.to_string()),
+        None => WorkerNodeManager::select_node_for_task(state, &task, project.as_ref(), None),
+    };
+    let Some(plan) = checkout_queue::plan_checkouts(state, &task, project.as_ref(), &placement)
+    else {
+        return Ok(None);
+    };
+    if checkout_queue::is_checkout_in_flight(&task.id) {
+        return Ok(Some(task));
+    }
+    if store::held_prompt(&state.db, &task.id)?.is_none() && !prompt.trim().is_empty() {
+        store::hold_prompt(&state.db, &task.id, prompt)?;
+    }
+    if store::queued_start(&state.db, &task.id)?.is_none() {
+        store::set_queued_start(
+            &state.db,
+            &task.id,
+            &QueuedStart {
+                attachments: Vec::new(),
+                restart_resume: false,
+            },
+        )?;
+    }
+    let _ = store::update_task(
+        &state.db,
+        &task.id,
+        UpdateOrchTaskParams {
+            error: Some(None),
+            ..Default::default()
+        },
+    );
+    let queued = wait_in_line(state, &task.id, &plan.queue_reason)?;
+    checkout_queue::spawn_checkout_and_start(state.clone(), task.id.clone(), plan, true);
+    Ok(Some(queued))
 }
 
 pub async fn maybe_run_autopilot_tick(state: &AppState) {

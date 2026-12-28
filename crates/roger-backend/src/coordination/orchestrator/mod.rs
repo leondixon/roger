@@ -5,6 +5,7 @@ pub mod autonomy;
 pub mod blockers;
 pub mod build_teams;
 pub mod bus;
+pub mod checkout_queue;
 pub mod decision_chat;
 pub(crate) mod decisions;
 pub mod define;
