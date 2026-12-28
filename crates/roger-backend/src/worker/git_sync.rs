@@ -361,6 +361,55 @@ async fn configure_origin_remote(bare: &Path, origin_url: &str) -> Result<(), St
     Ok(())
 }
 
+fn is_unreadable_ref(content: &[u8]) -> bool {
+    let value = content.trim_ascii();
+    if value.starts_with(b"ref:") {
+        return false;
+    }
+    !matches!(value.len(), 40 | 64)
+        || !value.iter().all(u8::is_ascii_hexdigit)
+        || value.iter().all(|b| *b == b'0')
+}
+
+// why: an interrupted write can leave a tracking ref empty or zeroed, which makes every later
+// fetch fail and which `git update-ref -d` refuses to delete. Only origin's tracking refs are
+// removed because fetch recreates them; a broken local branch must still surface as an error.
+fn remove_unreadable_origin_refs(bare: &Path) -> Result<(), String> {
+    let mut pending = vec![bare.join("refs/remotes/origin")];
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("read {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("inspect {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !kind.is_file() || path.extension().is_some_and(|ext| ext == "lock") {
+                continue;
+            }
+            let content = match fs::read(&path) {
+                Ok(content) => content,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("read {}: {e}", path.display())),
+            };
+            if is_unreadable_ref(&content) {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("remove broken ref {}: {e}", path.display()))?;
+                eprintln!("[worker] removed broken tracking ref {}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classify_origin_error(error: String) -> OriginSync {
     let lower = error.to_ascii_lowercase();
     let is_auth = [
@@ -481,6 +530,7 @@ pub async fn seed_from_origin(
         )
         .await?;
     } else {
+        remove_unreadable_origin_refs(&bare)?;
         configure_origin_remote(&bare, origin).await?;
         run_git_cmd(Some(&bare), &["fetch", "origin"], GIT_TRANSFER_TIMEOUT_SECS).await?;
         if let Some(branch) = req.branch.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -503,6 +553,8 @@ pub async fn sync_origin(
         return Err("Invalid origin URL".to_string());
     }
     let base_branch = validate_branch_name(&req.base_branch)?;
+    let bare = repo_dir(data_dir, &id)?;
+    remove_unreadable_origin_refs(&bare)?;
 
     if let Err(err) = run_git_cmd(
         None,
@@ -516,7 +568,6 @@ pub async fn sync_origin(
         return Ok(WorkerRepoSyncResp { refs, origin });
     }
 
-    let bare = repo_dir(data_dir, &id)?;
     ensure_bare_repo(&bare).await?;
     configure_origin_remote(&bare, origin_url).await?;
 
@@ -1467,6 +1518,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fetch_spec.trim(), ORIGIN_FETCH_REFSPEC);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sync_and_seed_recover_from_unreadable_tracking_refs() {
+        let root = std::env::temp_dir().join(format!("roger-gs-broken-ref-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (origin_bare, work, base_sha) = setup_fake_origin(&root).await;
+        for branch in ["roger/live", "roger/gone"] {
+            let refspec = format!("main:refs/heads/{branch}");
+            run_git_cmd(Some(&work), &["push", "origin", &refspec], 10)
+                .await
+                .unwrap();
+        }
+        let worker_data = root.join("worker");
+        let origin_url = origin_bare.to_string_lossy().to_string();
+        let sync_req = || WorkerRepoSyncReq {
+            origin_url: origin_url.clone(),
+            base_branch: "main".to_string(),
+        };
+        sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+        run_git_cmd(Some(&work), &["push", "origin", ":refs/heads/roger/gone"], 10)
+            .await
+            .unwrap();
+
+        let bare = repo_dir(&worker_data, "proj1").unwrap();
+        let live_ref = "refs/remotes/origin/roger/live";
+        let gone_ref = "refs/remotes/origin/roger/gone";
+        let zero_sha = format!("{}\n", "0".repeat(40));
+
+        for broken in [zero_sha.as_bytes(), b"".as_slice(), [0u8; 41].as_slice()] {
+            fs::write(bare.join(live_ref), broken).unwrap();
+            fs::write(bare.join(gone_ref), broken).unwrap();
+            let synced = sync_origin(&worker_data, "proj1", sync_req()).await.unwrap();
+            assert_eq!(synced.origin, OriginSync::UpToDate { sha: base_sha.clone() });
+            assert_eq!(synced.refs.refs.get(live_ref), Some(&base_sha));
+            assert!(!synced.refs.refs.contains_key(gone_ref));
+
+            fs::write(bare.join(live_ref), broken).unwrap();
+            let seeded = seed_from_origin(
+                &worker_data,
+                "proj1",
+                WorkerSeedOriginReq {
+                    origin_url: origin_url.clone(),
+                    branch: Some("main".to_string()),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(seeded.refs.get(live_ref), Some(&base_sha));
+        }
+
+        fs::write(bare.join("refs/heads/roger-local"), "").unwrap();
+        assert!(sync_origin(&worker_data, "proj1", sync_req()).await.is_err());
+        assert!(bare.join("refs/heads/roger-local").exists());
 
         let _ = fs::remove_dir_all(&root);
     }
