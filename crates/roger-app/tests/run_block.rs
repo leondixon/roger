@@ -203,11 +203,13 @@ fn a_chat_transcript_block_has_no_run_button() {
 }
 
 #[test]
-fn a_terminal_card_shows_its_block_folder_and_source() {
+fn the_terminal_tab_shows_a_blocks_folder_and_source() {
     let mut state = live();
     state.features.settings.terminal_cards = vec![TerminalCard {
         id: "tcard-1".into(),
         machine_name: "This Mac".into(),
+        target: TerminalTarget::Local,
+        origin: TerminalCardOrigin::User,
         reason: "Run a code block".into(),
         source_title: Some("Nightly export".into()),
         folder: Some("/tmp/orchard".into()),
@@ -223,6 +225,15 @@ fn a_terminal_card_shows_its_block_folder_and_source() {
         ..Default::default()
     }];
     let mut app = harness(state);
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-chat" },
+            { "op": "click", "test_id": "chat-pane-terminal" },
+            { "op": "click", "test_id": "terminal-tab:tcard-1" },
+            { "op": "assert_node", "test_id": "terminal-card-frame:tcard-1" }
+        ]),
+    );
     shot(&mut app, "run-terminal-card");
     let tree = format!("{:?}", app.render_frame().unwrap().ui_tree);
     for text in [
