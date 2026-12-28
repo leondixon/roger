@@ -11,11 +11,13 @@ parking_lot.workspace = true
 serde.workspace = true
 harfrust.workspace = true
 swash.workspace = true
-memmap2.workspace = true
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 fancy-regex.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2.workspace = true
 
 [lints]
 workspace = true

@@ -1,10 +1,12 @@
 //! why: ab_glyph is the fast path, harfrust and swash the rest; the ~200 MB emoji font maps lazily.
 
+#[cfg(not(target_arch = "wasm32"))]
 use memmap2::Mmap;
 use parking_lot::RwLock;
 use roger_core::{FontKind, FontWeight, RasterizedGlyph};
 use std::cell::RefCell;
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 use std::sync::{Arc, OnceLock};
 use swash::scale::{image::Content, Render, ScaleContext, Source, StrikeWith};
@@ -13,7 +15,7 @@ use swash::{CacheKey, FontRef, NormalizedCoord};
 
 pub(crate) const EMOJI: u16 = 4;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 const FACE_PATHS: &[&str] = &[
     "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
     "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
@@ -32,7 +34,7 @@ const FACE_PATHS: &[&str] = &[
     "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
 ];
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
 const FACE_PATHS: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/SFNSMono.ttf",
@@ -59,7 +61,17 @@ const FACE_PATHS: &[&str] = &[
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
 ];
 
+#[cfg(target_arch = "wasm32")]
+const FACE_PATHS: &[&str] = &["", "", "", "", ""];
+
 const FACE_COUNT: usize = FACE_PATHS.len();
+
+static EMBEDDED: OnceLock<[&'static [u8]; 2]> = OnceLock::new();
+
+pub(crate) fn install_embedded(sans: Vec<u8>, mono: Vec<u8>) {
+    let leak = |bytes: Vec<u8>| -> &'static [u8] { Box::leak(bytes.into_boxed_slice()) };
+    let _ = EMBEDDED.set([leak(sans), leak(mono)]);
+}
 
 static FACES: [OnceLock<Option<Face>>; FACE_COUNT] = [const { OnceLock::new() }; FACE_COUNT];
 
@@ -103,12 +115,17 @@ pub(crate) struct ShapedGlyph {
 }
 
 impl Face {
+    #[cfg(not(target_arch = "wasm32"))]
     fn load(path: &str) -> Option<Self> {
         let file = File::open(path).ok()?;
         // SAFETY: these are system fonts, sealed on macOS and replaced by rename on Linux, so the
         // mapping is never truncated or changed while it is alive.
         let map = unsafe { Mmap::map(&file) }.ok()?;
         let data: &'static [u8] = Box::leak(Box::new(map));
+        Self::from_data(data)
+    }
+
+    fn from_data(data: &'static [u8]) -> Option<Self> {
         let font = FontRef::from_index(data, 0)?;
         let shaping = harfrust::Font::new(data, 0)?;
         let upem = f32::from(shaping.units_per_em()).max(1.0);
@@ -421,8 +438,16 @@ impl Face {
 
 pub(crate) fn face(id: u16) -> Option<&'static Face> {
     let slot = FACES.get(usize::from(id))?;
-    slot.get_or_init(|| Face::load(FACE_PATHS[usize::from(id)]))
-        .as_ref()
+    slot.get_or_init(|| {
+        if let Some(bytes) = EMBEDDED.get().and_then(|e| e.get(usize::from(id))) {
+            return Face::from_data(bytes);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        return Face::load(FACE_PATHS[usize::from(id)]);
+        #[cfg(target_arch = "wasm32")]
+        None
+    })
+    .as_ref()
 }
 
 pub(crate) fn primary(font: FontKind, italic: bool) -> u16 {

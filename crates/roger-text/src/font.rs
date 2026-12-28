@@ -7,6 +7,7 @@ use roger_core::{
     RichLayout, RichText, TextAlign, TextMeasurer, TextMetrics, TextSpan, TextStyle,
 };
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -46,6 +47,7 @@ impl Hasher for FxHasher {
 
 pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
+#[cfg(not(target_arch = "wasm32"))]
 const SANS_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -54,6 +56,7 @@ const SANS_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 const MONO_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/SFNSMono.ttf",
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
@@ -144,11 +147,28 @@ impl Default for FontEngine {
 
 impl FontEngine {
     pub fn new() -> Self {
-        let sans = load_first_font(SANS_CANDIDATES);
-        let mono = load_first_font(MONO_CANDIDATES);
+        #[cfg(not(target_arch = "wasm32"))]
+        let (sans, mono) = (
+            load_first_font(SANS_CANDIDATES),
+            load_first_font(MONO_CANDIDATES),
+        );
+        #[cfg(target_arch = "wasm32")]
+        let (sans, mono) = (None, None);
         Self {
             sans,
             mono,
+            cache: RwLock::new(FxMap::default()),
+            measure_cache: RwLock::default(),
+            layout_cache: RwLock::default(),
+            rich_cache: RwLock::default(),
+        }
+    }
+
+    pub fn from_font_bytes(sans: Vec<u8>, mono: Vec<u8>) -> Self {
+        crate::faces::install_embedded(sans.clone(), mono.clone());
+        Self {
+            sans: FontVec::try_from_vec(sans).ok(),
+            mono: FontVec::try_from_vec(mono).ok(),
             cache: RwLock::new(FxMap::default()),
             measure_cache: RwLock::default(),
             layout_cache: RwLock::default(),
@@ -996,6 +1016,7 @@ fn shift_glyphs(glyphs: &[PositionedGlyph], dx: f32, dy: f32) -> Vec<PositionedG
         .collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_first_font(candidates: &[&str]) -> Option<FontVec> {
     for path in candidates {
         if let Ok(bytes) = fs::read(path) {
