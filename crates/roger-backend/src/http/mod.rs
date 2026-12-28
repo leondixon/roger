@@ -33,6 +33,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(system::router())
         .merge(workers::router())
         .merge(crate::coordination::orchestrator::pair_card::router())
+        .merge(crate::coordination::orchestrator::terminal_card::router())
         .merge(chats::router())
         .merge(projects::router())
         .merge(workspace::router())

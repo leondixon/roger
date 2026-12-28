@@ -1,4 +1,5 @@
 use crate::app::AppState;
+use crate::coordination::orchestrator::terminal_card::UiOnly;
 use crate::models::{AppSettings, ToolCallRecord};
 use crate::workspace::locate::{
     resolve_chat_workspace, resolve_project_workspace, resolve_request_workspace,
@@ -421,6 +422,7 @@ fn resolve_terminal_cwd_for_chat(state: &AppState, chat_id: Option<&str>) -> Opt
 }
 
 async fn list_terminals(
+    _: UiOnly,
     State(state): State<AppState>,
     Query(q): Query<ListTerminalsQuery>,
 ) -> impl IntoResponse {
@@ -429,6 +431,7 @@ async fn list_terminals(
 }
 
 async fn create_terminal(
+    _: UiOnly,
     State(state): State<AppState>,
     Json(mut req): Json<CreateTerminalReq>,
 ) -> impl IntoResponse {
@@ -448,9 +451,16 @@ async fn create_terminal(
 }
 
 async fn get_terminal_buffer(
+    _: UiOnly,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    if state.terminal_cards.has_remote_terminal(&id) {
+        return match state.terminal_cards.get_remote_buffer(&id) {
+            Some(buf) => Json(buf).into_response(),
+            None => err_resp(StatusCode::NOT_FOUND, "Terminal session not found".into()),
+        };
+    }
     match state.terminals.get_buffer(&id).await {
         Some(buf) => Json(buf).into_response(),
         None => err_resp(StatusCode::NOT_FOUND, "Terminal session not found".into()),
@@ -458,10 +468,20 @@ async fn get_terminal_buffer(
 }
 
 async fn write_terminal_input(
+    _: UiOnly,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(req): Json<TerminalInputReq>,
 ) -> impl IntoResponse {
+    if state.terminal_cards.has_remote_terminal(&id) {
+        return match state
+            .terminal_cards
+            .write_remote_input(&id, req.data.as_bytes())
+        {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+        };
+    }
     match state.terminals.write_input(&id, req.data.as_bytes()).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -469,10 +489,17 @@ async fn write_terminal_input(
 }
 
 async fn resize_terminal(
+    _: UiOnly,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(req): Json<TerminalResizeReq>,
 ) -> impl IntoResponse {
+    if state.terminal_cards.has_remote_terminal(&id) {
+        return match state.terminal_cards.resize_remote(&id, req.cols, req.rows) {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+        };
+    }
     match state.terminals.resize(&id, req.cols, req.rows).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
@@ -480,9 +507,16 @@ async fn resize_terminal(
 }
 
 async fn delete_terminal(
+    _: UiOnly,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    if state.terminal_cards.has_remote_terminal(&id) {
+        if state.terminal_cards.delete_remote_terminal(&id).await {
+            return Json(json!({ "ok": true })).into_response();
+        }
+        return err_resp(StatusCode::NOT_FOUND, "Terminal session not found".into());
+    }
     if state.terminals.delete_session(&id).await {
         Json(json!({ "ok": true })).into_response()
     } else {

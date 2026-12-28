@@ -1655,6 +1655,34 @@ impl WorkerNodeManager {
             .collect())
     }
 
+    pub fn lookup_worker_for_terminal(
+        &self,
+        state: &AppState,
+        id_or_name: &str,
+    ) -> Result<(String, String, WorkerNodeView), String> {
+        let needle = id_or_name.trim();
+        if needle.is_empty() {
+            return Err("Worker identifier is required.".to_string());
+        }
+        let nodes = state.db.list_worker_nodes()?;
+        let rec = nodes
+            .iter()
+            .find(|n| n.id == needle)
+            .or_else(|| nodes.iter().find(|n| n.name.eq_ignore_ascii_case(needle)))
+            .cloned()
+            .ok_or_else(|| format!("Worker '{needle}' not found."))?;
+        let token = state
+            .mcp
+            .secrets()
+            .get(&rec.token_secret_key)?
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| format!("Missing pairing token for worker '{}'.", rec.name))?;
+        let url = rec.tailscale_url.clone();
+        let view = self.view_for_record(state, rec);
+        Ok((url, token, view))
+    }
+
     pub fn publish_views(&self, state: &AppState) {
         if let Ok(views) = self.list_views(state) {
             state.events.publish(ServerEvent::WorkersUpdated(views));
@@ -2191,6 +2219,7 @@ impl WorkerNodeManager {
 
     async fn is_busy(&self, node: &WorkerNodeRecord) -> bool {
         node.telemetry.active_slots > 0
+            || node.telemetry.open_terminals > 0
             || self
                 .active_runs
                 .lock()

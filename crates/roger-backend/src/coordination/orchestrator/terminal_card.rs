@@ -1,0 +1,1409 @@
+use crate::app::{AppState, AuthContext};
+use crate::coordination::orchestrator::runner::send_or_queue_task_message;
+use crate::coordination::orchestrator::store;
+use crate::coordination::orchestrator::terminal_link::{
+    RemoteTerminalOpenParams, RemoteTerminalRelay,
+};
+use crate::coordination::orchestrator::turbo;
+use crate::coordination::orchestrator::types::{compact_single_line, AutonomyMode, OrchEvent};
+use crate::events::ServerEvent;
+use crate::mcp::secrets::write_private;
+use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
+use crate::worker::protocol::{
+    is_encrypted_or_local_worker_url, validate_runtime_env_name, WorkerCreateTerminalReq,
+    WorkerCreateTerminalResp, WorkerNodeStatus, WorkerSetRuntimeEnvReq,
+};
+use crate::workspace::terminal::CreateTerminalReq;
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, FromRequestParts, Path as AxumPath, State},
+    http::{request::Parts, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use chrono::Utc;
+use roger_protocol::{
+    CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, StartTerminalCardReq,
+    TerminalBufferResponse, TerminalCard, TerminalCardCloseOutcome, TerminalCardStatus,
+    TerminalCardUpdate, TerminalEndReason, TerminalTarget,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+const MAX_BODY: usize = 64 * 1024;
+const CARDS_FILENAME: &str = "terminal_cards.json";
+const MAX_LIVE_LOCAL_TERMINALS: usize = 4;
+const LOCAL_MACHINE_NAME: &str = "This Mac";
+const UPDATE_WORKER_FOR_TERMINAL_ERR: &str = "Update this worker to open a terminal";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalCardError {
+    NotFound(String),
+    Invalid(String),
+    Forbidden(String),
+    Conflict(String),
+    Failed(String),
+}
+
+impl TerminalCardError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotFound(m)
+            | Self::Invalid(m)
+            | Self::Forbidden(m)
+            | Self::Conflict(m)
+            | Self::Failed(m) => m,
+        }
+    }
+
+    fn gone() -> Self {
+        Self::NotFound("That terminal card has already been closed.".into())
+    }
+}
+
+impl IntoResponse for TerminalCardError {
+    fn into_response(self) -> Response {
+        let status = match self {
+            TerminalCardError::NotFound(_) => StatusCode::NOT_FOUND,
+            TerminalCardError::Invalid(_) => StatusCode::BAD_REQUEST,
+            TerminalCardError::Forbidden(_) => StatusCode::FORBIDDEN,
+            TerminalCardError::Conflict(_) => StatusCode::CONFLICT,
+            TerminalCardError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        error_response(status, self.message())
+    }
+}
+
+pub fn validate_command(raw: &str) -> Result<String, String> {
+    for ch in raw.chars() {
+        let cp = ch as u32;
+        if ch == '\n' || ch == '\r' {
+            return Err("Command must be a single line without line breaks.".to_string());
+        }
+        if cp < 0x20 || cp == 0x7f {
+            return Err("Command cannot contain control characters.".to_string());
+        }
+        if is_bidi_control(ch) {
+            return Err("Command cannot contain bidirectional override characters.".to_string());
+        }
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Command cannot be empty.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
+fn normalize_optional_command(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() || raw.chars().all(|c| c == ' ') {
+        return Ok(None);
+    }
+    validate_command(&raw).map(Some)
+}
+
+#[derive(Clone)]
+pub struct TerminalCards {
+    path: Arc<PathBuf>,
+    cards: Arc<Mutex<Vec<TerminalCard>>>,
+    relay: RemoteTerminalRelay,
+    exit_watcher_started: Arc<AtomicBool>,
+    http: reqwest::Client,
+    sandbox_mode: bool,
+}
+
+impl TerminalCards {
+    pub fn open(data_dir: &Path, sandbox_mode: bool) -> Self {
+        let path = data_dir.join(CARDS_FILENAME);
+        let mut cards = load_cards(&path);
+        let now = Utc::now().to_rfc3339();
+        let mut changed = false;
+        for card in &mut cards {
+            if matches!(
+                card.state,
+                TerminalCardStatus::Connecting
+                    | TerminalCardStatus::Live { .. }
+                    | TerminalCardStatus::Reconnecting { .. }
+            ) {
+                card.state = TerminalCardStatus::Ended {
+                    reason: TerminalEndReason::RogerRestarted,
+                    exit_code: None,
+                };
+                card.updated_at = now.clone();
+                changed = true;
+            }
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let mgr = Self {
+            path: Arc::new(path),
+            cards: Arc::new(Mutex::new(cards)),
+            relay: RemoteTerminalRelay::new(),
+            exit_watcher_started: Arc::new(AtomicBool::new(false)),
+            http,
+            sandbox_mode,
+        };
+        if changed {
+            let snapshot = mgr.lock().clone();
+            let _ = mgr.persist(&snapshot);
+        }
+        mgr
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<TerminalCard>> {
+        self.cards
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn persist(&self, cards: &[TerminalCard]) -> Result<(), TerminalCardError> {
+        let bytes = serde_json::to_vec_pretty(cards)
+            .map_err(|e| TerminalCardError::Failed(format!("Serialize terminal cards: {e}")))?;
+        write_private(&self.path, &bytes).map_err(|e| {
+            TerminalCardError::Failed(format!("Roger couldn't save the terminal card: {e}"))
+        })
+    }
+
+    fn publish(state: &AppState, card_id: &str, card: Option<TerminalCard>) {
+        state.orchestrator.publish_event(
+            state,
+            OrchEvent::TerminalCardUpdated {
+                update: TerminalCardUpdate {
+                    card_id: card_id.to_string(),
+                    card: card.map(Box::new),
+                },
+            },
+        );
+    }
+
+    fn ensure_sandbox_allowed(&self) -> Result<(), TerminalCardError> {
+        if self.sandbox_mode {
+            return Err(TerminalCardError::Forbidden(
+                "Interactive terminals are unavailable in sandbox mode.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_local_exit_watcher(&self, state: &AppState) {
+        if self
+            .exit_watcher_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let st = state.clone();
+        let mut rx = state.events.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ServerEvent::TerminalExit { id, exit_code }) => {
+                        st.terminal_cards.on_local_exit(&st, &id, exit_code);
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    pub fn list(&self) -> Vec<TerminalCard> {
+        self.lock().clone()
+    }
+
+    pub fn has_remote_terminal(&self, id: &str) -> bool {
+        self.relay.has_terminal(id)
+    }
+
+    pub fn get_remote_buffer(&self, id: &str) -> Option<TerminalBufferResponse> {
+        self.relay.get_buffer(id)
+    }
+
+    pub fn write_remote_input(&self, id: &str, data: &[u8]) -> Result<(), String> {
+        self.relay.write_input(id, data)
+    }
+
+    pub fn resize_remote(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        self.relay.resize(id, cols, rows)
+    }
+
+    pub async fn delete_remote_terminal(&self, id: &str) -> bool {
+        self.relay.close_and_delete(id, &self.http).await
+    }
+
+    pub(crate) fn on_remote_live(&self, state: &AppState, card_id: &str, terminal_id: &str) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+                return;
+            };
+            let matches_tid = match &card.state {
+                TerminalCardStatus::Connecting => true,
+                TerminalCardStatus::Live { terminal_id: cur }
+                | TerminalCardStatus::Reconnecting { terminal_id: cur } => cur == terminal_id,
+                _ => false,
+            };
+            if !matches_tid {
+                return;
+            }
+            card.state = TerminalCardStatus::Live {
+                terminal_id: terminal_id.to_string(),
+            };
+            card.error = None;
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            let _ = self.persist(&cards);
+            Some(snapshot)
+        };
+        if let Some(card) = updated {
+            Self::publish(state, card_id, Some(card));
+        }
+    }
+
+    pub(crate) fn on_remote_reconnecting(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        terminal_id: &str,
+    ) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+                return;
+            };
+            let matches_tid = matches!(
+                &card.state,
+                TerminalCardStatus::Live { terminal_id: cur }
+                    | TerminalCardStatus::Reconnecting { terminal_id: cur }
+                    if cur == terminal_id
+            );
+            if !matches_tid {
+                return;
+            }
+            card.state = TerminalCardStatus::Reconnecting {
+                terminal_id: terminal_id.to_string(),
+            };
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            let _ = self.persist(&cards);
+            Some(snapshot)
+        };
+        if let Some(card) = updated {
+            Self::publish(state, card_id, Some(card));
+        }
+    }
+
+    pub(crate) fn on_remote_exit(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        terminal_id: &str,
+        reason: TerminalEndReason,
+        exit_code: Option<i32>,
+    ) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+                return;
+            };
+            let matches_tid = matches!(
+                &card.state,
+                TerminalCardStatus::Live { terminal_id: cur }
+                    | TerminalCardStatus::Reconnecting { terminal_id: cur }
+                    if cur == terminal_id
+            );
+            if !matches_tid {
+                return;
+            }
+            card.state = TerminalCardStatus::Ended { reason, exit_code };
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            let _ = self.persist(&cards);
+            Some(snapshot)
+        };
+        if let Some(card) = updated {
+            Self::publish(state, card_id, Some(card));
+        }
+    }
+
+    fn on_local_exit(&self, state: &AppState, terminal_id: &str, exit_code: Option<i32>) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| {
+                c.target == TerminalTarget::Local
+                    && matches!(
+                        &c.state,
+                        TerminalCardStatus::Live { terminal_id: cur }
+                            | TerminalCardStatus::Reconnecting { terminal_id: cur }
+                            if cur == terminal_id
+                    )
+            }) else {
+                return;
+            };
+            card.state = TerminalCardStatus::Ended {
+                reason: TerminalEndReason::Exited,
+                exit_code,
+            };
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            let _ = self.persist(&cards);
+            Some(snapshot)
+        };
+        if let Some(card) = updated {
+            let card_id = card.id.clone();
+            Self::publish(state, &card_id, Some(card));
+        }
+    }
+
+    fn validate_worker_target(
+        &self,
+        state: &AppState,
+        node_id: &str,
+    ) -> Result<(String, String, String), TerminalCardError> {
+        let (url, token, view) = state
+            .workers
+            .lookup_worker_for_terminal(state, node_id)
+            .map_err(TerminalCardError::Invalid)?;
+        if !is_encrypted_or_local_worker_url(&url) {
+            return Err(TerminalCardError::Forbidden(
+                "Refusing to open a terminal over an unencrypted non-Tailscale worker URL.".into(),
+            ));
+        }
+        if !view.enabled || view.status == WorkerNodeStatus::Offline {
+            return Err(TerminalCardError::Conflict(format!(
+                "Worker '{}' is offline or disabled.",
+                view.name
+            )));
+        }
+        if !view.capabilities.supports_terminal {
+            return Err(TerminalCardError::Invalid(
+                UPDATE_WORKER_FOR_TERMINAL_ERR.to_string(),
+            ));
+        }
+        Ok((url, token, view.name))
+    }
+
+    pub fn create_card_ready(
+        &self,
+        state: &AppState,
+        target: TerminalTarget,
+        reason: String,
+        command: Option<String>,
+        source_task_id: Option<String>,
+        source_title: Option<String>,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        self.ensure_sandbox_allowed()?;
+        let clean_cmd = normalize_optional_command(command).map_err(TerminalCardError::Invalid)?;
+        let (machine_name, account) = match &target {
+            TerminalTarget::Local => (local_machine_name(), local_account_name()),
+            TerminalTarget::Worker { node_id } => {
+                let (_, _, name) = self.validate_worker_target(state, node_id)?;
+                (name, None)
+            }
+            TerminalTarget::Unknown => {
+                return Err(TerminalCardError::Invalid(
+                    "Unknown terminal target.".into(),
+                ));
+            }
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let card = TerminalCard {
+            id: format!("tcard-{}", Uuid::new_v4()),
+            target,
+            machine_name,
+            account,
+            reason: compact_single_line(&reason, 240),
+            command: clean_cmd,
+            source_task_id,
+            source_title,
+            state: TerminalCardStatus::Ready,
+            error: None,
+            handed_over_keys: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        {
+            let mut cards = self.lock();
+            cards.push(card.clone());
+            self.persist(&cards)?;
+        }
+        Self::publish(state, &card.id, Some(card.clone()));
+        Ok(card)
+    }
+
+    pub async fn create_card_from_ui(
+        &self,
+        state: &AppState,
+        req: CreateTerminalCardReq,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let reason = req
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Interactive terminal")
+            .to_string();
+        let card = self.create_card_ready(state, req.target, reason, req.command, None, None)?;
+        if req.start_immediately {
+            self.start_card(
+                state,
+                &card.id,
+                StartTerminalCardReq {
+                    cols: req.cols,
+                    rows: req.rows,
+                },
+            )
+            .await
+        } else {
+            Ok(card)
+        }
+    }
+
+    pub async fn start_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: StartTerminalCardReq,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        self.ensure_sandbox_allowed()?;
+
+        let (target, command, source_task_id) = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+
+            match cards[idx].state {
+                TerminalCardStatus::Ready | TerminalCardStatus::Ended { .. } => {}
+                TerminalCardStatus::Connecting
+                | TerminalCardStatus::Live { .. }
+                | TerminalCardStatus::Reconnecting { .. } => {
+                    return Err(TerminalCardError::Conflict(
+                        "This terminal is already running.".into(),
+                    ));
+                }
+                TerminalCardStatus::Unknown => {
+                    return Err(TerminalCardError::Invalid(
+                        "Terminal card is in an unknown state.".into(),
+                    ));
+                }
+            }
+
+            if cards[idx].target == TerminalTarget::Local {
+                let live_local = cards
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| {
+                        *i != idx
+                            && c.target == TerminalTarget::Local
+                            && matches!(
+                                c.state,
+                                TerminalCardStatus::Connecting
+                                    | TerminalCardStatus::Live { .. }
+                                    | TerminalCardStatus::Reconnecting { .. }
+                            )
+                    })
+                    .count();
+                if live_local >= MAX_LIVE_LOCAL_TERMINALS {
+                    return Err(TerminalCardError::Conflict(format!(
+                        "At most {MAX_LIVE_LOCAL_TERMINALS} local terminals can be open at once. End one before starting another."
+                    )));
+                }
+            }
+
+            cards[idx].state = TerminalCardStatus::Connecting;
+            cards[idx].error = None;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            let snapshot = cards[idx].clone();
+            Self::publish(state, card_id, Some(snapshot.clone()));
+            (snapshot.target, snapshot.command, snapshot.source_task_id)
+        };
+
+        let cols = req.cols.unwrap_or(80).clamp(10, 500);
+        let rows = req.rows.unwrap_or(24).clamp(2, 200);
+
+        match target {
+            TerminalTarget::Local => {
+                self.ensure_local_exit_watcher(state);
+                let home = dirs::home_dir().map(|p| p.to_string_lossy().to_string());
+                match state
+                    .terminals
+                    .create_session(CreateTerminalReq {
+                        chat_id: source_task_id,
+                        cwd: home,
+                        initial_command: command,
+                        cols: Some(cols),
+                        rows: Some(rows),
+                    })
+                    .await
+                {
+                    Ok(info) => {
+                        let account = local_account_name();
+                        self.mark_live(state, card_id, info.id, account)
+                    }
+                    Err(err) => {
+                        self.mark_failed(state, card_id, &err);
+                        Err(TerminalCardError::Failed(err))
+                    }
+                }
+            }
+            TerminalTarget::Worker { node_id } => {
+                let (worker_url, worker_token, _) = match self.validate_worker_target(state, &node_id)
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        self.mark_failed(state, card_id, err.message());
+                        return Err(err);
+                    }
+                };
+                let terminal_id = format!("term-{}", Uuid::new_v4());
+                let create_url = format!("{}/worker/terminals", worker_url.trim_end_matches('/'));
+                let payload = WorkerCreateTerminalReq {
+                    id: terminal_id.clone(),
+                    command,
+                    cols,
+                    rows,
+                };
+                let resp = match self
+                    .http
+                    .post(&create_url)
+                    .header("Authorization", format!("Bearer {worker_token}"))
+                    .json(&payload)
+                    .send()
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let msg = format!("Failed to reach worker terminal endpoint: {err}");
+                        self.mark_failed(state, card_id, &msg);
+                        return Err(TerminalCardError::Failed(msg));
+                    }
+                };
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body_text = resp.text().await.unwrap_or_default();
+                    let msg = serde_json::from_str::<Value>(&body_text)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_else(|| format!("Worker returned HTTP {status}"));
+                    self.mark_failed(state, card_id, &msg);
+                    return Err(TerminalCardError::Failed(msg));
+                }
+                let created: WorkerCreateTerminalResp = match resp.json().await {
+                    Ok(c) => c,
+                    Err(err) => {
+                        let msg = format!("Invalid worker terminal response: {err}");
+                        self.mark_failed(state, card_id, &msg);
+                        return Err(TerminalCardError::Failed(msg));
+                    }
+                };
+
+                let open_res = self
+                    .relay
+                    .open_link(
+                        state.clone(),
+                        RemoteTerminalOpenParams {
+                            card_id: card_id.to_string(),
+                            terminal_id: created.id.clone(),
+                            worker_url: worker_url.clone(),
+                            worker_token: worker_token.clone(),
+                        },
+                    )
+                    .await;
+                if let Err(err) = open_res {
+                    let delete_url = format!(
+                        "{}/worker/terminals/{}",
+                        worker_url.trim_end_matches('/'),
+                        created.id
+                    );
+                    let _ = self
+                        .http
+                        .delete(&delete_url)
+                        .header("Authorization", format!("Bearer {worker_token}"))
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
+                    self.mark_failed(state, card_id, &err);
+                    return Err(TerminalCardError::Failed(err));
+                }
+
+                let account = (!created.account.trim().is_empty()).then_some(created.account);
+                self.mark_live(state, card_id, created.id, account)
+            }
+            TerminalTarget::Unknown => {
+                let msg = "Unknown terminal target.".to_string();
+                self.mark_failed(state, card_id, &msg);
+                Err(TerminalCardError::Invalid(msg))
+            }
+        }
+    }
+
+    fn mark_live(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        terminal_id: String,
+        account: Option<String>,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let out = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            if account.is_some() {
+                cards[idx].account = account;
+            }
+            cards[idx].state = TerminalCardStatus::Live { terminal_id };
+            cards[idx].error = None;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            cards[idx].clone()
+        };
+        Self::publish(state, card_id, Some(out.clone()));
+        Ok(out)
+    }
+
+    fn mark_failed(&self, state: &AppState, card_id: &str, error: &str) {
+        let updated = {
+            let mut cards = self.lock();
+            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+                return;
+            };
+            card.state = TerminalCardStatus::Ended {
+                reason: TerminalEndReason::Failed,
+                exit_code: None,
+            };
+            card.error = Some(error.to_string());
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            let _ = self.persist(&cards);
+            Some(snapshot)
+        };
+        if let Some(card) = updated {
+            Self::publish(state, card_id, Some(card));
+        }
+    }
+
+    pub async fn end_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let active_session = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            let tid = active_terminal_id(&cards[idx].state).map(str::to_string);
+            let target = cards[idx].target.clone();
+            cards[idx].state = TerminalCardStatus::Ended {
+                reason: TerminalEndReason::EndedByUser,
+                exit_code: None,
+            };
+            cards[idx].error = None;
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            let snapshot = cards[idx].clone();
+            Self::publish(state, card_id, Some(snapshot.clone()));
+            (target, tid, snapshot)
+        };
+
+        let (target, tid, snapshot) = active_session;
+        if let Some(terminal_id) = tid {
+            self.stop_session(state, &target, &terminal_id).await;
+        }
+        Ok(snapshot)
+    }
+
+    pub async fn close_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: CloseTerminalCardReq,
+    ) -> Result<(), TerminalCardError> {
+        let removed = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            let card = cards.remove(idx);
+            self.persist(&cards)?;
+            card
+        };
+
+        if let Some(terminal_id) = active_terminal_id(&removed.state) {
+            self.stop_session(state, &removed.target, terminal_id).await;
+        }
+
+        Self::publish(state, card_id, None);
+
+        if let Some(task_id) = removed.source_task_id {
+            let note = format_close_notification(
+                req.outcome,
+                &removed.machine_name,
+                &removed.handed_over_keys,
+            );
+            let _ = send_or_queue_task_message(state.clone(), task_id, note, Vec::new()).await;
+        }
+
+        Ok(())
+    }
+
+    pub async fn handover_env(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: HandOverTerminalEnvReq,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        self.ensure_sandbox_allowed()?;
+        let valid_name =
+            validate_runtime_env_name(&req.name).map_err(TerminalCardError::Invalid)?;
+        if req.value.is_empty() {
+            return Err(TerminalCardError::Invalid(
+                "Environment variable value cannot be empty.".into(),
+            ));
+        }
+
+        let (target, source_task_id) = {
+            let cards = self.lock();
+            let card = cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            (card.target.clone(), card.source_task_id.clone())
+        };
+
+        match target {
+            TerminalTarget::Local => {
+                state.acp_manager.set_runtime_env(&valid_name, &req.value);
+                if let Some(ref task_id) = source_task_id {
+                    state.acp_manager.detach_idle_chat(task_id).await;
+                }
+            }
+            TerminalTarget::Worker { node_id } => {
+                let (worker_url, worker_token, _) = self.validate_worker_target(state, &node_id)?;
+                let env_url = format!("{}/worker/env", worker_url.trim_end_matches('/'));
+                let resp = self
+                    .http
+                    .post(&env_url)
+                    .header("Authorization", format!("Bearer {worker_token}"))
+                    .json(&WorkerSetRuntimeEnvReq {
+                        name: valid_name.clone(),
+                        value: req.value,
+                    })
+                    .send()
+                    .await
+                    .map_err(|err| {
+                        TerminalCardError::Failed(format!(
+                            "Failed to send environment variable to worker: {err}"
+                        ))
+                    })?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body_text = resp.text().await.unwrap_or_default();
+                    let msg = serde_json::from_str::<Value>(&body_text)
+                        .ok()
+                        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_else(|| format!("Worker returned HTTP {status}"));
+                    return Err(TerminalCardError::Failed(msg));
+                }
+            }
+            TerminalTarget::Unknown => {
+                return Err(TerminalCardError::Invalid(
+                    "Unknown terminal target.".into(),
+                ));
+            }
+        }
+
+        let out = {
+            let mut cards = self.lock();
+            let idx = cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            if !cards[idx].handed_over_keys.iter().any(|k| k == &valid_name) {
+                cards[idx].handed_over_keys.push(valid_name);
+            }
+            cards[idx].updated_at = Utc::now().to_rfc3339();
+            self.persist(&cards)?;
+            cards[idx].clone()
+        };
+        Self::publish(state, card_id, Some(out.clone()));
+        Ok(out)
+    }
+
+    async fn stop_session(&self, state: &AppState, target: &TerminalTarget, terminal_id: &str) {
+        match target {
+            TerminalTarget::Local => {
+                let _ = state.terminals.delete_session(terminal_id).await;
+            }
+            TerminalTarget::Worker { .. } => {
+                let _ = self.relay.close_and_delete(terminal_id, &self.http).await;
+            }
+            TerminalTarget::Unknown => {}
+        }
+    }
+
+    pub fn open_tool(&self, state: &AppState, auth: &AuthContext, args: &Value) -> ToolOutput {
+        match self.open_from_tool(state, auth, args) {
+            Ok(val) => ToolOutput::ok_json(&val),
+            Err(err) => ToolOutput::err(err),
+        }
+    }
+
+    fn open_from_tool(
+        &self,
+        state: &AppState,
+        auth: &AuthContext,
+        args: &Value,
+    ) -> Result<Value, String> {
+        self.ensure_sandbox_allowed()
+            .map_err(|e| e.message().to_string())?;
+
+        let reason = arg_required_str(args, &["reason"])?;
+        let command = arg_str(args, "command");
+        let machine = arg_str(args, "machine");
+
+        let (source_task_id, source_title, caller_node_id) = match auth {
+            AuthContext::AgentSession(info) if info.chat_id.starts_with("otask_") => {
+                let task = store::get_task(&state.db, &info.chat_id)
+                    .ok()
+                    .flatten();
+                if let Some(ref task) = task {
+                    if task.autonomy_mode == AutonomyMode::Turbo
+                        || turbo::is_unattended(&state.db, task)
+                    {
+                        return Err(
+                            "Turbo threads run unattended and cannot request interactive terminals."
+                                .to_string(),
+                        );
+                    }
+                }
+                let title = task
+                    .as_ref()
+                    .map(|t| t.title.clone())
+                    .filter(|t| !t.trim().is_empty());
+                let node_id = task
+                    .as_ref()
+                    .and_then(|t| t.node_id.clone())
+                    .filter(|n| !n.trim().is_empty() && !n.eq_ignore_ascii_case("local"));
+                (Some(info.chat_id.clone()), title, node_id)
+            }
+            _ => (None, None, None),
+        };
+
+        let target = match machine
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            None => match caller_node_id {
+                Some(node_id) => TerminalTarget::Worker { node_id },
+                None => TerminalTarget::Local,
+            },
+            Some(m) if m.eq_ignore_ascii_case("local") => TerminalTarget::Local,
+            Some(m) => {
+                let (_, _, view) = state.workers.lookup_worker_for_terminal(state, m)?;
+                TerminalTarget::Worker { node_id: view.id }
+            }
+        };
+
+        let card = self
+            .create_card_ready(state, target, reason, command, source_task_id, source_title)
+            .map_err(|e| e.message().to_string())?;
+
+        Ok(json!({
+            "opened": true,
+            "card_id": card.id,
+            "status": "Waiting for the user",
+        }))
+    }
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/terminal-cards", get(list_cards).post(create_card))
+        .route("/api/terminal-cards/{id}/start", post(start_card))
+        .route("/api/terminal-cards/{id}/end", post(end_card))
+        .route("/api/terminal-cards/{id}/close", post(close_card))
+        .route(
+            "/api/terminal-cards/{id}/handover-env",
+            post(handover_env_card),
+        )
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+}
+
+pub(crate) struct UiOnly;
+
+impl<S: Send + Sync> FromRequestParts<S> for UiOnly {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<AuthContext>() {
+            Some(AuthContext::AgentSession(_)) => Err(error_response(
+                StatusCode::FORBIDDEN,
+                "Only you can do this, from the card in Roger.",
+            )),
+            _ => Ok(Self),
+        }
+    }
+}
+
+fn error_response(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, TerminalCardError> {
+    serde_json::from_slice(body)
+        .map_err(|_| TerminalCardError::Invalid("Roger couldn't read that request.".into()))
+}
+
+fn respond<T: serde::Serialize>(result: Result<T, TerminalCardError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn list_cards(_: UiOnly, State(state): State<AppState>) -> Response {
+    Json(state.terminal_cards.list()).into_response()
+}
+
+async fn create_card(_: UiOnly, State(state): State<AppState>, body: Bytes) -> Response {
+    respond(
+        async {
+            let req: CreateTerminalCardReq = parse_body(&body)?;
+            state.terminal_cards.create_card_from_ui(&state, req).await
+        }
+        .await,
+    )
+}
+
+async fn start_card(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            let req: StartTerminalCardReq = if body.is_empty() {
+                StartTerminalCardReq::default()
+            } else {
+                parse_body(&body)?
+            };
+            state.terminal_cards.start_card(&state, &id, req).await
+        }
+        .await,
+    )
+}
+
+async fn end_card(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    respond(state.terminal_cards.end_card(&state, &id).await)
+}
+
+async fn close_card(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            let req: CloseTerminalCardReq = parse_body(&body)?;
+            state
+                .terminal_cards
+                .close_card(&state, &id, req)
+                .await
+                .map(|()| json!({ "closed": true }))
+        }
+        .await,
+    )
+}
+
+async fn handover_env_card(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    respond(
+        async {
+            let req: HandOverTerminalEnvReq = parse_body(&body)?;
+            state.terminal_cards.handover_env(&state, &id, req).await
+        }
+        .await,
+    )
+}
+
+fn active_terminal_id(state: &TerminalCardStatus) -> Option<&str> {
+    match state {
+        TerminalCardStatus::Live { terminal_id }
+        | TerminalCardStatus::Reconnecting { terminal_id } => Some(terminal_id.as_str()),
+        _ => None,
+    }
+}
+
+fn format_close_notification(
+    outcome: TerminalCardCloseOutcome,
+    machine_name: &str,
+    handed_over_keys: &[String],
+) -> String {
+    match outcome {
+        TerminalCardCloseOutcome::Done => {
+            if handed_over_keys.is_empty() {
+                format!("The user finished in the terminal on {machine_name}.")
+            } else {
+                format!(
+                    "The user finished in the terminal on {machine_name}. Shared keys: {}.",
+                    handed_over_keys.join(", ")
+                )
+            }
+        }
+        TerminalCardCloseOutcome::Dismissed => {
+            format!("The user dismissed the terminal on {machine_name}.")
+        }
+    }
+}
+
+fn local_machine_name() -> String {
+    LOCAL_MACHINE_NAME.to_string()
+}
+
+fn local_account_name() -> Option<String> {
+    std::env::var("USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn load_cards(path: &Path) -> Vec<TerminalCard> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_else(|e| {
+        eprintln!("[terminal-card] ignoring unreadable {}: {e}", path.display());
+        Vec::new()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordination::orchestrator::store::CreateOrchTaskParams;
+    use crate::db::Database;
+    use crate::runtime::acp_manager::SessionTokenInfo;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use tokio::net::TcpListener;
+
+    struct Fixture {
+        base: String,
+        client: reqwest::Client,
+        state: AppState,
+        tmp: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.tmp);
+        }
+    }
+
+    async fn setup_fixture() -> Fixture {
+        let tmp = std::env::temp_dir().join(format!("roger-term-card-{}", Uuid::new_v4()));
+        let data = tmp.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let db = Database::open(&data).unwrap();
+        let agents = AgentRegistry::open_in_temp().unwrap();
+        let state = AppState::new_with_data_dir(db, agents, data, 0);
+        let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Fixture {
+            base: format!("http://{addr}"),
+            client: reqwest::Client::new(),
+            state,
+            tmp,
+        }
+    }
+
+    #[test]
+    fn validate_command_rejects_control_newlines_and_bidi() {
+        assert_eq!(
+            validate_command("gh auth login --web").unwrap(),
+            "gh auth login --web"
+        );
+        assert!(validate_command("echo hi\nrm -rf /").is_err());
+        assert!(validate_command("echo hi\rls").is_err());
+        assert!(validate_command("echo\thi").is_err());
+        assert!(validate_command("echo \x1b[31mred").is_err());
+        assert!(validate_command("echo \x7f").is_err());
+        assert!(validate_command("echo \u{202e}evil").is_err());
+        assert!(validate_command("echo \u{2066}evil").is_err());
+        assert!(validate_command("echo \u{200f}evil").is_err());
+        assert!(validate_command("echo \u{061c}evil").is_err());
+        assert!(validate_command("   ").is_err());
+    }
+
+    #[test]
+    fn restart_recovery_transitions_active_states_to_roger_restarted() {
+        let tmp = std::env::temp_dir().join(format!("roger-term-restart-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let now = Utc::now().to_rfc3339();
+        let mk = |id: &str, state: TerminalCardStatus| TerminalCard {
+            id: id.into(),
+            target: TerminalTarget::Local,
+            machine_name: "This Mac".into(),
+            account: None,
+            reason: "Auth".into(),
+            command: None,
+            source_task_id: None,
+            source_title: None,
+            state,
+            error: None,
+            handed_over_keys: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let persisted = vec![
+            mk("c-ready", TerminalCardStatus::Ready),
+            mk("c-conn", TerminalCardStatus::Connecting),
+            mk(
+                "c-live",
+                TerminalCardStatus::Live {
+                    terminal_id: "t1".into(),
+                },
+            ),
+            mk(
+                "c-reconn",
+                TerminalCardStatus::Reconnecting {
+                    terminal_id: "t2".into(),
+                },
+            ),
+            mk(
+                "c-exited",
+                TerminalCardStatus::Ended {
+                    reason: TerminalEndReason::Exited,
+                    exit_code: Some(0),
+                },
+            ),
+        ];
+        std::fs::write(
+            tmp.join(CARDS_FILENAME),
+            serde_json::to_vec_pretty(&persisted).unwrap(),
+        )
+        .unwrap();
+
+        let cards = TerminalCards::open(&tmp, false).list();
+        assert_eq!(cards[0].state, TerminalCardStatus::Ready);
+        assert_eq!(
+            cards[1].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::RogerRestarted,
+                exit_code: None,
+            }
+        );
+        assert_eq!(
+            cards[2].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::RogerRestarted,
+                exit_code: None,
+            }
+        );
+        assert_eq!(
+            cards[3].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::RogerRestarted,
+                exit_code: None,
+            }
+        );
+        assert_eq!(
+            cards[4].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::Exited,
+                exit_code: Some(0),
+            }
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn ui_only_rejects_agent_session_on_terminal_card_and_terminal_routes() {
+        let fx = setup_fixture().await;
+        let tok = fx
+            .state
+            .session_tokens
+            .mint("otask_agent", "claude", "/tmp")
+            .token;
+
+        let card = fx
+            .state
+            .terminal_cards
+            .create_card_ready(&fx.state, TerminalTarget::Local, "Sign in".into(), None, None, None)
+            .unwrap();
+
+        for (method, path) in [
+            (reqwest::Method::GET, "/api/terminal-cards".to_string()),
+            (reqwest::Method::POST, "/api/terminal-cards".to_string()),
+            (
+                reqwest::Method::POST,
+                format!("/api/terminal-cards/{}/start", card.id),
+            ),
+            (
+                reqwest::Method::POST,
+                format!("/api/terminal-cards/{}/end", card.id),
+            ),
+            (
+                reqwest::Method::POST,
+                format!("/api/terminal-cards/{}/close", card.id),
+            ),
+            (
+                reqwest::Method::POST,
+                format!("/api/terminal-cards/{}/handover-env", card.id),
+            ),
+            (reqwest::Method::GET, "/api/terminals".to_string()),
+            (reqwest::Method::POST, "/api/terminals".to_string()),
+        ] {
+            let resp = fx
+                .client
+                .request(method, format!("{}{path}", fx.base))
+                .header("Authorization", format!("Bearer {tok}"))
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "expected 403 on {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_open_refuses_turbo_threads() {
+        let fx = setup_fixture().await;
+        let task = store::create_task(
+            &fx.state.db,
+            CreateOrchTaskParams {
+                title: "Turbo job".into(),
+                goal: "Run unattended".into(),
+                agent_id: "claude".into(),
+                model: "sonnet".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store::update_task(
+            &fx.state.db,
+            &task.id,
+            store::UpdateOrchTaskParams {
+                autonomy_mode: Some(AutonomyMode::Turbo),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let auth = AuthContext::AgentSession(SessionTokenInfo {
+            token: "clks_turbo".into(),
+            chat_id: task.id.clone(),
+            provider_id: "claude".into(),
+            workspace_dir: "/tmp".into(),
+        });
+
+        let out = fx.state.terminal_cards.open_tool(
+            &fx.state,
+            &auth,
+            &json!({ "reason": "Sign in to gh" }),
+        );
+        match out {
+            ToolOutput::Error(msg) => {
+                assert!(msg.to_lowercase().contains("turbo"));
+            }
+            ToolOutput::Json(v) => panic!("expected turbo refusal, got {v}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn handover_env_validates_name_and_records_keys_without_persisting_values() {
+        let fx = setup_fixture().await;
+        let card = fx
+            .state
+            .terminal_cards
+            .create_card_ready(&fx.state, TerminalTarget::Local, "Paste key".into(), None, None, None)
+            .unwrap();
+
+        let bad_names = ["", "lower_case", "ROGER_SECRET", "PATH", "LD_PRELOAD", "1ABC"];
+        for bad in bad_names {
+            let err = fx
+                .state
+                .terminal_cards
+                .handover_env(
+                    &fx.state,
+                    &card.id,
+                    HandOverTerminalEnvReq {
+                        name: bad.into(),
+                        value: "secret-val".into(),
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(err, TerminalCardError::Invalid(_)), "bad name {bad}");
+        }
+
+        let secret = "sk-super-secret-value-9999";
+        let updated = fx
+            .state
+            .terminal_cards
+            .handover_env(
+                &fx.state,
+                &card.id,
+                HandOverTerminalEnvReq {
+                    name: "MY_API_KEY".into(),
+                    value: secret.into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.handed_over_keys, vec!["MY_API_KEY".to_string()]);
+
+        let disk = std::fs::read_to_string(fx.state.data_dir.join(CARDS_FILENAME)).unwrap();
+        assert!(!disk.contains(secret));
+        assert!(disk.contains("MY_API_KEY"));
+    }
+}

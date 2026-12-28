@@ -235,6 +235,23 @@ fn worker_pair_open_tool() -> ToolDef {
     )
 }
 
+fn terminal_open_tool() -> ToolDef {
+    ToolDef::new(
+        "terminal_open",
+        "Open an interactive Terminal Card in the user's Card Deck so the user can sign in, run interactive CLI auth, or hand over an environment variable on this Mac or a paired worker. The user must click Start; the terminal never runs automatically. Prefer non-browser flags like `--no-launch-browser` when suggesting a command, and never pass secrets or tokens in `command`.",
+        json!({
+            "type": "object",
+            "properties": {
+                "machine": { "type": "string", "description": "Optional target machine: 'local', a paired worker name, or a worker node id. Defaults to where this thread runs." },
+                "reason": { "type": "string", "description": "Short one-line reason shown to the user on the card." },
+                "command": { "type": "string", "description": "Optional single-line command to run once the user starts the terminal. Prefer non-browser flags like `--no-launch-browser` and never include secrets." }
+            },
+            "required": ["reason"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 fn worker_slot_enum_json() -> Value {
     json!(["easy", "medium", "hard", "hardest", "3d_build", "3d_design"])
 }
@@ -696,6 +713,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         status_get_tool(),
         worker_pair_open_tool(),
+        terminal_open_tool(),
     ]
 }
 
@@ -879,6 +897,7 @@ pub fn task_worker_tools() -> Vec<ToolDef> {
         ),
         status_get_tool(),
         worker_pair_open_tool(),
+        terminal_open_tool(),
     ]
 }
 
@@ -2450,6 +2469,7 @@ async fn execute_tool(
         }
         "status_get" => execute_status_get(state, &args).await,
         "worker_pair_open" => state.worker_pair_cards.open_tool(state, auth, &args),
+        "terminal_open" => state.terminal_cards.open_tool(state, auth, &args),
         "projects_list" => match state.db.list_projects() {
             Ok(projects) => ToolOutput::ok_json(&json!({ "projects": projects })),
             Err(e) => ToolOutput::err(e),
