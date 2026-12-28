@@ -81,6 +81,10 @@ impl AppState {
                 self.set_success_toast(format!("Deleted agent {name}"));
             }
             (SettingsCommand::Patch { patch }, SettingsReply::Patch(settings)) => {
+                if patch.get("projects_root").is_some() {
+                    self.drop_fields(&[field::PROJECTS_ROOT]);
+                    self.set_success_toast("Saved projects folder");
+                }
                 if patch.get("linear_api_key").is_some() {
                     self.features.linear.workspace = None;
                 }
@@ -228,6 +232,27 @@ impl AppState {
             (WorkerCommand::EvaluateRouting {}, _) => {
                 self.drop_fields(&[field::NODE_ROUTING_INSTRUCTIONS]);
             }
+            (WorkerCommand::ListGithubTokens {}, WorkerReply::ListGithubTokens(reply)) => {
+                self.features.settings.worker_github_tokens = reply.tokens.clone();
+            }
+            (WorkerCommand::UpsertGithubToken { .. }, WorkerReply::UpsertGithubToken(reply)) => {
+                self.features.settings.worker_github_tokens = reply.tokens.clone();
+                self.features.settings.draft.github_token_error = None;
+                self.drop_fields(&[field::GITHUB_TOKEN_OWNER, field::GITHUB_TOKEN_VALUE]);
+                self.set_success_toast("Saved GitHub token");
+            }
+            (WorkerCommand::DeleteGithubToken { owner }, WorkerReply::DeleteGithubToken(reply)) => {
+                self.features.settings.worker_github_tokens = reply.tokens.clone();
+                self.features.settings.draft.github_token_error = None;
+                self.set_success_toast(format!("Removed GitHub token for {owner}"));
+            }
+            (WorkerCommand::SetProjectsRoot { .. }, WorkerReply::SetProjectsRoot(worker)) => {
+                self.features
+                    .shell
+                    .fields
+                    .remove(&field::worker_projects_root(&worker.id));
+                self.set_success_toast(format!("Saved projects folder for {}", worker.name));
+            }
             _ => {}
         }
     }
@@ -266,6 +291,9 @@ impl AppState {
                 draft.card_error = Some(message);
             }
             ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(message),
+            ApiCommand::Worker(
+                WorkerCommand::UpsertGithubToken { .. } | WorkerCommand::DeleteGithubToken { .. },
+            ) => draft.github_token_error = Some(message),
             _ => return false,
         }
         self.settings_open
