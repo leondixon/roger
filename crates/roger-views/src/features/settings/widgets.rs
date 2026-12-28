@@ -126,12 +126,8 @@ pub(crate) fn column(gap: f32) -> Element {
 }
 
 pub(crate) fn row(gap: f32) -> Element {
-    Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .gap(gap)
-            .align(Align::Center)
-            .shrink(0.0),
-    )
+    Element::row(Role::Region)
+        .with_style(LayoutStyle::row().gap(gap).align(Align::Center).shrink(0.0))
 }
 
 pub(crate) fn wrapping_row(gap: f32) -> Element {
@@ -145,8 +141,13 @@ pub(crate) fn wrapping_row(gap: f32) -> Element {
 }
 
 pub(crate) fn fill(gap: f32) -> Element {
-    Element::column(Role::Region)
-        .with_style(LayoutStyle::column().gap(gap).grow(1.0).shrink(1.0).min_w(0.0))
+    Element::column(Role::Region).with_style(
+        LayoutStyle::column()
+            .gap(gap)
+            .grow(1.0)
+            .shrink(1.0)
+            .min_w(0.0),
+    )
 }
 
 pub(crate) fn mix(a: Color, b: Color, t: f32) -> Color {
@@ -280,15 +281,33 @@ impl View<'_> {
     }
 
     pub fn title(&self, text: &str) -> Element {
-        self.text_lh(text, 13.0, FontWeight::Medium, 1.45, self.tokens.text_strong)
+        self.text_lh(
+            text,
+            13.0,
+            FontWeight::Medium,
+            1.45,
+            self.tokens.text_strong,
+        )
     }
 
     pub fn detail(&self, text: &str) -> Element {
-        self.text_lh(text, 12.0, FontWeight::Regular, 1.4, self.tokens.text_secondary)
+        self.text_lh(
+            text,
+            12.0,
+            FontWeight::Regular,
+            1.4,
+            self.tokens.text_secondary,
+        )
     }
 
     pub fn card_detail(&self, text: &str) -> Element {
-        self.text_lh(text, 12.0, FontWeight::Regular, 1.45, self.tokens.text_secondary)
+        self.text_lh(
+            text,
+            12.0,
+            FontWeight::Regular,
+            1.45,
+            self.tokens.text_secondary,
+        )
     }
 
     pub fn card_detail_code(&self, segments: &[(&str, bool)]) -> Element {
@@ -419,12 +438,7 @@ impl View<'_> {
             .child(label(text, 11.0, FontWeight::Medium, fg))
     }
 
-    pub fn banner_simple(
-        &self,
-        tone: Tone,
-        text: &str,
-        action: Option<Element>,
-    ) -> Element {
+    pub fn banner_simple(&self, tone: Tone, text: &str, action: Option<Element>) -> Element {
         let fg = tone_fg(tone, self.tokens);
         let icon = match tone {
             Tone::Danger => IconKind::CircleAlert,
@@ -481,7 +495,10 @@ impl View<'_> {
             ))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "flat render/layout parameter list")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "flat render/layout parameter list"
+    )]
     pub fn btn_sized(
         &self,
         id: &str,
@@ -706,12 +723,7 @@ impl View<'_> {
         }
     }
 
-    pub fn modal_close_button(
-        &self,
-        id: &str,
-        name: &str,
-        action: impl Into<UiAction>,
-    ) -> Element {
+    pub fn modal_close_button(&self, id: &str, name: &str, action: impl Into<UiAction>) -> Element {
         let hovered = self.ctx.ui.is_hovered(id);
         let ink = if hovered {
             self.tokens.text_primary
@@ -935,7 +947,11 @@ impl View<'_> {
         if checked {
             tick = tick
                 .with_background(self.tokens.accent_color)
-                .child(Element::icon(IconKind::Check, self.tokens.text_on_accent, 11.0));
+                .child(Element::icon(
+                    IconKind::Check,
+                    self.tokens.text_on_accent,
+                    11.0,
+                ));
         }
         let element = row(8.0)
             .with_role(Role::Switch)
@@ -1176,8 +1192,8 @@ impl View<'_> {
                         self.ctx.ui.is_hovered(&item.id)
                             || (self.ctx.ui.shows_ring() && self.ctx.ui.is_focused(&item.id))
                     });
-                    let mut rows = column(1.0)
-                        .with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0));
+                    let mut rows =
+                        column(1.0).with_style(LayoutStyle::column().w_full().gap(1.0).shrink(0.0));
                     for item in items {
                         let chosen = item.checked == Some(true);
                         let active = self.ctx.ui.is_hovered(&item.id)
@@ -1193,12 +1209,8 @@ impl View<'_> {
                                 .ellipsis(),
                         );
                         if let Some(desc) = &item.hint {
-                            text_col = text_col.child(paragraph(
-                                desc,
-                                11.5,
-                                tokens.text_secondary,
-                                1.35,
-                            ));
+                            text_col =
+                                text_col.child(paragraph(desc, 11.5, tokens.text_secondary, 1.35));
                         }
                         let mut opt = row(6.0)
                             .with_role(Role::MenuItem)
@@ -1244,13 +1256,7 @@ impl View<'_> {
                         .with_role(Role::Menu)
                         .with_label(name)
                         .arrow_navigation(false)
-                        .with_style(
-                            LayoutStyle::column()
-                                .w(menu_w)
-                                .max_h(320.0)
-                                .p(4.0)
-                                .clip(),
-                        )
+                        .with_style(LayoutStyle::column().w(menu_w).max_h(320.0).p(4.0).clip())
                         .child(rows)
                 },
             )
@@ -1353,6 +1359,19 @@ impl View<'_> {
         in_card: bool,
     ) -> Element {
         let pad = if in_card { 10.0 } else { 12.0 };
+        if self.ctx.is_compact() {
+            return column(8.0)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(8.0)
+                        .py(pad)
+                        .align(Align::Start)
+                        .shrink(0.0),
+                )
+                .child(fill(2.0).child(self.title(title)).child(description))
+                .child(control);
+        }
         row(16.0)
             .with_style(
                 LayoutStyle::row()
@@ -1394,7 +1413,13 @@ impl View<'_> {
     pub fn card_header(&self, icon: IconKind, title: &str, actions: Vec<Element>) -> Element {
         self.card_header_titled(
             icon,
-            self.text_lh(title, 13.5, FontWeight::SemiBold, 1.45, self.tokens.text_strong),
+            self.text_lh(
+                title,
+                13.5,
+                FontWeight::SemiBold,
+                1.45,
+                self.tokens.text_strong,
+            ),
             Vec::new(),
             actions,
         )
@@ -1486,18 +1511,15 @@ impl View<'_> {
         title: &str,
         text: Option<&str>,
     ) -> Element {
-        let mut empty = column(4.0)
-            .with_test_id(id)
-            .with_label(title)
-            .with_style(
-                LayoutStyle::column()
-                    .w_full()
-                    .gap(4.0)
-                    .py(12.0)
-                    .px(8.0)
-                    .align(Align::Center)
-                    .shrink(0.0),
-            );
+        let mut empty = column(4.0).with_test_id(id).with_label(title).with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(4.0)
+                .py(12.0)
+                .px(8.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        );
         if let Some(icon) = icon {
             empty = empty.child(
                 Element::row(Role::Region)
@@ -1572,20 +1594,18 @@ impl View<'_> {
             )
             .with_background(tone_soft_bg(Tone::Danger, self.tokens))
             .with_radius(self.tokens.radius_sm)
-            .child(
-                fill(0.0).child(Element::text(
-                    question,
-                    TextStyle {
-                        font: FontKind::Sans,
-                        size: 12.0,
-                        weight: FontWeight::Medium,
-                        line_height: 1.4,
-                        color: self.tokens.text_primary,
-                        align: TextAlign::Left,
-                        wrap: true,
-                    },
-                )),
-            )
+            .child(fill(0.0).child(Element::text(
+                question,
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 12.0,
+                    weight: FontWeight::Medium,
+                    line_height: 1.4,
+                    color: self.tokens.text_primary,
+                    align: TextAlign::Left,
+                    wrap: true,
+                },
+            )))
             .child(self.card_button_xs(
                 &format!("{id}-cancel"),
                 "Cancel",

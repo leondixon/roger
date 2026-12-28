@@ -62,17 +62,20 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
         tokens,
         search: Search::new(ctx.state),
     };
-    let width = (ctx.viewport.width * 0.94).min(840.0);
-    let height = (ctx.viewport.height * 0.78)
-        .min(660.0)
-        .min(ctx.viewport.height - 140.0)
-        + 55.0;
+    let (width, height) = if ctx.is_compact() {
+        (ctx.viewport.width, ctx.viewport.height)
+    } else {
+        (
+            (ctx.viewport.width * 0.94).min(840.0),
+            (ctx.viewport.height * 0.78)
+                .min(660.0)
+                .min(ctx.viewport.height - 140.0)
+                + 55.0,
+        )
+    };
 
-    let mut close_button = view.modal_close_button(
-        "settings-close",
-        "Close settings",
-        UiAction::CloseSettings,
-    );
+    let mut close_button =
+        view.modal_close_button("settings-close", "Close settings", UiAction::CloseSettings);
     close_button.action = close;
 
     let header = row(12.0)
@@ -99,26 +102,35 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
         )
         .child(close_button);
 
-    let body = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().grow(1.0).min_h(0.0))
-        .child(nav(&view))
-        .child(
-            Element::container(Role::Separator)
-                .with_style(LayoutStyle::default().w(1.0).h_full().shrink(0.0))
-                .with_background(tokens.border_subtle),
-        )
-        .child(
-            Element::column(Role::Region)
-                .with_test_id("settings-content")
-                .with_style(
-                    LayoutStyle::column()
-                        .grow(1.0)
-                        .h_full()
-                        .min_w(0.0)
-                        .min_h(0.0),
-                )
-                .child(content(&view)),
-        );
+    let compact = ctx.is_compact();
+    let body = if compact {
+        Element::column(Role::Region)
+            .with_style(LayoutStyle::column().w_full().grow(1.0).min_h(0.0))
+    } else {
+        Element::row(Role::Region).with_style(LayoutStyle::row().w_full().grow(1.0).min_h(0.0))
+    }
+    .child(nav(&view))
+    .child(
+        Element::container(Role::Separator)
+            .with_style(if compact {
+                LayoutStyle::default().w_full().h(1.0).shrink(0.0)
+            } else {
+                LayoutStyle::default().w(1.0).h_full().shrink(0.0)
+            })
+            .with_background(tokens.border_subtle),
+    )
+    .child(
+        Element::column(Role::Region)
+            .with_test_id("settings-content")
+            .with_style(
+                LayoutStyle::column()
+                    .grow(1.0)
+                    .w_full()
+                    .min_w(0.0)
+                    .min_h(0.0),
+            )
+            .child(content(&view)),
+    );
 
     let mut card = Element::column(Role::Dialog)
         .with_test_id("settings-modal")
@@ -136,12 +148,7 @@ fn card(ctx: &RenderCtx<'_>, close: Option<UiAction>) -> Element {
         .child(header)
         .child(divider(tokens))
         .child(body)
-        .children(discard_bar(
-            ctx.ui,
-            MODAL,
-            UiAction::CloseSettings,
-            tokens,
-        ));
+        .children(discard_bar(ctx.ui, MODAL, UiAction::CloseSettings, tokens));
     if view.search.searching() {
         card = card.on_escape(roger_core::SettingsAction::FocusSetting(SEARCH.to_string()).into());
     }
@@ -229,6 +236,7 @@ fn nav(view: &View<'_>) -> Element {
         search = search.child(clear_btn);
     }
 
+    let compact = view.ctx.is_compact();
     let mut tabs = column(1.0)
         .with_role(Role::TabList)
         .with_test_id("settings-nav")
@@ -238,15 +246,24 @@ fn nav(view: &View<'_>) -> Element {
         tabs = tabs.child(tab(view, section));
     }
 
+    if compact {
+        tabs = tabs.with_style(LayoutStyle::row().w_full().gap(4.0).wrapping());
+    }
     column(10.0)
-        .with_style(
+        .with_style(if compact {
+            LayoutStyle::column()
+                .w_full()
+                .padding(Edges::xy(10.0, 10.0))
+                .gap(8.0)
+                .shrink(0.0)
+        } else {
             LayoutStyle::column()
                 .w(209.0)
                 .h_full()
                 .padding(Edges::xy(10.0, 14.0))
                 .gap(10.0)
-                .shrink(0.0),
-        )
+                .shrink(0.0)
+        })
         .with_background(tokens.bg_surface)
         .child(search)
         .child(tabs)

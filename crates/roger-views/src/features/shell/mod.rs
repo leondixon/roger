@@ -1,5 +1,6 @@
 mod api_keys;
 mod chrome;
+pub(crate) mod compact;
 mod connection;
 mod dev_capture;
 mod lightbox;
@@ -51,9 +52,12 @@ pub(crate) fn dialog_modal(
     };
     let dismiss = spec.dismiss.filter(|_| spec.open);
     let mut card = card();
-    card.test_id.get_or_insert_with(|| format!("{}-card", spec.id));
+    card.test_id
+        .get_or_insert_with(|| format!("{}-card", spec.id));
     let top = (ctx.viewport.height * 0.18).round();
-    let stage_style = if spec.top_anchored {
+    let stage_style = if ctx.is_compact() {
+        LayoutStyle::column().w_full().h_full()
+    } else if spec.top_anchored {
         LayoutStyle::column()
             .w_full()
             .h_full()
@@ -78,7 +82,11 @@ pub(crate) fn dialog_modal(
         } else {
             ctx.viewport.height * 0.5
         };
-        stage = stage.with_transform(Transform::new(cx * (1.0 - scale), cy * (1.0 - scale), scale));
+        stage = stage.with_transform(Transform::new(
+            cx * (1.0 - scale),
+            cy * (1.0 - scale),
+            scale,
+        ));
     }
     let mut backdrop = Element::column(Role::Region);
     backdrop.action = dismiss.clone();

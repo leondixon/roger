@@ -1,7 +1,35 @@
 use crate::{AppState, BackendEffect};
-use roger_core::{DockAction, SettingsSection, ShellCommand, TextInputTarget, UiAction, UiCommand};
+use roger_core::{
+    CanvasMode, CompactTab, DockAction, SettingsSection, ShellCommand, TextInputTarget, UiAction,
+    UiCommand,
+};
 
 impl AppState {
+    pub(super) fn set_compact_tab(&mut self, tab: CompactTab) {
+        if self.features.shell.compact_tab == tab {
+            return;
+        }
+        let leaving_linear = self.features.shell.compact_tab == CompactTab::Linear;
+        self.features.shell.compact_tab = tab;
+        match tab {
+            CompactTab::Cards => {
+                self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));
+            }
+            CompactTab::Orbit => {
+                self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Orbit25));
+            }
+            CompactTab::Linear => {
+                if !self.linear_pane_open {
+                    self.apply_action_inner(UiAction::ToggleLinearPane);
+                }
+            }
+            CompactTab::Threads | CompactTab::More => {}
+        }
+        if leaving_linear && tab != CompactTab::Linear && self.linear_pane_open {
+            self.linear_pane_open = false;
+        }
+    }
+
     pub fn has_shell_dialog(&self) -> bool {
         let shell = &self.features.shell;
         self.settings_open

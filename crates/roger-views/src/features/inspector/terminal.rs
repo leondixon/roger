@@ -1,11 +1,11 @@
 use crate::features::widgets::{banner, loading, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    Border, CornerRadii, Edges, FontKind, FontWeight, IconKind, PaintCommand, Rect, Role,
-    TerminalAction, TextAlign, TextStyle,
+    Border, CornerRadii, CursorKind, Edges, FontKind, FontWeight, IconKind, KeyCode, Modifiers,
+    PaintCommand, Rect, Role, TerminalAction, TextAlign, TextStyle,
 };
 use roger_kit::{ButtonVariant, Tone};
-use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
+use roger_layout::{Align, Dim, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::RunCommand;
 use roger_state::features::terminal::terminal_screen_id;
 use roger_state::logic::threads::task_run_helpers::{RunStatus, RunTone};
@@ -109,12 +109,86 @@ pub fn view(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
     screen.role = Role::TextBox;
     screen.style = screen.style.grow(1.0).min_h(0.0).w_full();
     screen.style.height = Dim::Auto;
-    column.child(
+    let column = column.child(
         screen
             .with_test_id(screen_id)
             .with_focusable(true)
             .with_focused(focused),
-    )
+    );
+    if ctx.is_compact() {
+        column.child(key_bar(ctx, terminal_id))
+    } else {
+        column
+    }
+}
+
+fn key_bar(ctx: &RenderCtx<'_>, terminal_id: &str) -> Element {
+    let tokens = ctx.tokens;
+    let keys: [(&str, &str, KeyCode, Modifiers); 7] = [
+        ("esc", "Esc", KeyCode::Escape, Modifiers::default()),
+        ("tab", "Tab", KeyCode::Tab, Modifiers::default()),
+        (
+            "ctrl-c",
+            "⌃C",
+            KeyCode::Char('c'),
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        ),
+        ("left", "←", KeyCode::Left, Modifiers::default()),
+        ("up", "↑", KeyCode::Up, Modifiers::default()),
+        ("down", "↓", KeyCode::Down, Modifiers::default()),
+        ("right", "→", KeyCode::Right, Modifiers::default()),
+    ];
+    let mut bar = Element::row(Role::Region)
+        .with_test_id(format!("terminal-key-bar:{terminal_id}"))
+        .with_label("Terminal keys")
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(48.0)
+                .px(6.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(tokens.bg_surface)
+        .with_border(Border::new(1.0, tokens.border_subtle));
+    for (slug, text, key, modifiers) in keys {
+        bar = bar.child(
+            Element::row(Role::Button)
+                .with_test_id(format!("terminal-key-{slug}"))
+                .with_label(text)
+                .with_action(
+                    TerminalAction::Key {
+                        id: terminal_id.to_string(),
+                        key,
+                        modifiers,
+                    }
+                    .into(),
+                )
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .grow(1.0)
+                        .w(0.0)
+                        .h(44.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .with_radius(8.0)
+                .with_background(tokens.bg_surface_hover)
+                .child(roger_kit::label(
+                    text,
+                    14.0,
+                    FontWeight::Medium,
+                    tokens.text_primary,
+                )),
+        );
+    }
+    bar
 }
 
 pub fn folder_pill(ctx: &RenderCtx<'_>, test_id: &str, short: &str, full: &str) -> Element {

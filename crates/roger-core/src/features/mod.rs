@@ -9,13 +9,13 @@ mod diff;
 mod dock;
 mod documents;
 mod files;
-mod impact;
 mod guide;
+mod impact;
 mod inspector;
 mod linear;
-mod scripts;
 mod review;
 mod run_to_test;
+mod scripts;
 mod settings;
 mod setup;
 mod shell;
@@ -40,18 +40,18 @@ pub use diff::DiffAction;
 pub use dock::DockAction;
 pub use documents::DocumentsAction;
 pub use files::{FileBackdrop, FileCopy, FilesAction, ImageZoom};
-pub use impact::ImpactAction;
 pub use guide::GuideAction;
+pub use impact::ImpactAction;
 pub use inspector::InspectorAction;
 pub use linear::{LinearAction, LinearFacet, WaveSection};
-pub use scripts::ScriptsAction;
 pub use review::{MergeChoice, ReviewAction};
 pub use run_to_test::RunToTestAction;
+pub use scripts::ScriptsAction;
 pub use settings::{FallbackProfile, RecordTarget, SettingsAction, TierPick};
 pub use setup::SetupAction;
 pub use shell::{
-    ApiKeyAction, PaletteCommand, ProjectFormAction, SearchFilter, SearchTarget, ShellAction,
-    ShellCommand,
+    ApiKeyAction, CompactTab, PaletteCommand, ProjectFormAction, SearchFilter, SearchTarget,
+    ShellAction, ShellCommand,
 };
 pub use slack::{SlackAction, SlackAddTarget};
 pub use terminal::TerminalAction;

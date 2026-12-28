@@ -23,7 +23,6 @@ mod updates;
 pub use api_keys::{ApiKeyDialog, ApiKeys, API_KEY_FIELD, API_KEY_NAME, API_KEY_VALUE};
 pub use connection::FirstLoad;
 pub use keys::KeyContext;
-pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
 pub use lightbox::{Lightbox, Loaded, LIGHTBOX_IMAGE, LIGHTBOX_ZOOM_STEP};
 pub use project_form::{
     run_field, BehindOriginPill, ProjectForm, ProjectValues, RunCommandDraft, RunPart,
@@ -33,13 +32,16 @@ pub use project_form::{
 pub use quick::{QuickEntry, QuickMessage};
 pub use reporter::InlineAlert;
 pub use restart::RestartState;
+use roger_core::{
+    CompactTab, InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
+};
+pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
 pub use trust::TrustPrompt;
 pub use updates::{
     AppUpdatePill, WorkerAlertSeverity, WorkerMismatchAlert, WORKER_ALERT_AUTO_MINIMIZE_MS,
 };
-use roger_core::{InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
 
 const TOAST_MS: i64 = 4000;
 const TOAST_ACTION_MS: i64 = 6000;
@@ -81,6 +83,7 @@ pub struct ShellState {
     pub quick: QuickEntry,
     pub trust: TrustPrompt,
     pub lightbox: Option<Lightbox>,
+    pub compact_tab: CompactTab,
     pub(crate) fields: HashMap<String, String>,
     history: NavHistory,
     nav_dedup: NavDedup,
@@ -107,6 +110,7 @@ pub struct ShellState {
 impl AppState {
     pub(crate) fn apply_shell(&mut self, action: ShellAction) -> Option<BackendEffect> {
         match action {
+            ShellAction::SetCompactTab(tab) => self.set_compact_tab(tab),
             ShellAction::DismissToast(id) => self.remove_toast(id),
             ShellAction::RunToastAction(id) => {
                 let toasts = &self.features.shell.toasts;
@@ -147,9 +151,7 @@ impl AppState {
                 self.selected_project = project;
                 self.features.shell.quick.picking = false;
             }
-            ShellAction::DecideTrust { root, trusted } => {
-                return self.decide_trust(&root, trusted)
-            }
+            ShellAction::DecideTrust { root, trusted } => return self.decide_trust(&root, trusted),
             ShellAction::RunAppUpdate => return self.run_app_update(),
             ShellAction::UpdateAgents => return self.update_agents(),
             ShellAction::OpenLightbox { images, index } => {
@@ -265,11 +267,7 @@ impl AppState {
     }
 
     // why: views cannot ask to be told about hovering, so the window asks after each input.
-    pub fn hover_actions(
-        &mut self,
-        hovered: Option<&str>,
-        focused: Option<&str>,
-    ) -> Vec<UiAction> {
+    pub fn hover_actions(&mut self, hovered: Option<&str>, focused: Option<&str>) -> Vec<UiAction> {
         let mut actions = self.toast_holds([hovered, focused]);
         if let Some(action) = self.worker_alert_hold_action([hovered, focused]) {
             actions.push(action);
