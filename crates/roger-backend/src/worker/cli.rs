@@ -16,6 +16,7 @@ use std::process::Command;
 use uuid::Uuid;
 
 pub const WORKER_TOKEN_ENV: &str = "ROGER_WORKER_TOKEN";
+pub const WORKER_DISABLE_TERMINALS_ENV: &str = "ROGER_WORKER_DISABLE_TERMINALS";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerConfigFile {
@@ -433,6 +434,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut token_arg: Option<String> = None;
     let mut token_file_arg: Option<PathBuf> = None;
     let mut allow_non_tailscale = false;
+    let mut disable_terminals = env::var(WORKER_DISABLE_TERMINALS_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let mut i = 0;
     while i < args.len() {
@@ -461,6 +465,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 )?))
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
+            "--disable-terminals" => disable_terminals = true,
             other => return Err(format!("Unknown option '{other}' for worker serve")),
         }
         i += 1;
@@ -525,6 +530,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         return Err("Worker token cannot be empty".to_string());
     }
 
+    let allow_terminals =
+        file_cfg.as_ref().map(|c| c.allow_terminals).unwrap_or(true) && !disable_terminals;
+
     let server_cfg = WorkerServerConfig {
         node_id,
         worker_name,
@@ -537,6 +545,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         register_mock_agent: false,
         update_target: Some(crate::worker::self_update::UpdateTarget::this_program()?),
         source_dir: file_cfg.and_then(|c| c.source_dir),
+        allow_terminals,
     };
 
     tokio::runtime::Builder::new_multi_thread()
