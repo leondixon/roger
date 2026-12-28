@@ -10,6 +10,7 @@ pub mod plan_document;
 pub mod plan_edit;
 mod settle;
 mod side_chats;
+pub mod terminal;
 pub mod ticket;
 pub mod worker_pair;
 
@@ -100,6 +101,8 @@ pub struct CardsState {
     pub mcp: mcp::McpCards,
     #[serde(skip)]
     pub worker_pair: worker_pair::WorkerPairCards,
+    #[serde(skip)]
+    pub terminal: terminal::TerminalCards,
     #[serde(skip)]
     pub(crate) holds: HashMap<String, HoldRequest>,
     pub drafts: HashMap<String, DecisionDraft>,
@@ -342,6 +345,12 @@ impl AppState {
             CardsAction::CloseCatchUp(task_id) => self.close_catch_up(&task_id),
             CardsAction::RefreshCatchUp(task_id) => return self.refresh_catch_up(task_id),
             CardsAction::CancelUnmergedApprove => self.features.cards.confirm_unmerged = None,
+            CardsAction::TerminalCard { card_id, action } => {
+                return self.apply_terminal_card(&card_id, action)
+            }
+            CardsAction::OpenTerminalForTarget(target) => {
+                return self.open_terminal_for_target(target)
+            }
         }
         None
     }
@@ -423,6 +432,7 @@ impl AppState {
             | DeckCardKind::Blocked
             | DeckCardKind::McpSetup
             | DeckCardKind::WorkerPair
+            | DeckCardKind::Terminal
             | DeckCardKind::Chat
             | DeckCardKind::Reply => None,
         }

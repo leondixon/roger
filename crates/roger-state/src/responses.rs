@@ -766,8 +766,41 @@ impl AppState {
                 }
             }
             RunReply::TerminalBuffer(buffer) => self.receive_terminal_buffer(*buffer),
-            RunReply::TerminalInput(_)
-            | RunReply::ResizeTerminal(_) => {}
+            RunReply::TerminalInput(_) | RunReply::ResizeTerminal(_) => {}
+            RunReply::ListTerminalCards(cards) => {
+                let open_ids: Vec<String> = cards
+                    .iter()
+                    .filter_map(|c| {
+                        crate::features::cards::terminal::terminal_card_session_id(c)
+                            .map(str::to_string)
+                    })
+                    .collect();
+                self.features.settings.terminal_cards = *cards;
+                self.prune_terminal_card_drafts();
+                for terminal_id in open_ids {
+                    self.open_terminal(&terminal_id);
+                }
+            }
+            RunReply::CreateTerminalCard(card) => {
+                let card_id = card.id.clone();
+                self.receive_terminal_card(*card);
+                self.select_terminal_card(&card_id);
+            }
+            RunReply::StartTerminalCard(card) | RunReply::EndTerminalCard(card) => {
+                self.terminal_card_replied(*card);
+            }
+            RunReply::CloseTerminalCard(_) => {
+                if let RunCommand::CloseTerminalCard { id, .. } = command {
+                    self.forget_terminal_card(id);
+                }
+            }
+            RunReply::HandOverTerminalEnv(card) => {
+                let env_name = match command {
+                    RunCommand::HandOverTerminalEnv { body, .. } => body.name.as_str(),
+                    _ => "",
+                };
+                self.terminal_card_handover_replied(*card, env_name);
+            }
             RunReply::HeartbeatSandbox(_) => self.sandbox_answered(command, SandboxAnswer::Done),
             RunReply::DeleteTerminal(_) => {
                 if let RunCommand::DeleteTerminal { id } = command {
@@ -1153,6 +1186,11 @@ impl AppState {
         }
         if let ApiCommand::Worker(command) = command {
             if self.worker_pair_failed(command, &error.message) {
+                return true;
+            }
+        }
+        if let ApiCommand::Run(command) = command {
+            if self.terminal_card_failed(command, &error.message) {
                 return true;
             }
         }

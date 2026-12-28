@@ -870,6 +870,7 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_unblock",
             "mcp_setup_open",
             "worker_pair_open",
+            "terminal_open",
             "models_get",
             "models_update",
             "models_preset_manage",
@@ -910,7 +911,8 @@ async fn test_mcp_orchestrator_and_task_worker_scopes_and_lifecycle() {
             "task_get_subthread",
             "task_get_source",
             "task_send_subthread",
-            "worker_pair_open"
+            "worker_pair_open",
+            "terminal_open"
         ]
         .into_iter()
         .map(String::from)

@@ -19,6 +19,7 @@ use std::process::Command;
 use uuid::Uuid;
 
 pub const WORKER_TOKEN_ENV: &str = "ROGER_WORKER_TOKEN";
+pub const WORKER_DISABLE_TERMINALS_ENV: &str = "ROGER_WORKER_DISABLE_TERMINALS";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerConfigFile {
@@ -34,8 +35,14 @@ pub struct WorkerConfigFile {
     pub max_heavy_commands: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_dir: Option<PathBuf>,
+    #[serde(default = "default_allow_terminals")]
+    pub allow_terminals: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_root: Option<String>,
+}
+
+fn default_allow_terminals() -> bool {
+    true
 }
 
 fn default_max_tasks() -> u32 {
@@ -264,6 +271,7 @@ fn cmd_init(args: &[String]) -> Result<(), String> {
         max_concurrent_tasks: default_max_tasks(),
         max_heavy_commands: default_max_heavy(),
         source_dir: None,
+        allow_terminals: true,
         projects_root: Some(projects_root_str.clone()),
     };
     save_config(&config_path, &cfg)?;
@@ -452,6 +460,9 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut token_arg: Option<String> = None;
     let mut token_file_arg: Option<PathBuf> = None;
     let mut allow_non_tailscale = false;
+    let mut disable_terminals = env::var(WORKER_DISABLE_TERMINALS_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let mut i = 0;
     while i < args.len() {
@@ -480,6 +491,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 )?))
             }
             "--allow-non-tailscale" => allow_non_tailscale = true,
+            "--disable-terminals" => disable_terminals = true,
             other => return Err(format!("Unknown option '{other}' for worker serve")),
         }
         i += 1;
@@ -544,6 +556,8 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         return Err("Worker token cannot be empty".to_string());
     }
 
+    let allow_terminals =
+        file_cfg.as_ref().map(|c| c.allow_terminals).unwrap_or(true) && !disable_terminals;
     let resolved_config_path = file_cfg.as_ref().map(|_| config_path.clone());
     let projects_root = file_cfg.as_ref().and_then(|c| c.projects_root.clone());
     let server_cfg = WorkerServerConfig {
@@ -558,6 +572,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         register_mock_agent: false,
         update_target: Some(crate::worker::self_update::UpdateTarget::this_program()?),
         source_dir: file_cfg.and_then(|c| c.source_dir),
+        allow_terminals,
         config_path: resolved_config_path,
         projects_root,
     };

@@ -1,6 +1,8 @@
 use super::text::{is_space, non_empty, trim, trim_start};
 use crate::logic::threads::assignments::internal_ticket_id;
-use roger_protocol::{McpSetup, OrchDecision, OrchStandaloneChat, OrchTask, WorkerPairCard};
+use roger_protocol::{
+    McpSetup, OrchDecision, OrchStandaloneChat, OrchTask, TerminalCard, WorkerPairCard,
+};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub enum DeckItemKind<'a> {
     Blocked,
     McpSetup(&'a McpSetup),
     WorkerPair(&'a WorkerPairCard),
+    Terminal(&'a TerminalCard),
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +115,7 @@ impl<'a> DeckItem<'a> {
             DeckItemKind::Blocked => "Blocked",
             DeckItemKind::McpSetup(_) => "MCP setup",
             DeckItemKind::WorkerPair(_) => "Pair worker",
+            DeckItemKind::Terminal(_) => "Terminal",
         }
     }
 
@@ -130,6 +134,10 @@ impl<'a> DeckItem<'a> {
                 let name = non_empty(Some(trim(&card.name))).unwrap_or("worker");
                 return format!("Pair worker: {name}");
             }
+            DeckItemKind::Terminal(card) => {
+                let name = non_empty(Some(trim(&card.machine_name))).unwrap_or("local");
+                return format!("Terminal: {name}");
+            }
             _ => self.task.map_or(self.label(), |task| task.title.as_str()),
         }
         .to_string()
@@ -145,6 +153,7 @@ impl<'a> DeckItem<'a> {
             | DeckItemKind::Results
             | DeckItemKind::McpSetup(_)
             | DeckItemKind::WorkerPair(_)
+            | DeckItemKind::Terminal(_)
             | DeckItemKind::Chat { .. } => DeckCardTone::Accent,
             DeckItemKind::Blocked => DeckCardTone::Muted,
         }
@@ -220,6 +229,12 @@ impl<'a> DeckItem<'a> {
             DeckItemKind::WorkerPair(card) => DeckCardPopup {
                 title: non_empty(Some(trim(&card.name)))
                     .unwrap_or("Pair worker")
+                    .to_string(),
+                meta: step,
+            },
+            DeckItemKind::Terminal(card) => DeckCardPopup {
+                title: non_empty(Some(trim(&card.machine_name)))
+                    .unwrap_or("Terminal")
                     .to_string(),
                 meta: step,
             },

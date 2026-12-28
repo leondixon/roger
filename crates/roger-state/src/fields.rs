@@ -16,6 +16,8 @@ const FILES: &str = "files:";
 const SLACK_REPLY: &str = "slack-reply:";
 const PROPOSAL_TITLE: &str = "proposal-title:";
 const PROPOSAL_PROMPT: &str = "proposal-prompt:";
+const TERMINAL_ENV_NAME: &str = "terminal-env-name:";
+const TERMINAL_ENV_VALUE: &str = "terminal-env-value:";
 
 pub fn note_field(decision_id: &str) -> String {
     format!("{NOTE}{decision_id}")
@@ -57,6 +59,22 @@ pub fn proposal_prompt_field(proposal_id: &str) -> String {
     format!("{PROPOSAL_PROMPT}{proposal_id}")
 }
 
+pub fn terminal_env_name_field(card_id: &str) -> String {
+    format!("{TERMINAL_ENV_NAME}{card_id}")
+}
+
+pub fn terminal_env_value_field(card_id: &str) -> String {
+    format!("{TERMINAL_ENV_VALUE}{card_id}")
+}
+
+pub(crate) fn parse_terminal_env_name_field(id: &str) -> Option<&str> {
+    id.strip_prefix(TERMINAL_ENV_NAME)
+}
+
+pub(crate) fn parse_terminal_env_value_field(id: &str) -> Option<&str> {
+    id.strip_prefix(TERMINAL_ENV_VALUE)
+}
+
 impl AppState {
     pub fn field_text(&self, id: &str) -> &str {
         let fields = &self.features.shell.fields;
@@ -92,6 +110,8 @@ impl AppState {
                 } else if let Some(target) = id.strip_prefix(CHAT) {
                     let drafts = &self.features.chats.drafts;
                     drafts.get(target).map_or("", String::as_str)
+                } else if let Some(value) = self.terminal_field_value(id) {
+                    value
                 } else {
                     self.field_text(id)
                 }
@@ -130,6 +150,9 @@ impl AppState {
             return None;
         }
         if self.type_in_worker_pair_field(id, text.clone()) {
+            return None;
+        }
+        if self.type_in_terminal_card_field(id, text.clone()) {
             return None;
         }
         if let Some(field) = id.strip_prefix(PROJECT_FIELD) {

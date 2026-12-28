@@ -327,6 +327,7 @@ impl OrchestratorCoordinator {
             | OrchEvent::PlanExplainerStatus { .. }
             | OrchEvent::McpSetupUpdated { .. }
             | OrchEvent::WorkerPairCardUpdated { .. }
+            | OrchEvent::TerminalCardUpdated { .. }
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. }

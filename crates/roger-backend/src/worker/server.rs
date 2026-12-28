@@ -16,13 +16,15 @@ use crate::worker::git_sync;
 use crate::worker::github_tokens;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
 use crate::worker::protocol::{
-    CheckoutState, HubToWorkerFrame, LoadStage, OriginSync, RemoteTurnDispatch,
-    WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp,
-    WorkerConfigSyncBundle, WorkerHeartbeat, WorkerNodeStatus, WorkerProbeResponse,
-    WorkerPushBranchReq, WorkerRepoSyncReq, WorkerSeedOriginReq, WorkerSetProjectsRootReq,
-    WorkerSetRepoPathReq, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
+    validate_runtime_env_name, CheckoutState, HubToWorkerFrame, LoadStage, OriginSync,
+    RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq,
+    WorkerCheckoutResp, WorkerConfigSyncBundle, WorkerCreateTerminalReq, WorkerHeartbeat,
+    WorkerNodeStatus, WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq,
+    WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSetRepoPathReq, WorkerSetRuntimeEnvReq,
+    WorkerSetRuntimeEnvResp, WorkerTelemetry, WorkerToHubFrame, WorkerUpdateFromGitReq,
     WorkerUpdateFromGitResp, TURN_OUTCOME_PAUSED_FOR_LOAD, WORKER_PROTOCOL_VERSION,
 };
+use crate::worker::terminals::WorkerTerminalManager;
 use crate::workspace::git_diff::capture_worktree_diff;
 use axum::{
     body::Bytes,
@@ -33,7 +35,7 @@ use axum::{
     http::{header, HeaderValue, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use crate::worker::self_update::{self, UpdateTarget};
@@ -90,6 +92,7 @@ pub struct WorkerServerConfig {
     pub register_mock_agent: bool,
     pub update_target: Option<UpdateTarget>,
     pub source_dir: Option<PathBuf>,
+    pub allow_terminals: bool,
     pub config_path: Option<PathBuf>,
     pub projects_root: Option<String>,
 }
@@ -140,6 +143,8 @@ pub struct WorkerServerState {
     pub compute: Arc<ComputeMonitor>,
     pub mcp_proxy: WorkerMcpProxy,
     pub proxy_port: u16,
+    pub allow_terminals: bool,
+    pub terminals: WorkerTerminalManager,
     update_target: Option<UpdateTarget>,
     source_dir: Option<PathBuf>,
     config_path: Option<PathBuf>,
@@ -217,6 +222,8 @@ impl WorkerServerState {
             compute,
             mcp_proxy,
             proxy_port,
+            allow_terminals: cfg.allow_terminals,
+            terminals: WorkerTerminalManager::new(),
             update_target: cfg.update_target,
             source_dir: cfg.source_dir,
             config_path: cfg.config_path,
@@ -703,6 +710,7 @@ impl WorkerServerState {
             cached_project_ids,
             supports_browser_capture: roger_integrations::external::is_browser_capture_available(),
             supports_projectless_tasks: true,
+            supports_terminal: self.allow_terminals,
             worker_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             hostname: Some(hostname),
             os: Some(std::env::consts::OS.to_string()),
@@ -747,6 +755,7 @@ impl WorkerServerState {
             active_slots,
             max_slots: WORKER_SAFETY_CAP_TURNS,
             active_task_ids,
+            open_terminals: self.terminals.open_count(),
             load: Some(snap.load),
         };
 
@@ -885,6 +894,13 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
         )
         .route("/worker/tasks/{task_id}/media", get(task_media_handler))
         .route("/worker/config/sync", post(config_sync_handler))
+        .route("/worker/terminals", post(create_terminal_handler))
+        .route(
+            "/worker/terminals/{id}/stream",
+            get(terminal_stream_ws_handler),
+        )
+        .route("/worker/terminals/{id}", delete(delete_terminal_handler))
+        .route("/worker/env", post(set_runtime_env_handler))
         .route(
             "/worker/update",
             post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
@@ -935,6 +951,7 @@ async fn probe_handler(State(state): State<WorkerServerState>) -> impl IntoRespo
 
 fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
     let active_tasks = state.active_tasks.clone();
+    let terminals = state.terminals.clone();
     let ws_outbound = state.ws_outbound.clone();
     let ws_shutdown = state.ws_shutdown.clone();
     let ws_session_closed = state.ws_session_closed.clone();
@@ -943,7 +960,7 @@ fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let running = active_tasks.lock().await;
-            if running.is_empty() {
+            if running.is_empty() && !terminals.has_open_terminals() {
                 let notified = ws_session_closed.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -957,6 +974,94 @@ fn spawn_graceful_restart(state: &WorkerServerState, target: UpdateTarget) {
             }
         }
     });
+}
+
+async fn create_terminal_handler(
+    State(state): State<WorkerServerState>,
+    Json(req): Json<WorkerCreateTerminalReq>,
+) -> Response {
+    if !state.allow_terminals {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Interactive terminals are disabled on this worker." })),
+        )
+            .into_response();
+    }
+    match state.terminals.create_session(req).await {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => (
+            err.status_code(),
+            Json(json!({ "error": err.message() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn terminal_stream_ws_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(id): AxumPath<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !state.allow_terminals {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Interactive terminals are disabled on this worker." })),
+        )
+            .into_response();
+    }
+    if !state.terminals.exists(&id) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Terminal session not found." })),
+        )
+            .into_response();
+    }
+    ws.on_upgrade(move |socket| async move {
+        state.terminals.handle_ws_stream(id, socket).await;
+    })
+}
+
+async fn delete_terminal_handler(
+    State(state): State<WorkerServerState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !state.allow_terminals {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Interactive terminals are disabled on this worker." })),
+        )
+            .into_response();
+    }
+    if state.terminals.delete_session(&id).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Terminal session not found." })),
+        )
+            .into_response()
+    }
+}
+
+async fn set_runtime_env_handler(
+    State(state): State<WorkerServerState>,
+    Json(req): Json<WorkerSetRuntimeEnvReq>,
+) -> Response {
+    if !state.allow_terminals {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Interactive terminals are disabled on this worker." })),
+        )
+            .into_response();
+    }
+    let name = match validate_runtime_env_name(&req.name) {
+        Ok(n) => n,
+        Err(err) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response();
+        }
+    };
+    state.acp_manager.set_runtime_env(name.clone(), req.value);
+    Json(WorkerSetRuntimeEnvResp { ok: true, name }).into_response()
 }
 
 async fn update_handler(
@@ -977,6 +1082,12 @@ async fn update_handler(
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
+        );
+    }
+    if state.terminals.has_open_terminals() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "An interactive terminal is open on this worker.".into(),
         );
     }
     let build = headers
@@ -1019,6 +1130,12 @@ async fn update_from_git_handler(
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
+        );
+    }
+    if state.terminals.has_open_terminals() {
+        return refuse(
+            StatusCode::CONFLICT,
+            "An interactive terminal is open on this worker.".into(),
         );
     }
     let payload = req.map(|Json(v)| v).unwrap_or_default();
@@ -2685,9 +2802,11 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     state.trigger_agent_caps_refresh();
     let proxy_port = state.proxy_port;
     let active_tasks = state.active_tasks.clone();
+    let terminals = state.terminals.clone();
     // why: a held lock means a task is starting or ending right now.
     let _keep_awake = crate::runtime::keep_awake::spawn_keep_awake(move || {
         active_tasks.try_lock().map_or(true, |tasks| !tasks.is_empty())
+            || terminals.has_open_terminals()
     });
     let ws_shutdown = state.ws_shutdown.clone();
     let app = build_worker_router(state);
@@ -2725,6 +2844,7 @@ pub async fn spawn_worker_with_state_for_test(
         register_mock_agent,
         update_target: None,
         source_dir: None,
+        allow_terminals: true,
         config_path: None,
         projects_root: None,
     };
@@ -2771,6 +2891,7 @@ pub async fn spawn_updatable_worker_for_test(
         register_mock_agent,
         update_target,
         source_dir: None,
+        allow_terminals: true,
         config_path: None,
         projects_root: None,
     };
@@ -2981,6 +3102,7 @@ mod tests {
             register_mock_agent: false,
             update_target: None,
             source_dir: None,
+            allow_terminals: true,
             config_path: None,
             projects_root: None,
         }

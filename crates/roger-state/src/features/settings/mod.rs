@@ -31,8 +31,9 @@ use roger_protocol::{
     AgentUpdateOutcome, AgentUpdatesStatusResponse, AntigravityUsageResponse, DiscoveredMcpServer,
     ExternalIntegrationsStatus, IntegrationCheck, IntegrationsModelsResponse,
     IntegrationsStatusResponse, McpCommand, McpSetup, McpSignInSnapshot, OrchRoutingFeedback,
-    ProviderLimitsStatus, SettingsCommand, TaskCommand, WorkerCommand, WorkerGithubTokenView,
-    WorkerPairCard, WorkerSyncOutcome, WorkspaceTrust,
+    ProviderLimitsStatus, RunCommand, SettingsCommand, TaskCommand, TerminalCard,
+    TerminalCardStatus, WorkerCommand, WorkerGithubTokenView, WorkerPairCard, WorkerSyncOutcome,
+    WorkspaceTrust,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,6 +60,7 @@ pub struct SettingsState {
     pub mcp_sign_ins: McpSignInSnapshot,
     pub mcp_setups: Vec<McpSetup>,
     pub worker_pair_cards: Vec<WorkerPairCard>,
+    pub terminal_cards: Vec<TerminalCard>,
     pub discovered_mcp_servers: Vec<DiscoveredMcpServer>,
     pub sign_in_url: Option<String>,
     pub routing_feedback: Vec<OrchRoutingFeedback>,
@@ -459,6 +461,67 @@ impl AppState {
         let cards = &mut self.features.settings.worker_pair_cards;
         cards.retain(|card| card.id != id);
         self.forget_worker_pair_draft(id);
+    }
+
+    pub(crate) fn receive_terminal_card(&mut self, card: TerminalCard) {
+        let previous_terminal = self
+            .terminal_card(&card.id)
+            .and_then(crate::features::cards::terminal::terminal_card_session_id)
+            .map(str::to_string);
+        let next_terminal = crate::features::cards::terminal::terminal_card_session_id(&card)
+            .map(str::to_string);
+        let ended = matches!(card.state, TerminalCardStatus::Ended { .. });
+        let card_id = card.id.clone();
+        upsert_by_id(&mut self.features.settings.terminal_cards, card, |c| &c.id);
+        self.clear_terminal_card_busy(&card_id);
+        match (previous_terminal, next_terminal) {
+            (Some(old_id), Some(new_id)) => {
+                if old_id != new_id {
+                    self.forget_terminal(&old_id);
+                }
+                self.open_terminal(&new_id);
+                if self
+                    .features
+                    .terminal
+                    .sessions
+                    .get(&new_id)
+                    .is_some_and(|s| !s.loaded)
+                    && !self.is_loading(RunCommand::TerminalBuffer { id: new_id.clone() })
+                {
+                    self.enqueue(RunCommand::TerminalBuffer { id: new_id });
+                }
+            }
+            (None, Some(new_id)) => {
+                self.open_terminal(&new_id);
+                if self
+                    .features
+                    .terminal
+                    .sessions
+                    .get(&new_id)
+                    .is_some_and(|s| !s.loaded)
+                    && !self.is_loading(RunCommand::TerminalBuffer { id: new_id.clone() })
+                {
+                    self.enqueue(RunCommand::TerminalBuffer { id: new_id });
+                }
+            }
+            (Some(old_id), None) if ended => {
+                self.forget_terminal(&old_id);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn forget_terminal_card(&mut self, id: &str) {
+        let old_terminal = self
+            .terminal_card(id)
+            .and_then(crate::features::cards::terminal::terminal_card_session_id)
+            .map(str::to_string);
+        let cards = &mut self.features.settings.terminal_cards;
+        cards.retain(|card| card.id != id);
+        self.forget_terminal_card_draft(id);
+        if let Some(terminal_id) = old_terminal {
+            self.forget_terminal(&terminal_id);
+        }
     }
 
     pub(crate) fn poll_settings(&mut self) {

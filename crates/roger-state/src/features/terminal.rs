@@ -1,9 +1,8 @@
 use crate::{AppState, BackendEffect};
 use base64::Engine;
 use roger_core::{
-    CursorKind, FrameOutput, ImeEvent, InputEvent, InspectorAction, KeyCode, Modifiers,
-    NativeAction, Point, PointerButton, Size, TerminalAction, TextMeasurer, ThemeMode, UiAction,
-    UiCommand,
+    FrameOutput, ImeEvent, InputEvent, InspectorAction, KeyCode, Modifiers, NativeAction, Point,
+    PointerButton, Size, TerminalAction, TextMeasurer, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::editor::EditCommand;
 use roger_kit::terminal::{CellSize, TermKey, Terminal};
@@ -120,8 +119,7 @@ impl TerminalSession {
         let screen = term
             .view(self.focused)
             .with_label("Interactive terminal")
-            .with_value(text)
-            .with_cursor(CursorKind::Text);
+            .with_value(text);
         self.screen = Some(Arc::new(screen));
         self.dirty = false;
     }
@@ -159,6 +157,7 @@ impl TerminalSession {
 pub struct TerminalState {
     pub sessions: HashMap<String, TerminalSession>,
     pub(crate) pressed: Option<String>,
+    hovered: Option<String>,
     last_click: Option<(f64, Point, u32)>,
 }
 
@@ -244,6 +243,17 @@ impl AppState {
                 time,
                 modifiers,
             } => {
+                if modifiers.cmd {
+                    if let Some(url) = self
+                        .features
+                        .terminal
+                        .sessions
+                        .get(&id)
+                        .and_then(|session| session.with(|term| term.link_at(at)).flatten())
+                    {
+                        return Some(BackendEffect::Native(NativeAction::OpenExternal(url)));
+                    }
+                }
                 let clicks = match self.features.terminal.last_click {
                     Some((before, point, count))
                         if time - before <= DOUBLE_CLICK_SECS
@@ -289,6 +299,31 @@ impl AppState {
                 self.features.terminal.sessions.get_mut(&id)?.mounted = false;
                 None
             }
+            TerminalAction::PointerMove { id, at, modifiers } => {
+                let prev = self.features.terminal.hovered.replace(id.clone());
+                if let Some(prev_id) = prev.filter(|prev_id| prev_id != &id) {
+                    if let Some(prev_session) = self.features.terminal.sessions.get_mut(&prev_id) {
+                        if prev_session.with(|term| term.set_hover(None, false)) == Some(true) {
+                            prev_session.dirty = true;
+                        }
+                    }
+                }
+                let session = self.features.terminal.sessions.get_mut(&id)?;
+                if session.with(|term| term.set_hover(Some(at), modifiers.cmd)) == Some(true) {
+                    session.dirty = true;
+                }
+                None
+            }
+            TerminalAction::PointerLeave(id) => {
+                if self.features.terminal.hovered.as_deref() == Some(id.as_str()) {
+                    self.features.terminal.hovered = None;
+                }
+                let session = self.features.terminal.sessions.get_mut(&id)?;
+                if session.with(|term| term.set_hover(None, false)) == Some(true) {
+                    session.dirty = true;
+                }
+                None
+            }
         }
     }
 
@@ -304,6 +339,9 @@ impl AppState {
     }
 
     pub(crate) fn forget_terminal(&mut self, id: &str) {
+        if self.features.terminal.hovered.as_deref() == Some(id) {
+            self.features.terminal.hovered = None;
+        }
         self.features.terminal.sessions.remove(id);
     }
 
@@ -545,12 +583,27 @@ impl AppState {
                 }))
             }
             InputEvent::PointerMove(point) => {
-                let (id, at) = self.pressed_at(frame, *point)?;
-                Some(TerminalRoute::shared(TerminalAction::PointerDrag {
-                    id,
-                    at,
-                    modifiers: Modifiers::default(),
-                }))
+                if self.features.terminal.pressed.is_some() {
+                    let (id, at) = self.pressed_at(frame, *point)?;
+                    return Some(TerminalRoute::shared(TerminalAction::PointerDrag {
+                        id,
+                        at,
+                        modifiers: Modifiers::default(),
+                    }));
+                }
+                if let Some((id, at)) = self.terminal_under(frame, *point) {
+                    return Some(TerminalRoute::shared(TerminalAction::PointerMove {
+                        id: id.to_string(),
+                        at,
+                        modifiers: Modifiers::default(),
+                    }));
+                }
+                let id = self.features.terminal.hovered.clone()?;
+                Some(TerminalRoute::shared(TerminalAction::PointerLeave(id)))
+            }
+            InputEvent::PointerLeave => {
+                let id = self.features.terminal.hovered.clone()?;
+                Some(TerminalRoute::shared(TerminalAction::PointerLeave(id)))
             }
             InputEvent::PointerUp {
                 point,

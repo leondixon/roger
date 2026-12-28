@@ -20,12 +20,14 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
 
-const MAX_SCROLLBACK_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_SCROLLBACK_BYTES: usize = 256 * 1024;
+const PTY_BATCH_WINDOW: Duration = Duration::from_millis(16);
+const PTY_BATCH_MAX_BYTES: usize = 16 * 1024;
 const DEFAULT_COLS: u16 = 80;
 const DEFAULT_ROWS: u16 = 24;
 const SCRIPT_PATH_MARKER: &str = "__ROGER_SCRIPT_PATH__";
 const SCRIPT_PATH_TIMEOUT: Duration = Duration::from_secs(10);
-const PROMPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const PROMPT_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 static SCRIPT_SEARCH_PATH: OnceCell<OsString> = OnceCell::const_new();
 
@@ -194,7 +196,7 @@ pub fn extract_runnable_command(raw: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .map(|s| s.trim().to_string())
@@ -208,7 +210,7 @@ fn default_shell() -> String {
         })
 }
 
-fn resolve_cwd(requested: Option<&str>) -> String {
+pub(crate) fn resolve_cwd(requested: Option<&str>) -> String {
     if let Some(dir) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         if Path::new(dir).is_dir() {
             return dir.to_string();
@@ -229,7 +231,7 @@ fn set_cloexec(fd: RawFd) {
     }
 }
 
-fn set_pty_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), String> {
+pub(crate) fn set_pty_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), String> {
     let ws = libc::winsize {
         ws_row: rows.max(2),
         ws_col: cols.max(10),
@@ -249,7 +251,7 @@ fn set_pty_size(fd: RawFd, cols: u16, rows: u16) -> Result<(), String> {
 
 // zsh, bash and fish clear ICANON only once their line editor starts reading at the prompt. Output
 // or a timer can't tell: prompt themes can draw a prompt before startup files finish.
-fn pty_left_canonical_mode(master_fd: RawFd) -> bool {
+pub(crate) fn pty_left_canonical_mode(master_fd: RawFd) -> bool {
     let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
     // SAFETY: `termios` is initialized by `tcgetattr` whenever it returns 0 before `assume_init` is called.
     unsafe {
@@ -376,7 +378,7 @@ fn spawn_pty_process(
     Ok((master_fd, read_fd, child))
 }
 
-fn spawn_pty_shell(
+pub(crate) fn spawn_pty_shell(
     cwd: &str,
     cols: u16,
     rows: u16,
@@ -386,8 +388,135 @@ fn spawn_pty_shell(
     if shell.ends_with("zsh") || shell.ends_with("bash") {
         cmd.arg("-l");
     }
-    cmd.current_dir(cwd).env_remove(BACKEND_AUTH_TOKEN_ENV);
+    cmd.current_dir(cwd)
+        .env_remove(BACKEND_AUTH_TOKEN_ENV)
+        .env_remove("ROGER_AUTH_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env_remove("ROGER_WORKER_TOKEN");
     spawn_pty_process(cmd, cols, rows, &format!("shell {shell}"))
+}
+
+pub(crate) fn run_pty_batch_reader(mut read_file: File, mut on_batch: impl FnMut(&[u8])) {
+    let mut buf = [0u8; 4096];
+    let mut pending = Vec::with_capacity(PTY_BATCH_MAX_BYTES);
+    let fd = read_file.as_raw_fd();
+
+    loop {
+        if pending.is_empty() {
+            match read_file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    pending.extend_from_slice(&buf[..n]);
+                    if pending.len() >= PTY_BATCH_MAX_BYTES {
+                        on_batch(&pending);
+                        pending.clear();
+                        continue;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+
+        let deadline = std::time::Instant::now() + PTY_BATCH_WINDOW;
+        let mut eof = false;
+        while pending.len() < PTY_BATCH_MAX_BYTES {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let timeout_ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` points to a single valid `libc::pollfd` for the duration of `poll`.
+            let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+            if rc < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                eof = true;
+                break;
+            }
+            if rc == 0 {
+                break;
+            }
+            let max_read = buf.len().min(PTY_BATCH_MAX_BYTES - pending.len());
+            match read_file.read(&mut buf[..max_read]) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(n) => pending.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    eof = true;
+                    break;
+                }
+            }
+        }
+
+        if !pending.is_empty() {
+            on_batch(&pending);
+            pending.clear();
+        }
+        if eof {
+            break;
+        }
+    }
+
+    if !pending.is_empty() {
+        on_batch(&pending);
+    }
+}
+
+pub(crate) async fn terminate_pid_tree(pid: libc::pid_t, is_exited: impl Fn() -> bool) {
+    let snapshot = crate::runtime::process_tree::snapshot_descendants(&[pid as u32]).await;
+    // SAFETY: `pid > 0` is the session leader's PID from `setsid`; signaling `-pid` targets only its process group.
+    unsafe {
+        libc::kill(-pid, libc::SIGINT);
+    }
+    let int_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+    while tokio::time::Instant::now() < int_deadline {
+        let exited = is_exited();
+        // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
+        let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
+        if exited && group_gone {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
+    let group_alive = unsafe { libc::kill(-pid, 0) == 0 };
+    if group_alive {
+        // SAFETY: `pid > 0` is the spawned child/process group leader being terminated.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+            libc::kill(pid, libc::SIGTERM);
+        }
+        let term_deadline = tokio::time::Instant::now() + Duration::from_millis(1750);
+        while tokio::time::Instant::now() < term_deadline {
+            let exited = is_exited();
+            // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
+            let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
+            if exited && group_gone {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
+    if unsafe { libc::kill(-pid, 0) == 0 } {
+        // SAFETY: `pid > 0` is the spawned child/process group leader being force-killed after SIGTERM grace.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    snapshot.terminate().await;
 }
 
 fn spawn_pty_command(
@@ -406,7 +535,9 @@ fn spawn_pty_command(
         .arg(command)
         .current_dir(cwd)
         .env_remove(BACKEND_AUTH_TOKEN_ENV)
-        .env_remove("ROGER_SESSION_TOKEN");
+        .env_remove("ROGER_AUTH_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env_remove("ROGER_WORKER_TOKEN");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -444,6 +575,9 @@ async fn read_login_shell_path() -> Result<OsString, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .env_remove(BACKEND_AUTH_TOKEN_ENV)
+        .env_remove("ROGER_AUTH_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env_remove("ROGER_WORKER_TOKEN")
         .kill_on_drop(true);
     let mut child = cmd
         .spawn()
@@ -508,7 +642,10 @@ fn script_command(
         .arg(script_path)
         .current_dir(cwd)
         .env("PATH", search_path)
-        .env_remove(BACKEND_AUTH_TOKEN_ENV);
+        .env_remove(BACKEND_AUTH_TOKEN_ENV)
+        .env_remove("ROGER_AUTH_TOKEN")
+        .env_remove("ROGER_SESSION_TOKEN")
+        .env_remove("ROGER_WORKER_TOKEN");
     cmd
 }
 
@@ -550,7 +687,7 @@ impl TerminalManager {
         // SAFETY: `master_fd` and `read_fd` are distinct, uniquely owned open fds returned by `spawn_pty_shell`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
         // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_shell`.
-        let mut read_file = unsafe { File::from_raw_fd(read_fd) };
+        let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
         let display_command = runnable_cmd
@@ -589,33 +726,20 @@ impl TerminalManager {
         std::thread::Builder::new()
             .name(format!("pty-read-{}", &reader_id[..8]))
             .spawn(move || {
-                let mut buf = [0u8; 4096];
-                loop {
-                    match read_file.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let chunk = &buf[..n];
-                            if let Ok(mut guard) = reader_inner.lock() {
-                                guard.scrollback.extend_from_slice(chunk);
-                                if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                                    let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                                    guard.scrollback.drain(0..excess);
-                                }
-                            }
-                            let data_b64 = STANDARD.encode(chunk);
-                            reader_events.publish(ServerEvent::TerminalOutput {
-                                id: reader_id.clone(),
-                                data_b64,
-                            });
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::Interrupted {
-                                continue;
-                            }
-                            break;
+                run_pty_batch_reader(read_file, |chunk| {
+                    if let Ok(mut guard) = reader_inner.lock() {
+                        guard.scrollback.extend_from_slice(chunk);
+                        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+                            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+                            guard.scrollback.drain(0..excess);
                         }
                     }
-                }
+                    let data_b64 = STANDARD.encode(chunk);
+                    reader_events.publish(ServerEvent::TerminalOutput {
+                        id: reader_id.clone(),
+                        data_b64,
+                    });
+                });
 
                 let exit_code = child.wait().ok().map(|s| {
                     s.code()
@@ -727,7 +851,7 @@ impl TerminalManager {
         // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_script`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
         // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_script`.
-        let mut read_file = unsafe { File::from_raw_fd(read_fd) };
+        let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
         let info = TerminalSessionInfo {
@@ -759,33 +883,20 @@ impl TerminalManager {
         std::thread::Builder::new()
             .name(format!("pty-script-{}", &reader_id[..8]))
             .spawn(move || {
-                let mut buf = [0u8; 4096];
-                loop {
-                    match read_file.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let chunk = &buf[..n];
-                            if let Ok(mut guard) = reader_inner.lock() {
-                                guard.scrollback.extend_from_slice(chunk);
-                                if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                                    let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                                    guard.scrollback.drain(0..excess);
-                                }
-                            }
-                            let data_b64 = STANDARD.encode(chunk);
-                            reader_events.publish(ServerEvent::TerminalOutput {
-                                id: reader_id.clone(),
-                                data_b64,
-                            });
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::Interrupted {
-                                continue;
-                            }
-                            break;
+                run_pty_batch_reader(read_file, |chunk| {
+                    if let Ok(mut guard) = reader_inner.lock() {
+                        guard.scrollback.extend_from_slice(chunk);
+                        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+                            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+                            guard.scrollback.drain(0..excess);
                         }
                     }
-                }
+                    let data_b64 = STANDARD.encode(chunk);
+                    reader_events.publish(ServerEvent::TerminalOutput {
+                        id: reader_id.clone(),
+                        data_b64,
+                    });
+                });
 
                 let exit_code = child.wait().ok().map(|s| {
                     s.code()
@@ -825,7 +936,7 @@ impl TerminalManager {
         // SAFETY: `master_fd` is a uniquely owned open fd returned by `spawn_pty_command`.
         let write_file = unsafe { File::from_raw_fd(master_fd) };
         // SAFETY: `read_fd` is a distinct, uniquely owned open fd returned by `spawn_pty_command`.
-        let mut read_file = unsafe { File::from_raw_fd(read_fd) };
+        let read_file = unsafe { File::from_raw_fd(read_fd) };
 
         let id = Uuid::new_v4().to_string();
         let info = TerminalSessionInfo {
@@ -859,36 +970,23 @@ impl TerminalManager {
         std::thread::Builder::new()
             .name(format!("pty-cmd-{}", &reader_id[..8]))
             .spawn(move || {
-                let mut buf = [0u8; 4096];
-                loop {
-                    match read_file.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            let chunk = &buf[..n];
-                            if let Ok(mut guard) = reader_inner.lock() {
-                                guard.scrollback.extend_from_slice(chunk);
-                                if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
-                                    let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
-                                    guard.scrollback.drain(0..excess);
-                                }
-                            }
-                            let data_b64 = STANDARD.encode(chunk);
-                            reader_events.publish(ServerEvent::TerminalOutput {
-                                id: reader_id.clone(),
-                                data_b64,
-                            });
-                            if let Some(ref cb) = on_output {
-                                cb(chunk);
-                            }
-                        }
-                        Err(e) => {
-                            if e.kind() == std::io::ErrorKind::Interrupted {
-                                continue;
-                            }
-                            break;
+                run_pty_batch_reader(read_file, |chunk| {
+                    if let Ok(mut guard) = reader_inner.lock() {
+                        guard.scrollback.extend_from_slice(chunk);
+                        if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
+                            let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
+                            guard.scrollback.drain(0..excess);
                         }
                     }
-                }
+                    let data_b64 = STANDARD.encode(chunk);
+                    reader_events.publish(ServerEvent::TerminalOutput {
+                        id: reader_id.clone(),
+                        data_b64,
+                    });
+                    if let Some(ref cb) = on_output {
+                        cb(chunk);
+                    }
+                });
 
                 let exit_code = child.wait().ok().map(|s| {
                     s.code()
@@ -1005,58 +1103,13 @@ impl TerminalManager {
         };
 
         if pid > 0 && was_running {
-            let snapshot =
-                crate::runtime::process_tree::snapshot_descendants(&[pid as u32]).await;
-            // SAFETY: `pid > 0` is the session leader's PID from `setsid`; signaling `-pid` targets only its process group.
-            unsafe {
-                libc::kill(-pid, libc::SIGINT);
-            }
-            let int_deadline = tokio::time::Instant::now() + Duration::from_millis(250);
-            while tokio::time::Instant::now() < int_deadline {
-                let exited = session
+            terminate_pid_tree(pid, || {
+                session
                     .lock()
                     .ok()
-                    .is_some_and(|g| g.info.status != "running");
-                // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
-                let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
-                if exited && group_gone {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-
-            // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
-            let group_alive = unsafe { libc::kill(-pid, 0) == 0 };
-            if group_alive {
-                // SAFETY: `pid > 0` is the spawned child/process group leader being terminated.
-                unsafe {
-                    libc::kill(-pid, libc::SIGTERM);
-                    libc::kill(pid, libc::SIGTERM);
-                }
-                let term_deadline = tokio::time::Instant::now() + Duration::from_millis(1750);
-                while tokio::time::Instant::now() < term_deadline {
-                    let exited = session
-                        .lock()
-                        .ok()
-                        .is_some_and(|g| g.info.status != "running");
-                    // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
-                    let group_gone = unsafe { libc::kill(-pid, 0) != 0 };
-                    if exited && group_gone {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-            }
-
-            // SAFETY: `kill(-pid, 0)` only probes whether the child's process group still exists.
-            if unsafe { libc::kill(-pid, 0) == 0 } {
-                // SAFETY: `pid > 0` is the spawned child/process group leader being force-killed after SIGTERM grace.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
-                }
-            }
-            snapshot.terminate().await;
+                    .is_some_and(|g| g.info.status != "running")
+            })
+            .await;
         }
 
         if let Some(p) = temp_to_remove {

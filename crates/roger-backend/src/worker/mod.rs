@@ -9,3 +9,4 @@ pub mod protocol;
 pub mod self_update;
 pub mod server;
 pub mod systemd;
+pub mod terminals;

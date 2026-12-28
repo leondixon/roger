@@ -735,6 +735,7 @@ fn to_protocol_capabilities(caps: WorkerCapabilities) -> ProtoWorkerCapabilities
         cached_project_ids: caps.cached_project_ids,
         supports_browser_capture: caps.supports_browser_capture,
         supports_projectless_tasks: caps.supports_projectless_tasks,
+        supports_terminal: caps.supports_terminal,
         worker_version: caps.worker_version,
         hostname: caps.hostname,
         os: caps.os,
@@ -771,6 +772,7 @@ fn to_protocol_telemetry(telemetry: WorkerTelemetry) -> ProtoWorkerTelemetry {
         active_slots: telemetry.active_slots,
         max_slots: telemetry.max_slots,
         active_task_ids: telemetry.active_task_ids,
+        open_terminals: telemetry.open_terminals,
         load: telemetry.load,
     }
 }
