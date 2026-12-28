@@ -1,3 +1,4 @@
+use super::engine_setup::needs_setup;
 use super::redaction::redact;
 use super::text::{
     collapse_whitespace, contains_any_word, contains_ignore_case, is_word_byte, non_empty,
@@ -453,6 +454,7 @@ impl ErrorReporter {
         let message = clean(&signal.message, MESSAGE_MAX);
         self.forget_expired(now_ms);
         if message.is_empty()
+            || needs_setup(&message)
             || (source.is_suppressible() && self.is_suppressed_text(&message, now_ms))
         {
             return None;

@@ -17,6 +17,7 @@ use crate::coordination::orchestrator::OrchEvent;
 use crate::workspace::attachments::write_attachment;
 use crate::app::AppState;
 use crate::models::Attachment;
+use crate::runtime::engine_errors::OPEN_SETUP_SUFFIX;
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, State},
@@ -179,7 +180,9 @@ async fn handle_report(state: AppState, report: ErrorReport) -> Result<ReportRes
     {
         return answer(Outcome::Disabled, None);
     }
-    if came_from_fix_thread(&state, &report).map_err(internal)? {
+    if came_from_fix_thread(&state, &report).map_err(internal)?
+        || report.message.trim().ends_with(OPEN_SETUP_SUFFIX)
+    {
         return answer(Outcome::Ignored, None);
     }
 

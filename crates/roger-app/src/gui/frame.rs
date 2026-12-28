@@ -995,4 +995,96 @@ mod tests {
 
         assert_eq!(inline_errors(&tree), vec!["Agent exited".to_string()]);
     }
+
+    #[test]
+    fn setup_failure_alerts_are_not_reported_for_autofix() {
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+        let drain_reports = |state: &mut roger_state::AppState| -> Vec<String> {
+            state.now_ms += 2_000;
+            state.send_error_reports(Vec::new);
+            state
+                .take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    roger_state::BackendEffect::Api(cmd) => match *cmd {
+                        roger_protocol::ApiCommand::Settings(
+                            roger_protocol::SettingsCommand::ReportError { report },
+                        ) => Some(report.message),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+        state.dev_backend_status.enabled = true;
+        state.now_ms = 1_000_000;
+        state.projects = vec![roger_protocol::Project {
+            id: "p1".into(),
+            name: "Orchard".into(),
+            ticket_prefix: "ORC".into(),
+            ..Default::default()
+        }];
+        state.tasks = vec![roger_protocol::OrchTask {
+            id: "otask_1".into(),
+            ticket_number: 1,
+            title: "Sync worker repos".into(),
+            status: roger_protocol::OrchTaskStatus::Failed,
+            project_id: Some("p1".into()),
+            error: Some("Claude Code is signed out. Open setup to fix it.".into()),
+            ..Default::default()
+        }];
+        state.apply_action(roger_core::UiAction::SetCanvasMode(CanvasMode::Cards));
+
+        let card_frame = render(&state);
+        let card_banner = card_frame.ui_tree.find_by_test_id("failed-card-error").unwrap();
+        assert_eq!(card_banner.role, Role::Alert);
+        assert!(card_frame.ui_tree.find_by_test_id("failed-open-setup").is_some());
+        let card_alerts = inline_errors(&card_frame.ui_tree);
+        assert_eq!(
+            card_alerts,
+            vec!["Thread failed Claude Code is signed out. Open setup to fix it.".to_string()]
+        );
+        state.report_alerts(card_alerts);
+        assert_eq!(drain_reports(&mut state), Vec::<String>::new());
+
+        state.apply_action(roger_core::UiAction::OpenInspector {
+            task_id: "otask_1".into(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+        let inspector_frame = render(&state);
+        let inspector_banner = inspector_frame
+            .ui_tree
+            .find_by_test_id("inspector-failure")
+            .unwrap();
+        assert_eq!(inspector_banner.role, Role::Alert);
+        state.report_alerts(inline_errors(&inspector_frame.ui_tree));
+        assert_eq!(drain_reports(&mut state), Vec::<String>::new());
+
+        state.tasks[0].error = Some("Worker crashed unexpectedly".into());
+        let crash_frame = render(&state);
+        state.report_alerts(inline_errors(&crash_frame.ui_tree));
+        let reported = drain_reports(&mut state);
+        assert_eq!(
+            reported,
+            vec!["Thread failed Worker crashed unexpectedly".to_string()]
+        );
+    }
 }
