@@ -107,7 +107,8 @@ pub struct TouchedDomain {
 pub struct ReviewState {
     pub cards: HashMap<String, ReviewCard>,
     touched: HashMap<String, Vec<TouchedDomain>>,
-    outcomes: HashMap<String, (String, ReviewOutcome)>,
+    #[serde(skip)]
+    outcomes: HashMap<String, (String, bool, ReviewOutcome)>,
     shown: Option<String>,
     diff_read: HashMap<String, String>,
     merge_checked: HashMap<String, String>,
@@ -250,12 +251,34 @@ impl AppState {
         touched.map_or(&[], Vec::as_slice)
     }
 
-    pub fn review_outcome(&self, task: &OrchTask) -> Cow<'_, ReviewOutcome> {
+    pub fn review_outcome(
+        &self,
+        task: &OrchTask,
+        strip_verification: bool,
+    ) -> Cow<'_, ReviewOutcome> {
         let source = outcome_source(task);
         match self.features.review.outcomes.get(&task.id) {
-            Some((parsed_from, outcome)) if parsed_from == source => Cow::Borrowed(outcome),
-            _ => Cow::Owned(parse_outcome(task)),
+            Some((parsed_from, stripped, outcome))
+                if parsed_from == source && *stripped == strip_verification =>
+            {
+                Cow::Borrowed(outcome)
+            }
+            _ => Cow::Owned(parse_outcome(task, strip_verification)),
         }
+    }
+
+    pub fn has_review_check_pills(&self, task: &OrchTask) -> bool {
+        let has_test_artifact = self
+            .card_artifacts(&task.id, None)
+            .into_iter()
+            .flat_map(|shown| &shown.ids)
+            .filter_map(|id| self.artifact_by_id(id))
+            .any(|artifact| artifact.kind == "test_results");
+        if has_test_artifact {
+            return true;
+        }
+        let run = self.card_run(&task.id);
+        !crate::logic::review::checks::review_checks(task, run.as_deref()).is_empty()
     }
 
     pub fn startable_actions<'a>(&'a self, task: &'a OrchTask) -> Vec<&'a OrchSuggestedAction> {
@@ -362,9 +385,18 @@ impl AppState {
         self.read_for_card(&task);
 
         let source = outcome_source(&task);
+        let strip_verification = self.has_review_check_pills(&task);
         let known = self.features.review.outcomes.get(&id);
-        if known.is_none_or(|(parsed_from, _)| parsed_from != source) {
-            let entry = (source.to_string(), parse_outcome(&task));
+        if known
+            .is_none_or(|(parsed_from, stripped, _)| {
+                parsed_from != source || *stripped != strip_verification
+            })
+        {
+            let entry = (
+                source.to_string(),
+                strip_verification,
+                parse_outcome(&task, strip_verification),
+            );
             self.features.review.outcomes.insert(id.clone(), entry);
         }
         if !self.features.review.touched.contains_key(&id) {
@@ -1119,11 +1151,14 @@ fn outcome_source(task: &OrchTask) -> &str {
     }
 }
 
-fn parse_outcome(task: &OrchTask) -> ReviewOutcome {
+fn parse_outcome(task: &OrchTask, strip_verification: bool) -> ReviewOutcome {
     format_review_outcome(
         &task.latest_summary,
         Some(&task.goal),
-        OutcomeLimits::default(),
+        OutcomeLimits {
+            strip_verification,
+            ..OutcomeLimits::default()
+        },
     )
 }
 

@@ -51,6 +51,7 @@ pub struct OutcomeLimits {
     pub max_bullets: Option<usize>,
     pub max_bullet_chars: Option<usize>,
     pub max_lead_chars: Option<usize>,
+    pub strip_verification: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -97,26 +98,142 @@ fn is_domains_section_title(words: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DomainsSectionLine {
+enum SectionLine<'a> {
     HeadingOnly,
-    Inline,
+    Inline(&'a str),
 }
 
-fn match_domains_section_line(line: &str) -> Option<DomainsSectionLine> {
+fn match_section_line<'a>(
+    line: &'a str,
+    matches_title: fn(&str) -> bool,
+) -> Option<SectionLine<'a>> {
     let plain = runs_to_plain_text(&parse_outcome_inline_runs(line));
     if let Some((title, rest)) = plain.split_once(':') {
-        if is_domains_section_title(&ascii_words(title)) {
-            return Some(if trim(rest).is_empty() {
-                DomainsSectionLine::HeadingOnly
-            } else {
-                DomainsSectionLine::Inline
-            });
+        if matches_title(&ascii_words(title)) {
+            if trim(rest).is_empty() {
+                return Some(SectionLine::HeadingOnly);
+            }
+            let raw_rest = line
+                .split_once(':')
+                .map_or("", |(_, after)| trim(after));
+            return Some(SectionLine::Inline(raw_rest));
         }
     }
-    if is_domains_section_title(&filler_words(&plain)) {
-        return Some(DomainsSectionLine::HeadingOnly);
+    if matches_title(&filler_words(&plain)) {
+        return Some(SectionLine::HeadingOnly);
     }
     None
+}
+
+fn match_domains_section_line(line: &str) -> Option<SectionLine<'_>> {
+    match_section_line(line, is_domains_section_title)
+}
+
+fn is_verification_section_title(words: &str) -> bool {
+    matches!(
+        words,
+        "verification"
+            | "verification results"
+            | "verification & checks"
+            | "verification and checks"
+            | "checks"
+            | "checks & verification"
+            | "checks and verification"
+            | "tests"
+            | "test"
+            | "testing"
+            | "test results"
+            | "validation"
+    )
+}
+
+fn match_verification_section_line(line: &str) -> Option<SectionLine<'_>> {
+    match_section_line(line, is_verification_section_title)
+}
+
+fn has_verification_caveat(text: &str) -> bool {
+    let mut cleaned = text.to_ascii_lowercase();
+    for benign in [
+        "-d warnings",
+        "-dwarnings",
+        "0 failed",
+        "0 failures",
+        "0 errors",
+        "0 warnings",
+        "0 skipped",
+        "0 ignored",
+        "no failed",
+        "no failures",
+        "no errors",
+        "no warnings",
+        "no skipped",
+        "no issues",
+        "without warnings",
+        "without errors",
+        "without failures",
+        "warning-free",
+        "error-free",
+    ] {
+        cleaned = cleaned.replace(benign, " ");
+    }
+    let phrases = [
+        "could not",
+        "couldn't",
+        "cannot",
+        "can't",
+        "not verified",
+        "not run",
+        "not tested",
+        "did not run",
+        "didn't run",
+        "timed out",
+        "manual verification",
+        "requires manual",
+    ];
+    if phrases.iter().any(|phrase| cleaned.contains(phrase)) {
+        return true;
+    }
+    cleaned
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '\'')
+        .any(|word| {
+            matches!(
+                word,
+                "fail"
+                    | "failed"
+                    | "failing"
+                    | "failure"
+                    | "failures"
+                    | "error"
+                    | "errors"
+                    | "broken"
+                    | "crash"
+                    | "crashed"
+                    | "panic"
+                    | "panicked"
+                    | "timeout"
+                    | "blocked"
+                    | "caveat"
+                    | "caveats"
+                    | "warning"
+                    | "warnings"
+                    | "skip"
+                    | "skipped"
+                    | "skipping"
+                    | "ignored"
+                    | "flaky"
+                    | "unverified"
+                    | "unable"
+                    | "partial"
+                    | "partially"
+                    | "pending"
+                    | "remaining"
+                    | "limitation"
+                    | "limitations"
+                    | "todo"
+                    | "pre-existing"
+                    | "preexisting"
+            )
+        })
 }
 
 fn filler_words(text: &str) -> String {
@@ -774,10 +891,11 @@ enum RawBlock {
 struct RawOutcome {
     blocks: Vec<RawBlock>,
     truncated: bool,
+    stripped_section: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum DomainsSkip {
+enum SectionSkip {
     #[default]
     None,
     AfterHeading,
@@ -789,7 +907,11 @@ struct BlockReader<'a> {
     blocks: Vec<RawBlock>,
     paragraph: Vec<&'a str>,
     in_file_list: bool,
-    domains_skip: DomainsSkip,
+    domains_skip: SectionSkip,
+    strip_verification: bool,
+    verification_skip: SectionSkip,
+    verification_kept_last: bool,
+    stripped_section: bool,
     truncated: bool,
 }
 
@@ -842,15 +964,26 @@ impl<'a> BlockReader<'a> {
     fn read_heading(&mut self, title: &str) {
         self.flush_paragraph();
         let plain = runs_to_plain_text(&parse_outcome_inline_runs(title));
+        let words = filler_words(&plain);
         self.in_file_list = is_file_list_section(&format!("{plain}:"));
-        self.domains_skip = if is_domains_section_title(&filler_words(&plain)) {
-            DomainsSkip::AfterHeading
+        self.domains_skip = if is_domains_section_title(&words) {
+            self.stripped_section = true;
+            SectionSkip::AfterHeading
         } else {
-            DomainsSkip::None
+            SectionSkip::None
         };
+        self.verification_skip =
+            if self.strip_verification && is_verification_section_title(&words) {
+                self.stripped_section = true;
+                SectionSkip::AfterHeading
+            } else {
+                SectionSkip::None
+            };
+        self.verification_kept_last = false;
         if self.in_file_list {
             self.truncated = true;
-        } else if self.domains_skip == DomainsSkip::None
+        } else if self.domains_skip == SectionSkip::None
+            && self.verification_skip == SectionSkip::None
             && !plain.is_empty()
             && !is_filler_heading(&plain)
         {
@@ -920,14 +1053,20 @@ impl<'a> BlockReader<'a> {
         if line.is_empty() {
             self.flush_paragraph();
             self.in_file_list = false;
-            if self.domains_skip == DomainsSkip::InList {
-                self.domains_skip = DomainsSkip::None;
+            if self.domains_skip == SectionSkip::InList {
+                self.domains_skip = SectionSkip::None;
+            }
+            if self.verification_skip == SectionSkip::InList {
+                self.verification_skip = SectionSkip::None;
+                self.verification_kept_last = false;
             }
             return 1;
         }
         let fence = &line[..line.len() - line.trim_start_matches('`').len()];
         if fence.len() >= 3 {
-            self.domains_skip = DomainsSkip::None;
+            self.domains_skip = SectionSkip::None;
+            self.verification_skip = SectionSkip::None;
+            self.verification_kept_last = false;
             return self.read_fence(fence, lines);
         }
         if let Some(title) = match_heading(line) {
@@ -937,27 +1076,83 @@ impl<'a> BlockReader<'a> {
         if is_file_list_section(line) {
             self.flush_paragraph();
             self.in_file_list = true;
-            self.domains_skip = DomainsSkip::None;
+            self.domains_skip = SectionSkip::None;
+            self.verification_skip = SectionSkip::None;
+            self.verification_kept_last = false;
             self.truncated = true;
             return 1;
         }
         if let Some(kind) = match_domains_section_line(line) {
             self.flush_paragraph();
             self.in_file_list = false;
+            self.verification_skip = SectionSkip::None;
+            self.verification_kept_last = false;
+            self.stripped_section = true;
             self.domains_skip = match kind {
-                DomainsSectionLine::HeadingOnly => DomainsSkip::AfterHeading,
-                DomainsSectionLine::Inline => DomainsSkip::None,
+                SectionLine::HeadingOnly => SectionSkip::AfterHeading,
+                SectionLine::Inline(_) => SectionSkip::None,
             };
             return 1;
         }
+        if self.strip_verification {
+            if let Some(kind) = match_verification_section_line(line) {
+                self.flush_paragraph();
+                self.in_file_list = false;
+                self.domains_skip = SectionSkip::None;
+                self.verification_kept_last = false;
+                match kind {
+                    SectionLine::HeadingOnly => {
+                        self.stripped_section = true;
+                        self.verification_skip = SectionSkip::AfterHeading;
+                        return 1;
+                    }
+                    SectionLine::Inline(rest) => {
+                        let plain_rest = runs_to_plain_text(&parse_outcome_inline_runs(rest));
+                        if !has_verification_caveat(&plain_rest) {
+                            self.stripped_section = true;
+                            self.verification_skip = SectionSkip::None;
+                            return 1;
+                        }
+                        self.verification_skip = SectionSkip::None;
+                    }
+                }
+            }
+        }
         let bullet = strip_bullet(line);
-        if self.domains_skip != DomainsSkip::None {
+        if self.domains_skip != SectionSkip::None {
             let indented = lines[0].chars().take_while(|c| is_space(*c)).count() >= 2;
-            if bullet.is_some() || (self.domains_skip == DomainsSkip::InList && indented) {
-                self.domains_skip = DomainsSkip::InList;
+            if bullet.is_some() || (self.domains_skip == SectionSkip::InList && indented) {
+                self.domains_skip = SectionSkip::InList;
                 return 1;
             }
-            self.domains_skip = DomainsSkip::None;
+            self.domains_skip = SectionSkip::None;
+        }
+        if self.verification_skip != SectionSkip::None {
+            let indented = lines[0].chars().take_while(|c| is_space(*c)).count() >= 2;
+            if let Some(item) = bullet {
+                self.verification_skip = SectionSkip::InList;
+                let plain = runs_to_plain_text(&parse_outcome_inline_runs(item));
+                if has_verification_caveat(&plain) {
+                    self.flush_paragraph();
+                    self.verification_kept_last = true;
+                    if !plain.is_empty() {
+                        self.push_bullet(item);
+                    }
+                } else {
+                    self.verification_kept_last = false;
+                    self.stripped_section = true;
+                }
+                return 1;
+            }
+            if self.verification_skip == SectionSkip::InList && indented {
+                if !self.verification_kept_last {
+                    return 1;
+                }
+                self.read_prose(lines[0], line);
+                return 1;
+            }
+            self.verification_skip = SectionSkip::None;
+            self.verification_kept_last = false;
         }
         if self.in_file_list {
             if bullet.is_some() || is_pure_path_line(line) {
@@ -987,12 +1182,15 @@ impl<'a> BlockReader<'a> {
     }
 }
 
-fn read_blocks(raw: &str) -> RawOutcome {
+fn read_blocks(raw: &str, strip_verification: bool) -> RawOutcome {
     let lines: Vec<&str> = raw
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
-    let mut reader = BlockReader::default();
+    let mut reader = BlockReader {
+        strip_verification,
+        ..BlockReader::default()
+    };
     let mut at = 0;
     while at < lines.len() {
         at += reader.read_next(&lines[at..]);
@@ -1001,6 +1199,7 @@ fn read_blocks(raw: &str) -> RawOutcome {
     RawOutcome {
         blocks: reader.blocks,
         truncated: reader.truncated,
+        stripped_section: reader.stripped_section,
     }
 }
 
@@ -1082,12 +1281,17 @@ pub fn format_review_outcome(
     if raw.is_empty() {
         return ReviewOutcome::default();
     }
-    let RawOutcome { blocks, truncated } = read_blocks(raw);
+    let RawOutcome {
+        blocks,
+        truncated,
+        stripped_section,
+    } = read_blocks(raw, limits.strip_verification);
     let mut writer = OutcomeWriter {
         limits: OutcomeLimits {
             max_bullets: limits.max_bullets.map(|n| n.max(1)),
             max_bullet_chars: limits.max_bullet_chars.map(|n| n.max(40)),
             max_lead_chars: limits.max_lead_chars.map(|n| n.max(60)),
+            strip_verification: limits.strip_verification,
         },
         out: ReviewOutcome {
             truncated,
@@ -1097,7 +1301,8 @@ pub fn format_review_outcome(
         lead: Vec::new(),
     };
     match blocks.as_slice() {
-        [] => writer.write_text(raw, OutcomeBlock::Paragraph),
+        [] if !stripped_section => writer.write_text(raw, OutcomeBlock::Paragraph),
+        [] => {}
         [RawBlock::Paragraph(only)] => {
             let sentences = split_sentences(only);
             let fits = || {

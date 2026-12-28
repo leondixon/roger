@@ -138,13 +138,25 @@ impl ParsedTestResults {
     pub fn pill_summary(&self) -> String {
         match self.outcome {
             TestOutcome::Failed => {
+                let mut parts = vec![format!("{} failed", self.counts.failed)];
                 if self.counts.passed > 0 {
-                    format!("{} failed, {} passed", self.counts.failed, self.counts.passed)
+                    parts.push(format!("{} passed", self.counts.passed));
+                }
+                if self.counts.skipped > 0 {
+                    parts.push(format!("{} skipped", self.counts.skipped));
+                }
+                parts.join(", ")
+            }
+            TestOutcome::Passed => {
+                if self.counts.skipped > 0 {
+                    format!(
+                        "{} passed, {} skipped",
+                        self.counts.passed, self.counts.skipped
+                    )
                 } else {
-                    format!("{} failed", self.counts.failed)
+                    format!("{} passed", self.counts.passed)
                 }
             }
-            TestOutcome::Passed => format!("{} passed", self.counts.passed),
             TestOutcome::Skipped => format!("{} skipped", self.counts.skipped),
             TestOutcome::Empty | TestOutcome::Unparsed => "No tests found".to_string(),
         }
