@@ -101,6 +101,26 @@ pub enum DocumentAction {
         artifact_id: String,
         chat_id: String,
     },
+    ApplySideChatEdit {
+        artifact_id: String,
+        chat_id: String,
+        edit_id: Option<String>,
+        keep_open: bool,
+    },
+    ResolveSideChat {
+        artifact_id: String,
+        chat_id: String,
+    },
+    ReopenSideChat {
+        artifact_id: String,
+        chat_id: String,
+    },
+    StepSideChat {
+        artifact_id: String,
+        delta: i32,
+    },
+    OpenAnnotationHistory(String),
+    DismissResolveCard(String),
     DiscardSideChat {
         artifact_id: String,
         chat_id: String,

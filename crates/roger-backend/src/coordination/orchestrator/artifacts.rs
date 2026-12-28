@@ -1105,6 +1105,42 @@ pub(super) fn build_plan_approval_artifact_context(
         }
         sent_groups = by_art.into_iter().collect();
     }
+    let mut open_note_lines = Vec::new();
+    for art in &linked {
+        let chats = store::list_artifact_side_chats(&state.db, &art.id).unwrap_or_default();
+        for chat in chats.into_iter().filter(|c| c.status == "open") {
+            let msgs =
+                store::list_artifact_side_chat_messages(&state.db, &chat.id).unwrap_or_default();
+            let user_msgs: Vec<&str> = msgs
+                .iter()
+                .filter(|m| m.role == "user" && !m.content.trim().is_empty())
+                .map(|m| m.content.trim())
+                .collect();
+            if user_msgs.is_empty() {
+                continue;
+            }
+            let anchor = chat
+                .anchor
+                .as_ref()
+                .and_then(|q| q.text.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|q| format!(" on “{}”", cap_text(q, 140)))
+                .unwrap_or_default();
+            open_note_lines.push(format!(
+                "- **{}**{}: {}",
+                art.title,
+                anchor,
+                cap_text(&user_msgs.join(" / "), 400)
+            ));
+        }
+    }
+    if !open_note_lines.is_empty() {
+        sections.push(format!(
+            "## Unresolved Document Notes\n\n{}",
+            open_note_lines.join("\n")
+        ));
+    }
     let files = open_anns.into_iter().flat_map(|a| a.attachments).collect();
     (sections.join("\n\n"), sent_groups, files)
 }
@@ -1149,6 +1185,7 @@ pub(super) fn edit_artifact(
             metadata,
             author: "user".to_string(),
             summary: summary.or_else(|| Some("Edited by user".to_string())),
+            ..Default::default()
         },
     )
     .map_err(|e| (StatusCode::BAD_REQUEST, e))?

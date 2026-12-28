@@ -6,7 +6,8 @@ use crate::logic::integrations::file_viewer::{
     json_extension_for_artifact, parse_json_for_viewer, JsonView,
 };
 use crate::logic::plan::artifact_side_chats::{
-    next_artifact_side_chat_after_discard, side_chats_for_artifact,
+    next_artifact_side_chat_after_discard, open_artifact_side_chats,
+    resolved_artifact_side_chats, side_chats_for_artifact,
 };
 use crate::logic::plan::plan_diff::{diff_plan_documents, PlanDiff};
 use crate::logic::threads::artifact_save::{
@@ -21,11 +22,11 @@ use roger_core::{
     UiCommand,
 };
 use roger_protocol::{
-    artifact_download_path, ApiCommand, ArtifactCommand, ArtifactReply, CreateAnnotationBody,
-    CreateArtifactSideChatBody, OrchArtifact, OrchArtifactAnnotation, OrchArtifactSideChat,
-    OrchSideChatQuote, PatchSideChatModelBody, ReviewCommand, SendTaskMessageBody, StreamCommand,
-    StreamSideChatBody, StreamTarget, TaskCommand, TaskFileResponse, UpdateAnnotationBody,
-    UpdateArtifactBody,
+    artifact_download_path, ApiCommand, ApplyArtifactSideChatBody, ArtifactCommand, ArtifactReply,
+    CreateAnnotationBody, CreateArtifactSideChatBody, OrchArtifact, OrchArtifactAnnotation,
+    OrchArtifactSideChat, OrchSideChatQuote, PatchSideChatModelBody, ReviewCommand,
+    SendTaskMessageBody, StreamCommand, StreamSideChatBody, StreamTarget, TaskCommand,
+    TaskFileResponse, UpdateAnnotationBody, UpdateArtifactBody,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -131,6 +132,8 @@ pub struct DocumentState {
     sent_comments: Option<SentComments>,
     sent_side_chat_prompt: Option<String>,
     side_chat: HashMap<String, String>,
+    history_open: HashMap<String, bool>,
+    resolve_prompt_for: Option<String>,
     pub quotes: HashMap<String, Vec<OrchSideChatQuote>>,
     pub view_base: bool,
 }
@@ -519,12 +522,24 @@ impl AppState {
         comments.iter().filter(|c| c.status == "open").count()
     }
 
+    pub fn is_document_artifact(&self, artifact: &OrchArtifact) -> bool {
+        !is_design_kind(&artifact.kind)
+            && !matches!(
+                artifact.kind.as_str(),
+                "image" | "url" | "test_results" | "mermaid" | "script"
+            )
+            && !is_video_artifact(artifact)
+    }
+
     pub fn comments_shown(&self, artifact_id: &str) -> bool {
         let documents = &self.features.artifacts.documents;
         match documents.comments_toggled.get(artifact_id) {
             Some(shown) => *shown,
             None => {
-                !documents.side_chat.contains_key(artifact_id)
+                !self
+                    .artifact(artifact_id)
+                    .is_some_and(|artifact| self.is_document_artifact(artifact))
+                    && !documents.side_chat.contains_key(artifact_id)
                     && self.open_comment_count(artifact_id) > 0
             }
         }
@@ -532,6 +547,33 @@ impl AppState {
 
     pub fn artifact_side_chats(&self, artifact_id: &str) -> Vec<&OrchArtifactSideChat> {
         side_chats_for_artifact(&self.features.chats.artifact_side_chats, artifact_id)
+    }
+
+    pub fn open_artifact_side_chats(&self, artifact_id: &str) -> Vec<&OrchArtifactSideChat> {
+        open_artifact_side_chats(&self.features.chats.artifact_side_chats, artifact_id)
+    }
+
+    pub fn resolved_artifact_side_chats(&self, artifact_id: &str) -> Vec<&OrchArtifactSideChat> {
+        resolved_artifact_side_chats(&self.features.chats.artifact_side_chats, artifact_id)
+    }
+
+    pub fn is_annotation_history_open(&self, artifact_id: &str) -> bool {
+        self.features
+            .artifacts
+            .documents
+            .history_open
+            .get(artifact_id)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn show_resolve_card_for(&self, chat_id: &str) -> bool {
+        self.features
+            .artifacts
+            .documents
+            .resolve_prompt_for
+            .as_deref()
+            == Some(chat_id)
     }
 
     pub fn shown_side_chat(&self, artifact_id: &str) -> Option<&OrchArtifactSideChat> {
@@ -547,6 +589,12 @@ impl AppState {
 
     pub fn side_chat_draft(&self, artifact_id: &str) -> Option<&str> {
         if self.features.artifacts.documents.view_base {
+            return None;
+        }
+        if self
+            .artifact(artifact_id)
+            .is_some_and(|artifact| self.is_document_artifact(artifact))
+        {
             return None;
         }
         let chat = self.shown_side_chat(artifact_id)?;
@@ -868,6 +916,62 @@ impl AppState {
                 }
                 let id = reply.artifact.id.clone();
                 self.document_changed(&id);
+            }
+            (_, ArtifactReply::ApplySideChatEdit(reply)) => {
+                let documents = &mut self.features.artifacts.documents;
+                if reply.side_chat.status == "open" {
+                    documents.resolve_prompt_for = Some(reply.side_chat.id.clone());
+                } else if documents.resolve_prompt_for.as_deref()
+                    == Some(reply.side_chat.id.as_str())
+                {
+                    documents.resolve_prompt_for = None;
+                }
+                if reply.file_sync_error.is_none() {
+                    self.set_success_toast("Applied fix to document");
+                }
+            }
+            (_, ArtifactReply::SetSideChatStatus(reply)) => {
+                let chat = &reply.side_chat;
+                let artifact_id = chat.artifact_id.clone();
+                let chat_id = chat.id.clone();
+                if chat.status == "resolved" {
+                    let open = self.open_artifact_side_chats(&artifact_id);
+                    let next = open
+                        .iter()
+                        .position(|other| other.id == chat_id)
+                        .and_then(|idx| {
+                            open.get(idx + 1)
+                                .or_else(|| idx.checked_sub(1).and_then(|prev| open.get(prev)))
+                        })
+                        .or_else(|| open.iter().find(|other| other.id != chat_id))
+                        .map(|other| other.id.clone());
+                    let documents = &mut self.features.artifacts.documents;
+                    if documents.resolve_prompt_for.as_deref() == Some(chat_id.as_str()) {
+                        documents.resolve_prompt_for = None;
+                    }
+                    if documents.side_chat.get(&artifact_id).map(String::as_str)
+                        == Some(chat_id.as_str())
+                    {
+                        match next {
+                            Some(next_id) => {
+                                documents
+                                    .side_chat
+                                    .insert(artifact_id.clone(), next_id.clone());
+                                self.features
+                                    .chats
+                                    .active_artifact_side_chat
+                                    .insert(artifact_id, next_id);
+                            }
+                            None => {
+                                documents.side_chat.remove(&artifact_id);
+                            }
+                        }
+                    }
+                    self.set_info_toast("Thread resolved · Saved to history");
+                } else if chat.status == "open" {
+                    self.show_artifact_chat(artifact_id, chat_id);
+                    self.set_info_toast("Thread reopened");
+                }
             }
             (
                 ArtifactCommand::DiscardSideChat {
@@ -1202,36 +1306,47 @@ impl AppState {
             }),
             D::SendComments(artifact_id) => self.send_comments(artifact_id),
             D::ToggleSideChat(artifact_id) => {
-                if self.shown_side_chat(&artifact_id).is_some() {
+                if self.shown_side_chat(&artifact_id).is_some()
+                    || self.is_annotation_history_open(&artifact_id)
+                {
                     let documents = &mut self.features.artifacts.documents;
                     documents.side_chat.remove(&artifact_id);
+                    documents.history_open.remove(&artifact_id);
                     return None;
                 }
-                let known = self.artifact_side_chats(&artifact_id);
+                let open = self.open_artifact_side_chats(&artifact_id);
                 let active = self
                     .features
                     .chats
                     .active_artifact_side_chat
                     .get(&artifact_id);
-                let target = known
+                let target = open
                     .iter()
                     .find(|chat| Some(&chat.id) == active)
-                    .or(known.first())
+                    .or(open.first())
                     .map(|chat| chat.id.clone());
-                match target {
-                    Some(chat_id) => {
-                        self.show_artifact_chat(artifact_id, chat_id);
-                        None
-                    }
-                    None => self.create_side_chat(artifact_id, None),
+                if let Some(chat_id) = target {
+                    self.show_artifact_chat(artifact_id, chat_id);
+                    return None;
                 }
+                if !self.resolved_artifact_side_chats(&artifact_id).is_empty() {
+                    self.features
+                        .artifacts
+                        .documents
+                        .history_open
+                        .insert(artifact_id.clone(), true);
+                    self.enqueue(ArtifactCommand::Revisions {
+                        artifact_id: artifact_id.clone(),
+                    });
+                    self.enqueue(ArtifactCommand::ListSideChats { artifact_id });
+                    return None;
+                }
+                self.create_side_chat(artifact_id, None)
             }
             D::CloseSideChat(artifact_id) => {
-                self.features
-                    .artifacts
-                    .documents
-                    .side_chat
-                    .remove(&artifact_id);
+                let documents = &mut self.features.artifacts.documents;
+                documents.side_chat.remove(&artifact_id);
+                documents.history_open.remove(&artifact_id);
                 None
             }
             D::SelectSideChat {
@@ -1268,7 +1383,13 @@ impl AppState {
             D::SendSideChat {
                 artifact_id,
                 chat_id,
-            } => self.send_artifact_chat(artifact_id, chat_id),
+            } => {
+                let documents = &mut self.features.artifacts.documents;
+                if documents.resolve_prompt_for.as_deref() == Some(chat_id.as_str()) {
+                    documents.resolve_prompt_for = None;
+                }
+                self.send_artifact_chat(artifact_id, chat_id)
+            }
             D::ApplySideChat {
                 artifact_id,
                 chat_id,
@@ -1283,6 +1404,120 @@ impl AppState {
                 let stop = self.stop_stream(side_chat_target(&chat_id));
                 self.pending_effects.extend(stop);
                 self.request(command)
+            }
+            D::ApplySideChatEdit {
+                artifact_id,
+                chat_id,
+                edit_id,
+                keep_open,
+            } => {
+                let command = ArtifactCommand::ApplySideChatEdit {
+                    artifact_id,
+                    chat_id: chat_id.clone(),
+                    body: ApplyArtifactSideChatBody { edit_id, keep_open },
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                let stop = self.stop_stream(side_chat_target(&chat_id));
+                self.pending_effects.extend(stop);
+                self.request(command)
+            }
+            D::ResolveSideChat {
+                artifact_id,
+                chat_id,
+            } => {
+                let command = ArtifactCommand::SetSideChatStatus {
+                    artifact_id,
+                    chat_id: chat_id.clone(),
+                    status: "resolved".to_string(),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                let documents = &mut self.features.artifacts.documents;
+                if documents.resolve_prompt_for.as_deref() == Some(chat_id.as_str()) {
+                    documents.resolve_prompt_for = None;
+                }
+                self.request(command)
+            }
+            D::ReopenSideChat {
+                artifact_id,
+                chat_id,
+            } => {
+                let command = ArtifactCommand::SetSideChatStatus {
+                    artifact_id,
+                    chat_id,
+                    status: "open".to_string(),
+                };
+                if self.is_loading(command.clone()) {
+                    return None;
+                }
+                self.request(command)
+            }
+            D::StepSideChat { artifact_id, delta } => {
+                let current_id = self
+                    .features
+                    .artifacts
+                    .documents
+                    .side_chat
+                    .get(&artifact_id)?
+                    .clone();
+                let open = self.open_artifact_side_chats(&artifact_id);
+                let ids: Vec<String> = if open.iter().any(|chat| chat.id == current_id) {
+                    open
+                } else {
+                    self.resolved_artifact_side_chats(&artifact_id)
+                }
+                .into_iter()
+                .map(|chat| chat.id.clone())
+                .collect();
+                if ids.is_empty() {
+                    return None;
+                }
+                let idx = ids.iter().position(|id| *id == current_id).unwrap_or(0);
+                let len = ids.len() as isize;
+                let next_idx = ((idx as isize + delta as isize).rem_euclid(len)) as usize;
+                let next_id = ids[next_idx].clone();
+                let anchor = self
+                    .features
+                    .chats
+                    .artifact_side_chats
+                    .iter()
+                    .find(|chat| chat.id == next_id)
+                    .and_then(|chat| chat.anchor.as_ref())
+                    .and_then(|quote| {
+                        let text = quote
+                            .text
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())?;
+                        Some((text.to_string(), quote.section_heading.clone()))
+                    });
+                self.show_artifact_chat(artifact_id.clone(), next_id);
+                anchor.and_then(|(text, heading)| self.show_passage(artifact_id, text, heading))
+            }
+            D::OpenAnnotationHistory(artifact_id) => {
+                let opening = !self.is_annotation_history_open(&artifact_id);
+                let documents = &mut self.features.artifacts.documents;
+                if opening {
+                    documents.side_chat.remove(&artifact_id);
+                    documents.history_open.insert(artifact_id.clone(), true);
+                    self.enqueue(ArtifactCommand::Revisions {
+                        artifact_id: artifact_id.clone(),
+                    });
+                    self.enqueue(ArtifactCommand::ListSideChats { artifact_id });
+                } else {
+                    documents.history_open.remove(&artifact_id);
+                }
+                None
+            }
+            D::DismissResolveCard(chat_id) => {
+                let documents = &mut self.features.artifacts.documents;
+                if documents.resolve_prompt_for.as_deref() == Some(chat_id.as_str()) {
+                    documents.resolve_prompt_for = None;
+                }
+                None
             }
             D::DiscardSideChat {
                 artifact_id,
@@ -1319,6 +1554,10 @@ impl AppState {
                 edit_id,
                 undone,
             } => {
+                let documents = &mut self.features.artifacts.documents;
+                if documents.resolve_prompt_for.as_deref() == Some(chat_id.as_str()) {
+                    documents.resolve_prompt_for = None;
+                }
                 let command = ArtifactCommand::UndoSideChatEdit {
                     artifact_id,
                     chat_id,
@@ -1473,6 +1712,7 @@ impl AppState {
         let documents = &mut self.features.artifacts.documents;
         documents.view_base = false;
         documents.quote = None;
+        documents.history_open.remove(&artifact_id);
         documents
             .comments_toggled
             .insert(artifact_id.clone(), false);
@@ -1493,6 +1733,7 @@ impl AppState {
     ) -> Option<BackendEffect> {
         let documents = &mut self.features.artifacts.documents;
         documents.view_base = false;
+        documents.history_open.remove(&artifact_id);
         documents
             .comments_toggled
             .insert(artifact_id.clone(), false);

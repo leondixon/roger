@@ -1,8 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "integration test helpers")]
 use roger_core::{
-    ArtifactsAction, CommentFilter, DocumentAction, InputEvent, InspectorTab, Modifiers,
-    NativeAction, Point, PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode,
-    WebContent,
+    ArtifactsAction, DocumentAction, InputEvent, InspectorTab, Modifiers, NativeAction, Point,
+    PointerButton, ResolvedTokens, Size, TextMeasurer, UiAction, ViewMode, WebContent,
 };
 use roger_kit::Interaction;
 use roger_protocol::*;
@@ -208,100 +207,192 @@ fn a_file_changed_underneath_is_not_overwritten_silently() {
     );
 }
 
-fn comment(id: &str, status: &str, body: &str) -> OrchArtifactAnnotation {
-    OrchArtifactAnnotation {
-        id: id.into(),
-        artifact_id: "brief".into(),
-        task_id: "t1".into(),
+#[test]
+fn focus_reader_replaces_comments_rail_with_single_thread_card_and_history() {
+    let mut open_chat = side_chat("open");
+    open_chat.id = "c1".into();
+    let mut second_chat = side_chat("open");
+    second_chat.id = "c2".into();
+    second_chat.title = "Refunds".into();
+    second_chat.position = 1;
+    second_chat.anchor = Some(OrchSideChatQuote {
+        id: "q2".into(),
         kind: "text".into(),
-        status: status.into(),
-        body: body.into(),
-        quote: Some("closes at 17:30".into()),
-        heading: Some("Opening hours".into()),
-        created_at: "2026-12-23T08:00:00Z".into(),
+        label: "Refunds".into(),
+        text: Some("Larger refunds go back to the card.".into()),
+        section_heading: Some("Refunds".into()),
         ..Default::default()
-    }
-}
+    });
+    let mut resolved_chat = side_chat("resolved");
+    resolved_chat.id = "c3".into();
+    resolved_chat.title = "Tools window".into();
+    resolved_chat.position = 2;
+    resolved_chat.resolved_at = Some("2026-12-23T08:30:00Z".into());
 
-#[test]
-fn comments_are_listed_edited_resolved_deleted_and_sent() {
     let mut state = live(artifact("doc", BRIEF));
-    let annotations = &mut state.features.artifacts.annotations;
-    annotations.insert(
-        "brief".into(),
-        vec![
-            comment("a", "open", "Say which days."),
-            comment("b", "resolved", "Fixed the price."),
-        ],
-    );
+    state.features.chats.artifact_side_chats = vec![open_chat, second_chat, resolved_chat];
     let mut app = harness(state);
-    shots(&mut app, "comments");
+    shots(&mut app, "focus-reader-rest");
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "comments-rail" },
-            { "op": "assert_node", "test_id": "artifact-comments", "label_contains": "Comments (1)" },
-            { "op": "assert_node", "test_id": "comments-send", "label_contains": "Send 1 annotation to thread" },
-            { "op": "assert_absent", "test_id": "comment-b" },
+            { "op": "assert_absent", "test_id": "comments-rail" },
+            { "op": "assert_absent", "test_id": "artifact-chat" },
+            { "op": "assert_node", "test_id": "artifact-notes-chip", "label_contains": "2 notes" },
+            { "op": "assert_node", "test_id": "artifact-history-toggle", "label_contains": "History (1)" },
         ]),
     );
-    let status = |status: &str| {
-        document(DocumentAction::SetCommentStatus {
-            annotation_id: "a".into(),
-            status: status.into(),
+    click(&mut app, "artifact-notes-chip");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "artifact-chat" },
+            { "op": "assert_node", "test_id": "artifact-notes-chip", "label_contains": "1 / 2 notes" },
+        ]),
+    );
+    assert_eq!(
+        click(&mut app, "note-next"),
+        document(DocumentAction::StepSideChat {
+            artifact_id: "brief".into(),
+            delta: 1,
         })
-    };
-    assert_eq!(click(&mut app, "comment-a-resolve"), status("resolved"));
-    assert_eq!(
-        click(&mut app, "comments-send"),
-        document(DocumentAction::SendComments("brief".into()))
-    );
-    click(&mut app, "comment-a-edit");
-    shots(&mut app, "comments-edit");
-    assert_eq!(
-        click(&mut app, "comment-edit-cancel"),
-        document(DocumentAction::CancelCommentEdit)
     );
     assert_eq!(
-        click(&mut app, "comment-a-delete"),
-        document(DocumentAction::DeleteComment("a".into()))
+        click(&mut app, "note-resolve-toggle"),
+        document(DocumentAction::ResolveSideChat {
+            artifact_id: "brief".into(),
+            chat_id: "c2".into(),
+        })
     );
-    assert_eq!(
-        click(&mut app, "comments-filter-resolved"),
-        document(DocumentAction::FilterComments(CommentFilter::Resolved))
-    );
+    click(&mut app, "artifact-history-toggle");
+    shots(&mut app, "history-pane");
     run(
         &mut app,
-        json!([{ "op": "assert_node", "test_id": "comment-b-reopen" }]),
+        json!([
+            { "op": "assert_node", "test_id": "artifact-history-pane" },
+            { "op": "assert_node", "test_id": "history-note-c3" },
+        ]),
     );
-    click(&mut app, "comments-filter-sent");
+    click(&mut app, "history-note-c3");
     run(
         &mut app,
-        json!([{ "op": "assert_node", "test_id": "comments-empty" }]),
+        json!([
+            { "op": "assert_node", "test_id": "note-resolved-footer" },
+            { "op": "assert_node", "test_id": "note-reopen-btn" },
+        ]),
     );
-    click(&mut app, "comments-close");
-    run(
-        &mut app,
-        json!([{ "op": "assert_absent", "test_id": "comments-rail" }]),
+    assert_eq!(
+        click(&mut app, "note-reopen-btn"),
+        document(DocumentAction::ReopenSideChat {
+            artifact_id: "brief".into(),
+            chat_id: "c3".into(),
+        })
     );
 }
 
 #[test]
-fn a_note_is_typed_and_added_with_cmd_enter() {
-    let mut app = harness(live(artifact("doc", BRIEF)));
-    click(&mut app, "artifact-comments");
-    shots(&mut app, "comments-empty");
+fn proposed_fix_apply_shows_resolve_action_card_and_commits_history() {
+    let mut chat = side_chat("open");
+    chat.messages = vec![
+        OrchArtifactSideChatMessage {
+            id: "m1".into(),
+            chat_id: "c1".into(),
+            role: "user".into(),
+            content: "17:30 is too early".into(),
+            ..Default::default()
+        },
+        OrchArtifactSideChatMessage {
+            id: "m2".into(),
+            chat_id: "c1".into(),
+            role: "assistant".into(),
+            content: "Updated closing time to 18:00.".into(),
+            ..Default::default()
+        },
+    ];
+    chat.edits = vec![OrchArtifactSideChatEdit {
+        id: "e1".into(),
+        summary: "Extend closing time to 18:00".into(),
+        content_edits: vec![OrchPlanEdit {
+            section_heading: Some("Opening hours".into()),
+            before: "closes at 17:30".into(),
+            after: "closes at 18:00".into(),
+        }],
+        message_id: Some("m2".into()),
+        ..Default::default()
+    }];
+    let mut app = harness(discussing(chat.clone()));
+    click(&mut app, "artifact-notes-chip");
+    shots(&mut app, "proposed-fix");
+    let frame = app.render_frame().unwrap();
+    assert!(
+        frame
+            .ui_tree
+            .nodes
+            .iter()
+            .any(|node| node.label.contains("closes at 17:30")),
+        "document stays on HEAD until Apply is clicked"
+    );
+    assert_eq!(
+        click(&mut app, "artifact-edit-e1-apply"),
+        document(DocumentAction::ApplySideChatEdit {
+            artifact_id: "brief".into(),
+            chat_id: "c1".into(),
+            edit_id: Some("e1".into()),
+            keep_open: true,
+        })
+    );
+
+    let mut applied_chat = chat;
+    applied_chat.edits[0].applied_at = Some("2026-12-23T08:05:00Z".into());
+    applied_chat.edits[0].applied_revision_id = Some("rev_4".into());
+    applied_chat.anchor.as_mut().unwrap().text = Some("closes at 18:00".into());
+    let updated_content = BRIEF.replace("17:30", "18:00");
+    let mut updated_art = artifact("doc", &updated_content);
+    updated_art.version = 4;
+    updated_art.edited_by_user = true;
+    let mut rev4 = revision(4, "user", &updated_content);
+    rev4.id = "rev_4".into();
+    rev4.summary = Some("Extend closing time to 18:00".into());
+    rev4.side_chat_id = Some("c1".into());
+    rev4.content_edits = applied_chat.edits[0].content_edits.clone();
+
+    let cmd: ApiCommand = ArtifactCommand::ApplySideChatEdit {
+        artifact_id: "brief".into(),
+        chat_id: "c1".into(),
+        body: ApplyArtifactSideChatBody {
+            edit_id: Some("e1".into()),
+            keep_open: true,
+        },
+    }
+    .into();
+    app.state_mut().apply_response(
+        &cmd,
+        ApiResponse::Artifact(ArtifactReply::ApplySideChatEdit(Box::new(
+            ApplyArtifactSideChatResponse {
+                artifact: updated_art,
+                side_chat: applied_chat,
+                revision: Some(rev4),
+                rebased_side_chats: vec![],
+                file_synced: false,
+                file_sync_error: None,
+            },
+        ))),
+    );
+    shots(&mut app, "applied-resolve-card");
     run(
         &mut app,
         json!([
-            { "op": "assert_node", "test_id": "comments-send", "label_contains": "No open annotations to send" },
-            { "op": "click", "test_id": "ann-note-brief" },
-            { "op": "type_text", "text": "Add the bank holiday hours" },
-            { "op": "press_key", "key": "cmd+enter" },
+            { "op": "assert_node", "test_id": "note-resolve-card" },
+            { "op": "assert_node", "test_id": "note-resolve-confirm" },
         ]),
     );
-    assert_eq!(app.state().field_text("ann-note-brief"), "");
-    assert!(app.state().is_adding_comment("brief"));
+    assert_eq!(
+        click(&mut app, "note-resolve-confirm"),
+        document(DocumentAction::ResolveSideChat {
+            artifact_id: "brief".into(),
+            chat_id: "c1".into(),
+        })
+    );
 }
 
 fn revision(version: i64, author: &str, content: &str) -> OrchArtifactRevision {
@@ -314,6 +405,7 @@ fn revision(version: i64, author: &str, content: &str) -> OrchArtifactRevision {
         content: Some(content.into()),
         summary: Some(format!("Edit {version}")),
         created_at: "2026-12-23T08:00:00Z".into(),
+        ..Default::default()
     }
 }
 
@@ -332,14 +424,14 @@ fn an_earlier_revision_is_compared_and_restored() {
     let earlier = BRIEF.replace("17:30", "16:00");
     let mut app = harness(with_history("doc", BRIEF, &earlier));
     shots(&mut app, "history-closed");
-    click(&mut app, "artifact-history");
+    click(&mut app, "artifact-history-toggle");
     shots(&mut app, "history");
     run(
         &mut app,
-        json!([{ "op": "assert_absent", "test_id": "revision-3-restore" }]),
+        json!([{ "op": "assert_absent", "test_id": "history-commit-3-restore" }]),
     );
     assert_eq!(
-        click(&mut app, "revision-2-compare"),
+        click(&mut app, "history-commit-2-compare"),
         document(DocumentAction::Compare {
             artifact_id: "brief".into(),
             version: Some(2),
@@ -348,8 +440,7 @@ fn an_earlier_revision_is_compared_and_restored() {
     run(
         &mut app,
         json!([
-            { "op": "assert_absent", "test_id": "revision-2-compare" },
-            { "op": "assert_node", "test_id": "compare-title", "label_contains": "v2 (You)" },
+            { "op": "assert_node", "test_id": "compare-title", "label_contains": "earlier commit" },
         ]),
     );
     shots(&mut app, "compare");
@@ -358,17 +449,12 @@ fn an_earlier_revision_is_compared_and_restored() {
         &mut app,
         json!([{ "op": "assert_absent", "test_id": "artifact-compare" }]),
     );
-    click(&mut app, "artifact-history");
     assert_eq!(
-        click(&mut app, "revision-2-restore"),
+        click(&mut app, "history-commit-2-restore"),
         document(DocumentAction::Restore {
             artifact_id: "brief".into(),
             version: 2,
         })
-    );
-    run(
-        &mut app,
-        json!([{ "op": "assert_absent", "test_id": "revision-2-restore" }]),
     );
 }
 
@@ -376,12 +462,11 @@ fn an_earlier_revision_is_compared_and_restored() {
 fn text_that_is_not_markdown_is_compared_side_by_side() {
     let now = "open = 9\nclose = 17\n";
     let mut app = harness(with_history("json", now, "open = 9\nclose = 16\n"));
-    click(&mut app, "artifact-history");
-    click(&mut app, "revision-2-compare");
+    click(&mut app, "artifact-history-toggle");
+    click(&mut app, "history-commit-2-compare");
     run(
         &mut app,
         json!([
-            { "op": "assert_absent", "test_id": "revision-2-compare" },
             { "op": "assert_node", "test_id": "compare-previous-pane" },
             { "op": "assert_node", "test_id": "compare-current-pane" },
         ]),
@@ -423,20 +508,14 @@ fn a_selected_passage_is_annotated() {
     let mut app = harness(live(artifact("doc", BRIEF)));
     drag_across(&mut app, "Larger refunds go back");
     shots(&mut app, "selection");
-    click(&mut app, "artifact-annotate");
-    shots(&mut app, "quote");
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "ann-quote-brief" },
-            { "op": "type_text", "text": "Say how long it takes" },
-        ]),
-    );
     assert_eq!(
-        click(&mut app, "quote-add"),
-        document(DocumentAction::AddQuoteComment("brief".into()))
+        click(&mut app, "artifact-annotate"),
+        document(DocumentAction::DiscussPassage {
+            artifact_id: "brief".into(),
+            text: "Larger refunds go back to the card.".into(),
+            heading: None,
+        })
     );
-    assert!(app.state().is_adding_comment("brief"));
 }
 
 fn side_chat(status: &str) -> OrchArtifactSideChat {
@@ -487,7 +566,7 @@ fn a_cut_off_side_chat_reply_stays_and_says_it_was_not_finished() {
     state.apply_stream_event(&target, StreamEvent::Delta("The desk would".into()));
     state.apply_stream_end(&target, Err(roger_state::ApiError::local("lost")));
     let mut app = harness(state);
-    click(&mut app, "artifact-side-chat");
+    click(&mut app, "artifact-notes-chip");
     run(
         &mut app,
         json!([{ "op": "assert_node", "test_id": "chat-interrupted" }]),
@@ -521,7 +600,7 @@ fn side_chat_working_status_wraps_within_the_pane() {
     let long_thought = "Reviewing_very_long_unbroken_artifact_side_chat_working_status_text_that_must_wrap_cleanly_inside_pane";
     state.apply_stream_event(&target, StreamEvent::Thought(long_thought.into()));
     let mut app = harness(state);
-    click(&mut app, "artifact-side-chat");
+    click(&mut app, "artifact-notes-chip");
     let frame = app.render_frame().unwrap();
     let pane = frame.ui_tree.find_by_test_id("artifact-chat").unwrap();
     let status = frame
@@ -574,26 +653,21 @@ fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
     chat.edits = vec![OrchArtifactSideChatEdit {
         id: "e1".into(),
         summary: "Closing time moved to 18:00".into(),
+        content_edits: vec![OrchPlanEdit {
+            section_heading: Some("Opening hours".into()),
+            before: "closes at 17:30".into(),
+            after: "closes at 18:00".into(),
+        }],
         message_id: Some("m2".into()),
         ..Default::default()
     }];
     let mut app = harness(discussing(chat));
-    click(&mut app, "artifact-side-chat");
+    click(&mut app, "artifact-notes-chip");
     shots(&mut app, "side-chat");
-    let frame = app.render_frame().unwrap();
-    let branch = "The desk opens at 09:00 and closes at 18:00.";
-    assert!(frame.ui_tree.nodes.iter().any(|node| node.label == branch));
-    run(
-        &mut app,
-        json!([
-            { "op": "assert_node", "test_id": "artifact-chat-state", "label_contains": "1 live edit" },
-            { "op": "assert_node", "test_id": "artifact-branch" },
-        ]),
-    );
     let ids = || ("brief".to_string(), "c1".to_string());
     let (artifact_id, chat_id) = ids();
     assert_eq!(
-        click(&mut app, "artifact-edit-e1-toggle"),
+        click(&mut app, "artifact-edit-e1-dismiss"),
         document(DocumentAction::UndoEdit {
             artifact_id,
             chat_id,
@@ -601,32 +675,14 @@ fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
             undone: true,
         })
     );
-    assert_eq!(
-        click(&mut app, "artifact-branch-view"),
-        document(DocumentAction::ViewBase(true))
-    );
     let (artifact_id, chat_id) = ids();
     assert_eq!(
-        click(&mut app, "artifact-chat-apply"),
-        document(DocumentAction::ApplySideChat {
+        click(&mut app, "artifact-edit-e1-apply"),
+        document(DocumentAction::ApplySideChatEdit {
             artifact_id,
-            chat_id
-        })
-    );
-    let (artifact_id, chat_id) = ids();
-    assert_eq!(
-        click(&mut app, "artifact-chat-send"),
-        document(DocumentAction::SideChatToThread {
-            artifact_id,
-            chat_id
-        })
-    );
-    let (artifact_id, chat_id) = ids();
-    assert_eq!(
-        click(&mut app, "artifact-chat-discard"),
-        document(DocumentAction::DiscardSideChat {
-            artifact_id,
-            chat_id
+            chat_id,
+            edit_id: Some("e1".into()),
+            keep_open: true,
         })
     );
     click(&mut app, "artifact-chat-close");
@@ -639,7 +695,7 @@ fn a_side_chat_edits_a_branch_that_is_applied_or_discarded() {
 #[test]
 fn a_new_side_chat_takes_a_starter_and_sends_it() {
     let mut app = harness(discussing(side_chat("open")));
-    click(&mut app, "artifact-side-chat");
+    click(&mut app, "artifact-notes-chip");
     shots(&mut app, "side-chat-empty");
     click(&mut app, "artifact-chat-starter-0");
     let drafts = &app.state().features.chats.drafts;
@@ -647,14 +703,13 @@ fn a_new_side_chat_takes_a_starter_and_sends_it() {
     click(&mut app, "artifact-chat-model-button");
     shots(&mut app, "side-chat-models");
     run(&mut app, json!([{ "op": "press_key", "key": "escape" }]));
-    click(&mut app, "artifact-chat-new");
 }
 
 #[test]
 fn a_picked_passage_is_quoted_in_a_side_chat() {
     let mut app = harness(discussing(side_chat("open")));
     drag_across(&mut app, "Larger refunds go back");
-    let action = click(&mut app, "artifact-quote");
+    let action = click(&mut app, "artifact-annotate");
     assert_eq!(
         action,
         document(DocumentAction::DiscussPassage {

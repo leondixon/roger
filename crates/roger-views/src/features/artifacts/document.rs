@@ -4,9 +4,9 @@ use super::{
 };
 use crate::features::widgets::banner;
 use crate::main_view::RenderCtx;
-use roger_core::{DocMode, Edges, Role};
-use roger_kit::{scroll_area, Tone};
-use roger_layout::{Align, Element, LayoutStyle};
+use roger_core::{Border, CursorKind, DocMode, DocumentAction, Edges, FontWeight, IconKind, Role};
+use roger_kit::{label, rich::HighlightMark, scroll_area, Tone};
+use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchTask};
 use roger_state::logic::threads::video::is_video_artifact;
 use roger_text::highlight::Language;
@@ -18,7 +18,10 @@ pub fn header_actions(
     _task: &OrchTask,
     artifact: &OrchArtifact,
 ) -> Vec<Element> {
-    let mut actions = vec![chat::toggle(ctx, artifact)];
+    let mut actions = Vec::new();
+    if !ctx.state.is_document_artifact(artifact) {
+        actions.push(chat::toggle(ctx, artifact));
+    }
     actions.extend(export::file_actions(ctx, artifact));
     actions
 }
@@ -61,7 +64,8 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
         trailing.push(editing::zoom_controls(ctx));
     }
     trailing.push(export::copy_content(ctx, artifact));
-    trailing.push(comments::toggle(ctx, artifact));
+    trailing.push(history_button(ctx, artifact));
+    trailing.push(notes_chip(ctx, artifact));
     column = column
         .children(chat::branch_bar(ctx, artifact))
         .child(editing::toolbar(ctx, artifact, Vec::new(), trailing))
@@ -105,9 +109,111 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
                 .align(Align::Stretch)
                 .clip(),
         )
-        .child(main)
-        .children(comments_panel(ctx, artifact));
+        .child(main);
     column.child(workspace)
+}
+
+fn history_button(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
+    let history_open = ctx.state.is_annotation_history_open(&artifact.id);
+    let resolved_count = ctx.state.resolved_artifact_side_chats(&artifact.id).len();
+    let commit_count = ctx
+        .state
+        .features
+        .artifacts
+        .revisions
+        .get(&artifact.id)
+        .map_or(0, Vec::len);
+    let text = if resolved_count > 0 || commit_count > 1 {
+        format!("History ({})", resolved_count + commit_count)
+    } else {
+        "History".to_string()
+    };
+    editing::bar_button(
+        ctx,
+        "artifact-history-toggle",
+        text,
+        Some(IconKind::History),
+        if history_open {
+            editing::BarButtonTone::Active
+        } else {
+            editing::BarButtonTone::Default
+        },
+        false,
+        editing::action(DocumentAction::OpenAnnotationHistory(artifact.id.clone())),
+    )
+    .with_checked(Some(history_open))
+    .with_tooltip("View resolved notes and commit history")
+}
+
+fn notes_chip(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
+    let tokens = ctx.tokens;
+    let id = "artifact-notes-chip";
+    let open_chats = ctx.state.open_artifact_side_chats(&artifact.id);
+    let open_count = open_chats.len();
+    let shown = ctx.state.shown_side_chat(&artifact.id);
+    let active = shown.is_some();
+    let active_idx = shown
+        .and_then(|s| open_chats.iter().position(|c| c.id == s.id))
+        .map(|i| i + 1);
+    let text = if let Some(idx) = active_idx {
+        if open_count == 1 {
+            format!("{idx} / 1 note")
+        } else {
+            format!("{idx} / {open_count} notes")
+        }
+    } else if open_count == 0 {
+        "All resolved".to_string()
+    } else if open_count == 1 {
+        "1 note".to_string()
+    } else {
+        format!("{open_count} notes")
+    };
+    let hovered = ctx.is_hovered(id);
+    let focused = ctx.is_focused(id);
+    let accent = if open_count == 0 {
+        tokens.success
+    } else {
+        tokens.spark
+    };
+    let (bg, border) = if active || hovered {
+        (accent.with_alpha(0.18), accent.with_alpha(0.5))
+    } else {
+        (accent.with_alpha(0.10), accent.with_alpha(0.30))
+    };
+    Element::row(Role::Button)
+        .with_test_id(id)
+        .with_label(text.clone())
+        .with_tooltip("Toggle annotation threads")
+        .with_style(
+            LayoutStyle::row()
+                .h(28.0)
+                .px(10.0)
+                .gap(6.0)
+                .shrink(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(
+            1.0,
+            if focused { tokens.focus_ring } else { border },
+        ))
+        .with_radius(999.0)
+        .with_action(editing::action(DocumentAction::ToggleSideChat(
+            artifact.id.clone(),
+        )))
+        .with_selected(active)
+        .with_checked(Some(active))
+        .with_focusable(true)
+        .with_focused(focused)
+        .with_cursor(CursorKind::Pointer)
+        .child(
+            Element::container(Role::Region)
+                .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
+                .with_background(accent)
+                .with_radius(3.0),
+        )
+        .child(label(text, tokens.size_2xs, FontWeight::Medium, accent))
 }
 
 fn inset(child: Element) -> Element {
@@ -134,6 +240,7 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     let key = format!("orch-art-{}", artifact.id);
     let id = format!("artifact-read-{}", artifact.id);
     let reading_width = READING_WIDTH * ctx.state.artifact_zoom_scale();
+    let marks = collect_highlight_marks(ctx, artifact);
     if let Some(area) = markdown_virtual(
         ctx,
         task,
@@ -142,12 +249,13 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
         reading_width,
         source,
         selection::region(artifact),
+        &marks,
     ) {
         return area;
     }
     let mut rendered = markdown(ctx, task, key, source);
-    if let Some(quote) = ctx.state.features.chats.highlighted_quote.as_deref() {
-        roger_kit::rich::highlight_text(&mut rendered, &[quote], ctx.tokens.warning.with_alpha(0.24));
+    if !marks.is_empty() {
+        roger_kit::rich::highlight_marks(&mut rendered, &marks);
     }
     let page = Element::column(Role::Region)
         .with_style(
@@ -164,6 +272,79 @@ fn reading(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact, source
     area.style.padding = Edges::xy(28.0, 22.0);
     area.style.align_items = Align::Center;
     area
+}
+
+fn collect_highlight_marks<'a>(
+    ctx: &'a RenderCtx<'a>,
+    artifact: &OrchArtifact,
+) -> Vec<HighlightMark<'a>> {
+    let tokens = ctx.tokens;
+    let shown = ctx.state.shown_side_chat(&artifact.id);
+    let open_chats = ctx.state.open_artifact_side_chats(&artifact.id);
+    let mut marks = Vec::new();
+    for chat in open_chats {
+        let Some(quote) = chat
+            .anchor
+            .as_ref()
+            .and_then(|q| q.text.as_deref())
+            .filter(|q| !q.is_empty())
+        else {
+            continue;
+        };
+        let is_active = shown.is_some_and(|s| s.id == chat.id);
+        marks.push(HighlightMark {
+            quote,
+            fill: if is_active {
+                tokens.spark.with_alpha(0.22)
+            } else {
+                tokens.spark.with_alpha(0.11)
+            },
+            border: is_active.then(|| Border::new(1.0, tokens.spark.with_alpha(0.6))),
+            hover_id: Some(format!("note-mark-{}", chat.id)),
+            action: Some(editing::action(DocumentAction::SelectSideChat {
+                artifact_id: artifact.id.clone(),
+                chat_id: chat.id.clone(),
+            })),
+        });
+    }
+    if let Some(shown_chat) = shown.filter(|chat| chat.status != "open") {
+        if let Some(quote) = shown_chat
+            .anchor
+            .as_ref()
+            .and_then(|q| q.text.as_deref())
+            .filter(|q| !q.is_empty())
+        {
+            marks.push(HighlightMark {
+                quote,
+                fill: tokens.success.with_alpha(0.14),
+                border: Some(Border::new(1.0, tokens.success.with_alpha(0.45))),
+                hover_id: Some(format!("note-mark-{}", shown_chat.id)),
+                action: Some(editing::action(DocumentAction::SelectSideChat {
+                    artifact_id: artifact.id.clone(),
+                    chat_id: shown_chat.id.clone(),
+                })),
+            });
+        }
+    }
+    if let Some(quote) = ctx
+        .state
+        .features
+        .chats
+        .highlighted_quote
+        .as_deref()
+        .filter(|q| !q.is_empty())
+    {
+        if !marks.iter().any(|mark| mark.quote == quote) {
+            marks.push(HighlightMark {
+                quote,
+                fill: tokens.warning.with_alpha(0.24),
+                border: None,
+                hover_id: None,
+                action: None,
+            });
+        }
+    }
+    marks
 }
 
 fn script_lines(ctx: &RenderCtx<'_>, artifact: &OrchArtifact, source: &str) -> Element {

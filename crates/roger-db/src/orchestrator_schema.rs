@@ -197,6 +197,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             title TEXT NOT NULL,
             content TEXT,
             summary TEXT,
+            side_chat_id TEXT,
+            patch_json TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -241,6 +243,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             edits_json TEXT NOT NULL DEFAULT '[]',
             conflict_note TEXT,
             sent_to_thread_at TEXT,
+            resolved_at TEXT,
             position INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -845,6 +848,46 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             conn.execute(sql, [])
                 .map_err(|e| format!("migrate orch_thread_proposals.{col}: {e}"))?;
         }
+    }
+
+    let mut rev_stmt = conn
+        .prepare("PRAGMA table_info(orch_artifact_revisions)")
+        .map_err(|e| format!("inspect orch_artifact_revisions: {e}"))?;
+    let rev_cols: Vec<String> = rev_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_artifact_revisions columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_artifact_revisions columns: {e}"))?;
+    for (col, sql) in [
+        (
+            "side_chat_id",
+            "ALTER TABLE orch_artifact_revisions ADD COLUMN side_chat_id TEXT",
+        ),
+        (
+            "patch_json",
+            "ALTER TABLE orch_artifact_revisions ADD COLUMN patch_json TEXT",
+        ),
+    ] {
+        if !rev_cols.iter().any(|c| c == col) {
+            conn.execute(sql, [])
+                .map_err(|e| format!("migrate orch_artifact_revisions.{col}: {e}"))?;
+        }
+    }
+
+    let mut art_sc_stmt = conn
+        .prepare("PRAGMA table_info(orch_artifact_side_chats)")
+        .map_err(|e| format!("inspect orch_artifact_side_chats: {e}"))?;
+    let art_sc_cols: Vec<String> = art_sc_stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| format!("query orch_artifact_side_chats columns: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read orch_artifact_side_chats columns: {e}"))?;
+    if !art_sc_cols.iter().any(|c| c == "resolved_at") {
+        conn.execute(
+            "ALTER TABLE orch_artifact_side_chats ADD COLUMN resolved_at TEXT",
+            [],
+        )
+        .map_err(|e| format!("migrate orch_artifact_side_chats.resolved_at: {e}"))?;
     }
     Ok(())
 }

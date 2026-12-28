@@ -50,6 +50,10 @@ pub struct OrchArtifactRevision {
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
+    pub side_chat_id: Option<String>,
+    #[serde(default)]
+    pub content_edits: Vec<OrchPlanEdit>,
+    #[serde(default)]
     pub created_at: String,
 }
 
@@ -134,6 +138,10 @@ pub struct OrchArtifactSideChatEdit {
     pub message_id: Option<String>,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub applied_at: Option<String>,
+    #[serde(default)]
+    pub applied_revision_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -184,6 +192,8 @@ pub struct OrchArtifactSideChat {
     pub conflict_note: Option<String>,
     #[serde(default)]
     pub sent_to_thread_at: Option<String>,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
     #[serde(default)]
     pub position: i64,
     #[serde(default)]
@@ -317,6 +327,8 @@ pub struct ApplyArtifactSideChatResponse {
     pub artifact: OrchArtifact,
     pub side_chat: OrchArtifactSideChat,
     #[serde(default)]
+    pub revision: Option<OrchArtifactRevision>,
+    #[serde(default)]
     pub rebased_side_chats: Vec<OrchArtifactSideChat>,
     #[serde(default)]
     pub file_synced: bool,
@@ -398,6 +410,14 @@ pub struct CreateArtifactSideChatBody {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct PatchSideChatModelBody {
     pub model_override: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ApplyArtifactSideChatBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

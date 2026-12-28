@@ -2,7 +2,7 @@ use super::{now_rfc3339, opt_trimmed, MAX_ARTIFACT_CONTENT_CHARS, MAX_TITLE_CHAR
 use super::super::media_snapshot;
 use super::super::types::{
     cap_text, coerce_markdown_mermaid_kind, normalize_artifact_kind, OrchArtifact,
-    OrchArtifactRevision,
+    OrchArtifactRevision, OrchPlanEdit,
 };
 use crate::db::Database;
 use rusqlite::{params, OptionalExtension, Row};
@@ -32,6 +32,8 @@ pub struct UpdateOrchArtifactParams {
     pub metadata: Option<Value>,
     pub author: String,
     pub summary: Option<String>,
+    pub side_chat_id: Option<String>,
+    pub content_edits: Vec<OrchPlanEdit>,
 }
 
 
@@ -67,7 +69,11 @@ fn row_to_artifact(r: &Row<'_>) -> rusqlite::Result<OrchArtifact> {
 }
 
 
+const ARTIFACT_REV_COLS: &str =
+    "id, artifact_id, version, author, title, content, summary, side_chat_id, patch_json, created_at";
+
 fn row_to_artifact_revision(r: &Row<'_>) -> rusqlite::Result<OrchArtifactRevision> {
+    let patch_json: Option<String> = r.get(8)?;
     Ok(OrchArtifactRevision {
         id: r.get(0)?,
         artifact_id: r.get(1)?,
@@ -76,7 +82,11 @@ fn row_to_artifact_revision(r: &Row<'_>) -> rusqlite::Result<OrchArtifactRevisio
         title: r.get(4)?,
         content: r.get(5)?,
         summary: r.get(6)?,
-        created_at: r.get(7)?,
+        side_chat_id: r.get(7)?,
+        content_edits: patch_json
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default(),
+        created_at: r.get(9)?,
     })
 }
 
@@ -156,6 +166,14 @@ pub fn update_artifact(
     id: &str,
     patch: UpdateOrchArtifactParams,
 ) -> Result<Option<OrchArtifact>, String> {
+    Ok(update_artifact_with_revision(db, id, patch)?.map(|(art, _)| art))
+}
+
+pub fn update_artifact_with_revision(
+    db: &Database,
+    id: &str,
+    patch: UpdateOrchArtifactParams,
+) -> Result<Option<(OrchArtifact, OrchArtifactRevision)>, String> {
     let Some(mut art) = get_artifact(db, id)? else {
         return Ok(None);
     };
@@ -198,6 +216,11 @@ pub fn update_artifact(
 
     let metadata_json = serde_json::to_string(&art.metadata).map_err(|e| e.to_string())?;
     let summary = opt_trimmed(patch.summary.as_deref()).map(|s| cap_text(&s, 240));
+    let side_chat_id = opt_trimmed(patch.side_chat_id.as_deref());
+    let patch_json = (!patch.content_edits.is_empty())
+        .then(|| serde_json::to_string(&patch.content_edits))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let rev_id = format!("orev_{}", Uuid::new_v4());
     let backfill_rev_id = format!("orev_{}", Uuid::new_v4());
 
@@ -241,8 +264,8 @@ pub fn update_artifact(
         )
         .map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO orch_artifact_revisions (id, artifact_id, version, author, title, content, summary, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO orch_artifact_revisions (id, artifact_id, version, author, title, content, summary, side_chat_id, patch_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 rev_id,
                 id,
@@ -251,6 +274,8 @@ pub fn update_artifact(
                 art.title,
                 art.content,
                 summary,
+                side_chat_id,
+                patch_json,
                 now
             ],
         )
@@ -259,7 +284,19 @@ pub fn update_artifact(
     })?;
 
     media_snapshot::capture_or_warn(db, &art);
-    Ok(Some(art))
+    let revision = OrchArtifactRevision {
+        id: rev_id,
+        artifact_id: art.id.clone(),
+        version: art.version,
+        author,
+        title: art.title.clone(),
+        content: art.content.clone(),
+        summary,
+        side_chat_id,
+        content_edits: patch.content_edits,
+        created_at: now,
+    };
+    Ok(Some((art, revision)))
 }
 
 
@@ -269,12 +306,12 @@ pub fn list_artifact_revisions(
 ) -> Result<Vec<OrchArtifactRevision>, String> {
     db.with_conn(|conn| {
         let mut stmt = conn
-            .prepare(
-                "SELECT id, artifact_id, version, author, title, content, summary, created_at
+            .prepare(&format!(
+                "SELECT {ARTIFACT_REV_COLS}
                  FROM orch_artifact_revisions
                  WHERE artifact_id = ?1
-                 ORDER BY version DESC, created_at DESC",
-            )
+                 ORDER BY version DESC, created_at DESC"
+            ))
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![artifact_id], row_to_artifact_revision)
@@ -293,10 +330,12 @@ pub fn restore_artifact_revision(
 ) -> Result<Option<OrchArtifact>, String> {
     let target = db.with_conn(|conn| {
         conn.query_row(
-            "SELECT id, artifact_id, version, author, title, content, summary, created_at
-             FROM orch_artifact_revisions
-             WHERE artifact_id = ?1 AND version = ?2
-             LIMIT 1",
+            &format!(
+                "SELECT {ARTIFACT_REV_COLS}
+                 FROM orch_artifact_revisions
+                 WHERE artifact_id = ?1 AND version = ?2
+                 LIMIT 1"
+            ),
             params![artifact_id, target_version],
             row_to_artifact_revision,
         )
@@ -306,6 +345,13 @@ pub fn restore_artifact_revision(
     let Some(rev) = target else {
         return Ok(None);
     };
+    let label = rev
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("Restored: {s}"))
+        .unwrap_or_else(|| "Restored earlier commit".to_string());
     update_artifact(
         db,
         artifact_id,
@@ -314,7 +360,9 @@ pub fn restore_artifact_revision(
             content: Some(rev.content.unwrap_or_default()),
             metadata: None,
             author: "user".to_string(),
-            summary: Some(format!("Restored v{target_version}")),
+            summary: Some(label),
+            side_chat_id: None,
+            content_edits: Vec::new(),
         },
     )
 }
