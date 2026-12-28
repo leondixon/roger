@@ -49,6 +49,7 @@ fn tier_copy(tier: TierId) -> (&'static str, &'static str) {
         ),
         TierId::Chat => ("Chat", "Default model for standalone chats."),
         TierId::ChatFast => ("Chat Fast", "Fast model option for quick chat replies."),
+        TierId::Define => ("Define", "Explains selected terms and concepts in context."),
     }
 }
 
@@ -532,7 +533,7 @@ fn models(view: &View<'_>, status: &SetupStatus, choices: &TierChoices) -> Vec<E
     let apply = |id| SetupAction::ApplyPreset(id).into();
     let mut model_rows = vec![line(
         label("Preset", 13.0, FontWeight::SemiBold, view.tokens.text_primary),
-        "Switch all seven slots at once, or save your own.",
+        "Switch all model slots at once, or save your own.",
         presets::picker_w(view, "setup-preset", 288.0, choices, &all, &apply),
     )];
 

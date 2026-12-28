@@ -138,6 +138,10 @@ pub fn orchestrator_router() -> Router<AppState> {
         .route("/api/orchestrator/reset", post(api_reset_orchestrator))
         .route("/api/orchestrator/status", get(api_get_status))
         .route(
+            "/api/orchestrator/define",
+            post(super::define::define_term),
+        )
+        .route(
             "/api/orchestrator/worktrees/orphans",
             get(api_list_orphan_worktrees),
         )

@@ -16,10 +16,11 @@ pub enum RoutingSlot {
     Design3d,
     Chat,
     ChatFast,
+    Define,
 }
 
 impl RoutingSlot {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Dispatch,
         Self::Easy,
         Self::Medium,
@@ -29,6 +30,7 @@ impl RoutingSlot {
         Self::Design3d,
         Self::Chat,
         Self::ChatFast,
+        Self::Define,
     ];
 
     pub const WORKER_SLOTS: [Self; 6] = [
@@ -51,6 +53,7 @@ impl RoutingSlot {
             Self::Design3d => "3d_design",
             Self::Chat => "chat",
             Self::ChatFast => "chat_fast",
+            Self::Define => "define",
         }
     }
 
@@ -65,6 +68,7 @@ impl RoutingSlot {
             Self::Design3d => "3D Design",
             Self::Chat => "Chat",
             Self::ChatFast => "Chat Fast",
+            Self::Define => "Define",
         }
     }
 
@@ -79,6 +83,7 @@ impl RoutingSlot {
             "3d_design" => Some(Self::Design3d),
             "chat" => Some(Self::Chat),
             "chat_fast" => Some(Self::ChatFast),
+            "define" => Some(Self::Define),
             _ => None,
         }
     }
@@ -103,12 +108,20 @@ impl RoutingSlot {
             Self::Medium => Some(Self::Hard),
             Self::Hard => Some(Self::Hardest),
             Self::Build3d => Some(Self::Design3d),
-            Self::Dispatch | Self::Chat | Self::ChatFast | Self::Hardest | Self::Design3d => None,
+            Self::Dispatch
+            | Self::Chat
+            | Self::ChatFast
+            | Self::Define
+            | Self::Hardest
+            | Self::Design3d => None,
         }
     }
 
     pub fn is_worker_slot(self) -> bool {
-        !matches!(self, Self::Dispatch | Self::Chat | Self::ChatFast)
+        !matches!(
+            self,
+            Self::Dispatch | Self::Chat | Self::ChatFast | Self::Define
+        )
     }
 }
 
@@ -572,6 +585,12 @@ pub fn builtin_preset_binding(preset_id: &str, slot: RoutingSlot) -> BuiltinSlot
                 family_word: "helium",
                 effort: Some("medium"),
             },
+            RoutingSlot::Define => BuiltinSlotBinding {
+                agent: "agy",
+                model: "gemini-helium-high",
+                family_word: "helium",
+                effort: Some("high"),
+            },
             RoutingSlot::Medium | RoutingSlot::Build3d | RoutingSlot::Chat => BuiltinSlotBinding {
                 agent: "agy",
                 model: "gemini-4-neon-medium",
@@ -604,7 +623,7 @@ pub fn builtin_preset_binding(preset_id: &str, slot: RoutingSlot) -> BuiltinSlot
                 family_word: "sonnet",
                 effort: Some("low"),
             },
-            RoutingSlot::Medium | RoutingSlot::Chat => BuiltinSlotBinding {
+            RoutingSlot::Medium | RoutingSlot::Chat | RoutingSlot::Define => BuiltinSlotBinding {
                 agent: "claude",
                 model: "sonnet-medium",
                 family_word: "sonnet",
@@ -635,6 +654,12 @@ pub fn builtin_preset_binding(preset_id: &str, slot: RoutingSlot) -> BuiltinSlot
                 model: "gemini-helium-medium",
                 family_word: "helium",
                 effort: Some("medium"),
+            },
+            RoutingSlot::Define => BuiltinSlotBinding {
+                agent: "agy",
+                model: "gemini-helium-high",
+                family_word: "helium",
+                effort: Some("high"),
             },
             RoutingSlot::Medium => BuiltinSlotBinding {
                 agent: "agy",

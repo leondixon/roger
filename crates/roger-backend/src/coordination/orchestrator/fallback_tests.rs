@@ -164,6 +164,7 @@ fn antigravity_fallback_defaults_to_claude_seven_slots() {
     assert_eq!(effective.hardest, pick("claude", "opus-high"));
     assert_eq!(effective.build_3d, pick("claude", "opus-medium"));
     assert_eq!(effective.design_3d, pick("claude", "opus-high"));
+    assert_eq!(effective.define, pick("claude", "sonnet-medium"));
 }
 
 #[test]
@@ -195,6 +196,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
             design_3d: Some(pick("agy", "rigged")),
             chat: Some(pick("agy", "chatted")),
             chat_fast: Some(pick("agy", "quick-chat")),
+            define: Some(pick("agy", "defined")),
         };
     });
     exhaust(&db, LimitProvider::Claude);
@@ -209,6 +211,7 @@ fn overrides_win_unless_their_engine_is_unready_or_out() {
     assert_eq!(choices.design_3d, pick("agy", "rigged"));
     assert_eq!(choices.chat, pick("agy", "chatted"));
     assert_eq!(choices.chat_fast, pick("agy", "quick-chat"));
+    assert_eq!(choices.define, pick("agy", "defined"));
 }
 
 #[test]

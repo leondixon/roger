@@ -62,7 +62,10 @@ impl AppState {
             return None;
         }
         let key = request.key();
-        if !request.mutating && self.requests.is_loading(&command) {
+        if !request.mutating
+            && !matches!(command, ApiCommand::Task(roger_protocol::TaskCommand::Define { .. }))
+            && self.requests.is_loading(&command)
+        {
             return None;
         }
         self.requests.started(key);

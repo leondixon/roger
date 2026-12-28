@@ -995,6 +995,7 @@ fn demo_settings() -> AppSettings {
     let design_3d = bind(RoutingSlot::Design3d);
     let chat = bind(RoutingSlot::Chat);
     let chat_fast = bind(RoutingSlot::ChatFast);
+    let define = bind(RoutingSlot::Define);
     AppSettings {
         orchestration_dispatch_agent: dispatch.agent.to_string(),
         orchestration_dispatch_model: dispatch.model.to_string(),
@@ -1014,6 +1015,8 @@ fn demo_settings() -> AppSettings {
         orchestration_chat_model: chat.model.to_string(),
         orchestration_chat_fast_agent: chat_fast.agent.to_string(),
         orchestration_chat_fast_model: chat_fast.model.to_string(),
+        orchestration_define_agent: define.agent.to_string(),
+        orchestration_define_model: define.model.to_string(),
         ..AppSettings::default()
     }
 }

@@ -120,6 +120,14 @@ fn default_orchestration_chat_fast_model() -> String {
     "sonnet-low".to_string()
 }
 
+fn default_orchestration_define_agent() -> String {
+    "claude".to_string()
+}
+
+fn default_orchestration_define_model() -> String {
+    "sonnet-medium".to_string()
+}
+
 fn default_project_color() -> String {
     "#1884fc".to_string()
 }
@@ -217,6 +225,8 @@ pub struct TierFallbackProfile {
     pub chat: Option<TierModelChoice>,
     #[serde(default)]
     pub chat_fast: Option<TierModelChoice>,
+    #[serde(default)]
+    pub define: Option<TierModelChoice>,
 }
 
 impl TierFallbackProfile {
@@ -232,6 +242,7 @@ impl TierFallbackProfile {
             design_3d: clean(self.design_3d),
             chat: clean(self.chat),
             chat_fast: clean(self.chat_fast),
+            define: clean(self.define),
         }
     }
 
@@ -246,6 +257,7 @@ impl TierFallbackProfile {
             RoutingSlot::Design3d => self.design_3d.as_ref(),
             RoutingSlot::Chat => self.chat.as_ref(),
             RoutingSlot::ChatFast => self.chat_fast.as_ref(),
+            RoutingSlot::Define => self.define.as_ref(),
         }
     }
 
@@ -260,6 +272,7 @@ impl TierFallbackProfile {
             RoutingSlot::Design3d => self.design_3d = choice,
             RoutingSlot::Chat => self.chat = choice,
             RoutingSlot::ChatFast => self.chat_fast = choice,
+            RoutingSlot::Define => self.define = choice,
         }
     }
 }
@@ -281,6 +294,8 @@ pub struct ModelPreset {
     pub chat: TierModelChoice,
     #[serde(default)]
     pub chat_fast: TierModelChoice,
+    #[serde(default)]
+    pub define: TierModelChoice,
 }
 
 impl ModelPreset {
@@ -294,6 +309,19 @@ impl ModelPreset {
         let hard = self.hard.normalized()?;
         let chat = self.chat.normalized().unwrap_or_else(|| hard.clone());
         let chat_fast = self.chat_fast.normalized().unwrap_or_else(|| easy.clone());
+        let define = self.define.normalized().unwrap_or_else(|| {
+            match chat_fast.agent.to_ascii_lowercase().as_str() {
+                "agy" => TierModelChoice {
+                    agent: "agy".to_string(),
+                    model: "gemini-helium-high".to_string(),
+                },
+                "claude" | "claude-cli" => TierModelChoice {
+                    agent: "claude".to_string(),
+                    model: "sonnet-medium".to_string(),
+                },
+                _ => chat_fast.clone(),
+            }
+        });
         Some(Self {
             id,
             name,
@@ -306,6 +334,7 @@ impl ModelPreset {
             design_3d: self.design_3d.normalized()?,
             chat,
             chat_fast,
+            define,
         })
     }
 }
@@ -386,6 +415,10 @@ pub struct AppSettings {
     pub orchestration_chat_fast_agent: String,
     #[serde(default = "default_orchestration_chat_fast_model")]
     pub orchestration_chat_fast_model: String,
+    #[serde(default = "default_orchestration_define_agent")]
+    pub orchestration_define_agent: String,
+    #[serde(default = "default_orchestration_define_model")]
+    pub orchestration_define_model: String,
     #[serde(default)]
     pub work_type_index_overrides: WorkTypeIndexOverrides,
     #[serde(default = "default_orchestrator_canvas_mode")]
@@ -521,6 +554,8 @@ impl Default for AppSettings {
             orchestration_chat_model: default_orchestration_chat_model(),
             orchestration_chat_fast_agent: default_orchestration_chat_fast_agent(),
             orchestration_chat_fast_model: default_orchestration_chat_fast_model(),
+            orchestration_define_agent: default_orchestration_define_agent(),
+            orchestration_define_model: default_orchestration_define_model(),
             work_type_index_overrides: WorkTypeIndexOverrides::default(),
             orchestrator_canvas_mode: default_orchestrator_canvas_mode(),
             auto_resume_threads: default_auto_resume_threads(),
@@ -587,6 +622,8 @@ pub struct PatchSettingsReq {
     pub orchestration_chat_model: Option<String>,
     pub orchestration_chat_fast_agent: Option<String>,
     pub orchestration_chat_fast_model: Option<String>,
+    pub orchestration_define_agent: Option<String>,
+    pub orchestration_define_model: Option<String>,
     pub work_type_index_overrides: Option<WorkTypeIndexOverrides>,
     pub orchestrator_canvas_mode: Option<String>,
     pub auto_resume_threads: Option<bool>,
@@ -1541,6 +1578,8 @@ pub struct TierChoices {
     pub chat: TierModelChoice,
     #[serde(default)]
     pub chat_fast: TierModelChoice,
+    #[serde(default)]
+    pub define: TierModelChoice,
 }
 
 impl TierChoices {
@@ -1555,6 +1594,7 @@ impl TierChoices {
             RoutingSlot::Design3d => &self.design_3d,
             RoutingSlot::Chat => &self.chat,
             RoutingSlot::ChatFast => &self.chat_fast,
+            RoutingSlot::Define => &self.define,
         }
     }
 
@@ -1569,6 +1609,7 @@ impl TierChoices {
             RoutingSlot::Design3d => self.design_3d = choice,
             RoutingSlot::Chat => self.chat = choice,
             RoutingSlot::ChatFast => self.chat_fast = choice,
+            RoutingSlot::Define => self.define = choice,
         }
     }
 }

@@ -246,6 +246,9 @@ pub fn quote_actions(ctx: &RenderCtx<'_>, passage: &str) -> Vec<Element> {
 }
 
 pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
+    if ctx.state.features.define.active.is_some() {
+        return None;
+    }
     let selected = ctx.ui.selection()?;
     let text = selected.text.trim();
     if text.is_empty() || ctx.state.settings_open || ctx.state.setup_open {
@@ -253,28 +256,40 @@ pub fn selection_toolbar(ctx: &RenderCtx<'_>) -> Option<Element> {
     }
     let region = selected.region.as_str();
     let targets = if ctx.state.inspector_task_id.is_some() {
-        inspector_targets(ctx, region)?
+        inspector_targets(ctx, region)
     } else {
-        card_targets(ctx, region)?
+        card_targets(ctx, region)
     };
-    let side_chat = targets.side_chat.map(|source| match source {
-        SideChatSource::Plan(decision_id) => ChatsAction::SideChatOnPassage {
-            decision_id,
-            text: text.to_string(),
-        }
-        .into(),
-        SideChatSource::Chat(chat_id) => ChatsAction::SideChatFromChat {
-            chat_id,
-            text: text.to_string(),
-        }
-        .into(),
-    });
-    let buttons = quote_buttons(
-        ctx,
-        targets.follow_up.as_deref(),
-        text,
-        Some(region),
-        side_chat,
-    );
+    let mut buttons = if let Some(targets) = targets {
+        let side_chat = targets.side_chat.map(|source| match source {
+            SideChatSource::Plan(decision_id) => ChatsAction::SideChatOnPassage {
+                decision_id,
+                text: text.to_string(),
+            }
+            .into(),
+            SideChatSource::Chat(chat_id) => ChatsAction::SideChatFromChat {
+                chat_id,
+                text: text.to_string(),
+            }
+            .into(),
+        });
+        quote_buttons(
+            ctx,
+            targets.follow_up.as_deref(),
+            text,
+            Some(region),
+            side_chat,
+        )
+    } else if !region.starts_with("artifact-passage-") {
+        Vec::new()
+    } else {
+        return None;
+    };
+    if let Some(define) = crate::features::define::define_button(ctx, selected) {
+        buttons.push(define);
+    }
+    if buttons.is_empty() {
+        return None;
+    }
     Some(floating_bar(ctx, selected, buttons))
 }

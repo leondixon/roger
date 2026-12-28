@@ -22,6 +22,9 @@ pub fn region(artifact: &OrchArtifact) -> String {
 }
 
 pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> {
+    if ctx.state.features.define.active.is_some() {
+        return None;
+    }
     let selected = ctx.ui.selection()?;
     let documents = &ctx.state.features.artifacts.documents;
     let quoting = documents
@@ -49,6 +52,7 @@ pub fn toolbar(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Option<Element> 
         .with_border(Border::new(1.0, tokens.border_medium))
         .with_radius(tokens.radius_md)
         .children(crate::features::chats::quote_actions(ctx, &text))
+        .children(crate::features::define::define_button(ctx, selected))
         .child(small_button(
             ctx,
             "artifact-quote",

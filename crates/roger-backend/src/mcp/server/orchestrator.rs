@@ -274,7 +274,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
         ),
         ToolDef::new(
             "models_get",
-            "Read configured model assignments across all 7 orchestration slots (dispatch, easy, medium, hard, hardest, 3d_build, 3d_design), effective routing under provider limits, fallback overrides, presets, active preset match, the Work Type Index, and optionally cached available models.",
+            "Read configured model assignments across all orchestration slots (dispatch, easy, medium, hard, hardest, 3d_build, 3d_design, chat, chat_fast, define), effective routing under provider limits, fallback overrides, presets, active preset match, the Work Type Index, and optionally cached available models.",
             json!({
                 "type": "object",
                 "properties": {
@@ -298,7 +298,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "slots": {
                         "type": "object",
-                        "description": "Per-slot model overrides. Keys: dispatch, easy, medium, hard, hardest, 3d_build, 3d_design. Values: { model, agent? } or model string."
+                        "description": "Per-slot model overrides. Keys: dispatch, easy, medium, hard, hardest, 3d_build, 3d_design, chat, chat_fast, define. Values: { model, agent? } or model string."
                     },
                     "auto_switch_on_provider_limit": {
                         "type": "boolean",
@@ -1560,7 +1560,7 @@ async fn execute_status_get(state: &AppState, args: &Value) -> ToolOutput {
 fn canonical_slot_key(raw: &str) -> Result<RoutingSlot, String> {
     RoutingSlot::parse(raw).ok_or_else(|| {
         format!(
-            "Unknown slot '{raw}': expected dispatch, easy, medium, hard, hardest, 3d_build, or 3d_design"
+            "Unknown slot '{raw}': expected dispatch, easy, medium, hard, hardest, 3d_build, 3d_design, chat, chat_fast, or define"
         )
     })
 }
@@ -1576,6 +1576,7 @@ fn slot_choice_mut(choices: &mut fallback::TierChoices, slot: RoutingSlot) -> &m
         RoutingSlot::Design3d => &mut choices.design_3d,
         RoutingSlot::Chat => &mut choices.chat,
         RoutingSlot::ChatFast => &mut choices.chat_fast,
+        RoutingSlot::Define => &mut choices.define,
     }
 }
 
@@ -1593,6 +1594,7 @@ fn fallback_slot_mut(
         RoutingSlot::Design3d => &mut profile.design_3d,
         RoutingSlot::Chat => &mut profile.chat,
         RoutingSlot::ChatFast => &mut profile.chat_fast,
+        RoutingSlot::Define => &mut profile.define,
     }
 }
 
@@ -1816,6 +1818,10 @@ fn execute_models_update(state: &AppState, args: &Value) -> ToolOutput {
                     patch.orchestration_chat_fast_agent = Some(after_choice.agent.clone());
                     patch.orchestration_chat_fast_model = Some(after_choice.model.clone());
                 }
+                RoutingSlot::Define => {
+                    patch.orchestration_define_agent = Some(after_choice.agent.clone());
+                    patch.orchestration_define_model = Some(after_choice.model.clone());
+                }
             }
         }
     }
@@ -1949,6 +1955,7 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                 design_3d: choices.design_3d,
                 chat: choices.chat,
                 chat_fast: choices.chat_fast,
+                define: choices.define,
             };
             custom.push(preset.clone());
             preset
@@ -1993,6 +2000,7 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     design_3d: existing.design_3d,
                     chat: existing.chat,
                     chat_fast: existing.chat_fast,
+                    define: existing.define,
                 };
                 if let Err(e) = apply_slots_override(&mut choices, slots_val) {
                     return ToolOutput::err(e);
@@ -2009,6 +2017,7 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     design_3d: choices.design_3d,
                     chat: choices.chat,
                     chat_fast: choices.chat_fast,
+                    define: choices.define,
                 }
             } else if let Some(new_name) = renamed {
                 ModelPreset {
@@ -2028,6 +2037,7 @@ fn execute_models_preset_manage(state: &AppState, args: &Value) -> ToolOutput {
                     design_3d: current.design_3d.clone(),
                     chat: current.chat.clone(),
                     chat_fast: current.chat_fast.clone(),
+                    define: current.define.clone(),
                 }
             };
             custom[idx] = updated_preset.clone();
@@ -3301,6 +3311,8 @@ mod tests {
         assert_eq!(initial["configured"]["3d_build"]["agent"], "claude");
         assert_eq!(initial["configured"]["3d_build"]["model"], "opus-medium");
         assert_eq!(initial["configured"]["dispatch"]["model"], "haiku");
+        assert_eq!(initial["configured"]["define"]["agent"], "claude");
+        assert_eq!(initial["configured"]["define"]["model"], "sonnet-medium");
         assert_eq!(initial["presets"].as_array().unwrap().len(), 3);
         assert!(initial.get("build_writers").is_none());
         assert!(initial["work_type_index"].as_array().unwrap().len() >= 40);
@@ -3321,6 +3333,8 @@ mod tests {
         assert_eq!(applied["configured"]["dispatch"]["model"], "gemini-helium-low");
         assert_eq!(applied["configured"]["hardest"]["model"], "opus-high");
         assert_eq!(applied["configured"]["3d_build"]["model"], "opus-medium");
+        assert_eq!(applied["configured"]["define"]["agent"], "agy");
+        assert_eq!(applied["configured"]["define"]["model"], "gemini-helium-high");
         let mut saw_settings_updated = false;
         while let Ok(ev) = rx.try_recv() {
             if matches!(ev, ServerEvent::SettingsUpdated(_)) {
@@ -3338,10 +3352,12 @@ mod tests {
                 json!({
                     "slots": {
                         "3d_build": "gemini-4-neon-high",
-                        "easy": { "agent": "claude", "model": "haiku" }
+                        "easy": { "agent": "claude", "model": "haiku" },
+                        "define": { "agent": "claude", "model": "sonnet-low" }
                     },
                     "fallback_on_claude_limit": {
-                        "3d_design": { "agent": "agy", "model": "gemini-4-neon-high" }
+                        "3d_design": { "agent": "agy", "model": "gemini-4-neon-high" },
+                        "define": { "agent": "agy", "model": "gemini-helium-high" }
                     }
                 }),
             )
@@ -3353,13 +3369,27 @@ mod tests {
             "gemini-4-neon-high"
         );
         assert_eq!(patched["configured"]["easy"]["model"], "haiku");
+        assert_eq!(patched["configured"]["define"]["agent"], "claude");
+        assert_eq!(patched["configured"]["define"]["model"], "sonnet-low");
         let changed_slots: HashSet<&str> = patched["changed"]
             .as_array()
             .unwrap()
             .iter()
             .map(|c| c["slot"].as_str().unwrap())
             .collect();
-        assert_eq!(changed_slots, HashSet::from(["3d_build", "easy"]));
+        assert_eq!(changed_slots, HashSet::from(["3d_build", "easy", "define"]));
+        assert_eq!(
+            state
+                .db
+                .get_settings()
+                .unwrap()
+                .fallback_on_claude_limit
+                .define,
+            Some(TierModelChoice {
+                agent: "agy".to_string(),
+                model: "gemini-helium-high".to_string(),
+            })
+        );
         assert_eq!(
             state
                 .db

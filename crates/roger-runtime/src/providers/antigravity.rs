@@ -143,6 +143,11 @@ pub(super) fn match_acp_available_model(session_resp: &Value, desired: &str) -> 
                     .or_else(|| find_matching_acp_model_id(arr, "helium-high"))
                     .or_else(|| find_matching_acp_model_id(arr, "helium"))
             }
+            "helium-high" | "gemini-helium-high" | "gemini-4-helium-high" => {
+                find_matching_acp_model_id(arr, "helium-high")
+                    .or_else(|| find_matching_acp_model_id(arr, "helium-medium"))
+                    .or_else(|| find_matching_acp_model_id(arr, "helium"))
+            }
             "neon-medium" | "gemini-neon-medium" | "gemini-4-neon-medium" => {
                 find_matching_acp_model_id(arr, "neon-medium")
                     .or_else(|| find_matching_acp_model_id(arr, "neon-high"))

@@ -310,6 +310,8 @@ fn changes_routing(req: &PatchSettingsReq) -> bool {
         &req.orchestration_chat_model,
         &req.orchestration_chat_fast_agent,
         &req.orchestration_chat_fast_model,
+        &req.orchestration_define_agent,
+        &req.orchestration_define_model,
     ]
     .iter()
     .any(|field| field.is_some())

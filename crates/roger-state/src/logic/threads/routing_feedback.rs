@@ -17,6 +17,7 @@ pub fn slot_description(slot: RoutingSlot) -> &'static str {
         RoutingSlot::Design3d => "3D rigs, biomechanics, topology design",
         RoutingSlot::Chat => "Default model for standalone chats",
         RoutingSlot::ChatFast => "Fast model option for quick chat replies",
+        RoutingSlot::Define => "Contextual inline definitions for selected text",
     }
 }
 
@@ -58,6 +59,10 @@ pub fn slot_configured(slot: RoutingSlot, settings: &AppSettings) -> (&str, &str
         RoutingSlot::ChatFast => (
             &settings.orchestration_chat_fast_agent,
             &settings.orchestration_chat_fast_model,
+        ),
+        RoutingSlot::Define => (
+            &settings.orchestration_define_agent,
+            &settings.orchestration_define_model,
         ),
     };
     (
@@ -270,9 +275,13 @@ pub fn pick_default_expected_tier(actual: Option<RoutingSlot>) -> RoutingSlot {
         Some(RoutingSlot::Hardest) => RoutingSlot::Medium,
         Some(RoutingSlot::Build3d) => RoutingSlot::Design3d,
         Some(RoutingSlot::Design3d) => RoutingSlot::Build3d,
-        Some(RoutingSlot::Dispatch | RoutingSlot::Chat | RoutingSlot::ChatFast) | None => {
-            RoutingSlot::Medium
-        }
+        Some(
+            RoutingSlot::Dispatch
+            | RoutingSlot::Chat
+            | RoutingSlot::ChatFast
+            | RoutingSlot::Define,
+        )
+        | None => RoutingSlot::Medium,
     }
 }
 

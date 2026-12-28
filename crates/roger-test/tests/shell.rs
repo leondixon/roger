@@ -667,10 +667,14 @@ fn models_modal_renders_and_patches_chat_model_slot() {
             {"op":"assert_node","test_id":"orch-chat-effort"},
             {"op":"assert_node","test_id":"orch-chat_fast-model"},
             {"op":"assert_node","test_id":"orch-chat_fast-effort"},
+            {"op":"assert_node","test_id":"orch-define-model"},
+            {"op":"assert_node","test_id":"orch-define-effort"},
             {"op":"click","test_id":"orch-chat-effort"},
             {"op":"click","test_id":"orch-chat-effort-high"},
             {"op":"click","test_id":"orch-chat_fast-effort"},
-            {"op":"click","test_id":"orch-chat_fast-effort-low"}
+            {"op":"click","test_id":"orch-chat_fast-effort-low"},
+            {"op":"click","test_id":"orch-define-effort"},
+            {"op":"click","test_id":"orch-define-effort-medium"}
         ]"#,
     );
     let settings = harness.state().settings.as_ref().expect("settings");
@@ -685,6 +689,12 @@ fn models_modal_renders_and_patches_chat_model_slot() {
         settings.orchestration_chat_fast_model.ends_with("-low"),
         "expected chat_fast model to switch to low effort, got {}",
         settings.orchestration_chat_fast_model
+    );
+    assert_eq!(settings.orchestration_define_agent, "agy");
+    assert!(
+        settings.orchestration_define_model.ends_with("-medium"),
+        "expected define model to switch to medium effort, got {}",
+        settings.orchestration_define_model
     );
 
     harness.state_mut().connection = roger_state::ConnectionStatus::Connected;

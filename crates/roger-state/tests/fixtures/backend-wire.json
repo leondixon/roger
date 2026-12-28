@@ -312,6 +312,7 @@
         "fallback_on_antigravity_limit": {
           "3d_build": null,
           "3d_design": null,
+          "define": null,
           "dispatch": null,
           "easy": null,
           "hard": null,
@@ -321,6 +322,7 @@
         "fallback_on_claude_limit": {
           "3d_build": null,
           "3d_design": null,
+          "define": null,
           "dispatch": null,
           "easy": null,
           "hard": null,
@@ -338,6 +340,8 @@
         "orchestration_chat_model": "sonnet-medium",
         "orchestration_chat_fast_agent": "claude",
         "orchestration_chat_fast_model": "sonnet-low",
+        "orchestration_define_agent": "claude",
+        "orchestration_define_model": "sonnet-medium",
         "orchestration_dispatch_agent": "claude",
         "orchestration_dispatch_model": "haiku",
         "orchestration_easy_agent": "claude",
@@ -408,6 +412,10 @@
           "chat_fast": {
             "agent": "claude",
             "model": "sonnet-low"
+          },
+          "define": {
+            "agent": "claude",
+            "model": "sonnet-medium"
           },
           "dispatch": {
             "agent": "claude",

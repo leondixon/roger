@@ -7,6 +7,7 @@ pub mod build_teams;
 pub mod bus;
 pub mod decision_chat;
 pub(crate) mod decisions;
+pub mod define;
 pub mod domain_context;
 pub mod fallback;
 pub mod handoff;

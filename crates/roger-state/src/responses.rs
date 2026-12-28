@@ -12,7 +12,7 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
     let Some(map) = patch.as_object() else {
         return false;
     };
-    const KEYS: [&str; 21] = [
+    const KEYS: [&str; 23] = [
         "auto_switch_on_provider_limit",
         "fallback_on_claude_limit",
         "fallback_on_antigravity_limit",
@@ -34,6 +34,8 @@ fn affects_provider_limits(patch: &serde_json::Value) -> bool {
         "orchestration_chat_model",
         "orchestration_chat_fast_agent",
         "orchestration_chat_fast_model",
+        "orchestration_define_agent",
+        "orchestration_define_model",
     ];
     KEYS.iter().any(|key| map.contains_key(*key))
 }
@@ -117,6 +119,11 @@ impl AppState {
             TaskReply::CatchUp(catch_up) => {
                 if let TaskCommand::CatchUp { task_id, .. } = command {
                     self.apply_catch_up_reply(task_id, *catch_up);
+                }
+            }
+            TaskReply::Define(response) => {
+                if let TaskCommand::Define { body } = command {
+                    self.apply_define_reply(&body.term, *response);
                 }
             }
             TaskReply::SetAutonomy(reply) => {
@@ -1080,6 +1087,10 @@ impl AppState {
         if let ApiCommand::Task(command) = command {
             if let TaskCommand::CatchUp { task_id, .. } = command {
                 self.apply_catch_up_failure(task_id);
+                return true;
+            }
+            if let TaskCommand::Define { body } = command {
+                self.apply_define_failure(&body.term, &error.message);
                 return true;
             }
             if self.review_failed(command, error) {
