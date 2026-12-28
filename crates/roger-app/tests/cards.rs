@@ -1660,6 +1660,94 @@ fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
 }
 
 #[test]
+fn plan_side_chat_quote_wraps_within_container_and_clamps_to_four_lines() {
+    let mut state = live();
+    three_question_plan(&mut state);
+    let long_quote = "When a plan side chat quotes a lengthy section of the architecture specification, the quoted excerpt must wrap cleanly within the side chat width up to four lines and truncate any remaining text beyond the fourth line with an ellipsis instead of overflowing past the right edge of the panel.";
+    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
+        id: "side_long".into(),
+        decision_id: "odec_3".into(),
+        task_id: "otask_3".into(),
+        title: "Long quote".into(),
+        highlight_text: long_quote.into(),
+        section_heading: None,
+        status: "open".into(),
+        ..Default::default()
+    }];
+    state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1440.0, 900.0));
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "plan-side-tab-side_long" }]),
+    );
+
+    let frame = app.render_frame().unwrap();
+    let quote_node = frame
+        .ui_tree
+        .find_by_test_id("plan-side-quote")
+        .expect("plan-side-quote node");
+    let view_btn = frame
+        .ui_tree
+        .find_by_test_id("plan-side-view-in-plan")
+        .expect("plan-side-view-in-plan button");
+    let (painted_text, text_bounds, line_h) = frame
+        .paint_list
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            roger_core::PaintCommand::Text {
+                text,
+                bounds,
+                style,
+            } if text.starts_with("“When a plan side chat quotes") => {
+                Some((text.clone(), *bounds, style.size * style.line_height))
+            }
+            roger_core::PaintCommand::RichText { text, bounds, .. }
+                if text.plain_text().starts_with("“When a plan side chat quotes") =>
+            {
+                Some((text.plain_text(), *bounds, text.line_height_px()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no painted quote text in quote_node {:?} (view_btn {:?})",
+                quote_node.bounds, view_btn.bounds
+            )
+        });
+
+    assert!(
+        text_bounds.right() <= view_btn.bounds.right() + 1.0,
+        "quote text {:?} overflowed header right edge {:?}",
+        text_bounds,
+        view_btn.bounds
+    );
+    assert!(
+        quote_node.bounds.right() <= view_btn.bounds.right() + 1.0,
+        "quote container {:?} overflowed header right edge {:?}",
+        quote_node.bounds,
+        view_btn.bounds
+    );
+    assert!(
+        text_bounds.height <= 4.0 * line_h + 1.0,
+        "quote text height {} exceeded 4 lines ({})",
+        text_bounds.height,
+        4.0 * line_h
+    );
+    assert!(
+        text_bounds.height >= 3.5 * line_h,
+        "expected wrapped multi-line quote, got height {}",
+        text_bounds.height
+    );
+    assert!(
+        painted_text.ends_with('…'),
+        "expected truncated quote to end with ellipsis, got {:?}",
+        painted_text
+    );
+}
+
+#[test]
 fn cmd_clicking_an_inline_quote_in_a_plan_note_jumps_to_its_section() {
     let mut state = live();
     three_question_plan(&mut state);

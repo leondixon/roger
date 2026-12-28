@@ -3,7 +3,7 @@ use crate::element::{is_layer, Element, ElementKind};
 use crate::floating;
 use crate::interact::ScrollSpec;
 use crate::solve::{layout_tree, LayoutNode, LeafMeasure};
-use crate::text::{cut_rich_to_width, cut_to_width};
+use crate::text::{cut_rich_to_lines, cut_rich_to_width, cut_to_lines, cut_to_width};
 use roger_core::{
     occluders_after, Anchor, Color, CornerRadii, CursorKind, Edges, EscapeStop, FocusGroup,
     FocusStop, FrameInteraction, FrameOutput, GestureRegion, HitRegion, LayerKind, LayerRegion,
@@ -251,7 +251,9 @@ fn walk_and_emit<'a>(
                 clip.bottom() > on_screen.y && on_screen.bottom() > clip.y
             });
             if visible {
-                let shown = if element.style.ellipsis {
+                let shown = if let Some(max_lines) = element.style.max_lines {
+                    cut_to_lines(text, style, content_bounds.width, max_lines, ctx.measurer)
+                } else if element.style.ellipsis {
                     cut_to_width(text, style, content_bounds.width, ctx.measurer)
                 } else {
                     text.clone()
@@ -264,7 +266,9 @@ fn walk_and_emit<'a>(
             }
         }
         ElementKind::RichText { text, select } => {
-            let shown = if element.style.ellipsis {
+            let shown = if let Some(max_lines) = element.style.max_lines {
+                cut_rich_to_lines(text, content_bounds.width, max_lines, ctx.measurer)
+            } else if element.style.ellipsis {
                 cut_rich_to_width(text, content_bounds.width, ctx.measurer)
             } else {
                 Arc::clone(text)
