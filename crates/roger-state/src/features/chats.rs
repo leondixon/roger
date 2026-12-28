@@ -1,15 +1,17 @@
 mod proposals;
 mod quoting;
 mod standalone;
+mod terminal_tab;
 
 pub use proposals::ThreadProposalEditDraft;
 pub use standalone::ARCHIVED_CHATS_POPOVER;
+pub use terminal_tab::{TerminalMachine, TerminalSessionRow};
 
 use crate::client::ApiError;
 use crate::events::upsert_by_id;
 use crate::fields::chat_field;
 use crate::{AppState, BackendEffect};
-use roger_core::{ChatsAction, ComposerAction, UiCommand};
+use roger_core::{ChatPane, ChatsAction, ComposerAction, UiCommand};
 use roger_protocol::{
     ActiveStreamSnapshot, ArtifactCommand, BrowserScreenshot, ChatCommand, ChatMessage,
     ContextWindowUsage, OrchArtifactSideChat, OrchPlanSideChat, OrchStandaloneChat,
@@ -75,6 +77,9 @@ pub struct ChatsState {
     pub active_plan_side_chat: HashMap<String, String>,
     pub active_artifact_side_chat: HashMap<String, String>,
     pub standalone_open: bool,
+    pub chat_pane: ChatPane,
+    pub selected_terminal: Option<String>,
+    pub renaming_terminal: Option<String>,
     pub(crate) opening_reply: Option<String>,
     pub skills: Vec<SkillInfo>,
     pub screenshots: Vec<BrowserScreenshot>,
@@ -175,6 +180,13 @@ impl AppState {
     pub(crate) fn apply_chats(&mut self, action: ChatsAction) -> Option<BackendEffect> {
         let chats = &mut self.features.chats;
         match action {
+            ChatsAction::ShowPane(_)
+            | ChatsAction::NewTerminal(_)
+            | ChatsAction::SelectTerminal(_)
+            | ChatsAction::CloseTerminal(_)
+            | ChatsAction::StartTerminalRename(_)
+            | ChatsAction::CommitTerminalRename
+            | ChatsAction::CancelTerminalRename => return self.apply_terminal_tab(action),
             ChatsAction::Draft { target, text } => {
                 chats.drafts.insert(target.key(), text);
             }

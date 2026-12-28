@@ -173,7 +173,7 @@ impl AppState {
                 }
                 if self.standalone_chats.iter().any(|chat| chat.id == chat_id) {
                     self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
-                    self.show_chat_card();
+                    self.show_chat_conversation();
                 }
             }
             ShellAction::Reload => {

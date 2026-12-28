@@ -379,6 +379,11 @@ fn secrets_are_typed_without_reaching_the_accessibility_tree() {
 
 #[test]
 fn a_shortcut_is_recorded_from_the_keyboard() {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
     let mut state = live();
     state.prefs_writable = true;
     open_at(&mut state, SettingsSection::Shortcuts);
@@ -389,7 +394,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
         json!([
             { "op": "click", "test_id": "shortcut-add" },
             { "op": "assert_focus", "test_id": "shortcut-new-keys" },
-            { "op": "press_key", "key": "cmd+k" }
+            { "op": "press_key", "key": format!("{modifier}+k") }
         ]),
     );
     assert!(app.state().is_recording_shortcut());
@@ -401,7 +406,7 @@ fn a_shortcut_is_recorded_from_the_keyboard() {
     run(
         &mut app,
         json!([
-            { "op": "press_key", "key": "cmd+shift+u" },
+            { "op": "press_key", "key": format!("{modifier}+shift+u") },
             { "op": "click", "test_id": "shortcut-save" },
             { "op": "assert_absent", "test_id": "shortcut-new" }
         ]),
@@ -833,7 +838,7 @@ fn updating_a_busy_worker_asks_to_wait_or_force() {
         shots(&mut app, "workers-busy-update");
         assert_eq!(
             clicked(&mut app, button),
-            UiAction::Settings(SettingsAction::UpdateBusyWorker {
+            UiAction::from(SettingsAction::UpdateBusyWorker {
                 id: "omarchy".into(),
                 force
             })

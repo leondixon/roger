@@ -1,4 +1,4 @@
-use super::composer::LAUNCHER_DRAFT;
+use super::composer::{composer_field, LAUNCHER_DRAFT};
 use super::toggle;
 use crate::logic::integrations::models::{build_unified_model_families, format_task_model_label};
 use crate::logic::integrations::provider_usage::{
@@ -180,7 +180,43 @@ pub fn can_resume(task: &OrchTask, has_card: bool) -> bool {
     !has_card && !is_waiting_on_subthreads(task) && matches!(task.status, OrchTaskStatus::Paused)
 }
 
+fn fits_paused_card(task: &OrchTask) -> bool {
+    can_resume(task, false) && !is_thread_blocked(task)
+}
+
 impl AppState {
+    pub fn paused_card_task(&self) -> Option<&OrchTask> {
+        let task = self.task_by_id(self.paused_card_task_id.as_deref()?)?;
+        fits_paused_card(task).then_some(task)
+    }
+
+    pub(crate) fn opens_paused_card(&self, task_id: &str) -> bool {
+        self.task_by_id(task_id).is_some_and(fits_paused_card)
+            && !self
+                .deck_cards()
+                .iter()
+                .any(|card| card.task_ids().any(|id| id == task_id))
+    }
+
+    pub(crate) fn close_stale_paused_card(&mut self, task: &OrchTask) {
+        if self.paused_card_task_id.as_deref() == Some(task.id.as_str()) && !fits_paused_card(task)
+        {
+            self.paused_card_task_id = None;
+        }
+    }
+
+    fn send_from_paused_card(&mut self, task_id: &str) -> Option<BackendEffect> {
+        let field = composer_field(task_id);
+        let text = self.field_text(&field).trim().to_string();
+        let sent = |state: &Self| state.task_notes.get(task_id).map_or(0, Vec::len);
+        let before = sent(self);
+        let effect = self.send_to_thread(task_id, text, "Follow-up");
+        if sent(self) > before {
+            self.features.shell.fields.remove(&field);
+        }
+        effect
+    }
+
     pub(crate) fn apply_dock(&mut self, action: DockAction) -> Option<BackendEffect> {
         match action {
             DockAction::ToggleSection(section) => {
@@ -193,6 +229,8 @@ impl AppState {
                 });
             }
             DockAction::Open(task_id) => return self.open_from_dock(task_id),
+            DockAction::ClosePaused => self.paused_card_task_id = None,
+            DockAction::SendPaused(task_id) => return self.send_from_paused_card(&task_id),
             DockAction::Attach(task_id) => return self.attach_thread(&task_id),
             DockAction::OpenMenu(task_id) => {
                 self.features.dock.menu_task = Some(task_id);
@@ -364,6 +402,12 @@ impl AppState {
     }
 
     pub(crate) fn open_thread_card(&mut self, task_id: String) -> Option<BackendEffect> {
+        self.paused_card_task_id = None;
+        if self.thread_card_task_id.as_deref() == Some(task_id.as_str())
+            && self.task_by_id(&task_id).is_some_and(fits_paused_card)
+        {
+            self.thread_card_task_id = None;
+        }
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
         let working = is_actively_working(task);
@@ -393,6 +437,10 @@ impl AppState {
         }
         if self.inspector_open() {
             self.apply_action_inner(UiAction::CloseInspector);
+        }
+        if self.opens_paused_card(&task_id) {
+            self.paused_card_task_id = Some(task_id);
+            return None;
         }
         self.thread_card_task_id = Some(task_id.clone());
         self.apply_action_inner(UiAction::SetCanvasMode(CanvasMode::Cards));

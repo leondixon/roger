@@ -15,7 +15,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
@@ -61,6 +61,7 @@ struct SessionInner {
     write_file: Option<File>,
     child_pid: u32,
     temp_script_path: Option<PathBuf>,
+    last_activity: Instant,
 }
 
 const ALLOWED_SHELL_INTERPRETERS: &[&str] = &["bash", "zsh", "sh", "dash", "ksh", "fish"];
@@ -724,6 +725,7 @@ impl TerminalManager {
             write_file: Some(write_file),
             child_pid,
             temp_script_path: None,
+            last_activity: Instant::now(),
         }));
 
         {
@@ -740,6 +742,7 @@ impl TerminalManager {
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
                     if let Ok(mut guard) = reader_inner.lock() {
+                        guard.last_activity = Instant::now();
                         guard.scrollback.extend_from_slice(chunk);
                         if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
                             let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
@@ -882,6 +885,7 @@ impl TerminalManager {
             write_file: Some(write_file),
             child_pid,
             temp_script_path,
+            last_activity: Instant::now(),
         }));
 
         {
@@ -897,6 +901,7 @@ impl TerminalManager {
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
                     if let Ok(mut guard) = reader_inner.lock() {
+                        guard.last_activity = Instant::now();
                         guard.scrollback.extend_from_slice(chunk);
                         if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
                             let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
@@ -967,6 +972,7 @@ impl TerminalManager {
             write_file: Some(write_file),
             child_pid,
             temp_script_path: None,
+            last_activity: Instant::now(),
         }));
 
         {
@@ -984,6 +990,7 @@ impl TerminalManager {
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
                     if let Ok(mut guard) = reader_inner.lock() {
+                        guard.last_activity = Instant::now();
                         guard.scrollback.extend_from_slice(chunk);
                         if guard.scrollback.len() > MAX_SCROLLBACK_BYTES {
                             let excess = guard.scrollback.len() - MAX_SCROLLBACK_BYTES;
@@ -1053,6 +1060,12 @@ impl TerminalManager {
         })
     }
 
+    pub async fn idle_for(&self, id: &str) -> Option<Duration> {
+        let session = self.sessions.lock().await.get(id).cloned()?;
+        let guard = session.lock().ok()?;
+        Some(guard.last_activity.elapsed())
+    }
+
     pub async fn write_input(&self, id: &str, data: &[u8]) -> Result<(), String> {
         let session = {
             let map = self.sessions.lock().await;
@@ -1064,9 +1077,10 @@ impl TerminalManager {
         // when its output isn't drained. The reader thread needs this lock to drain, so writing
         // while holding it deadlocks; writing on a runtime worker also stalls the whole server.
         let mut file = {
-            let guard = session
+            let mut guard = session
                 .lock()
                 .map_err(|_| "terminal session lock poisoned".to_string())?;
+            guard.last_activity = Instant::now();
             guard
                 .write_file
                 .as_ref()

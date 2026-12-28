@@ -1,3 +1,4 @@
+use crate::features::composer::composer_field;
 use crate::{AppState, BackendEffect};
 use roger_core::{CanvasMode, CanvasStyle, ThemeMode};
 use roger_protocol::*;
@@ -74,6 +75,10 @@ impl AppState {
             }
         }
         self.store_card_inputs();
+        if self.paused_card_task_id.as_deref() == Some(task_id) {
+            self.set_field(composer_field(task_id), content);
+            return;
+        }
         let draft = self
             .features
             .inspector

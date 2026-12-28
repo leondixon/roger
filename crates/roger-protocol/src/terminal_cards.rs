@@ -12,6 +12,16 @@ pub enum TerminalTarget {
     Unknown,
 }
 
+impl TerminalTarget {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Local => "local",
+            Self::Worker { node_id } => node_id,
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalEndReason {
@@ -46,6 +56,18 @@ pub enum TerminalCardStatus {
     Unknown,
 }
 
+pub const MAX_TERMINALS_PER_MACHINE: usize = 8;
+pub const MAX_TERMINAL_TITLE_CHARS: usize = 60;
+pub const USER_TERMINAL_IDLE_SECS: u64 = 8 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCardOrigin {
+    #[default]
+    Agent,
+    User,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalCard {
     pub id: String,
@@ -73,6 +95,10 @@ pub struct TerminalCard {
     pub expected_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passed_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub origin: TerminalCardOrigin,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -134,4 +160,9 @@ impl std::fmt::Debug for HandOverTerminalEnvReq {
             .field("value", &"[REDACTED]")
             .finish()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameTerminalCardReq {
+    pub title: String,
 }

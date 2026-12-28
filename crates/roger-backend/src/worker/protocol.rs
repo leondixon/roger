@@ -1046,6 +1046,8 @@ pub struct WorkerCreateTerminalReq {
     pub rows: u16,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub key_files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

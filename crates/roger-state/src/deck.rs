@@ -11,7 +11,9 @@ use crate::{AppState, BackendEffect};
 use roger_core::{
     McpCardAction, ResultsAction, TerminalCardAction, VaultCardAction, WorkerPairCardAction,
 };
-use roger_protocol::{DecisionCommand, OrchTask, OrchTaskStatus, VaultCardKind, VaultCardStatus};
+use roger_protocol::{
+    DecisionCommand, OrchTask, OrchTaskStatus, TerminalCardOrigin, VaultCardKind, VaultCardStatus,
+};
 use std::collections::{HashMap, HashSet};
 
 pub const CHAT_CARD_ID: &str = "standalone_chat";
@@ -537,7 +539,13 @@ impl AppState {
             ));
         }
 
-        for (at, term_card) in (0_i64..).zip(&self.features.settings.terminal_cards) {
+        let asked_for = self
+            .features
+            .settings
+            .terminal_cards
+            .iter()
+            .filter(|card| card.origin == TerminalCardOrigin::Agent);
+        for (at, term_card) in (0_i64..).zip(asked_for) {
             let card_id = format!("terminal_card:{}", term_card.id);
             let title = if term_card.machine_name.trim().is_empty() {
                 DeckCardKind::Terminal.label().to_string()
