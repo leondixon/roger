@@ -6,7 +6,7 @@ use super::checkout_queue::{
 use super::handoff;
 use super::linear_blockers;
 use super::routes::discard_unstarted_task;
-use super::runner::require_task_repo_folder;
+use super::runner::{refuse_if_excluded, require_task_repo_folder};
 use super::store::{self, CreateOrchTaskParams, UpdateOrchTaskParams};
 use super::ticket_manager;
 use super::types::{
@@ -329,6 +329,9 @@ pub async fn spawn_orchestrator_task(
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => req_node.or(pending),
     };
+    if requested_node_id.is_some() {
+        refuse_if_excluded(state, requested_node_id.as_deref()).map_err(SpawnTaskError::Conflict)?;
+    }
 
     let effective_node_target = requested_node_id
         .as_deref()

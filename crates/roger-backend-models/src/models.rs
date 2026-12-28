@@ -512,6 +512,19 @@ pub fn normalize_node_routing_excluded_nodes(raw: &[String]) -> Vec<String> {
     normalized
 }
 
+pub fn is_node_excluded(excluded: &[String], node_id: &str) -> bool {
+    let node_id = node_id.trim();
+    excluded
+        .iter()
+        .any(|id| id.trim().eq_ignore_ascii_case(node_id))
+}
+
+pub fn excluded_node_refusal(machine_name: &str) -> String {
+    format!(
+        "{machine_name} is excluded, so no new work starts there. Pick another machine or include it again (right-click it in the machine menu)."
+    )
+}
+
 fn default_compute_max_cpu_pct() -> u8 {
     90
 }

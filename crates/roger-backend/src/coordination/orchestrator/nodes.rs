@@ -8,7 +8,10 @@ use super::types::{compact_single_line, OrchEvent, OrchTask, OrchTaskMessage, Or
 use crate::events::ServerEvent;
 use crate::app::{AppState, AuthContext};
 use crate::mcp::server::orchestrator::OrchestratorMcpQuery;
-use crate::models::{GitDiffResponse, NodeRoutingMode, Project, ToolCallRecord};
+use crate::models::{
+    excluded_node_refusal, is_node_excluded, GitDiffResponse, NodeRoutingMode, Project,
+    ToolCallRecord,
+};
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
     compute_config_hash, normalize_tailscale_url, Admission, CheckoutState, HubToWorkerFrame,
@@ -3327,10 +3330,12 @@ impl WorkerNodeManager {
         local_admission_err: Option<&str>,
     ) -> NodePlacement {
         let nodes = loaded_worker_nodes(state);
+        let settings = state.db.get_settings().unwrap_or_default();
+        let excluded_nodes = &settings.node_routing_excluded_nodes;
         if task.is_turbo_lead() {
-            return NodePlacement::Local;
+            return local_only_placement(excluded_nodes);
         }
-        let target = placement_target(task, project);
+        let target = placement_target(task, project, excluded_nodes);
         if target.eq_ignore_ascii_case("auto")
             && project.is_some_and(|p| {
                 let target_repo = resolve_task_repo(p, task.repo_id.as_deref());
@@ -3341,9 +3346,8 @@ impl WorkerNodeManager {
                 !path.is_dir() || !has_origin_remote_sync(path)
             })
         {
-            return NodePlacement::Local;
+            return local_only_placement(excluded_nodes);
         }
-        let settings = state.db.get_settings().unwrap_or_default();
         let running_here = super::turbo::running_here(state);
         let snap = state.compute.latest_snapshot(&settings, running_here, 0, 0);
         let local = LocalNodeState {
@@ -5205,7 +5209,11 @@ pub fn rank_overflow_candidates(
     .collect()
 }
 
-fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a str {
+fn placement_target<'a>(
+    task: &'a OrchTask,
+    project: Option<&'a Project>,
+    excluded_nodes: &[String],
+) -> &'a str {
     task.node_id
         .as_deref()
         .map(str::trim)
@@ -5221,20 +5229,42 @@ fn placement_target<'a>(task: &'a OrchTask, project: Option<&'a Project>) -> &'a
                 .and_then(|p| p.default_node_id.as_deref())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .filter(|id| !is_node_excluded(excluded_nodes, id))
         })
         .unwrap_or("auto")
+}
+
+fn excluded_target_placement(nodes: &[WorkerNodeRecord], node_id: &str,
+) -> NodePlacement {
+    let name = if node_id.eq_ignore_ascii_case("local") {
+        "This Mac"
+    } else {
+        nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .map_or(node_id, |n| n.name.as_str())
+    };
+    NodePlacement::WaitForNode {
+        node_id: node_id.to_string(),
+        reason: excluded_node_refusal(name),
+    }
+}
+
+fn local_only_placement(excluded_nodes: &[String]) -> NodePlacement {
+    if is_node_excluded(excluded_nodes, "local") {
+        NodePlacement::WaitForNode {
+            node_id: "auto".to_string(),
+            reason: "This Mac is excluded and this thread can only run there".to_string(),
+        }
+    } else {
+        NodePlacement::Local
+    }
 }
 
 #[derive(Clone, Copy)]
 struct AutoRoutingPolicy<'a> {
     mode: NodeRoutingMode,
     excluded_nodes: &'a [String],
-}
-
-pub(super) fn is_node_excluded_from_auto(excluded_nodes: &[String], node_id: &str) -> bool {
-    excluded_nodes
-        .iter()
-        .any(|id| id.trim().eq_ignore_ascii_case(node_id))
 }
 
 #[cfg(test)]
@@ -5272,10 +5302,13 @@ fn select_node_from_list_with_pending(
     let routing_mode = policy.mode;
     let excluded_nodes = policy.excluded_nodes;
     if task.is_turbo_lead() {
-        return NodePlacement::Local;
+        return local_only_placement(excluded_nodes);
     }
 
-    let raw_target = placement_target(task, project);
+    let raw_target = placement_target(task, project, excluded_nodes);
+    if is_node_excluded(excluded_nodes, raw_target) {
+        return excluded_target_placement(nodes, raw_target);
+    }
     if raw_target.eq_ignore_ascii_case("local") {
         return NodePlacement::Local;
     }
@@ -5288,12 +5321,12 @@ fn select_node_from_list_with_pending(
 
     if raw_target.eq_ignore_ascii_case("auto") {
         if !is_remote_eligible(task, project) {
-            return NodePlacement::Local;
+            return local_only_placement(excluded_nodes);
         }
-        let local_excluded = is_node_excluded_from_auto(excluded_nodes, "local");
+        let local_excluded = is_node_excluded(excluded_nodes, "local");
         let auto_nodes: Vec<WorkerNodeRecord> = nodes
             .iter()
-            .filter(|n| !is_node_excluded_from_auto(excluded_nodes, &n.id))
+            .filter(|n| !is_node_excluded(excluded_nodes, &n.id))
             .cloned()
             .collect();
         let eligible_workers = rank_overflow_candidates_with_pending(
@@ -5306,9 +5339,9 @@ fn select_node_from_list_with_pending(
         let wait_when_local_excluded = || NodePlacement::WaitForNode {
             node_id: "auto".to_string(),
             reason: if auto_nodes.is_empty() {
-                "All devices are excluded from Auto routing".to_string()
+                "All machines are excluded".to_string()
             } else {
-                "Waiting for an available non-excluded worker (This Mac excluded from Auto)"
+                "Waiting for an available non-excluded worker (This Mac is excluded)"
                     .to_string()
             },
         };
@@ -9763,7 +9796,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_routing_skips_excluded_devices_but_explicit_selection_still_targets_them() {
+    fn exclusion_blocks_explicit_targets_and_auto_skips_excluded_devices() {
         let project = make_project("proj_1", true, "/tmp/repo");
         let auto_task = make_task(Some("proj_1"));
         let local = make_local(0, 4, 15.0, 20.0);
@@ -9831,37 +9864,63 @@ mod tests {
             "expected WaitForNode(auto) when all devices are excluded, got {placement:?}"
         );
 
+        let place = |policy_excluded: &[String], task: &OrchTask, project: &Project| {
+            select_node_from_list_with_pending(
+                &nodes,
+                &HashMap::new(),
+                task,
+                Some(project),
+                &local,
+                AutoRoutingPolicy {
+                    mode: NodeRoutingMode::PreferWorkers,
+                    excluded_nodes: policy_excluded,
+                },
+                false,
+            )
+        };
+
         let mut explicit_worker_task = make_task(Some("proj_1"));
         explicit_worker_task.requested_node_id = Some("n_studio".to_string());
-        let placement = select_node_from_list_with_pending(
-            &nodes,
-            &HashMap::new(),
-            &explicit_worker_task,
-            Some(&project),
-            &local,
-            AutoRoutingPolicy {
-                mode: NodeRoutingMode::Balanced,
-                excluded_nodes: &["n_studio".to_string()],
-            },
-            false,
+        let placement = place(&["n_studio".to_string()], &explicit_worker_task, &project);
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, reason }
+                if node_id == "n_studio" && reason.contains("Studio") && reason.contains("excluded")),
+            "explicit excluded worker must wait, got {placement:?}"
         );
-        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
 
         let mut explicit_local_task = make_task(Some("proj_1"));
         explicit_local_task.requested_node_id = Some("local".to_string());
-        let placement = select_node_from_list_with_pending(
-            &nodes,
-            &HashMap::new(),
-            &explicit_local_task,
-            Some(&project),
-            &local,
-            AutoRoutingPolicy {
-                mode: NodeRoutingMode::Balanced,
-                excluded_nodes: &["local".to_string()],
-            },
-            false,
+        let placement = place(&["local".to_string()], &explicit_local_task, &project);
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, reason }
+                if node_id == "local" && reason.contains("This Mac")),
+            "explicit excluded This Mac must wait, got {placement:?}"
         );
+
+        let mut saved_node_task = make_task(Some("proj_1"));
+        saved_node_task.node_id = Some("n_studio".to_string());
+        let placement = place(&["n_studio".to_string()], &saved_node_task, &project);
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, .. } if node_id == "n_studio"),
+            "saved excluded worker must wait, got {placement:?}"
+        );
+
+        let mut defaulted_project = make_project("proj_1", true, "/tmp/repo");
+        defaulted_project.default_node_id = Some("n_studio".to_string());
+        let placement = place(&["n_studio".to_string()], &auto_task, &defaulted_project);
+        assert_eq!(placement, NodePlacement::Remote("n_mini".to_string()));
+        let placement = place(&[], &auto_task, &defaulted_project);
+        assert_eq!(placement, NodePlacement::Remote("n_studio".to_string()));
+
+        let non_remote_project = make_project("proj_1", false, "/tmp/repo");
+        let placement = place(&[], &auto_task, &non_remote_project);
         assert_eq!(placement, NodePlacement::Local);
+        let placement = place(&["local".to_string()], &auto_task, &non_remote_project);
+        assert!(
+            matches!(&placement, NodePlacement::WaitForNode { node_id, reason }
+                if node_id == "auto" && reason.contains("can only run there")),
+            "local-only thread with This Mac excluded must wait, got {placement:?}"
+        );
     }
 
     #[test]
