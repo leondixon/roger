@@ -9,6 +9,9 @@ pub struct GpuDevice {
 
 impl GpuDevice {
     pub fn create_instance() -> wgpu::Instance {
+        // why: the Vulkan loader can crash when several threads start it at once.
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
     }
 
