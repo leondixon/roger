@@ -3339,6 +3339,7 @@ impl WorkerNodeManager {
         let git_timeout = self.git_sync_timeout();
         let mut refs_opt: Option<WorkerRefsResponse> = None;
         let mut skip_seed_origin = false;
+        let mut refs_unlistable = false;
         if let Some(ref url) = origin_url {
             let sync_url = format!(
                 "{}/worker/repos/{}/sync-origin",
@@ -3400,7 +3401,17 @@ impl WorkerNodeManager {
                         },
                     )
                     .await;
-                    return Err(err);
+                    if !is_broken_tracking_ref_error(&body) {
+                        return Err(err);
+                    }
+                    // why: workers on a build that cannot repair a broken tracking ref only fail to
+                    // list refs; they still accept the base commit from a bundle.
+                    refs_unlistable = true;
+                    refs_opt = Some(WorkerRefsResponse {
+                        project_id: project.id.clone(),
+                        has_repo: true,
+                        refs: BTreeMap::new(),
+                    });
                 }
                 Err(e) => {
                     let detail = format_reqwest_error(&e);
@@ -3491,7 +3502,13 @@ impl WorkerNodeManager {
             .get(&base_ref_key)
             .is_some_and(|s| s == &base_sha);
         if !already_has_sha {
-            let known_shas = find_common_known_shas(repo_dir, &refs.refs, base_branch).await;
+            // why: with no ref list, first ask whether the worker already holds the base commit; it
+            // answers "not found" when it does not, and the full bundle follows.
+            let known_shas = if refs_unlistable {
+                vec![base_sha.clone()]
+            } else {
+                find_common_known_shas(repo_dir, &refs.refs, base_branch).await
+            };
             let bytes =
                 create_git_bundle_bytes(repo_dir, base_branch, &base_sha, &known_shas).await?;
 
@@ -3544,6 +3561,10 @@ impl WorkerNodeManager {
                     }
                     status = resp.status();
                     body = resp.text().await.unwrap_or_default();
+                }
+                // why: the worker lists refs only after the bundle and base branch are written.
+                if is_broken_tracking_ref_error(&body) {
+                    return Ok(base_sha);
                 }
                 let lower = body.to_ascii_lowercase();
                 if status == reqwest::StatusCode::INSUFFICIENT_STORAGE
@@ -5697,6 +5718,10 @@ async fn resolve_local_base_sha(repo_dir: &Path, base_branch: &str) -> Result<St
         }
     }
     run_git_capture(repo_dir, &["rev-parse", "HEAD"]).await
+}
+
+fn is_broken_tracking_ref_error(body: &str) -> bool {
+    body.contains("show-ref: bad ref refs/remotes/")
 }
 
 async fn find_common_known_shas(
