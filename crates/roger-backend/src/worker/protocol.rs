@@ -1044,6 +1044,8 @@ pub struct WorkerCreateTerminalReq {
     pub cols: u16,
     #[serde(default = "default_terminal_rows")]
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

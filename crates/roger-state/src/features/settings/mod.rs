@@ -209,6 +209,14 @@ impl AppState {
                 self.features.settings.draft.pair_without_sync = !sync;
             }
             SettingsAction::PairWorker => return self.pair_worker(),
+            SettingsAction::UpdateBusyWorker { id, force } => {
+                self.features.settings.draft.confirming = None;
+                return self.request(if force {
+                    WorkerCommand::ForceUpgrade { id }
+                } else {
+                    WorkerCommand::UpgradeWhenIdle { id }
+                });
+            }
             SettingsAction::DeleteWorker(id) => {
                 self.features.settings.draft.confirming = None;
                 return self.request(WorkerCommand::Delete { id });
@@ -530,6 +538,7 @@ impl AppState {
             .terminal_card(id)
             .and_then(crate::features::cards::terminal::terminal_card_session_id)
             .map(str::to_string);
+        self.leave_terminal_tab(id);
         let cards = &mut self.features.settings.terminal_cards;
         cards.retain(|card| card.id != id);
         self.forget_terminal_card_draft(id);

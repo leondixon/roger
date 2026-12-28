@@ -1,8 +1,8 @@
-use roger_core::{CanvasMode, CardsAction, TerminalCardAction, UiAction};
+use roger_core::{CanvasMode, CardsAction, ChatPane, TerminalCardAction, UiAction};
 use roger_protocol::{
     Ack, ApiCommand, ApiResponse, OrchEvent, RunCommand, RunReply, ServerEvent, TerminalCard,
-    TerminalCardCloseOutcome, TerminalCardStatus, TerminalCardUpdate, TerminalEndReason,
-    TerminalTarget,
+    TerminalCardCloseOutcome, TerminalCardOrigin, TerminalCardStatus, TerminalCardUpdate,
+    TerminalEndReason, TerminalTarget,
 };
 use roger_state::fields::{terminal_env_name_field, terminal_env_value_field};
 use roger_state::{AppState, BackendEffect, ConnectionStatus, DeckCardKind, DEFAULT_BACKEND_URL};
@@ -59,13 +59,15 @@ fn terminal_card_lifecycle_and_deck_placement() {
     assert_eq!(deck[0].kind, DeckCardKind::Terminal);
     assert_eq!(deck[0].id, "terminal_card:tcard-1");
 
-    let start_cmd = unwrap_run_command(state.apply_action(
-        CardsAction::TerminalCard {
-            card_id: "tcard-1".into(),
-            action: TerminalCardAction::Start,
-        }
-        .into(),
-    ));
+    let start_cmd = unwrap_run_command(
+        state.apply_action(
+            CardsAction::TerminalCard {
+                card_id: "tcard-1".into(),
+                action: TerminalCardAction::Start,
+            }
+            .into(),
+        ),
+    );
     assert!(matches!(
         start_cmd,
         RunCommand::StartTerminalCard { ref id, .. } if id == "tcard-1"
@@ -171,13 +173,15 @@ fn handover_prefills_bw_session_wipes_secret_and_shows_toast() {
     );
     assert_eq!(state.field_text(&terminal_env_value_field("tcard-2")), "");
 
-    let submit_cmd = unwrap_run_command(state.apply_action(
-        CardsAction::TerminalCard {
-            card_id: "tcard-2".into(),
-            action: TerminalCardAction::SubmitHandOver,
-        }
-        .into(),
-    ));
+    let submit_cmd = unwrap_run_command(
+        state.apply_action(
+            CardsAction::TerminalCard {
+                card_id: "tcard-2".into(),
+                action: TerminalCardAction::SubmitHandOver,
+            }
+            .into(),
+        ),
+    );
     match &submit_cmd {
         RunCommand::HandOverTerminalEnv { id, body } => {
             assert_eq!(id, "tcard-2");
@@ -216,7 +220,7 @@ fn handover_prefills_bw_session_wipes_secret_and_shows_toast() {
 }
 
 #[test]
-fn open_terminal_for_target_creates_and_selects_card_in_deck() {
+fn open_terminal_for_target_creates_and_reveals_it_in_the_terminal_tab() {
     let mut state = live_state();
     state.settings_open = true;
     state.canvas_mode = CanvasMode::Orbit25;
@@ -238,6 +242,7 @@ fn open_terminal_for_target_creates_and_selects_card_in_deck() {
         id: "tcard-local".into(),
         target: TerminalTarget::Local,
         machine_name: "This Mac".into(),
+        origin: TerminalCardOrigin::User,
         state: TerminalCardStatus::Live {
             terminal_id: "term_local".into(),
         },
@@ -250,10 +255,16 @@ fn open_terminal_for_target_creates_and_selects_card_in_deck() {
 
     assert!(!state.settings_open);
     assert_eq!(state.canvas_mode, CanvasMode::Cards);
+    assert_eq!(state.chat_pane(), ChatPane::Terminal);
+    assert!(state.chat_card_shown());
     assert_eq!(
-        state.selected_deck_card().map(|c| c.id),
-        Some("terminal_card:tcard-local".to_string())
+        state.selected_terminal_card().map(|card| card.id.as_str()),
+        Some("tcard-local")
     );
+    assert!(state
+        .deck_cards()
+        .iter()
+        .all(|card| card.kind != DeckCardKind::Terminal));
     assert!(state.features.terminal.sessions.contains_key("term_local"));
     assert_eq!(
         state.field_text(&terminal_env_name_field("tcard-local")),

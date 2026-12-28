@@ -5,16 +5,77 @@ use roger_core::{
     Border, CardsAction, Edges, FontKind, FontWeight, IconKind, Role, Secrecy, TerminalCardAction,
     TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{badge, divider, hstack, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    badge, divider, hstack, label, scroll_area, text_field, ButtonVariant, FieldProps, Tone,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
-use roger_protocol::{TerminalCard, TerminalCardStatus, TerminalEndReason};
+use roger_protocol::{
+    TerminalCard, TerminalCardOrigin, TerminalCardStatus, TerminalEndReason,
+    USER_TERMINAL_IDLE_SECS,
+};
 use roger_state::fields::{terminal_env_name_field, terminal_env_value_field};
+use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::DeckCard;
 
 struct Card<'a, 'b> {
     ctx: &'a RenderCtx<'b>,
     card: &'a TerminalCard,
     busy: bool,
+    handover_open: bool,
+    frame_min_height: f32,
+}
+
+pub(crate) fn machine_label(card: &TerminalCard) -> &str {
+    if card.machine_name.trim().is_empty() {
+        "Local"
+    } else {
+        card.machine_name.as_str()
+    }
+}
+
+pub(crate) fn session_body(ctx: &RenderCtx<'_>, card: &TerminalCard) -> Element {
+    let view = Card::new(ctx, card, 240.0, 160.0);
+    let mut content = scroll_area(
+        ctx.ui,
+        &format!("terminal-pane-body:{}", card.id),
+        ctx.tokens,
+    )
+    .with_style(
+        LayoutStyle::column()
+            .w_full()
+            .grow(1.0)
+            .shrink(1.0)
+            .min_h(0.0)
+            .px(22.0)
+            .py(12.0)
+            .gap(10.0)
+            .clip(),
+    );
+    if card.origin == TerminalCardOrigin::Agent {
+        content = content.child(view.thread_summary());
+    }
+    content
+        .children(view.error_banner())
+        .child(view.main_area(machine_label(card)))
+        .children(view.handover_parts())
+}
+
+pub(crate) fn session_footer(ctx: &RenderCtx<'_>, card: &TerminalCard) -> Option<Element> {
+    let view = Card::new(ctx, card, 240.0, 160.0);
+    let mut right = Vec::new();
+    if view.can_hand_over() {
+        right.push(view.share_button());
+    }
+    if matches!(
+        card.state,
+        TerminalCardStatus::Ready
+            | TerminalCardStatus::Ended { .. }
+            | TerminalCardStatus::Unknown
+    ) {
+        right.push(view.start_button());
+    }
+    let left = view.footer_left();
+    (!left.is_empty() || !right.is_empty()).then(|| footer(left, right))
 }
 
 pub fn build_terminal_card(
@@ -32,20 +93,9 @@ pub fn build_terminal_card(
     let Some(term_card) = term_card else {
         return base;
     };
-    let busy = ctx.state.terminal_card_busy(&term_card.id);
-    let draft = ctx.state.terminal_card_draft(&term_card.id);
+    let view = Card::new(ctx, term_card, 360.0, 180.0);
 
-    let view = Card {
-        ctx,
-        card: term_card,
-        busy,
-    };
-
-    let machine = if term_card.machine_name.trim().is_empty() {
-        "Local"
-    } else {
-        term_card.machine_name.as_str()
-    };
+    let machine = machine_label(term_card);
     let (status_label, status_tone) = status_badge(&term_card.state);
     let details = vec![
         badge(machine, Tone::Neutral, tokens),
@@ -58,44 +108,13 @@ pub fn build_terminal_card(
         content = content.child(strip);
     }
 
-    if let Some(error) = ctx.state.terminal_card_error(term_card) {
-        if !matches!(
-            term_card.state,
-            TerminalCardStatus::Ended {
-                reason: TerminalEndReason::Failed,
-                ..
-            }
-        ) {
-            content = content.child(banner(
-                ctx,
-                &format!("terminal-card-error:{}", term_card.id),
-                Tone::Danger,
-                "",
-                &error,
-                Vec::new(),
-            ));
-        }
-    }
-
-    content = content.child(view.main_area(machine));
-
-    let can_handover = matches!(
-        term_card.state,
-        TerminalCardStatus::Live { .. }
-            | TerminalCardStatus::Reconnecting { .. }
-            | TerminalCardStatus::Ended { .. }
-    );
-
-    if can_handover && !term_card.handed_over_keys.is_empty() {
-        content = content.child(view.shared_keys_row());
-    }
-
-    if can_handover && draft.handover_open {
-        content = content.child(view.handover_drawer());
-    }
+    content = content
+        .children(view.error_banner())
+        .child(view.main_area(machine))
+        .children(view.handover_parts());
 
     let left = view.footer_left();
-    let right = view.footer_right(draft.handover_open);
+    let right = view.footer_right();
 
     base.child(head_with_controls(
         ctx,
@@ -122,7 +141,12 @@ fn status_badge(state: &TerminalCardStatus) -> (&'static str, Tone) {
     }
 }
 
-fn end_reason_copy(reason: TerminalEndReason, exit_code: Option<i32>, error: Option<&str>) -> (Tone, String) {
+fn end_reason_copy(
+    reason: TerminalEndReason,
+    origin: TerminalCardOrigin,
+    exit_code: Option<i32>,
+    error: Option<&str>,
+) -> (Tone, String) {
     match reason {
         TerminalEndReason::Exited => {
             let text = match exit_code {
@@ -138,6 +162,13 @@ fn end_reason_copy(reason: TerminalEndReason, exit_code: Option<i32>, error: Opt
             (tone, text)
         }
         TerminalEndReason::EndedByUser => (Tone::Neutral, "Ended by user.".to_string()),
+        TerminalEndReason::Idle if origin == TerminalCardOrigin::User => (
+            Tone::Warning,
+            format!(
+                "Stopped after {} hours without use.",
+                USER_TERMINAL_IDLE_SECS / 3600
+            ),
+        ),
         TerminalEndReason::Idle => (Tone::Warning, "Timed out after inactivity.".to_string()),
         TerminalEndReason::LinkLost => (Tone::Warning, "Connection lost.".to_string()),
         TerminalEndReason::RogerRestarted => (Tone::Neutral, "Roger restarted.".to_string()),
@@ -153,7 +184,71 @@ fn end_reason_copy(reason: TerminalEndReason, exit_code: Option<i32>, error: Opt
     }
 }
 
-impl Card<'_, '_> {
+impl<'a, 'b> Card<'a, 'b> {
+    fn new(
+        ctx: &'a RenderCtx<'b>,
+        card: &'a TerminalCard,
+        frame_height: f32,
+        frame_height_sharing: f32,
+    ) -> Self {
+        let handover_open = ctx.state.terminal_card_draft(&card.id).handover_open;
+        Self {
+            ctx,
+            card,
+            busy: ctx.state.terminal_card_busy(&card.id),
+            handover_open,
+            frame_min_height: if handover_open {
+                frame_height_sharing
+            } else {
+                frame_height
+            },
+        }
+    }
+
+    fn can_hand_over(&self) -> bool {
+        matches!(
+            self.card.state,
+            TerminalCardStatus::Live { .. }
+                | TerminalCardStatus::Reconnecting { .. }
+                | TerminalCardStatus::Ended { .. }
+        )
+    }
+
+    fn error_banner(&self) -> Option<Element> {
+        if matches!(
+            self.card.state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::Failed,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let error = self.ctx.state.terminal_card_error(self.card)?;
+        Some(banner(
+            self.ctx,
+            &format!("terminal-card-error:{}", self.card.id),
+            Tone::Danger,
+            "",
+            &error,
+            Vec::new(),
+        ))
+    }
+
+    fn handover_parts(&self) -> Vec<Element> {
+        let mut parts = Vec::new();
+        if !self.can_hand_over() {
+            return parts;
+        }
+        if !self.card.handed_over_keys.is_empty() {
+            parts.push(self.shared_keys_row());
+        }
+        if self.handover_open {
+            parts.push(self.handover_drawer());
+        }
+        parts
+    }
+
     fn action(&self, action: TerminalCardAction) -> UiAction {
         CardsAction::TerminalCard {
             card_id: self.card.id.clone(),
@@ -162,50 +257,35 @@ impl Card<'_, '_> {
         .into()
     }
 
-    fn summary_strip(&self) -> Option<Element> {
-        let tokens = self.ctx.tokens;
+    fn reason(&self) -> Option<Element> {
         let reason = self.card.reason.trim();
-        let source = self
-            .card
-            .source_title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let command = self
-            .card
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if reason.is_empty() && source.is_none() && command.is_none() {
-            return None;
-        }
-
-        let mut col = Element::column(Role::Region)
-            .with_test_id(format!("terminal-card-summary:{}", self.card.id))
-            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
-
-        if !reason.is_empty() {
-            col = col.child(prose(
+        (!reason.is_empty()).then(|| {
+            prose(
                 reason,
                 13.0,
                 FontWeight::Medium,
-                tokens.text_primary,
-            ));
-        }
+                self.ctx.tokens.text_primary,
+            )
+        })
+    }
 
-        if let Some(source_title) = source {
-            col = col.child(prose(
-                format!("Asked for by: {source_title}"),
+    fn asked_for_by(&self) -> Option<Element> {
+        let source = self.card.source_title.as_deref()?.trim();
+        (!source.is_empty()).then(|| {
+            prose(
+                format!("Asked for by: {}", strip_status_refs(source)),
                 11.5,
                 FontWeight::Regular,
-                tokens.text_muted,
-            ));
-        }
+                self.ctx.tokens.text_muted,
+            )
+        })
+    }
 
-        if let Some(cmd) = command {
-            let cmd_box = Element::column(Role::Region)
+    fn command_box(&self) -> Option<Element> {
+        let tokens = self.ctx.tokens;
+        let cmd = self.card.command.as_deref()?.trim();
+        (!cmd.is_empty()).then(|| {
+            Element::column(Role::Region)
                 .with_test_id(format!("terminal-card-command:{}", self.card.id))
                 .with_style(
                     LayoutStyle::column()
@@ -227,11 +307,39 @@ impl Card<'_, '_> {
                         align: TextAlign::Left,
                         wrap: true,
                     },
-                ));
-            col = col.child(cmd_box);
-        }
+                ))
+        })
+    }
 
-        Some(col)
+    fn summary_column(&self) -> Element {
+        Element::column(Role::Region)
+            .with_test_id(format!("terminal-card-summary:{}", self.card.id))
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+    }
+
+    fn summary_strip(&self) -> Option<Element> {
+        let parts: Vec<Element> = [self.reason(), self.asked_for_by(), self.command_box()]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!parts.is_empty()).then(|| self.summary_column().children(parts))
+    }
+
+    fn thread_summary(&self) -> Element {
+        let asked = Element::column(Role::Region)
+            .with_style(LayoutStyle::column().grow(1.0).shrink(1.0).min_w(0.0))
+            .children(self.asked_for_by());
+        let mut line = row().child(asked);
+        if !matches!(
+            self.card.state,
+            TerminalCardStatus::Ready | TerminalCardStatus::Connecting
+        ) {
+            line = line.child(self.done_button());
+        }
+        self.summary_column()
+            .child(line)
+            .children(self.reason())
+            .children(self.command_box())
     }
 
     fn main_area(&self, machine: &str) -> Element {
@@ -320,8 +428,12 @@ impl Card<'_, '_> {
                 self.terminal_frame(terminal_id, true)
             }
             TerminalCardStatus::Ended { reason, exit_code } => {
-                let (tone, message) =
-                    end_reason_copy(*reason, *exit_code, self.card.error.as_deref());
+                let (tone, message) = end_reason_copy(
+                    *reason,
+                    self.card.origin,
+                    *exit_code,
+                    self.card.error.as_deref(),
+                );
                 banner(
                     ctx,
                     &format!("terminal-card-ended:{id}"),
@@ -345,17 +457,12 @@ impl Card<'_, '_> {
     fn terminal_frame(&self, terminal_id: &str, reconnecting: bool) -> Element {
         let ctx = self.ctx;
         let tokens = ctx.tokens;
-        let min_height = if ctx.state.terminal_card_draft(&self.card.id).handover_open {
-            180.0
-        } else {
-            360.0
-        };
         let mut frame = Element::column(Role::Region)
             .with_test_id(format!("terminal-card-frame:{}", self.card.id))
             .with_style(
                 LayoutStyle::column()
                     .w_full()
-                    .min_h(min_height)
+                    .min_h(self.frame_min_height)
                     .grow(1.0)
                     .clip(),
             )
@@ -559,18 +666,11 @@ impl Card<'_, '_> {
         .with_style(LayoutStyle::default().shrink(0.0))]
     }
 
-    fn footer_right(&self, handover_open: bool) -> Vec<Element> {
-        let ctx = self.ctx;
-        let id = &self.card.id;
-        let start_id = format!("terminal-card-start:{id}");
-        let end_id = format!("terminal-card-end:{id}");
-        let done_id = format!("terminal-card-done:{id}");
-        let dismiss_id = format!("terminal-card-dismiss:{id}");
-        let handover_id = format!("terminal-card-handover-toggle:{id}");
-
-        let share_btn = CardButton::new(
-            &handover_id,
-            if handover_open {
+    fn share_button(&self) -> Element {
+        let id = format!("terminal-card-handover-toggle:{}", self.card.id);
+        CardButton::new(
+            &id,
+            if self.handover_open {
                 "Hide share"
             } else {
                 "Share key…"
@@ -580,61 +680,64 @@ impl Card<'_, '_> {
         .variant(ButtonVariant::Ghost)
         .icon(IconKind::KeyRound)
         .enabled(!self.busy)
-        .build(ctx);
+        .build(self.ctx)
+    }
 
-        match &self.card.state {
-            TerminalCardStatus::Ready => vec![
-                CardButton::new(
-                    &dismiss_id,
-                    "Dismiss",
-                    self.action(TerminalCardAction::Dismiss),
-                )
-                .variant(ButtonVariant::Ghost)
-                .enabled(!self.busy)
-                .build(ctx),
-                CardButton::new(&start_id, "Start", self.action(TerminalCardAction::Start))
-                    .variant(ButtonVariant::Primary)
-                    .icon(IconKind::Play)
-                    .enabled(!self.busy)
-                    .build(ctx),
-            ],
-            TerminalCardStatus::Connecting => vec![CardButton::new(
+    fn start_button(&self) -> Element {
+        let id = format!("terminal-card-start:{}", self.card.id);
+        let (text, variant, icon) = if matches!(self.card.state, TerminalCardStatus::Ready) {
+            ("Start", ButtonVariant::Primary, IconKind::Play)
+        } else {
+            ("Start again", ButtonVariant::Secondary, IconKind::Refresh)
+        };
+        CardButton::new(&id, text, self.action(TerminalCardAction::Start))
+            .variant(variant)
+            .icon(icon)
+            .enabled(!self.busy)
+            .build(self.ctx)
+    }
+
+    fn done_button(&self) -> Element {
+        let id = format!("terminal-card-done:{}", self.card.id);
+        CardButton::new(&id, "Done", self.action(TerminalCardAction::Done))
+            .variant(ButtonVariant::Primary)
+            .icon(IconKind::Check)
+            .enabled(!self.busy)
+            .build(self.ctx)
+    }
+
+    fn footer_right(&self) -> Vec<Element> {
+        let ctx = self.ctx;
+        let id = &self.card.id;
+        let end_id = format!("terminal-card-end:{id}");
+        let dismiss_id = format!("terminal-card-dismiss:{id}");
+        let dismiss = || {
+            CardButton::new(
                 &dismiss_id,
                 "Dismiss",
                 self.action(TerminalCardAction::Dismiss),
             )
             .variant(ButtonVariant::Ghost)
             .enabled(!self.busy)
-            .build(ctx)],
+            .build(ctx)
+        };
+
+        match &self.card.state {
+            TerminalCardStatus::Ready => vec![dismiss(), self.start_button()],
+            TerminalCardStatus::Connecting => vec![dismiss()],
             TerminalCardStatus::Live { .. } | TerminalCardStatus::Reconnecting { .. } => vec![
-                share_btn,
+                self.share_button(),
                 CardButton::new(&end_id, "End", self.action(TerminalCardAction::End))
                     .variant(ButtonVariant::Secondary)
                     .icon(IconKind::Square)
                     .enabled(!self.busy)
                     .build(ctx),
-                CardButton::new(&done_id, "Done", self.action(TerminalCardAction::Done))
-                    .variant(ButtonVariant::Primary)
-                    .icon(IconKind::Check)
-                    .enabled(!self.busy)
-                    .build(ctx),
+                self.done_button(),
             ],
             TerminalCardStatus::Ended { .. } | TerminalCardStatus::Unknown => vec![
-                share_btn,
-                CardButton::new(
-                    &start_id,
-                    "Start again",
-                    self.action(TerminalCardAction::Start),
-                )
-                .variant(ButtonVariant::Secondary)
-                .icon(IconKind::Refresh)
-                .enabled(!self.busy)
-                .build(ctx),
-                CardButton::new(&done_id, "Done", self.action(TerminalCardAction::Done))
-                    .variant(ButtonVariant::Primary)
-                    .icon(IconKind::Check)
-                    .enabled(!self.busy)
-                    .build(ctx),
+                self.share_button(),
+                self.start_button(),
+                self.done_button(),
             ],
         }
     }

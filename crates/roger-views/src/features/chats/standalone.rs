@@ -1,11 +1,12 @@
 use super::brand::{brand_logo, side_chat_effort_controls, side_chat_model_popover};
+use super::terminal_pane::{rail, terminal_pane};
 use super::{thread_proposal_list, transcript, Entry, Kind, Transcript};
 use crate::features::cards::{box_composer, side_chat_footer_style, side_chat_tab_bar, SideChatTab};
 use crate::features::composer::{Composer, Stop};
 use crate::features::widgets::{icon_button, text_line, wrapped};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
+    AnchorTo, Border, ChatPane, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, InspectorTab, Role, ThemeMode, UiAction, UiCommand,
 };
 use roger_kit::{
@@ -37,11 +38,43 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
     base.style.height = Dim::Px((ctx.viewport.height * 0.66).clamp(420.0, 680.0));
     base.style.max_height = Dim::Percent(100.0);
     base.style.flex_shrink = 1.0;
-    let base = base
-        .with_label("Standalone chat")
-        .on_escape(ChatsAction::SetStandaloneOpen(false).into());
+    let pane = ctx.state.features.chats.chat_pane;
+    let content = match pane {
+        ChatPane::Chat => chat_pane(ctx),
+        ChatPane::Terminal => terminal_pane(ctx),
+    };
+    base.with_label("Standalone chat")
+        .on_escape(ChatsAction::SetStandaloneOpen(false).into())
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .align(Align::Stretch),
+                )
+                .child(rail(ctx, pane))
+                .child(
+                    Element::container(Role::Region)
+                        .with_style(LayoutStyle::default().w(1.0).shrink(0.0))
+                        .with_background(ctx.tokens.border_subtle),
+                )
+                .child(content),
+        )
+}
+
+fn chat_pane(ctx: &RenderCtx<'_>) -> Element {
+    let column = Element::column(Role::Region).with_style(
+        LayoutStyle::column()
+            .grow(1.0)
+            .shrink(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .clip(),
+    );
     let Some(chat) = ctx.state.active_standalone_chat() else {
-        return base.child(crate::features::widgets::loading(
+        return column.child(crate::features::widgets::loading(
             ctx,
             "standalone-opening",
             "Opening chat",
@@ -52,17 +85,18 @@ pub fn standalone_card(ctx: &RenderCtx<'_>, mut base: Element) -> Element {
     };
     let replying = ctx.state.features.chats.live_reply(&target).is_some();
     let is_open = chat.status == roger_protocol::OrchStandaloneChatStatus::Open;
-    let mut card = base
+    let mut column = column
         .child(topbar(ctx, chat, replying))
         .child(divider(ctx.tokens))
         .children(context_strip(ctx, chat))
         .child(messages(ctx, chat, &target));
     if is_open {
-        card = card
+        column = column
             .child(divider(ctx.tokens))
             .child(input(ctx, chat, &target, replying));
     }
-    card.child(divider(ctx.tokens))
+    column
+        .child(divider(ctx.tokens))
         .child(footer(ctx, chat, replying))
 }
 

@@ -11,6 +11,8 @@ api_commands! { WorkerCommand, WorkerReply;
     write Drain { id: String } Post route!("/api/workers/{}/drain", id) => WorkerNodeView, "drain the worker";
     write Test { id: String } Post route!("/api/workers/{}/test", id) => WorkerNodeView, "test the worker";
     write Upgrade { id: String } Post route!("/api/workers/{}/update", id) => WorkerNodeView, "update the worker";
+    write UpgradeWhenIdle { id: String } Post route!("/api/workers/{}/update-when-idle", id) => WorkerNodeView, "queue the worker update";
+    write ForceUpgrade { id: String } Post route!("/api/workers/{}/force-update", id) => WorkerNodeView, "force the worker update";
     write SyncConfig { id: String, include_mcp_secrets: bool } Post route!("/api/workers/{}/sync-config", id), json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncWorkerResponse, "sync the worker";
     write SyncAll { include_mcp_secrets: bool } Post "/api/workers/sync-all", json_body(&json!({ "include_mcp_secrets": include_mcp_secrets })) => SyncAllWorkersResponse, "sync the workers";
     write EvaluateRouting {} Post "/api/workers/evaluate-routing" => Ack, "evaluate machine routing";

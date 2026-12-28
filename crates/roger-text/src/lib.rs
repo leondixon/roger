@@ -28,7 +28,7 @@ mod tests {
     };
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "measures with macOS system fonts")]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system fonts")]
     fn loads_system_fonts_and_rasterizes_a() {
         let engine = FontEngine::new();
         assert!(engine.has_sans_font());
@@ -82,10 +82,12 @@ mod tests {
                 )
                 .width
         };
-        assert!((w(11.0, FontWeight::Medium, "Autonomous") - 67.37).abs() <= 3.0);
-        assert!((w(11.0, FontWeight::Medium, "Settings") - 44.62).abs() <= 2.5);
-        assert!((w(13.5, FontWeight::Regular, "Ask for something to be done…") - 195.1).abs() <= 5.0);
-        assert!((w(16.0, FontWeight::SemiBold, "Try two receipt layouts") - 172.5).abs() <= 5.0);
+        if cfg!(target_os = "macos") {
+            assert!((w(11.0, FontWeight::Medium, "Autonomous") - 67.37).abs() <= 3.0);
+            assert!((w(11.0, FontWeight::Medium, "Settings") - 44.62).abs() <= 2.5);
+            assert!((w(13.5, FontWeight::Regular, "Ask for something to be done…") - 195.1).abs() <= 5.0);
+            assert!((w(16.0, FontWeight::SemiBold, "Try two receipt layouts") - 172.5).abs() <= 5.0);
+        }
 
         let mono = engine
             .rasterize_glyph('A', FontKind::Mono, FontWeight::Regular, 24)
@@ -98,7 +100,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(not(target_os = "macos"), ignore = "measures with macOS system fonts")]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the macOS system fonts")]
     fn subpixel_rasterization_shifts_centroid_and_preserves_fractional_sizes() {
         let engine = FontEngine::new();
         let centroid_x = |g: &roger_core::RasterizedGlyph| -> f32 {

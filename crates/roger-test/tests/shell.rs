@@ -339,8 +339,6 @@ fn a_dropped_connection_shows_the_reconnecting_strip_after_a_moment() {
     shoot(&mut harness, "reconnecting");
 }
 
-const PRIMARY_MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
-
 #[test]
 fn the_palette_is_driven_from_the_keyboard() {
     let mut state = live();
@@ -361,14 +359,21 @@ fn the_palette_is_driven_from_the_keyboard() {
         ..Default::default()
     }];
     let mut harness = harness(state);
+    let open_search = if cfg!(target_os = "macos") {
+        "cmd+k"
+    } else {
+        "ctrl+k"
+    };
     run(
         &mut harness,
-        &r#"[
-            {"op":"press_key","key":"MOD+k"},
+        &format!(r#"[{{"op":"press_key","key":"{open_search}"}}]"#),
+    );
+    run(
+        &mut harness,
+        r#"[
             {"op":"assert_focus","test_id":"search-input"},
             {"op":"assert_node","test_id":"search-hit-0","label_contains":"Retry the upload"}
-        ]"#
-        .replace("MOD", PRIMARY_MOD),
+        ]"#,
     );
     shoot(&mut harness, "search-recent");
     run(
@@ -391,18 +396,25 @@ fn the_palette_is_driven_from_the_keyboard() {
     shoot(&mut harness, "search-empty");
     run(
         &mut harness,
-        &r#"[
+        r#"[
             {"op":"press_key","key":"escape"},
             {"op":"wait","seconds":0.5},
-            {"op":"assert_absent","test_id":"search-card"},
-            {"op":"press_key","key":"MOD+k"},
+            {"op":"assert_absent","test_id":"search-card"}
+        ]"#,
+    );
+    run(
+        &mut harness,
+        &format!(r#"[{{"op":"press_key","key":"{open_search}"}}]"#),
+    );
+    run(
+        &mut harness,
+        r#"[
             {"op":"press_key","key":"down"},
             {"op":"press_key","key":"down"},
             {"op":"press_key","key":"up"},
             {"op":"press_key","key":"up"},
             {"op":"press_key","key":"enter"}
-        ]"#
-        .replace("MOD", PRIMARY_MOD),
+        ]"#,
     );
     assert_eq!(harness.state().inspector_task_id.as_deref(), Some("a"));
 }

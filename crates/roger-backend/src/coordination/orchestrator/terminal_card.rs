@@ -11,7 +11,7 @@ use crate::mcp::secrets::write_private;
 use crate::mcp::server::protocol::{arg_required_str, arg_str, ToolOutput};
 use crate::worker::protocol::{
     is_encrypted_or_local_worker_url, validate_runtime_env_name, WorkerCreateTerminalReq,
-    WorkerCreateTerminalResp, WorkerNodeStatus, WorkerSetRuntimeEnvReq,
+    WorkerCreateTerminalResp, WorkerNodeStatus, WorkerNodeView, WorkerSetRuntimeEnvReq,
 };
 use crate::workspace::terminal::CreateTerminalReq;
 use axum::{
@@ -24,9 +24,10 @@ use axum::{
 };
 use chrono::Utc;
 use roger_protocol::{
-    CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, StartTerminalCardReq,
-    TerminalBufferResponse, TerminalCard, TerminalCardCloseOutcome, TerminalCardStatus,
-    TerminalCardUpdate, TerminalEndReason, TerminalTarget,
+    CloseTerminalCardReq, CreateTerminalCardReq, HandOverTerminalEnvReq, RenameTerminalCardReq,
+    StartTerminalCardReq, TerminalBufferResponse, TerminalCard, TerminalCardCloseOutcome,
+    TerminalCardOrigin, TerminalCardStatus, TerminalCardUpdate, TerminalEndReason, TerminalTarget,
+    MAX_TERMINALS_PER_MACHINE, MAX_TERMINAL_TITLE_CHARS, USER_TERMINAL_IDLE_SECS,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -40,7 +41,7 @@ use uuid::Uuid;
 
 const MAX_BODY: usize = 64 * 1024;
 const CARDS_FILENAME: &str = "terminal_cards.json";
-const MAX_LIVE_LOCAL_TERMINALS: usize = 4;
+const LOCAL_IDLE_REAP_INTERVAL: Duration = Duration::from_secs(60);
 const LOCAL_MACHINE_NAME: &str = "This Mac";
 const UPDATE_WORKER_FOR_TERMINAL_ERR: &str = "Update this worker to open a terminal";
 
@@ -123,6 +124,76 @@ fn normalize_optional_command(raw: Option<String>) -> Result<Option<String>, Str
     validate_command(&raw).map(Some)
 }
 
+pub fn validate_title(raw: &str) -> Result<String, String> {
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || is_bidi_control(ch) || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err(
+            "Title must be a single line without control or bidirectional override characters."
+                .to_string(),
+        );
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Title cannot be empty.".to_string());
+    }
+    if trimmed.chars().count() > MAX_TERMINAL_TITLE_CHARS {
+        return Err(format!(
+            "Title can be at most {MAX_TERMINAL_TITLE_CHARS} characters."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_running(state: &TerminalCardStatus) -> bool {
+    matches!(
+        state,
+        TerminalCardStatus::Connecting
+            | TerminalCardStatus::Live { .. }
+            | TerminalCardStatus::Reconnecting { .. }
+    )
+}
+
+fn ensure_machine_has_room(
+    cards: &[TerminalCard],
+    target: &TerminalTarget,
+    machine_name: &str,
+) -> Result<(), TerminalCardError> {
+    let running = cards
+        .iter()
+        .filter(|c| c.target == *target && is_running(&c.state))
+        .count();
+    if running >= MAX_TERMINALS_PER_MACHINE {
+        return Err(TerminalCardError::Conflict(format!(
+            "{machine_name} has {running} terminals open. Close one."
+        )));
+    }
+    Ok(())
+}
+
+fn next_shell_title(cards: &[TerminalCard], target: &TerminalTarget) -> String {
+    let mut number = 1;
+    loop {
+        let title = format!("Shell {number}");
+        if !cards
+            .iter()
+            .any(|c| c.target == *target && c.title.as_deref() == Some(title.as_str()))
+        {
+            return title;
+        }
+        number += 1;
+    }
+}
+
+pub struct NewTerminalCard {
+    pub target: TerminalTarget,
+    pub reason: String,
+    pub command: Option<String>,
+    pub source_task_id: Option<String>,
+    pub source_title: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct TerminalCards {
     path: Arc<PathBuf>,
@@ -140,19 +211,24 @@ impl TerminalCards {
         let now = Utc::now().to_rfc3339();
         let mut changed = false;
         for card in &mut cards {
-            if matches!(
-                card.state,
-                TerminalCardStatus::Connecting
-                    | TerminalCardStatus::Live { .. }
-                    | TerminalCardStatus::Reconnecting { .. }
-            ) {
-                card.state = TerminalCardStatus::Ended {
+            if !is_running(&card.state) {
+                continue;
+            }
+            let worker_terminal_id = match card.target {
+                TerminalTarget::Worker { .. } if !sandbox_mode => active_terminal_id(&card.state),
+                _ => None,
+            };
+            card.state = match worker_terminal_id {
+                Some(terminal_id) => TerminalCardStatus::Reconnecting {
+                    terminal_id: terminal_id.to_string(),
+                },
+                None => TerminalCardStatus::Ended {
                     reason: TerminalEndReason::RogerRestarted,
                     exit_code: None,
-                };
-                card.updated_at = now.clone();
-                changed = true;
-            }
+                },
+            };
+            card.updated_at = now.clone();
+            changed = true;
         }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -230,6 +306,77 @@ impl TerminalCards {
                 }
             }
         });
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(LOCAL_IDLE_REAP_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                st.terminal_cards
+                    .reap_idle_local(&st, Duration::from_secs(USER_TERMINAL_IDLE_SECS))
+                    .await;
+            }
+        });
+    }
+
+    async fn reap_idle_local(&self, state: &AppState, idle_timeout: Duration) {
+        let candidates: Vec<(String, String)> = self
+            .lock()
+            .iter()
+            .filter(|c| c.origin == TerminalCardOrigin::User && c.target == TerminalTarget::Local)
+            .filter_map(|c| Some((c.id.clone(), active_terminal_id(&c.state)?.to_string())))
+            .collect();
+        for (card_id, terminal_id) in candidates {
+            let idle_for = state.terminals.idle_for(&terminal_id).await;
+            if idle_for.is_none_or(|idle| idle < idle_timeout) {
+                continue;
+            }
+            self.on_session_ended(state, &card_id, &terminal_id, TerminalEndReason::Idle, None);
+            let _ = state.terminals.delete_session(&terminal_id).await;
+        }
+    }
+
+    pub fn reattach_on_startup(&self, state: &AppState) {
+        let pending: Vec<(String, String, String)> = self
+            .lock()
+            .iter()
+            .filter_map(|c| match (&c.target, &c.state) {
+                (
+                    TerminalTarget::Worker { node_id },
+                    TerminalCardStatus::Reconnecting { terminal_id },
+                ) => Some((c.id.clone(), node_id.clone(), terminal_id.clone())),
+                _ => None,
+            })
+            .collect();
+        for (card_id, node_id, terminal_id) in pending {
+            let reattached = state
+                .workers
+                .lookup_worker_for_terminal(state, &node_id)
+                .and_then(|(worker_url, worker_token, _)| {
+                    if !is_encrypted_or_local_worker_url(&worker_url) {
+                        return Err("Unencrypted non-Tailscale worker URL".to_string());
+                    }
+                    self.relay.reattach_link(
+                        state.clone(),
+                        RemoteTerminalOpenParams {
+                            card_id: card_id.clone(),
+                            terminal_id: terminal_id.clone(),
+                            worker_url,
+                            worker_token,
+                        },
+                    )
+                });
+            if let Err(err) = reattached {
+                eprintln!("[terminal-card] could not reattach {card_id}: {err}");
+                self.on_session_ended(
+                    state,
+                    &card_id,
+                    &terminal_id,
+                    TerminalEndReason::LinkLost,
+                    None,
+                );
+            }
+        }
     }
 
     pub fn list(&self) -> Vec<TerminalCard> {
@@ -318,7 +465,7 @@ impl TerminalCards {
         }
     }
 
-    pub(crate) fn on_remote_exit(
+    pub(crate) fn on_session_ended(
         &self,
         state: &AppState,
         card_id: &str,
@@ -384,7 +531,7 @@ impl TerminalCards {
         &self,
         state: &AppState,
         node_id: &str,
-    ) -> Result<(String, String, String), TerminalCardError> {
+    ) -> Result<(String, String, WorkerNodeView), TerminalCardError> {
         let (url, token, view) = state
             .workers
             .lookup_worker_for_terminal(state, node_id)
@@ -405,25 +552,40 @@ impl TerminalCards {
                 UPDATE_WORKER_FOR_TERMINAL_ERR.to_string(),
             ));
         }
-        Ok((url, token, view.name))
+        Ok((url, token, view))
     }
 
     pub fn create_card_ready(
         &self,
         state: &AppState,
-        target: TerminalTarget,
-        reason: String,
-        command: Option<String>,
-        source_task_id: Option<String>,
-        source_title: Option<String>,
+        new: NewTerminalCard,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        self.insert_card(state, new, TerminalCardOrigin::Agent, false)
+    }
+
+    fn insert_card(
+        &self,
+        state: &AppState,
+        new: NewTerminalCard,
+        origin: TerminalCardOrigin,
+        starts_now: bool,
     ) -> Result<TerminalCard, TerminalCardError> {
         self.ensure_sandbox_allowed()?;
-        let clean_cmd = normalize_optional_command(command).map_err(TerminalCardError::Invalid)?;
-        let (machine_name, account) = match &target {
-            TerminalTarget::Local => (local_machine_name(), local_account_name()),
+        let clean_cmd =
+            normalize_optional_command(new.command).map_err(TerminalCardError::Invalid)?;
+        let (target, machine_name, account) = match new.target {
+            TerminalTarget::Local => (
+                TerminalTarget::Local,
+                local_machine_name(),
+                local_account_name(),
+            ),
             TerminalTarget::Worker { node_id } => {
-                let (_, _, name) = self.validate_worker_target(state, node_id)?;
-                (name, None)
+                let (_, _, view) = self.validate_worker_target(state, &node_id)?;
+                (
+                    TerminalTarget::Worker { node_id: view.id },
+                    view.name,
+                    None,
+                )
             }
             TerminalTarget::Unknown => {
                 return Err(TerminalCardError::Invalid(
@@ -433,27 +595,34 @@ impl TerminalCards {
         };
 
         let now = Utc::now().to_rfc3339();
-        let card = TerminalCard {
-            id: format!("tcard-{}", Uuid::new_v4()),
-            target,
-            machine_name,
-            account,
-            reason: compact_single_line(&reason, 240),
-            command: clean_cmd,
-            source_task_id,
-            source_title,
-            state: TerminalCardStatus::Ready,
-            error: None,
-            handed_over_keys: Vec::new(),
-            created_at: now.clone(),
-            updated_at: now,
-        };
-
-        {
+        let card = {
             let mut cards = self.lock();
+            if starts_now {
+                ensure_machine_has_room(&cards, &target, &machine_name)?;
+            }
+            let title = (origin == TerminalCardOrigin::User)
+                .then(|| next_shell_title(&cards, &target));
+            let card = TerminalCard {
+                id: format!("tcard-{}", Uuid::new_v4()),
+                target,
+                machine_name,
+                account,
+                reason: compact_single_line(&new.reason, 240),
+                command: clean_cmd,
+                source_task_id: new.source_task_id,
+                source_title: new.source_title,
+                state: TerminalCardStatus::Ready,
+                error: None,
+                handed_over_keys: Vec::new(),
+                created_at: now.clone(),
+                updated_at: now,
+                title,
+                origin,
+            };
             cards.push(card.clone());
             self.persist(&cards)?;
-        }
+            card
+        };
         Self::publish(state, &card.id, Some(card.clone()));
         Ok(card)
     }
@@ -470,7 +639,18 @@ impl TerminalCards {
             .filter(|s| !s.is_empty())
             .unwrap_or("Interactive terminal")
             .to_string();
-        let card = self.create_card_ready(state, req.target, reason, req.command, None, None)?;
+        let card = self.insert_card(
+            state,
+            NewTerminalCard {
+                target: req.target,
+                reason,
+                command: req.command,
+                source_task_id: None,
+                source_title: None,
+            },
+            TerminalCardOrigin::User,
+            req.start_immediately,
+        )?;
         if req.start_immediately {
             self.start_card(
                 state,
@@ -486,6 +666,29 @@ impl TerminalCards {
         }
     }
 
+    pub fn rename_card(
+        &self,
+        state: &AppState,
+        card_id: &str,
+        req: RenameTerminalCardReq,
+    ) -> Result<TerminalCard, TerminalCardError> {
+        let title = validate_title(&req.title).map_err(TerminalCardError::Invalid)?;
+        let out = {
+            let mut cards = self.lock();
+            let card = cards
+                .iter_mut()
+                .find(|c| c.id == card_id)
+                .ok_or_else(TerminalCardError::gone)?;
+            card.title = Some(title);
+            card.updated_at = Utc::now().to_rfc3339();
+            let snapshot = card.clone();
+            self.persist(&cards)?;
+            snapshot
+        };
+        Self::publish(state, card_id, Some(out.clone()));
+        Ok(out)
+    }
+
     pub async fn start_card(
         &self,
         state: &AppState,
@@ -494,7 +697,7 @@ impl TerminalCards {
     ) -> Result<TerminalCard, TerminalCardError> {
         self.ensure_sandbox_allowed()?;
 
-        let (target, command, source_task_id) = {
+        let (target, command, source_task_id, origin) = {
             let mut cards = self.lock();
             let idx = cards
                 .iter()
@@ -517,27 +720,7 @@ impl TerminalCards {
                 }
             }
 
-            if cards[idx].target == TerminalTarget::Local {
-                let live_local = cards
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, c)| {
-                        *i != idx
-                            && c.target == TerminalTarget::Local
-                            && matches!(
-                                c.state,
-                                TerminalCardStatus::Connecting
-                                    | TerminalCardStatus::Live { .. }
-                                    | TerminalCardStatus::Reconnecting { .. }
-                            )
-                    })
-                    .count();
-                if live_local >= MAX_LIVE_LOCAL_TERMINALS {
-                    return Err(TerminalCardError::Conflict(format!(
-                        "At most {MAX_LIVE_LOCAL_TERMINALS} local terminals can be open at once. End one before starting another."
-                    )));
-                }
-            }
+            ensure_machine_has_room(&cards, &cards[idx].target, &cards[idx].machine_name)?;
 
             cards[idx].state = TerminalCardStatus::Connecting;
             cards[idx].error = None;
@@ -545,7 +728,12 @@ impl TerminalCards {
             self.persist(&cards)?;
             let snapshot = cards[idx].clone();
             Self::publish(state, card_id, Some(snapshot.clone()));
-            (snapshot.target, snapshot.command, snapshot.source_task_id)
+            (
+                snapshot.target,
+                snapshot.command,
+                snapshot.source_task_id,
+                snapshot.origin,
+            )
         };
 
         let cols = req.cols.unwrap_or(80).clamp(10, 500);
@@ -568,7 +756,8 @@ impl TerminalCards {
                 {
                     Ok(info) => {
                         let account = local_account_name();
-                        self.mark_live(state, card_id, info.id, account)
+                        self.mark_live(state, card_id, &TerminalTarget::Local, info.id, account)
+                            .await
                     }
                     Err(err) => {
                         self.mark_failed(state, card_id, &err);
@@ -592,6 +781,8 @@ impl TerminalCards {
                     command,
                     cols,
                     rows,
+                    idle_timeout_secs: (origin == TerminalCardOrigin::User)
+                        .then_some(USER_TERMINAL_IDLE_SECS),
                 };
                 let resp = match self
                     .http
@@ -657,7 +848,9 @@ impl TerminalCards {
                 }
 
                 let account = (!created.account.trim().is_empty()).then_some(created.account);
-                self.mark_live(state, card_id, created.id, account)
+                let target = TerminalTarget::Worker { node_id };
+                self.mark_live(state, card_id, &target, created.id, account)
+                    .await
             }
             TerminalTarget::Unknown => {
                 let msg = "Unknown terminal target.".to_string();
@@ -667,36 +860,49 @@ impl TerminalCards {
         }
     }
 
-    fn mark_live(
+    async fn mark_live(
         &self,
         state: &AppState,
         card_id: &str,
+        target: &TerminalTarget,
         terminal_id: String,
         account: Option<String>,
     ) -> Result<TerminalCard, TerminalCardError> {
-        let out = {
+        let rejected = {
             let mut cards = self.lock();
-            let idx = cards
-                .iter()
-                .position(|c| c.id == card_id)
-                .ok_or_else(TerminalCardError::gone)?;
-            if account.is_some() {
-                cards[idx].account = account;
+            match cards.iter().position(|c| c.id == card_id) {
+                None => Err(TerminalCardError::gone()),
+                Some(idx) => {
+                    let connecting = cards[idx].state == TerminalCardStatus::Connecting;
+                    if connecting || active_terminal_id(&cards[idx].state) == Some(&terminal_id) {
+                        if account.is_some() {
+                            cards[idx].account = account;
+                        }
+                        if connecting {
+                            cards[idx].state = TerminalCardStatus::Live { terminal_id };
+                        }
+                        cards[idx].error = None;
+                        cards[idx].updated_at = Utc::now().to_rfc3339();
+                        self.persist(&cards)?;
+                        let out = cards[idx].clone();
+                        Self::publish(state, card_id, Some(out.clone()));
+                        return Ok(out);
+                    }
+                    Ok(cards[idx].clone())
+                }
             }
-            cards[idx].state = TerminalCardStatus::Live { terminal_id };
-            cards[idx].error = None;
-            cards[idx].updated_at = Utc::now().to_rfc3339();
-            self.persist(&cards)?;
-            cards[idx].clone()
         };
-        Self::publish(state, card_id, Some(out.clone()));
-        Ok(out)
+        self.stop_session(state, target, &terminal_id).await;
+        rejected
     }
 
     fn mark_failed(&self, state: &AppState, card_id: &str, error: &str) {
         let updated = {
             let mut cards = self.lock();
-            let Some(card) = cards.iter_mut().find(|c| c.id == card_id) else {
+            let Some(card) = cards
+                .iter_mut()
+                .find(|c| c.id == card_id && c.state == TerminalCardStatus::Connecting)
+            else {
                 return;
             };
             card.state = TerminalCardStatus::Ended {
@@ -941,7 +1147,16 @@ impl TerminalCards {
         };
 
         let card = self
-            .create_card_ready(state, target, reason, command, source_task_id, source_title)
+            .create_card_ready(
+                state,
+                NewTerminalCard {
+                    target,
+                    reason,
+                    command,
+                    source_task_id,
+                    source_title,
+                },
+            )
             .map_err(|e| e.message().to_string())?;
 
         Ok(json!({
@@ -958,6 +1173,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/terminal-cards/{id}/start", post(start_card))
         .route("/api/terminal-cards/{id}/end", post(end_card))
         .route("/api/terminal-cards/{id}/close", post(close_card))
+        .route("/api/terminal-cards/{id}/rename", post(rename_card))
         .route(
             "/api/terminal-cards/{id}/handover-env",
             post(handover_env_card),
@@ -1057,6 +1273,18 @@ async fn close_card(
     )
 }
 
+async fn rename_card(
+    _: UiOnly,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    respond(
+        parse_body(&body)
+            .and_then(|req| state.terminal_cards.rename_card(&state, &id, req)),
+    )
+}
+
 async fn handover_env_card(
     _: UiOnly,
     State(state): State<AppState>,
@@ -1130,7 +1358,15 @@ mod tests {
     use crate::db::Database;
     use crate::runtime::acp_manager::SessionTokenInfo;
     use crate::runtime::agent_registry::AgentRegistry;
+    use crate::worker::protocol::{WorkerCapabilities, WorkerNodeRecord};
+    use crate::worker::server::{build_worker_router, WorkerServerConfig, WorkerServerState};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::net::IpAddr;
     use tokio::net::TcpListener;
+    use tokio::sync::watch;
+
+    const WORKER_TOKEN: &str = "rgw_e2e_terminal_token";
+    const NODE_ID: &str = "wkr_e2e_term";
 
     struct Fixture {
         base: String,
@@ -1149,21 +1385,233 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("roger-term-card-{}", Uuid::new_v4()));
         let data = tmp.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        let db = Database::open(&data).unwrap();
+        let state = open_hub_state(&data);
+        let base = serve_hub(&state).await;
+        Fixture {
+            base,
+            client: reqwest::Client::new(),
+            state,
+            tmp,
+        }
+    }
+
+    fn open_hub_state(data: &Path) -> AppState {
+        let db = Database::open(data).unwrap();
         let agents = AgentRegistry::open_in_temp().unwrap();
-        let state = AppState::new_with_data_dir(db, agents, data, 0);
+        AppState::new_with_data_dir(db, agents, data.to_path_buf(), 0)
+    }
+
+    async fn serve_hub(state: &AppState) -> String {
         let app = crate::server::build_app(state.clone(), Arc::new(String::new()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        Fixture {
-            base: format!("http://{addr}"),
-            client: reqwest::Client::new(),
-            state,
-            tmp,
+        format!("http://{addr}")
+    }
+
+    struct TestWorker {
+        state: WorkerServerState,
+        handle: tokio::task::JoinHandle<()>,
+        hold_creates: watch::Sender<bool>,
+    }
+
+    impl Drop for TestWorker {
+        fn drop(&mut self) {
+            self.handle.abort();
         }
+    }
+
+    async fn spawn_test_worker(fx: &Fixture) -> TestWorker {
+        let worker_dir = fx.tmp.join("worker_data");
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let cfg = WorkerServerConfig {
+            node_id: NODE_ID.to_string(),
+            worker_name: "Omarchy Test".to_string(),
+            bind_ip: IpAddr::from([127, 0, 0, 1]),
+            port: 0,
+            data_dir: worker_dir,
+            token: WORKER_TOKEN.to_string(),
+            max_concurrent_tasks: 2,
+            max_heavy_commands: 2,
+            register_mock_agent: false,
+            update_target: None,
+            source_dir: None,
+            allow_terminals: true,
+            config_path: None,
+            projects_root: None,
+        };
+        let (state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
+        let (hold_creates, held) = watch::channel(false);
+        let app = build_worker_router(state.clone()).layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let mut held = held.clone();
+                async move {
+                    if req.uri().path() == "/worker/terminals" {
+                        let _ = held.wait_for(|held| !*held).await;
+                    }
+                    next.run(req).await
+                }
+            },
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+            proxy_handle.abort();
+        });
+
+        let now = Utc::now().to_rfc3339();
+        let secret_key = format!("worker/{NODE_ID}/token");
+        fx.state
+            .db
+            .insert_worker_node(&WorkerNodeRecord {
+                id: NODE_ID.to_string(),
+                name: "Omarchy Test".into(),
+                tailscale_url: format!("http://{addr}"),
+                token_secret_key: secret_key.clone(),
+                enabled: true,
+                auto_sync_configs: false,
+                routing_priority: 0,
+                max_slots_override: None,
+                status: WorkerNodeStatus::Online,
+                capabilities: WorkerCapabilities {
+                    supports_terminal: true,
+                    ..Default::default()
+                },
+                telemetry: Default::default(),
+                synced_config_hash: None,
+                synced_config_at: None,
+                last_seen_at: Some(now.clone()),
+                last_error: None,
+                created_at: now.clone(),
+                updated_at: now,
+            })
+            .unwrap();
+        fx.state
+            .mcp
+            .secrets()
+            .set(&secret_key, WORKER_TOKEN)
+            .unwrap();
+        TestWorker {
+            state,
+            handle,
+            hold_creates,
+        }
+    }
+
+    fn worker_target() -> TerminalTarget {
+        TerminalTarget::Worker {
+            node_id: NODE_ID.to_string(),
+        }
+    }
+
+    fn new_card(target: TerminalTarget) -> NewTerminalCard {
+        NewTerminalCard {
+            target,
+            reason: "Sign in".into(),
+            command: None,
+            source_task_id: None,
+            source_title: None,
+        }
+    }
+
+    fn ui_request(target: TerminalTarget, start_immediately: bool) -> CreateTerminalCardReq {
+        CreateTerminalCardReq {
+            target,
+            reason: None,
+            command: None,
+            start_immediately,
+            cols: None,
+            rows: None,
+        }
+    }
+
+    async fn create_from_ui(fx: &Fixture, target: TerminalTarget, start: bool) -> TerminalCard {
+        fx.client
+            .post(format!("{}/api/terminal-cards", fx.base))
+            .json(&ui_request(target, start))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    fn live_terminal_id(card: &TerminalCard) -> String {
+        match &card.state {
+            TerminalCardStatus::Live { terminal_id } => terminal_id.clone(),
+            other => panic!("expected Live state, got {other:?}"),
+        }
+    }
+
+    fn card_state(state: &AppState, card_id: &str) -> TerminalCardStatus {
+        state
+            .terminal_cards
+            .list()
+            .into_iter()
+            .find(|c| c.id == card_id)
+            .expect("card exists")
+            .state
+    }
+
+    async fn wait_for_state(
+        state: &AppState,
+        card_id: &str,
+        wanted: impl Fn(&TerminalCardStatus) -> bool,
+    ) {
+        for _ in 0..200 {
+            if wanted(&card_state(state, card_id)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("card stayed {:?}", card_state(state, card_id));
+    }
+
+    async fn send_input(client: &reqwest::Client, base: &str, terminal_id: &str, data: &str) {
+        client
+            .post(format!("{base}/api/terminals/{terminal_id}/input"))
+            .json(&json!({ "data": data }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+
+    async fn buffer_text(client: &reqwest::Client, base: &str, terminal_id: &str) -> String {
+        let buf: TerminalBufferResponse = client
+            .get(format!("{base}/api/terminals/{terminal_id}/buffer"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&STANDARD.decode(&buf.data_b64).unwrap()).into_owned()
+    }
+
+    async fn wait_for_output(
+        client: &reqwest::Client,
+        base: &str,
+        terminal_id: &str,
+        marker: &str,
+    ) -> String {
+        for _ in 0..200 {
+            let text = buffer_text(client, base, terminal_id).await;
+            if text.contains(marker) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never saw {marker} in terminal {terminal_id}");
     }
 
     #[test]
@@ -1201,8 +1649,14 @@ mod tests {
             state,
             error: None,
             handed_over_keys: Vec::new(),
+            title: None,
+            origin: Default::default(),
             created_at: now.clone(),
             updated_at: now.clone(),
+        };
+        let mk_worker = |id: &str, state: TerminalCardStatus| TerminalCard {
+            target: worker_target(),
+            ..mk(id, state)
         };
         let persisted = vec![
             mk("c-ready", TerminalCardStatus::Ready),
@@ -1224,6 +1678,13 @@ mod tests {
                 TerminalCardStatus::Ended {
                     reason: TerminalEndReason::Exited,
                     exit_code: Some(0),
+                },
+            ),
+            mk_worker("w-conn", TerminalCardStatus::Connecting),
+            mk_worker(
+                "w-live",
+                TerminalCardStatus::Live {
+                    terminal_id: "t3".into(),
                 },
             ),
         ];
@@ -1263,6 +1724,19 @@ mod tests {
                 exit_code: Some(0),
             }
         );
+        assert_eq!(
+            cards[5].state,
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::RogerRestarted,
+                exit_code: None,
+            }
+        );
+        assert_eq!(
+            cards[6].state,
+            TerminalCardStatus::Reconnecting {
+                terminal_id: "t3".into(),
+            }
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1278,7 +1752,7 @@ mod tests {
         let card = fx
             .state
             .terminal_cards
-            .create_card_ready(&fx.state, TerminalTarget::Local, "Sign in".into(), None, None, None)
+            .create_card_ready(&fx.state, new_card(TerminalTarget::Local))
             .unwrap();
 
         for (method, path) in [
@@ -1299,6 +1773,10 @@ mod tests {
             (
                 reqwest::Method::POST,
                 format!("/api/terminal-cards/{}/handover-env", card.id),
+            ),
+            (
+                reqwest::Method::POST,
+                format!("/api/terminal-cards/{}/rename", card.id),
             ),
             (reqwest::Method::GET, "/api/terminals".to_string()),
             (reqwest::Method::POST, "/api/terminals".to_string()),
@@ -1365,7 +1843,7 @@ mod tests {
         let card = fx
             .state
             .terminal_cards
-            .create_card_ready(&fx.state, TerminalTarget::Local, "Paste key".into(), None, None, None)
+            .create_card_ready(&fx.state, new_card(TerminalTarget::Local))
             .unwrap();
 
         let bad_names = ["", "lower_case", "ROGER_SECRET", "PATH", "LD_PRELOAD", "1ABC"];
@@ -1409,75 +1887,9 @@ mod tests {
 
     #[tokio::test]
     async fn remote_worker_terminal_card_e2e_stream_privacy_handover_and_wakeup() {
-        use crate::worker::protocol::{WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus};
-        use crate::worker::server::{build_worker_router, WorkerServerConfig, WorkerServerState};
-        use base64::{engine::general_purpose::STANDARD, Engine as _};
-        use std::net::IpAddr;
-
         let fx = setup_fixture().await;
-        let worker_dir = fx.tmp.join("worker_data");
-        std::fs::create_dir_all(&worker_dir).unwrap();
-        let worker_token = "rgw_e2e_terminal_token".to_string();
-        let node_id = "wkr_e2e_term".to_string();
-
-        let cfg = WorkerServerConfig {
-            node_id: node_id.clone(),
-            worker_name: "Omarchy Test".to_string(),
-            bind_ip: IpAddr::from([127, 0, 0, 1]),
-            port: 0,
-            data_dir: worker_dir.clone(),
-            token: worker_token.clone(),
-            max_concurrent_tasks: 2,
-            max_heavy_commands: 2,
-            register_mock_agent: false,
-            update_target: None,
-            source_dir: None,
-            allow_terminals: true,
-            config_path: None,
-            projects_root: None,
-        };
-        let (worker_state, proxy_handle) = WorkerServerState::new(cfg).await.unwrap();
-        let worker_app = build_worker_router(worker_state.clone());
-        let worker_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let worker_addr = worker_listener.local_addr().unwrap();
-        let worker_handle = tokio::spawn(async move {
-            let _ = axum::serve(worker_listener, worker_app).await;
-            proxy_handle.abort();
-        });
-
-        let caps = WorkerCapabilities {
-            supports_terminal: true,
-            ..Default::default()
-        };
-        let now = Utc::now().to_rfc3339();
-        let secret_key = format!("worker/{node_id}/token");
-        fx.state
-            .db
-            .insert_worker_node(&WorkerNodeRecord {
-                id: node_id.clone(),
-                name: "Omarchy Test".into(),
-                tailscale_url: format!("http://{worker_addr}"),
-                token_secret_key: secret_key.clone(),
-                enabled: true,
-                auto_sync_configs: false,
-                routing_priority: 0,
-                max_slots_override: None,
-                status: WorkerNodeStatus::Online,
-                capabilities: caps,
-                telemetry: Default::default(),
-                synced_config_hash: None,
-                synced_config_at: None,
-                last_seen_at: Some(now.clone()),
-                last_error: None,
-                created_at: now.clone(),
-                updated_at: now,
-            })
-            .unwrap();
-        fx.state
-            .mcp
-            .secrets()
-            .set(&secret_key, &worker_token)
-            .unwrap();
+        let worker = spawn_test_worker(&fx).await;
+        let worker_state = worker.state.clone();
 
         let task = store::create_task(
             &fx.state.db,
@@ -1496,13 +1908,11 @@ mod tests {
             .terminal_cards
             .create_card_ready(
                 &fx.state,
-                TerminalTarget::Worker {
-                    node_id: node_id.clone(),
+                NewTerminalCard {
+                    source_task_id: Some(task.id.clone()),
+                    source_title: Some(task.title.clone()),
+                    ..new_card(worker_target())
                 },
-                "Run interactive login".into(),
-                None,
-                Some(task.id.clone()),
-                Some(task.title.clone()),
             )
             .unwrap();
 
@@ -1612,7 +2022,413 @@ mod tests {
         let cards_json = std::fs::read_to_string(fx.state.data_dir.join(CARDS_FILENAME)).unwrap();
         assert!(!cards_json.contains(secret_marker));
         assert!(!cards_json.contains(bw_secret));
+    }
 
-        worker_handle.abort();
+
+    #[tokio::test]
+    async fn two_terminals_on_one_worker_stay_independent() {
+        let fx = setup_fixture().await;
+        let worker = spawn_test_worker(&fx).await;
+
+        let first = create_from_ui(&fx, worker_target(), true).await;
+        let second = create_from_ui(&fx, worker_target(), true).await;
+        assert_eq!(first.title.as_deref(), Some("Shell 1"));
+        assert_eq!(second.title.as_deref(), Some("Shell 2"));
+        let (first_tid, second_tid) = (live_terminal_id(&first), live_terminal_id(&second));
+        assert_eq!(
+            worker.state.terminals.idle_timeout_override(&first_tid),
+            Some(Duration::from_secs(USER_TERMINAL_IDLE_SECS))
+        );
+
+        send_input(&fx.client, &fx.base, &first_tid, "echo FIRST_MARK\n").await;
+        send_input(&fx.client, &fx.base, &second_tid, "echo SECOND_MARK\n").await;
+        let first_out = wait_for_output(&fx.client, &fx.base, &first_tid, "FIRST_MARK").await;
+        let second_out = wait_for_output(&fx.client, &fx.base, &second_tid, "SECOND_MARK").await;
+        assert!(!first_out.contains("SECOND_MARK"));
+        assert!(!second_out.contains("FIRST_MARK"));
+
+        fx.state
+            .terminal_cards
+            .close_card(
+                &fx.state,
+                &first.id,
+                CloseTerminalCardReq {
+                    outcome: TerminalCardCloseOutcome::Done,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(worker.state.terminals.open_count(), 1);
+        send_input(&fx.client, &fx.base, &second_tid, "echo STILL_HERE\n").await;
+        wait_for_output(&fx.client, &fx.base, &second_tid, "STILL_HERE").await;
+
+        let agent = fx
+            .state
+            .terminal_cards
+            .create_card_ready(&fx.state, new_card(worker_target()))
+            .unwrap();
+        let agent = fx
+            .state
+            .terminal_cards
+            .start_card(&fx.state, &agent.id, StartTerminalCardReq::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            worker
+                .state
+                .terminals
+                .idle_timeout_override(&live_terminal_id(&agent)),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_terminals_reattach_after_hub_restart_or_end_when_gone() {
+        let fx = setup_fixture().await;
+        let worker = spawn_test_worker(&fx).await;
+
+        let kept = create_from_ui(&fx, worker_target(), true).await;
+        let lost = create_from_ui(&fx, worker_target(), true).await;
+        let (kept_tid, lost_tid) = (live_terminal_id(&kept), live_terminal_id(&lost));
+        send_input(&fx.client, &fx.base, &kept_tid, "echo BEFORE_RESTART\n").await;
+        wait_for_output(&fx.client, &fx.base, &kept_tid, "BEFORE_RESTART").await;
+
+        fx.state.terminal_cards.relay.drop_links();
+        assert!(worker.state.terminals.delete_session(&lost_tid).await);
+
+        let restarted = open_hub_state(&fx.tmp.join("data"));
+        let base = serve_hub(&restarted).await;
+        assert_eq!(
+            card_state(&restarted, &kept.id),
+            TerminalCardStatus::Reconnecting {
+                terminal_id: kept_tid.clone()
+            }
+        );
+        restarted.terminal_cards.reattach_on_startup(&restarted);
+
+        wait_for_state(&restarted, &kept.id, |s| {
+            matches!(s, TerminalCardStatus::Live { .. })
+        })
+        .await;
+        wait_for_output(&fx.client, &base, &kept_tid, "BEFORE_RESTART").await;
+        send_input(&fx.client, &base, &kept_tid, "echo AFTER_RESTART\n").await;
+        wait_for_output(&fx.client, &base, &kept_tid, "AFTER_RESTART").await;
+        fx.client
+            .post(format!("{base}/api/terminals/{kept_tid}/resize"))
+            .json(&json!({ "cols": 100, "rows": 30 }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        wait_for_state(&restarted, &lost.id, |s| {
+            *s == TerminalCardStatus::Ended {
+                reason: TerminalEndReason::LinkLost,
+                exit_code: None,
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn closing_or_ending_a_connecting_card_leaves_no_shell() {
+        let fx = setup_fixture().await;
+        let worker = spawn_test_worker(&fx).await;
+
+        for close in [true, false] {
+            let card = fx
+                .state
+                .terminal_cards
+                .create_card_ready(&fx.state, new_card(worker_target()))
+                .unwrap();
+            worker.hold_creates.send(true).unwrap();
+            let start = {
+                let state = fx.state.clone();
+                let id = card.id.clone();
+                tokio::spawn(async move {
+                    state
+                        .terminal_cards
+                        .start_card(&state, &id, StartTerminalCardReq::default())
+                        .await
+                })
+            };
+            wait_for_state(&fx.state, &card.id, |s| {
+                *s == TerminalCardStatus::Connecting
+            })
+            .await;
+            if close {
+                fx.state
+                    .terminal_cards
+                    .close_card(
+                        &fx.state,
+                        &card.id,
+                        CloseTerminalCardReq {
+                            outcome: TerminalCardCloseOutcome::Dismissed,
+                        },
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                fx.state
+                    .terminal_cards
+                    .end_card(&fx.state, &card.id)
+                    .await
+                    .unwrap();
+            }
+            worker.hold_creates.send(false).unwrap();
+            let started = start.await.unwrap();
+
+            assert_eq!(worker.state.terminals.open_count(), 0);
+            if close {
+                assert!(matches!(started, Err(TerminalCardError::NotFound(_))));
+                assert!(fx.state.terminal_cards.list().is_empty());
+            } else {
+                let ended = TerminalCardStatus::Ended {
+                    reason: TerminalEndReason::EndedByUser,
+                    exit_code: None,
+                };
+                assert_eq!(started.unwrap().state, ended);
+                assert_eq!(card_state(&fx.state, &card.id), ended);
+            }
+        }
+
+        let local = fx
+            .state
+            .terminals
+            .create_session(CreateTerminalReq {
+                chat_id: None,
+                cwd: None,
+                initial_command: None,
+                cols: None,
+                rows: None,
+            })
+            .await
+            .unwrap();
+        let err = fx
+            .state
+            .terminal_cards
+            .mark_live(
+                &fx.state,
+                "tcard-closed",
+                &TerminalTarget::Local,
+                local.id.clone(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TerminalCardError::NotFound(_)));
+        assert!(fx.state.terminals.get_buffer(&local.id).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn origin_and_shell_titles_follow_the_route() {
+        let fx = setup_fixture().await;
+        let forged: TerminalCard = fx
+            .client
+            .post(format!("{}/api/terminal-cards", fx.base))
+            .json(&json!({
+                "target": { "kind": "local" },
+                "origin": "agent",
+                "title": "Mine",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(forged.origin, TerminalCardOrigin::User);
+        assert_eq!(forged.title.as_deref(), Some("Shell 1"));
+        let second = create_from_ui(&fx, TerminalTarget::Local, false).await;
+        assert_eq!(second.title.as_deref(), Some("Shell 2"));
+
+        let auth = AuthContext::AgentSession(SessionTokenInfo {
+            token: "clks_agent".into(),
+            chat_id: "chat-1".into(),
+            provider_id: "claude".into(),
+            workspace_dir: "/tmp".into(),
+        });
+        let out = fx.state.terminal_cards.open_tool(
+            &fx.state,
+            &auth,
+            &json!({ "reason": "Sign in", "origin": "user" }),
+        );
+        assert!(matches!(out, ToolOutput::Json(_)));
+        let agent = fx.state.terminal_cards.list().pop().unwrap();
+        assert_eq!(agent.origin, TerminalCardOrigin::Agent);
+        assert_eq!(agent.title, None);
+
+        fx.state
+            .terminal_cards
+            .close_card(
+                &fx.state,
+                &forged.id,
+                CloseTerminalCardReq {
+                    outcome: TerminalCardCloseOutcome::Dismissed,
+                },
+            )
+            .await
+            .unwrap();
+        let reused = create_from_ui(&fx, TerminalTarget::Local, false).await;
+        assert_eq!(reused.title.as_deref(), Some("Shell 1"));
+    }
+
+    #[tokio::test]
+    async fn rename_trims_persists_and_rejects_bad_titles() {
+        let fx = setup_fixture().await;
+        let card = create_from_ui(&fx, TerminalTarget::Local, false).await;
+        let rename = |id: String, title: String| {
+            fx.client
+                .post(format!("{}/api/terminal-cards/{id}/rename", fx.base))
+                .json(&RenameTerminalCardReq { title })
+                .send()
+        };
+
+        let longest = "é".repeat(MAX_TERMINAL_TITLE_CHARS);
+        for bad in [
+            String::new(),
+            "   ".to_string(),
+            format!("{longest}x"),
+            "two\nlines".to_string(),
+            "trailing\n".to_string(),
+            "tab\there".to_string(),
+            "evil\u{202e}".to_string(),
+            "line\u{2028}break".to_string(),
+        ] {
+            let resp = rename(card.id.clone(), bad.clone()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "title {bad:?}");
+        }
+        let resp = rename(card.id.clone(), longest).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let renamed: TerminalCard = rename(card.id.clone(), "  Build logs  ".into())
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(renamed.title.as_deref(), Some("Build logs"));
+        let disk = std::fs::read_to_string(fx.state.data_dir.join(CARDS_FILENAME)).unwrap();
+        assert!(disk.contains("Build logs"));
+
+        let missing = rename("tcard-nope".into(), "Name".into()).await.unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_machine_runs_at_most_eight_terminals_across_origins() {
+        let fx = setup_fixture().await;
+        let _worker = spawn_test_worker(&fx).await;
+        for index in 0..MAX_TERMINALS_PER_MACHINE {
+            let card = if index % 2 == 0 {
+                create_from_ui(&fx, TerminalTarget::Local, false).await
+            } else {
+                fx.state
+                    .terminal_cards
+                    .create_card_ready(&fx.state, new_card(TerminalTarget::Local))
+                    .unwrap()
+            };
+            let mut cards = fx.state.terminal_cards.lock();
+            cards.iter_mut().find(|c| c.id == card.id).unwrap().state = TerminalCardStatus::Live {
+                terminal_id: format!("fake-{index}"),
+            };
+        }
+
+        let err = fx
+            .state
+            .terminal_cards
+            .create_card_from_ui(&fx.state, ui_request(TerminalTarget::Local, true))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            TerminalCardError::Conflict("This Mac has 8 terminals open. Close one.".into())
+        );
+        assert_eq!(
+            fx.state.terminal_cards.list().len(),
+            MAX_TERMINALS_PER_MACHINE
+        );
+
+        let waiting = fx
+            .state
+            .terminal_cards
+            .create_card_ready(&fx.state, new_card(TerminalTarget::Local))
+            .unwrap();
+        let err = fx
+            .state
+            .terminal_cards
+            .start_card(&fx.state, &waiting.id, StartTerminalCardReq::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TerminalCardError::Conflict(_)));
+
+        let elsewhere = create_from_ui(&fx, worker_target(), true).await;
+        live_terminal_id(&elsewhere);
+    }
+
+    #[tokio::test]
+    async fn idle_reaping_stops_only_user_terminals_on_this_machine() {
+        let fx = setup_fixture().await;
+        let user = create_from_ui(&fx, TerminalTarget::Local, true).await;
+        let agent = fx
+            .state
+            .terminal_cards
+            .create_card_ready(&fx.state, new_card(TerminalTarget::Local))
+            .unwrap();
+        let agent = fx
+            .state
+            .terminal_cards
+            .start_card(&fx.state, &agent.id, StartTerminalCardReq::default())
+            .await
+            .unwrap();
+        let user_tid = live_terminal_id(&user);
+
+        fx.state
+            .terminal_cards
+            .reap_idle_local(&fx.state, Duration::from_secs(3600))
+            .await;
+        assert_eq!(card_state(&fx.state, &user.id), user.state);
+
+        fx.state
+            .terminal_cards
+            .reap_idle_local(&fx.state, Duration::ZERO)
+            .await;
+        assert_eq!(
+            card_state(&fx.state, &user.id),
+            TerminalCardStatus::Ended {
+                reason: TerminalEndReason::Idle,
+                exit_code: None,
+            }
+        );
+        assert!(fx.state.terminals.get_buffer(&user_tid).await.is_none());
+        assert_eq!(card_state(&fx.state, &agent.id), agent.state);
+
+        fx.state
+            .terminal_cards
+            .end_card(&fx.state, &agent.id)
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn cards_saved_without_title_or_origin_still_load() {
+        let tmp = std::env::temp_dir().join(format!("roger-term-old-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join(CARDS_FILENAME),
+            r#"[{"id":"tcard-old","target":{"kind":"local"},"machine_name":"This Mac",
+                "reason":"Auth","state":{"status":"ready"},
+                "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+
+        let cards = TerminalCards::open(&tmp, false).list();
+        assert_eq!(cards[0].id, "tcard-old");
+        assert_eq!(cards[0].title, None);
+        assert_eq!(cards[0].origin, TerminalCardOrigin::Agent);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

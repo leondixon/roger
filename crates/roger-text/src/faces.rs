@@ -13,6 +13,26 @@ use swash::{CacheKey, FontRef, NormalizedCoord};
 
 pub(crate) const EMOJI: u16 = 4;
 
+#[cfg(target_os = "linux")]
+const FACE_PATHS: &[&str] = &[
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaMono-Italic.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansArmenian-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansGeorgian-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+];
+
+#[cfg(not(target_os = "linux"))]
 const FACE_PATHS: &[&str] = &[
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/SFNSMono.ttf",
@@ -85,8 +105,8 @@ pub(crate) struct ShapedGlyph {
 impl Face {
     fn load(path: &str) -> Option<Self> {
         let file = File::open(path).ok()?;
-        // SAFETY: these are read-only system fonts on the sealed system volume, so the mapping
-        // cannot be truncated or changed while it is alive.
+        // SAFETY: these are system fonts, sealed on macOS and replaced by rename on Linux, so the
+        // mapping is never truncated or changed while it is alive.
         let map = unsafe { Mmap::map(&file) }.ok()?;
         let data: &'static [u8] = Box::leak(Box::new(map));
         let font = FontRef::from_index(data, 0)?;
