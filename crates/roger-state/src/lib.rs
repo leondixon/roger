@@ -392,6 +392,7 @@ pub struct AppState {
     pub repo_indexes: Vec<ProjectRepoIndex>,
     #[serde(default)]
     pub workers: Vec<WorkerNodeView>,
+    pub devices: Vec<roger_protocol::DeviceView>,
     #[serde(default)]
     pub agents: Vec<AgentStatusView>,
     #[serde(default)]
@@ -563,6 +564,7 @@ impl Default for AppState {
             project_origin_statuses: HashMap::new(),
             repo_indexes: Vec::new(),
             workers: Vec::new(),
+            devices: Vec::new(),
             agents: Vec::new(),
             mcp_servers: Vec::new(),
             standalone_chats: Vec::new(),
