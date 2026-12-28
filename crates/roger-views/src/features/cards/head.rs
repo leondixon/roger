@@ -324,7 +324,7 @@ fn toggle_node_excluded_action(ctx: &RenderCtx<'_>, node_id: &str) -> UiAction {
     .into()
 }
 
-fn apply_auto_exclusion_state(
+fn apply_exclusion_state(
     ctx: &RenderCtx<'_>,
     entry: MenuItem,
     node_id: &str,
@@ -336,10 +336,11 @@ fn apply_auto_exclusion_state(
         .strikethrough(excluded);
     if excluded {
         entry
+            .disabled(true)
             .badge("Excluded")
-            .tooltip("Excluded from Auto — right-click to include")
+            .tooltip("No new threads start here · right-click to include")
     } else {
-        entry.tooltip("Right-click to exclude from Auto")
+        entry.tooltip("Right-click to exclude (no new threads start here)")
     }
 }
 
@@ -363,7 +364,7 @@ pub(crate) fn node_menu_items(
         NodeRoutingMode::PreferWorkers => "Auto (prefer workers)",
         NodeRoutingMode::LocalFirst => "Auto (overflow)",
     };
-    let local_item = apply_auto_exclusion_state(
+    let local_item = apply_exclusion_state(
         ctx,
         MenuItem::new(
             format!("{id_prefix}-local"),
@@ -388,7 +389,7 @@ pub(crate) fn node_menu_items(
             worker.telemetry.active_slots,
             effective_worker_max_slots(worker)
         );
-        let mut entry = apply_auto_exclusion_state(
+        let mut entry = apply_exclusion_state(
             ctx,
             MenuItem::new(
                 format!("{id_prefix}-{}", worker.id),
@@ -450,9 +451,15 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
     } else {
         Color::TRANSPARENT
     };
-    let width =
-        15.0 + measure_head_text(&display, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-    let chip = Element::row(Role::Button)
+    let excluded = explicit_req.is_some_and(|id| is_node_excluded(ctx, id));
+    let width = 15.0
+        + measure_head_text(&display, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+        + if excluded {
+            4.0 + measure_head_text("Excluded", FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+        } else {
+            0.0
+        };
+    let mut chip = Element::row(Role::Button)
         .with_test_id(CARD_NODE_CHIP)
         .with_label(format!("Execution machine: {display}"))
         .with_tooltip(format!("Runs on {display} — Click to change execution machine"))
@@ -483,6 +490,12 @@ pub(crate) fn node_chip(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<(Element
             display,
             head_text_style(FontKind::Sans, FontWeight::Regular, fg),
         ));
+    if excluded {
+        chip = chip.child(Element::text(
+            "Excluded",
+            head_text_style(FontKind::Sans, FontWeight::Regular, tokens.warning),
+        ));
+    }
     Some((chip, width))
 }
 
