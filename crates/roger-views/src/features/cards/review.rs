@@ -47,6 +47,7 @@ struct Card<'a, 'c> {
     facts: ReviewFacts,
     state: Option<&'a ReviewCard>,
     busy: bool,
+    outcome_pending: bool,
     deck: &'a DeckCard,
 }
 
@@ -169,11 +170,12 @@ pub fn build_review_card(
         facts: ctx.state.review_facts(task),
         state: ctx.state.review_card(&task.id),
         busy: ctx.state.review_busy(&task.id).is_some(),
+        outcome_pending: ctx.state.review_outcome_pending(task),
         deck,
     };
 
     let (test_artifacts, other_artifacts) = card.partitioned_artifacts();
-    let checks_strip = checks::checks_strip(ctx, card.task, &test_artifacts);
+    let checks_strip = checks::checks_strip(ctx, card.task, &test_artifacts, card.outcome_pending);
     let has_check_pills = checks_strip.is_some();
 
     let mut body = scroll_scope(
@@ -329,7 +331,9 @@ impl<'a, 'c> Card<'a, 'c> {
                 measure_head_text("Auto-fix", FontKind::Sans, 10.5, FontWeight::Medium) + 14.0,
             ));
         }
-        if let Some(loop_badge) = describe_task_loop_badge(task) {
+        if let Some(loop_badge) = describe_task_loop_badge(task)
+            .filter(|badge| badge.active || !self.outcome_pending)
+        {
             let tone = match loop_badge.tone {
                 LoopBadgeTone::Accent => Tone::Accent,
                 LoopBadgeTone::Success => Tone::Success,
@@ -566,6 +570,17 @@ impl<'a, 'c> Card<'a, 'c> {
             .with_test_id("review-title"),
         );
         copy = copy.children(self.domains());
+        if self.outcome_pending {
+            return copy.child(
+                paragraph(
+                    "The review outcome appears once tests have run.".to_string(),
+                    13.5,
+                    tokens.text_muted,
+                    1.55,
+                )
+                .with_test_id("review-outcome-pending"),
+            );
+        }
 
         let outcome = self.ctx.state.review_outcome(self.task, strip_verification);
         let raw = self.state.is_some_and(|c| c.show_raw_summary);
