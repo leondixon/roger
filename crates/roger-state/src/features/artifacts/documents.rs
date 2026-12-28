@@ -6,7 +6,7 @@ use crate::logic::integrations::file_viewer::{
     json_extension_for_artifact, parse_json_for_viewer, JsonView,
 };
 use crate::logic::plan::artifact_side_chats::{
-    add_side_chat_quotes, next_artifact_side_chat_after_discard, side_chats_for_artifact,
+    next_artifact_side_chat_after_discard, side_chats_for_artifact,
 };
 use crate::logic::plan::plan_diff::{diff_plan_documents, PlanDiff};
 use crate::logic::threads::artifact_save::{
@@ -1536,8 +1536,15 @@ impl AppState {
         };
         match target {
             Some(chat_id) => {
-                let quotes = &mut self.features.artifacts.documents.quotes;
-                add_side_chat_quotes(quotes.entry(chat_id.clone()).or_default(), [quote]);
+                let id = crate::fields::chat_field(&side_chat_target(&chat_id));
+                self.seed_side_chat_quote(
+                    &id,
+                    quote.text.as_deref().unwrap_or_default(),
+                    None,
+                    None,
+                    Some(artifact_id.clone()),
+                    quote.section_heading,
+                );
                 self.show_artifact_chat(artifact_id, chat_id);
                 None
             }

@@ -1613,16 +1613,6 @@ fn plan_decision_context_resolves_h4_breadcrumbs_and_parent_narrowing() {
 fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
     let mut state = live();
     three_question_plan(&mut state);
-    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
-        id: "side_1".into(),
-        decision_id: "odec_3".into(),
-        task_id: "otask_3".into(),
-        title: "Refunds".into(),
-        highlight_text: "Round at the end of the sale".into(),
-        section_heading: Some("Refunds".into()),
-        status: "open".into(),
-        ..Default::default()
-    }];
     state.artifacts = vec![OrchArtifact {
         id: "spec".into(),
         task_id: "otask_3".into(),
@@ -1635,22 +1625,51 @@ fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
         ..Default::default()
     }];
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let cmd = ApiCommand::Plan(PlanCommand::CreateSideChat {
+        decision_id: "odec_3".into(),
+        body: roger_protocol::CreatePlanSideChatBody {
+            highlight_text: "Round at the end of the sale".into(),
+            section_heading: Some("Refunds".into()),
+            title: Some("Refunds".into()),
+            question_id: None,
+        },
+    });
+    state.apply_response(
+        &cmd,
+        ApiResponse::Plan(PlanReply::CreateSideChat(Box::new(
+            roger_protocol::PlanSideChatResponse {
+                side_chat: OrchPlanSideChat {
+                    id: "side_1".into(),
+                    decision_id: "odec_3".into(),
+                    task_id: "otask_3".into(),
+                    title: "Refunds".into(),
+                    highlight_text: "Round at the end of the sale".into(),
+                    section_heading: Some("Refunds".into()),
+                    status: "open".into(),
+                    ..Default::default()
+                },
+                artifact: None,
+                decision: None,
+            },
+        ))),
+    );
     let mut app = harness(state);
     app.set_viewport(Size::new(1680.0, 900.0));
-    run(
-        &mut app,
-        json!([
-            { "op": "click", "test_id": "plan-side-tab-side_1" },
-            { "op": "click", "test_id": "plan-section-0" }
-        ]),
-    );
+    run(&mut app, json!([{ "op": "click", "test_id": "plan-section-0" }]));
     let before_tree = app.dump_tree().unwrap();
     assert!(before_tree.contains("High-level overview paragraph"), "{before_tree}");
+    let frame = app.render_frame().unwrap();
+    assert!(frame.ui_tree.find_by_test_id("plan-side-quote").is_none());
 
-    run(
-        &mut app,
-        json!([{ "op": "cmd_click", "test_id": "plan-side-quote" }]),
+    let field_id = roger_state::fields::chat_field(&roger_protocol::StreamTarget::PlanSideChat {
+        chat_id: "side_1".into(),
+    });
+    let composer_bounds = bounds(&mut app, &field_id);
+    let pt = roger_core::Point::new(
+        composer_bounds.x + 24.0,
+        composer_bounds.y + composer_bounds.height / 2.0,
     );
+    app.cmd_click_point(pt).unwrap();
     let after_tree = app.dump_tree().unwrap();
     assert!(after_tree.contains("Round at the end of the sale"), "{after_tree}");
     assert_eq!(
@@ -1660,91 +1679,58 @@ fn cmd_clicking_a_plan_side_chat_quote_jumps_to_its_section() {
 }
 
 #[test]
-fn plan_side_chat_quote_wraps_within_container_and_clamps_to_four_lines() {
+fn plan_side_chat_long_quote_seeds_compact_inline_quote_in_composer() {
     let mut state = live();
     three_question_plan(&mut state);
-    let long_quote = "When a plan side chat quotes a lengthy section of the architecture specification, the quoted excerpt must wrap cleanly within the side chat width up to four lines and truncate any remaining text beyond the fourth line with an ellipsis instead of overflowing past the right edge of the panel.";
-    state.features.chats.plan_side_chats = vec![OrchPlanSideChat {
-        id: "side_long".into(),
-        decision_id: "odec_3".into(),
-        task_id: "otask_3".into(),
-        title: "Long quote".into(),
-        highlight_text: long_quote.into(),
-        section_heading: None,
-        status: "open".into(),
-        ..Default::default()
-    }];
+    let long_quote = "When a plan side chat quotes a lengthy section of the architecture specification, the quoted excerpt must stay compact inside the composer.";
     state.apply_action(UiAction::SetCanvasMode(CanvasMode::Cards));
+    let cmd = ApiCommand::Plan(PlanCommand::CreateSideChat {
+        decision_id: "odec_3".into(),
+        body: roger_protocol::CreatePlanSideChatBody {
+            highlight_text: long_quote.into(),
+            section_heading: None,
+            title: Some("Long quote".into()),
+            question_id: None,
+        },
+    });
+    state.apply_response(
+        &cmd,
+        ApiResponse::Plan(PlanReply::CreateSideChat(Box::new(
+            roger_protocol::PlanSideChatResponse {
+                side_chat: OrchPlanSideChat {
+                    id: "side_long".into(),
+                    decision_id: "odec_3".into(),
+                    task_id: "otask_3".into(),
+                    title: "Long quote".into(),
+                    highlight_text: long_quote.into(),
+                    section_heading: None,
+                    status: "open".into(),
+                    ..Default::default()
+                },
+                artifact: None,
+                decision: None,
+            },
+        ))),
+    );
     let mut app = harness(state);
     app.set_viewport(Size::new(1440.0, 900.0));
-    run(
-        &mut app,
-        json!([{ "op": "click", "test_id": "plan-side-tab-side_long" }]),
-    );
-
     let frame = app.render_frame().unwrap();
-    let quote_node = frame
-        .ui_tree
-        .find_by_test_id("plan-side-quote")
-        .expect("plan-side-quote node");
-    let view_btn = frame
-        .ui_tree
-        .find_by_test_id("plan-side-view-in-plan")
-        .expect("plan-side-view-in-plan button");
-    let (painted_text, text_bounds, line_h) = frame
-        .paint_list
-        .commands
-        .iter()
-        .find_map(|cmd| match cmd {
-            roger_core::PaintCommand::Text {
-                text,
-                bounds,
-                style,
-            } if text.starts_with("“When a plan side chat quotes") => {
-                Some((text.clone(), *bounds, style.size * style.line_height))
-            }
-            roger_core::PaintCommand::RichText { text, bounds, .. }
-                if text.plain_text().starts_with("“When a plan side chat quotes") =>
-            {
-                Some((text.plain_text(), *bounds, text.line_height_px()))
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "no painted quote text in quote_node {:?} (view_btn {:?})",
-                quote_node.bounds, view_btn.bounds
-            )
-        });
+    assert!(frame.ui_tree.find_by_test_id("plan-side-quote").is_none());
 
-    assert!(
-        text_bounds.right() <= view_btn.bounds.right() + 1.0,
-        "quote text {:?} overflowed header right edge {:?}",
-        text_bounds,
-        view_btn.bounds
-    );
-    assert!(
-        quote_node.bounds.right() <= view_btn.bounds.right() + 1.0,
-        "quote container {:?} overflowed header right edge {:?}",
-        quote_node.bounds,
-        view_btn.bounds
-    );
-    assert!(
-        text_bounds.height <= 4.0 * line_h + 1.0,
-        "quote text height {} exceeded 4 lines ({})",
-        text_bounds.height,
-        4.0 * line_h
-    );
-    assert!(
-        text_bounds.height >= 3.5 * line_h,
-        "expected wrapped multi-line quote, got height {}",
-        text_bounds.height
-    );
-    assert!(
-        painted_text.ends_with('…'),
-        "expected truncated quote to end with ellipsis, got {:?}",
-        painted_text
-    );
+    let key = roger_protocol::StreamTarget::PlanSideChat {
+        chat_id: "side_long".into(),
+    }
+    .key();
+    let draft = app
+        .state()
+        .features
+        .chats
+        .drafts
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    assert!(draft.starts_with("“When a plan side chat quotes"), "draft: {draft:?}");
+    assert!(draft.contains("…”"), "expected truncated inline quote, got {draft:?}");
 }
 
 #[test]

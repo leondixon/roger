@@ -768,24 +768,44 @@ fn cmd_clicking_a_side_chat_quote_scrolls_the_artifact_to_its_section() {
         section_heading: Some("Final Refunds".into()),
         ..Default::default()
     });
-    state.features.chats.artifact_side_chats = vec![chat];
-    state
-        .features
-        .chats
-        .active_artifact_side_chat
-        .insert("brief".into(), "as_1".into());
+    let create_cmd = roger_protocol::ApiCommand::Artifact(
+        roger_protocol::ArtifactCommand::CreateSideChat {
+            artifact_id: "brief".into(),
+            body: roger_protocol::CreateArtifactSideChatBody::default(),
+        },
+    );
+    state.apply_response(
+        &create_cmd,
+        roger_protocol::ApiResponse::Artifact(roger_protocol::ArtifactReply::CreateSideChat(
+            Box::new(roger_protocol::ArtifactSideChatResponse { side_chat: chat }),
+        )),
+    );
 
     let mut app = harness(state);
     app.set_viewport(Size::new(1400.0, 620.0));
-    click(&mut app, "artifact-side-chat");
     let frame = app.render_frame().unwrap();
+    assert!(frame.ui_tree.find_by_test_id("artifact-chat-quote").is_none());
     let before = frame
         .interaction
         .scroll("artifact-read-brief")
         .map_or(0.0, |s| s.offset.y);
     assert_eq!(before, 0.0);
 
-    app.cmd_click_test_id("artifact-chat-quote").unwrap();
+    let field_id = roger_state::fields::chat_field(
+        &roger_protocol::StreamTarget::ArtifactSideChat {
+            chat_id: "c1".into(),
+        },
+    );
+    let composer_bounds = frame
+        .ui_tree
+        .find_by_test_id(&field_id)
+        .expect("artifact side chat composer")
+        .bounds;
+    app.cmd_click_point(roger_core::Point::new(
+        composer_bounds.x + 24.0,
+        composer_bounds.y + composer_bounds.height / 2.0,
+    ))
+    .unwrap();
     let frame = app.render_frame().unwrap();
     let after = frame
         .interaction
