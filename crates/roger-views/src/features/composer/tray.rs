@@ -3,8 +3,8 @@ use crate::features::linear::{status_color, status_icon};
 use crate::main_view::RenderCtx;
 use roger_core::{
     Border, Color, ComposerAction, CursorKind, DocumentsAction, Ease, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, LayerKind, NativeAction, ObjectFit, PixelSpriteKind, Role, Shadow,
-    ShellAction, Size, TextAlign, TextStyle, UiAction, Wave,
+    IconKind, LayerKind, NativeAction, ObjectFit, PixelSpriteKind, Role, Shadow, ShellAction, Size,
+    TextAlign, TextStyle, UiAction, Wave,
 };
 use roger_kit::rich::MarkdownView;
 use roger_kit::{
@@ -485,10 +485,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
             Element::row(Role::Button)
                 .with_test_id(inspect_id)
                 .with_label(format!("Inspect {}", thread.title))
-                .with_action(UiAction::OpenInspector {
-                    task_id: thread.task_id.clone(),
-                    tab: InspectorTab::Activity,
-                })
+                .with_action(UiAction::OpenThreadCard(thread.task_id.clone()))
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_style(
@@ -811,10 +808,7 @@ fn thread_context_chip(ctx: &RenderCtx<'_>, draft: &str, item: &AttachedContextI
     let mut main = Element::row(Role::Button)
         .with_test_id(id.clone())
         .with_label(format!("Inspect thread {}", thread.title))
-        .with_action(UiAction::OpenInspector {
-            task_id: item.ref_id.clone(),
-            tab: InspectorTab::Activity,
-        })
+        .with_action(UiAction::OpenThreadCard(item.ref_id.clone()))
         .with_focusable(true)
         .with_cursor(CursorKind::Pointer)
         .with_style(

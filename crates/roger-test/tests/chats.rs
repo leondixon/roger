@@ -1904,7 +1904,9 @@ fn a_chat_waiting_on_a_decision_is_listed_first_and_links_to_the_thread() {
     assert!(y("standalone-tab-a") < y("standalone-tab-b"));
 
     click(&mut harness, "standalone-decision-open");
-    assert_eq!(harness.state().inspector_task_id.as_deref(), Some("task-7"));
+    assert_eq!(harness.state().inspector_task_id, None);
+    assert_eq!(harness.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(harness.state().selected_task_id.as_deref(), Some("task-7"));
 
     let mut quiet = live();
     quiet.tasks = vec![task("task-7", "Fix the export", OrchTaskStatus::Running)];

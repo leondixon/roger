@@ -240,10 +240,7 @@ impl AppState {
             .filter(|_| notice == ReporterNotice::GaveUp);
         let view = task_id.map(|task_id| ToastAction {
             label: "View thread".into(),
-            action: Box::new(UiAction::OpenInspector {
-                task_id,
-                tab: InspectorTab::Activity,
-            }),
+            action: Box::new(UiAction::OpenThreadCard(task_id)),
         });
         self.push_toast(notice.text(), ToastVariant::Info, false, view);
     }

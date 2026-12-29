@@ -7,9 +7,9 @@ use super::deck::deck_card_inner_width;
 use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind,
-    FontWeight, IconKind, InspectorAction, InspectorTab, ResultsAction, Role, Shadow, TextAlign,
-    TextStyle, ThemeMode, UiAction, UiCommand,
+    AnchorTo, Border, CardsAction, Color, CursorKind, Ease, Edges, FontKind, FontWeight, IconKind,
+    InspectorAction, ResultsAction, Role, Shadow, TextAlign, TextStyle, ThemeMode, UiAction,
+    UiCommand,
 };
 use roger_kit::{
     badge, divider, hstack, label, popover, scroll_area, scroll_scope, spacer, ButtonVariant,
@@ -253,10 +253,7 @@ impl<'a> Results<'a> {
     fn open(&self, sub: &OrchTask) -> UiAction {
         match self.result_artifact(sub) {
             Some(artifact) => InspectorAction::ShowArtifact(artifact.id.clone()).into(),
-            None => UiAction::OpenInspector {
-                task_id: sub.id.clone(),
-                tab: InspectorTab::Activity,
-            },
+            None => UiAction::OpenThreadCard(sub.id.clone()),
         }
     }
 

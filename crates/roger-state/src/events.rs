@@ -4,7 +4,7 @@ use crate::logic::threads::assignments::is_auto_fix_task;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_context::first_echo_line;
 use crate::AppState;
-use roger_core::{InspectorTab, ToastVariant, UiAction};
+use roger_core::{ToastVariant, UiAction};
 use roger_protocol::*;
 
 const MAX_LIVE_TOOL_CALLS: usize = 128;
@@ -136,10 +136,7 @@ impl AppState {
                         false,
                         Some(crate::features::shell::ToastAction {
                             label: "Open".to_string(),
-                            action: Box::new(UiAction::OpenInspector {
-                                task_id: task.id.clone(),
-                                tab: InspectorTab::Activity,
-                            }),
+                            action: Box::new(UiAction::OpenThreadCard(task.id.clone())),
                         }),
                     );
                 } else if task.parent_task_id.is_none() {
@@ -156,10 +153,7 @@ impl AppState {
                             false,
                             Some(crate::features::shell::ToastAction {
                                 label: "Open".to_string(),
-                                action: Box::new(UiAction::OpenInspector {
-                                    task_id: task.id.clone(),
-                                    tab: InspectorTab::Activity,
-                                }),
+                                action: Box::new(UiAction::OpenThreadCard(task.id.clone())),
                             }),
                         );
                     }
@@ -206,10 +200,7 @@ impl AppState {
                         false,
                         Some(crate::features::shell::ToastAction {
                             label: "Open".to_string(),
-                            action: Box::new(UiAction::OpenInspector {
-                                task_id: task_id.clone(),
-                                tab: InspectorTab::Activity,
-                            }),
+                            action: Box::new(UiAction::OpenThreadCard(task_id.clone())),
                         }),
                     );
                 }

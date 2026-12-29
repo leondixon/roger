@@ -517,6 +517,15 @@ impl AppState {
         }
         let task = self.task_by_id(&task_id)?;
         let blocked = is_thread_blocked(task);
+        self.inspector_switcher_open = false;
+        self.slack_panel_open = false;
+        self.linear_pane_open = false;
+        self.perf_popover_open = false;
+        self.repos_popover_open = false;
+        self.repo_popover_open = false;
+        self.action_in_repo_menu_open = false;
+        self.audit_target_repo_menu_open = false;
+        self.settings_open = false;
         if self.inspector_open() {
             self.apply_action_inner(UiAction::CloseInspector);
         }

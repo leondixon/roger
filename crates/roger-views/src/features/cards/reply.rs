@@ -7,7 +7,7 @@ use crate::features::composer::Composer;
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, DocumentsAction, Edges, FontWeight,
-    IconKind, InspectorAction, InspectorTab, MdEvent, PixelSpriteKind, Role, Selectable, UiAction,
+    IconKind, InspectorAction, MdEvent, PixelSpriteKind, Role, Selectable, UiAction,
 };
 use roger_kit::{divider, label, stick_to_end, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
@@ -120,10 +120,7 @@ fn chips(ctx: &RenderCtx<'_>, card: &ReplyCard) -> Vec<Element> {
                 .with_test_id(&id)
                 .with_label(preview.title.clone())
                 .with_tooltip(format!("Inspect {}", preview.title))
-                .with_action(UiAction::OpenInspector {
-                    task_id: preview.task_id.clone(),
-                    tab: InspectorTab::Activity,
-                })
+                .with_action(UiAction::OpenThreadCard(preview.task_id.clone()))
                 .with_focusable(true)
                 .with_cursor(CursorKind::Pointer)
                 .with_style(

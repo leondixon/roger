@@ -1348,3 +1348,74 @@ fn launcher_device_picker_right_click_toggles_auto_exclusion() {
         Some("w1")
     );
 }
+
+#[test]
+fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
+    let mut state = loaded();
+    let mut source = thread("t_src", "Audit mapgen pack", OrchTaskStatus::Completed);
+    source.ticket_number = 501;
+    let mut followup = thread(
+        "t_follow",
+        "Upload mapgen.pack via CLI",
+        OrchTaskStatus::Running,
+    );
+    followup.ticket_number = 505;
+    followup.source_task_ids = vec!["t_src".into()];
+    let mut autofix = thread("t_fix", "Fix: Broken map", OrchTaskStatus::Running);
+    autofix.work_key = Some("autofix/t_src".into());
+    state.tasks.push(source);
+    state.tasks.push(followup);
+    let mut app = harness(state);
+
+    app.state_mut()
+        .apply_server_event(roger_protocol::ServerEvent::OrchestratorEvent(
+            roger_protocol::OrchEvent::TaskCreated { task: autofix },
+        ));
+    let toast_action = app
+        .state()
+        .features
+        .shell
+        .toasts
+        .last()
+        .and_then(|toast| toast.action.as_ref())
+        .map(|action| (*action.action).clone())
+        .expect("task created toast action");
+    assert_eq!(toast_action, roger_core::UiAction::OpenThreadCard("t_fix".into()));
+    app.state_mut().apply_action(toast_action);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t_fix"));
+    run(&mut app, json!([{ "op": "assert_node", "test_id": "thread-card" }]));
+
+    let notif_action = app
+        .state()
+        .notification_target("chat_t_follow")
+        .expect("notification action");
+    app.state_mut().apply_action(notif_action);
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t_follow"));
+
+    app.state_mut().apply_action(
+        roger_core::ShellAction::OpenChatTarget("t_src".into()).into(),
+    );
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t_src"));
+
+    app.state_mut()
+        .apply_action(roger_core::UiAction::OpenInspector {
+            task_id: "t_follow".into(),
+            tab: roger_core::InspectorTab::Activity,
+        });
+    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t_follow"));
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "inspector-source-chip-t_src" },
+            { "op": "assert_node", "test_id": "review-title", "label_contains": "Audit mapgen pack" }
+        ]),
+    );
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t_src"));
+}

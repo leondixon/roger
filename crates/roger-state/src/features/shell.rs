@@ -32,9 +32,7 @@ pub use project_form::{
 pub use quick::{QuickEntry, QuickMessage};
 pub use reporter::InlineAlert;
 pub use restart::RestartState;
-use roger_core::{
-    CompactTab, InspectorTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction,
-};
+use roger_core::{CompactTab, NativeAction, SetupStep, ShellAction, ToastVariant, UiAction};
 pub use search::{search_hit_id, Search, SearchGroup, SearchHit, ThreadPreview};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -185,10 +183,7 @@ impl AppState {
             }
             ShellAction::OpenChatTarget(chat_id) => {
                 if self.task_by_id(&chat_id).is_some() {
-                    return self.apply_action_inner(UiAction::OpenInspector {
-                        task_id: chat_id,
-                        tab: InspectorTab::Activity,
-                    });
+                    return self.open_thread_card(chat_id);
                 }
                 if self.standalone_chats.iter().any(|chat| chat.id == chat_id) {
                     self.apply_action_inner(UiAction::SelectStandaloneChat(chat_id));
