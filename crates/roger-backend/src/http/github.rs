@@ -583,7 +583,8 @@ mod tests {
     use std::path::PathBuf;
     use tower::ServiceExt;
 
-    use crate::workspace::gh::ENV_LOCK;
+    use crate::test_app::ENV_LOCK;
+
 
     fn make_test_state() -> (AppState, PathBuf) {
         let dir = std::env::temp_dir().join(format!("roger-http-gh-{}", uuid::Uuid::new_v4()));

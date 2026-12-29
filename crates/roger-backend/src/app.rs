@@ -33,7 +33,8 @@ pub struct ServerState {
 impl ServerState {
     #[cfg(test)]
     pub fn new(db: Database, agents: AgentRegistry, port: u16) -> Self {
-        Self::around(AppState::new(db, agents, port))
+        let data_dir = std::env::temp_dir().join(format!("roger-data-{}", uuid::Uuid::new_v4()));
+        Self::new_with_data_dir(db, agents, data_dir, port)
     }
 
     pub fn new_with_data_dir(

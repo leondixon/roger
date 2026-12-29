@@ -3287,7 +3287,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("roger-mcp-orch-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
-        db.with_conn(store::init_orchestrator_tables).unwrap();
+        db.with_conn(roger_db::init_orchestrator_tables).unwrap();
         (db, dir)
     }
 
@@ -3416,7 +3416,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("roger-mcp-models-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = Database::open(&dir).unwrap();
-        db.with_conn(store::init_orchestrator_tables).unwrap();
+        db.with_conn(roger_db::init_orchestrator_tables).unwrap();
         let agents = crate::runtime::agent_registry::AgentRegistry::open(&dir).unwrap();
         let state = ServerState::new_with_data_dir(db, agents, dir.clone(), 0);
         (state, dir)

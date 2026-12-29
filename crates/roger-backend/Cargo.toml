@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 default-run = "roger-backend"
 
+[lib]
+name = "roger_backend"
+path = "src/lib.rs"
+
 [[bin]]
 name = "roger-backend"
 path = "src/main.rs"
@@ -31,7 +35,7 @@ libc = "0.2"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 reqwest.workspace = true
 roger-backend-models.workspace = true
-roger-creator.workspace = true
+roger-coordination.workspace = true
 roger-db.workspace = true
 roger-integrations.workspace = true
 roger-mcp.workspace = true

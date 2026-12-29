@@ -18,7 +18,8 @@ BLOCK_DELIMITER = re.compile(r"/\*|\*/")
 CRATE_USE = re.compile(r"\bcrate::(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
-ALL_BACKEND_MODULES = frozenset(
+# why: names roger-backend re-exports from the crates below it.
+LOWER_CRATES = frozenset(
     {
         "models",
         "ticket_prefix",
@@ -27,122 +28,45 @@ ALL_BACKEND_MODULES = frozenset(
         "workspace",
         "llm",
         "runtime",
-        "auth",
         "integrations",
-        "mcp",
         "vault",
         "worker",
         "coordination",
-        "http",
-        "hub",
-        "sync",
-        "main",
-        "app",
-        "ports",
-        "server",
-        "sandbox_mode",
     }
 )
 
+ALL_BACKEND_MODULES = LOWER_CRATES | {
+    "app",
+    "auth",
+    "build_stamp",
+    "http",
+    "hub",
+    "lib",
+    "main",
+    "mcp",
+    "ports",
+    "sandbox_mode",
+    "server",
+    "sync",
+}
+
 BACKEND_ALLOWED = {
-    "models": frozenset(),
-    "ticket_prefix": frozenset({"models"}),
-    "events": frozenset({"models"}),
-    "db": frozenset({"models", "events", "ticket_prefix"}),
-    "workspace": frozenset({"models", "events", "ticket_prefix", "db"}),
-    "llm": frozenset({"models", "events", "ticket_prefix", "db"}),
-    "runtime": frozenset({"models", "events", "ticket_prefix", "db", "workspace", "llm"}),
-    "auth": frozenset(
-        {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "worker", "coordination"}
-    ),
-    "integrations": frozenset(
-        {"models", "events", "ticket_prefix", "db", "workspace", "llm", "runtime", "auth"}
-    ),
-    "mcp": frozenset(
-        {
-            "models",
-            "events",
-            "ticket_prefix",
-            "db",
-            "workspace",
-            "llm",
-            "runtime",
-            "auth",
-            "integrations",
-        }
-    ),
-    "vault": frozenset(
-        {
-            "models",
-            "events",
-            "ticket_prefix",
-            "db",
-            "workspace",
-            "llm",
-            "runtime",
-            "auth",
-            "integrations",
-            "mcp",
-        }
-    ),
+    "app": ALL_BACKEND_MODULES,
+    "auth": LOWER_CRATES,
     "build_stamp": frozenset({"worker"}),
-    "worker": frozenset(
-        {
-            "models",
-            "events",
-            "ticket_prefix",
-            "db",
-            "workspace",
-            "llm",
-            "runtime",
-            "integrations",
-            "mcp",
-            "vault",
-        }
-    ),
-    "coordination": frozenset(
-        {
-            "models",
-            "events",
-            "ticket_prefix",
-            "db",
-            "workspace",
-            "llm",
-            "runtime",
-            "integrations",
-            "mcp",
-            "vault",
-            "worker",
-        }
-    ),
-    "sync": frozenset(
-        {
-            "models",
-            "events",
-            "ticket_prefix",
-            "db",
-            "llm",
-            "coordination",
-            "app",
-        }
-    ),
     "http": ALL_BACKEND_MODULES,
     "hub": ALL_BACKEND_MODULES,
-    "main": ALL_BACKEND_MODULES,
-    "app": ALL_BACKEND_MODULES,
+    "lib": ALL_BACKEND_MODULES,
+    "main": frozenset({"lib"}),
+    "mcp": LOWER_CRATES | {"app"},
     "ports": ALL_BACKEND_MODULES,
-    "server": ALL_BACKEND_MODULES,
     "sandbox_mode": ALL_BACKEND_MODULES,
+    "server": ALL_BACKEND_MODULES,
+    "sync": LOWER_CRATES - {"integrations", "runtime", "vault", "worker", "workspace"} | {"app"},
 }
 
 KNOWN_EXCEPTIONS = {
-    ("events", "coordination"): 1,
-    ("events", "worker"): 1,
-    ("mcp", "app"): 9,
-    ("mcp", "coordination"): 21,
     ("mcp", "sync"): 1,
-    ("workspace", "app"): 1,
-    ("workspace", "runtime"): 2,
 }
 
 CRATE_ALLOWED = {
@@ -253,18 +177,31 @@ CRATE_ALLOWED = {
             "roger-mcp",
         }
     ),
+    "roger-coordination": frozenset(
+        {
+            "roger-protocol",
+            "roger-backend-models",
+            "roger-creator",
+            "roger-workspace",
+            "roger-db",
+            "roger-runtime",
+            "roger-integrations",
+            "roger-mcp",
+            "roger-worker",
+        }
+    ),
     "roger-backend": frozenset(
         {
             "roger-protocol",
             "roger-sync",
             "roger-backend-models",
-            "roger-creator",
             "roger-workspace",
             "roger-db",
             "roger-integrations",
             "roger-runtime",
             "roger-mcp",
             "roger-worker",
+            "roger-coordination",
         }
     ),
 }
@@ -332,7 +269,11 @@ def is_test_only_file(rel):
     if parts[0] == "bin":
         return True
     name = rel.name
-    return "tests" in parts or name == "e2e_tests.rs" or name == "tests.rs" or name.endswith("_tests.rs")
+    return (
+        any(part == "tests" or part.endswith("_tests") for part in parts)
+        or name in {"tests.rs", "test_app.rs"}
+        or name.endswith("_tests.rs")
+    )
 
 
 def scan_backend_boundaries():
@@ -365,7 +306,7 @@ def scan_backend_boundaries():
                     targets.append(match.group(2))
 
                 for raw_target in targets:
-                    target_mod = raw_target if raw_target in ALL_BACKEND_MODULES else "main"
+                    target_mod = raw_target if raw_target in ALL_BACKEND_MODULES else "lib"
                     if target_mod == src_mod or target_mod in allowed:
                         continue
                     disallowed[(src_mod, target_mod)].append(f"{rel}:{lineno}")

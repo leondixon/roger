@@ -45,6 +45,7 @@ jobs:
             -p roger-runtime \
             -p roger-mcp \
             -p roger-worker \
+            -p roger-coordination \
             -p roger-integrations \
             -p roger-db \
             -p roger-workspace \
@@ -64,6 +65,7 @@ jobs:
             -p roger-runtime \
             -p roger-mcp \
             -p roger-worker \
+            -p roger-coordination \
             -p roger-integrations \
             -p roger-db \
             -p roger-workspace \

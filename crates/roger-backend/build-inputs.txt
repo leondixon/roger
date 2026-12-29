@@ -6,6 +6,8 @@ crates/roger-backend/build-inputs.txt
 crates/roger-backend/src
 crates/roger-backend-models/Cargo.toml
 crates/roger-backend-models/src
+crates/roger-coordination/Cargo.toml
+crates/roger-coordination/src
 crates/roger-creator/Cargo.toml
 crates/roger-creator/src
 crates/roger-db/Cargo.toml

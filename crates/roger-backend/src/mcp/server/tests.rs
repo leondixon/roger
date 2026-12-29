@@ -5,7 +5,7 @@ use crate::mcp::server::{
     acp_entries_for_chat, append_acp_entries, ChatMcpProfile,
 };
 use crate::models::{ApprovalDecisionReq, ChatMessage, CreateChatReq, CreateProjectReq};
-use crate::app::AppState;
+use crate::app::{AppState, ServerState};
 use crate::coordination::orchestrator::types::OrchEvent;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -32,7 +32,7 @@ async fn spawn_mcp_test_server(
     let agents = AgentRegistry::open_in_temp().unwrap();
     let (ext, stub_handle) =
         crate::integrations::external::test_stub::spawn_external_api_stub().await;
-    let mut state = AppState::new(db, agents, addr.port());
+    let mut state = ServerState::new(db, agents, addr.port()).app;
     state.external = ext;
     let app = crate::server::build_app(state.clone(), Arc::new(auth_token.to_string()));
     let handle = tokio::spawn(async move {
@@ -1968,7 +1968,7 @@ async fn test_mcp_handlers_reject_missing_auth_context_without_middleware() {
     let addr = listener.local_addr().unwrap();
     let db = Database::open_in_memory().unwrap();
     let agents = AgentRegistry::open_in_temp().unwrap();
-    let state = AppState::new(db, agents, addr.port());
+    let state = ServerState::new(db, agents, addr.port()).app;
     let app = crate::http::build_router(state);
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -2159,4 +2159,29 @@ async fn test_dev_prepare_reload_auth_and_agent_session_forbidden() {
 
     server_handle.abort();
     stub_handle.abort();
+}
+
+#[test]
+fn task_complete_describes_the_review_card_and_its_suggested_actions() {
+    let tools = crate::mcp::server::orchestrator::task_worker_tools();
+    let complete = tools
+        .iter()
+        .find(|t| t.name == "task_complete")
+        .expect("task_complete tool");
+    assert!(complete.description.contains("plain-English"));
+    let summary_desc = complete.input_schema["properties"]["summary"]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(summary_desc.contains("Review Card"));
+
+    let schema = crate::mcp::server::orchestrator::task_worker_tools()
+        .into_iter()
+        .find(|t| t.name == "task_complete")
+        .map(|t| t.input_schema["properties"]["suggested_actions"]["items"].clone())
+        .unwrap();
+    assert!(schema["properties"]["kind"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("run")));
+    assert!(schema["required"].as_array().unwrap().contains(&json!("kind")));
 }
