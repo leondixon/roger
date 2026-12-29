@@ -62,6 +62,39 @@ pub(crate) fn top_strip(ctx: &RenderCtx<'_>) -> Element {
                 .with_background(color),
         )
         .child(label(text, 12.0, FontWeight::Medium, tokens.text_muted))
+        .children((!ctx.state.features.shell.new_thread_open).then(|| new_thread_button(ctx)))
+}
+
+fn new_thread_button(ctx: &RenderCtx<'_>) -> Element {
+    let tokens = ctx.tokens;
+    Element::row(Role::Button)
+        .with_test_id("compact-new-thread")
+        .with_label("New thread")
+        .with_action(ShellAction::OpenNewThread.into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w(TAP)
+                .h(TAP)
+                .margin(Edges::new(0.0, -8.0, 0.0, 0.0))
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .shrink(0.0),
+        )
+        .child(
+            Element::row(Role::Region)
+                .with_style(
+                    LayoutStyle::row()
+                        .w(32.0)
+                        .h(32.0)
+                        .align(Align::Center)
+                        .justify(Justify::Center),
+                )
+                .with_radius(16.0)
+                .with_background(tokens.accent_color)
+                .child(Element::icon(IconKind::Plus, tokens.text_on_accent, 18.0)),
+        )
 }
 
 fn tab_button(ctx: &RenderCtx<'_>, tab: CompactTab, badge: usize) -> Element {
@@ -223,17 +256,20 @@ pub(crate) fn more_surface(ctx: &RenderCtx<'_>) -> Element {
     ))
 }
 
-fn launcher(ctx: &RenderCtx<'_>) -> Element {
-    crate::features::composer::launcher::launcher(ctx, 12.0, ctx.viewport.width - 24.0)
+fn pending_row(ctx: &RenderCtx<'_>) -> Option<Element> {
+    crate::features::composer::launcher::echo(ctx)
 }
 
 pub(crate) fn surface(ctx: &RenderCtx<'_>, plain: bool) -> Vec<Element> {
+    if ctx.state.features.shell.new_thread_open {
+        return vec![super::new_thread::sheet(ctx)];
+    }
     match ctx.state.features.shell.compact_tab {
-        CompactTab::Threads => vec![crate::features::dock::dock(ctx), launcher(ctx)],
-        CompactTab::Cards => vec![
-            crate::features::cards::build_card_deck_stage(ctx),
-            launcher(ctx),
-        ],
+        CompactTab::Threads => pending_row(ctx)
+            .into_iter()
+            .chain([crate::features::dock::dock(ctx)])
+            .collect(),
+        CompactTab::Cards => vec![crate::features::cards::build_card_deck_stage(ctx)],
         CompactTab::Orbit => crate::features::orbit::build_orbit_stage(ctx, plain),
         CompactTab::Linear => crate::features::linear::elements(ctx)
             .into_iter()

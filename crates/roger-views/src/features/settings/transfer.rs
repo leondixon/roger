@@ -559,7 +559,7 @@ mod tests {
             let mut state = state();
             state.apply_hub_event(status(transfer));
             assert_eq!(find(&state, "hub-transfer-state").unwrap().0, headline);
-            assert_eq!(find(&state, "hub-transfer-step-3").unwrap().0, "Copy: running");
+            assert_eq!(find(&state, "hub-transfer-step-4").unwrap().0, "Copy: running");
             assert_eq!(find(&state, "hub-transfer-step-6").unwrap().0, "Connect: waiting");
             for id in ["hub-connect", "worker-pair", "worker-drain-Mac mini"] {
                 let disabled = find(&state, id).expect(id).1;

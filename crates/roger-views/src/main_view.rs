@@ -155,7 +155,10 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
         root = if ctx.is_compact() {
             root.child(crate::features::shell::compact::top_strip(&ws_ctx))
                 .child(build_compact_frame(&ws_ctx))
-                .child(crate::features::shell::compact::tab_bar(&ws_ctx))
+                .children(
+                    (!ws_ctx.state.features.shell.new_thread_open)
+                        .then(|| crate::features::shell::compact::tab_bar(&ws_ctx)),
+                )
         } else {
             root.child(crate::features::shell::build_titlebar(&ws_ctx))
                 .child(build_workspace_frame(&ws_ctx))

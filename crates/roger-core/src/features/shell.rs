@@ -107,6 +107,9 @@ pub enum ApiKeyAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ShellAction {
     SetCompactTab(CompactTab),
+    OpenNewThread,
+    CloseNewThread,
+    ToggleNewThreadOptions,
     DismissToast(u64),
     RunToastAction(u64),
     HoldToast(u64),
