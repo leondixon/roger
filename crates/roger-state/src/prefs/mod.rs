@@ -32,6 +32,7 @@ pub struct UiPrefs {
     pub hub: HubPrefs,
     #[serde(default)]
     pub dev_auto_sync: Option<bool>,
+    pub new_thread_draft: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +66,7 @@ impl Default for UiPrefs {
             setup_seen: false,
             hub: HubPrefs::default(),
             dev_auto_sync: None,
+            new_thread_draft: String::new(),
         }
     }
 }

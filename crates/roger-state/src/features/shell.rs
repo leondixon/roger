@@ -84,6 +84,12 @@ pub struct ShellState {
     pub trust: TrustPrompt,
     pub lightbox: Option<Lightbox>,
     pub compact_tab: CompactTab,
+    #[serde(skip)]
+    pub new_thread_open: bool,
+    #[serde(skip)]
+    pub new_thread_options_open: bool,
+    #[serde(skip)]
+    pub(crate) new_thread_sent: bool,
     pub(crate) fields: HashMap<String, String>,
     history: NavHistory,
     nav_dedup: NavDedup,
@@ -111,6 +117,12 @@ impl AppState {
     pub(crate) fn apply_shell(&mut self, action: ShellAction) -> Option<BackendEffect> {
         match action {
             ShellAction::SetCompactTab(tab) => self.set_compact_tab(tab),
+            ShellAction::OpenNewThread => return self.open_new_thread(),
+            ShellAction::CloseNewThread => self.close_new_thread(),
+            ShellAction::ToggleNewThreadOptions => {
+                let shell = &mut self.features.shell;
+                shell.new_thread_options_open = !shell.new_thread_options_open;
+            }
             ShellAction::DismissToast(id) => self.remove_toast(id),
             ShellAction::RunToastAction(id) => {
                 let toasts = &self.features.shell.toasts;

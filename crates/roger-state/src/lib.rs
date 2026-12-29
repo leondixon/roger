@@ -909,6 +909,9 @@ impl AppState {
         self.restore_canvas();
         self.restore_reply_cards();
         self.restore_hub_from_prefs();
+        if self.composer_text.is_empty() {
+            self.composer_text.clone_from(&self.prefs.new_thread_draft);
+        }
         self.bump_rev();
     }
 

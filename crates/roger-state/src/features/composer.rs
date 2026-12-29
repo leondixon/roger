@@ -423,6 +423,7 @@ impl AppState {
             content = format!("[Loop config: {config}]\n{content}");
         }
         self.composer_text.clear();
+        self.forget_new_thread_draft();
         self.dispatched_messages.push(draft.clone());
         self.nod_roger();
         let extras = self

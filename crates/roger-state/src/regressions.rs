@@ -4,7 +4,7 @@ use super::*;
 use crate::approvals::{ApprovalRule, ApprovalScope};
 use crate::client::ApiError;
 use crate::prefs::UiPrefs;
-use roger_core::{CardsAction, PermissionTier, ShellAction};
+use roger_core::{CardsAction, CompactTab, PermissionTier, ShellAction};
 use roger_protocol::*;
 
 fn live() -> AppState {
@@ -444,6 +444,63 @@ fn an_autonomous_message_says_so() {
         panic!("expected a message to Roger");
     };
     assert_eq!(body.content, "[Autonomous mode: full]\nShip it");
+}
+
+#[test]
+fn a_thread_started_from_the_phone_sheet_goes_out_and_lands_on_threads() {
+    let mut state = live();
+    state.apply_action(ShellAction::SetCompactTab(CompactTab::More).into());
+    state.apply_action(ShellAction::OpenNewThread.into());
+    assert!(state.features.shell.new_thread_open);
+    state.apply_action(UiAction::ComposerInput("Add a share button".into()));
+    let Some(BackendEffect::Stream(stream)) = state.apply_action(UiAction::SubmitComposer) else {
+        panic!("expected a message to Roger");
+    };
+    let StreamCommand::Orchestrator { chat_id, body } = *stream else {
+        panic!("expected a message to Roger");
+    };
+    assert_eq!(chat_id, "chat_roger");
+    assert!(body.content.ends_with("Add a share button"));
+    assert!(!state.features.shell.new_thread_open);
+    assert_eq!(state.features.shell.compact_tab, CompactTab::Threads);
+}
+
+#[test]
+fn the_phone_sheet_does_not_start_a_thread_while_offline() {
+    let mut state = live();
+    state.connection = ConnectionStatus::Reconnecting { attempt: 1 };
+    state.apply_action(ShellAction::OpenNewThread.into());
+    state.apply_action(UiAction::ComposerInput("Add a share button".into()));
+    assert_eq!(state.apply_action(UiAction::SubmitComposer), None);
+    assert!(state.features.shell.new_thread_open);
+    assert_eq!(state.composer_text, "Add a share button");
+}
+
+#[test]
+fn the_phone_sheet_keeps_a_draft_across_reloads_and_clears_it_on_send() {
+    let mut state = live();
+    state.apply_action(ShellAction::OpenNewThread.into());
+    state.apply_input("launcher-input", "Half a thought".into());
+    assert_eq!(state.prefs.new_thread_draft, "Half a thought");
+
+    let mut reloaded = live();
+    reloaded.composer_text.clear();
+    reloaded.load_prefs(state.prefs.clone(), true);
+    assert_eq!(reloaded.composer_text, "Half a thought");
+
+    reloaded.apply_action(ShellAction::OpenNewThread.into());
+    assert!(reloaded.apply_action(UiAction::SubmitComposer).is_some());
+    assert_eq!(reloaded.prefs.new_thread_draft, "");
+}
+
+#[test]
+fn cancelling_the_phone_sheet_keeps_what_was_typed() {
+    let mut state = live();
+    state.apply_action(ShellAction::OpenNewThread.into());
+    state.apply_input("launcher-input", "Keep me".into());
+    state.apply_action(ShellAction::CloseNewThread.into());
+    assert!(!state.features.shell.new_thread_open);
+    assert_eq!(state.composer_text, "Keep me");
 }
 
 #[test]

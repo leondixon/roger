@@ -295,11 +295,20 @@ impl AppState {
                 if self.holds_back_secret() {
                     return None;
                 }
-                if self.connection.is_demo() {
-                    self.dispatch_demo_thread();
+                let from_sheet = self.features.shell.new_thread_open;
+                if from_sheet && !self.can_start_new_thread() {
                     return None;
                 }
-                self.submit_launcher()
+                let effect = if self.connection.is_demo() {
+                    self.dispatch_demo_thread();
+                    None
+                } else {
+                    self.submit_launcher()
+                };
+                if from_sheet && self.composer_text.is_empty() {
+                    self.finish_new_thread();
+                }
+                effect
             }
             UiAction::SelectSidebarFilter(filter) => {
                 self.sidebar_filter = filter;
