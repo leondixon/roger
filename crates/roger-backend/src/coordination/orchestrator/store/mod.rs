@@ -4,6 +4,7 @@ mod decisions;
 mod events;
 mod messages;
 mod plan_replies;
+mod remote_runs;
 mod routing_feedback;
 mod side_chats;
 mod tasks;
@@ -15,6 +16,7 @@ pub use decisions::*;
 pub use events::*;
 pub use messages::*;
 pub use plan_replies::*;
+pub use remote_runs::*;
 pub use routing_feedback::*;
 #[cfg(test)]
 pub use roger_db::init_orchestrator_tables;

@@ -250,6 +250,32 @@ pub struct WorkerTelemetry {
     pub load: Option<WorkerLoad>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUpState {
+    #[default]
+    CatchingUp,
+    Done,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// why: what a returning worker is doing, or did, to get back in step.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkerCatchUp {
+    #[serde(default)]
+    pub state: CatchUpState,
+    #[serde(default)]
+    pub away_secs: u64,
+    #[serde(default)]
+    pub turns_received: u32,
+    #[serde(default)]
+    pub config_updated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct WorkerNodeView {
     pub id: String,
@@ -293,6 +319,8 @@ pub struct WorkerNodeView {
     pub last_seen_at: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<WorkerCatchUp>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

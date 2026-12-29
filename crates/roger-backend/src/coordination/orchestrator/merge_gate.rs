@@ -7,6 +7,7 @@ use super::merging::{
     resolve_task_primary_repo_dir, UNCOMMITTED_CHECK_FILES_MESSAGE,
 };
 use super::nodes::cleanup_remote_merge_worktree;
+use super::remote_exec;
 use super::runner::spawn_task_turn;
 use super::settle::settle_finished_task;
 use super::store::{self, CreateOrchArtifactParams, UpdateOrchArtifactParams, UpdateOrchTaskParams};
@@ -14,6 +15,7 @@ use super::test_runner::strip_ansi_sequences;
 use super::types::{MergeCheck, MergeCheckState, OrchEvent, OrchTask, OrchTaskStatus};
 use crate::app::AppState;
 use crate::runtime::process_tree::ProcessSnapshot;
+use crate::worker::protocol::{WorkerExecState, WorkerExecStatus};
 use crate::workspace::affected_tests::{parse_rules, CrateGraph, GateRules, MERGE_GATE_PATH};
 use crate::workspace::git_diff::{self, MergeBlockerCode, MergeBlockerInfo, MergeStrategy};
 use serde_json::json;
@@ -32,6 +34,9 @@ const TICK: Duration = Duration::from_millis(500);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 const SLOT_NOTICE: &str = "[roger] Waiting for a build slot";
 const REPORT_SOURCE: &str = "merge_gate";
+
+const WAITING: &str = "Waiting for a worker to test";
+const METADATA_SCRIPT: &str = "cargo metadata --no-deps --format-version 1";
 
 const NEXTEST_TESTS_FAILED: i32 = 100;
 const NEXTEST_BUILD_FAILED: i32 = 101;
@@ -56,6 +61,7 @@ enum Verdict {
     Failed { tests: Vec<String>, output: String },
     Unavailable { reason: String, output: String },
     Stopped,
+    Overridden,
 }
 
 struct Place {
@@ -154,24 +160,85 @@ async fn read_rules(repo_dir: &Path, base_ref: &str) -> Result<GateRules, String
 }
 
 async fn read_crates(dir: &Path, tag: &str) -> Result<CrateGraph, String> {
-    let script = "cargo metadata --no-deps --format-version 1";
-    let out = tokio::time::timeout(METADATA_TIMEOUT, shell_command(script, dir, tag).output())
-        .await
-        .map_err(|_| "cargo metadata took too long".to_string())?
-        .map_err(|e| format!("could not run cargo metadata: {e}"))?;
+    let out = tokio::time::timeout(
+        METADATA_TIMEOUT,
+        shell_command(METADATA_SCRIPT, dir, tag).output(),
+    )
+    .await
+    .map_err(|_| "cargo metadata took too long".to_string())?
+    .map_err(|e| format!("could not run cargo metadata: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(metadata_failure(&String::from_utf8_lossy(&out.stderr)));
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_crates(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn metadata_failure(output: &str) -> String {
+    format!("cargo metadata failed: {}", output.trim())
+}
+
+fn parse_crates(stdout: &str) -> Result<CrateGraph, String> {
     // why: a login shell may print its own lines first.
     let json = stdout
         .lines()
         .find(|line| line.starts_with('{'))
         .ok_or("cargo metadata printed nothing")?;
     CrateGraph::from_metadata(json)
+}
+
+fn crates_from(status: &WorkerExecStatus) -> Result<CrateGraph, String> {
+    if status.state == WorkerExecState::TimedOut {
+        return Err("cargo metadata took too long".to_string());
+    }
+    if status.exit_code != Some(0) {
+        return Err(metadata_failure(&status.output));
+    }
+    parse_crates(&status.stdout)
+}
+
+/// why: only asked outside the repository lock, since a worker may take any length of time.
+async fn read_crates_on_worker(
+    state: &AppState,
+    task: &OrchTask,
+    dir: &Path,
+) -> Result<CrateGraph, String> {
+    let head = git_diff::resolve_commit(dir, "HEAD").await?;
+    let job = remote_exec::Job::new(
+        state,
+        task,
+        dir,
+        head,
+        METADATA_SCRIPT.to_string(),
+        METADATA_TIMEOUT,
+    );
+    let mut note = |waiting: Option<String>| {
+        if let Ok(Some(mut current)) = store::get_task(&state.db, &task.id) {
+            if current.current_activity != waiting {
+                current.current_activity = waiting.clone();
+                let patch = UpdateOrchTaskParams {
+                    current_activity: Some(waiting),
+                    ..Default::default()
+                };
+                if let Ok(Some(task)) = store::update_task(&state.db, &task.id, patch) {
+                    state
+                        .orchestrator
+                        .publish_event(state, OrchEvent::TaskUpdated { task });
+                }
+            }
+        }
+    };
+    let run = remote_exec::run(state, &job, &mut note, WAITING);
+    tokio::pin!(run);
+    loop {
+        tokio::select! {
+            status = &mut run => return crates_from(&status?),
+            () = tokio::time::sleep(TICK) => {
+                if !is_wanted(state, &task.id).await {
+                    return Err("The merge is no longer wanted".to_string());
+                }
+            }
+        }
+    }
 }
 
 async fn is_worktree_clean(task: &OrchTask) -> bool {
@@ -191,7 +258,7 @@ async fn is_covered(
     task: &OrchTask,
     place: &Place,
     head: &str,
-    fetch: bool,
+    under_lock: bool,
 ) -> bool {
     let Some(check) = task.merge_check.as_ref().filter(|c| c.head_sha == head) else {
         return false;
@@ -201,12 +268,16 @@ async fn is_covered(
         MergeCheckState::Passed => {}
         _ => return false,
     }
-    let base_ref = place.base_ref(state, task, fetch).await;
+    let base_ref = place.base_ref(state, task, true).await;
     let Ok(base) = git_diff::resolve_commit(&place.repo_dir, &base_ref).await else {
         return false;
     };
     if base == check.base_sha || check.crates.is_empty() {
         return true;
+    }
+    let is_remote = remote_exec::hub_runs_no_project_work(state);
+    if is_remote && under_lock {
+        return false;
     }
     let moved = async {
         let files =
@@ -218,12 +289,26 @@ async fn is_covered(
             .map(Path::new)
             .filter(|dir| dir.is_dir())
             .unwrap_or(&place.repo_dir);
-        read_crates(dir, &run_tag(&task.id))
-            .await?
-            .affected(&files, &rules)
+        let graph = if is_remote {
+            read_crates_on_worker(state, task, dir).await?
+        } else {
+            read_crates(dir, &run_tag(&task.id)).await?
+        };
+        graph.affected(&files, &rules)
     };
     match moved.await {
-        Ok(moved) => !moved.iter().any(|name| check.crates.contains(name)),
+        Ok(moved) => {
+            let is_unaffected = !moved.iter().any(|name| check.crates.contains(name));
+            if is_unaffected && is_remote {
+                // why: the check under the lock cannot ask a worker, so it has to find this base.
+                let check = MergeCheck {
+                    base_sha: base,
+                    ..check.clone()
+                };
+                save(state, &task.id, &check, None);
+            }
+            is_unaffected
+        }
         Err(e) => {
             eprintln!("[merge_gate] {} is tested again: {e}", task.id);
             false
@@ -243,6 +328,14 @@ pub(super) async fn still_clear(state: &AppState, task: &OrchTask) -> bool {
         return true;
     };
     is_worktree_clean(task).await && is_covered(state, task, &place, &head, true).await
+}
+
+fn is_overridden(state: &AppState, task_id: &str, head_sha: &str) -> bool {
+    store::get_task(&state.db, task_id)
+        .ok()
+        .flatten()
+        .and_then(|task| task.merge_check)
+        .is_some_and(|c| c.state == MergeCheckState::Overridden && c.head_sha == head_sha)
 }
 
 fn run_tag(task_id: &str) -> String {
@@ -294,6 +387,17 @@ fn forget_stopped_check(state: &AppState, task_id: &str, started_at: &str) {
     }
 }
 
+fn activity(check: &MergeCheck, base_branch: &str) -> String {
+    if let Some(waiting) = &check.reason {
+        return waiting.clone();
+    }
+    match check.crates.len() {
+        0 => format!("Preparing tests before merging into {base_branch}"),
+        1 => format!("Testing 1 crate before merging into {base_branch}"),
+        n => format!("Testing {n} crates before merging into {base_branch}"),
+    }
+}
+
 struct Session<'a> {
     state: &'a AppState,
     task: &'a OrchTask,
@@ -304,19 +408,9 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn activity(&self) -> String {
-        if let Some(waiting) = &self.check.reason {
-            return waiting.clone();
-        }
-        match self.check.crates.len() {
-            0 => format!("Preparing tests before merging into {}", self.base_branch),
-            1 => format!("Testing 1 crate before merging into {}", self.base_branch),
-            n => format!("Testing {n} crates before merging into {}", self.base_branch),
-        }
-    }
-
     fn save(&self) {
-        let activity = (self.check.state == MergeCheckState::Running).then(|| self.activity());
+        let activity = (self.check.state == MergeCheckState::Running)
+            .then(|| activity(&self.check, self.base_branch));
         save(self.state, &self.task.id, &self.check, activity);
     }
 
@@ -324,6 +418,153 @@ impl Session<'_> {
         if waiting != self.check.reason.is_some() {
             self.check.reason = waiting.then(|| "Waiting for a build slot to run tests".to_string());
             self.save();
+        }
+    }
+
+    async fn run_on_worker(
+        &mut self,
+        script: String,
+        dir: &Path,
+        timeout: Duration,
+        collect: &[&str],
+    ) -> Result<WorkerExecStatus, Verdict> {
+        let state = self.state;
+        let task = self.task;
+        let head = git_diff::resolve_commit(dir, "HEAD")
+            .await
+            .map_err(unavailable)?;
+        let mut job = remote_exec::Job::new(state, task, dir, head, script, timeout);
+        job.base_sha = Some(self.check.base_sha.clone());
+        job.collect = collect.iter().map(|name| name.to_string()).collect();
+        let checked_head = self.check.head_sha.clone();
+        let base_branch = self.base_branch;
+        let check = &mut self.check;
+        let mut note = |waiting: Option<String>| {
+            if check.reason != waiting && !is_overridden(state, &task.id, &check.head_sha) {
+                check.reason = waiting;
+                save(state, &task.id, check, Some(activity(check, base_branch)));
+            }
+        };
+        let run = remote_exec::run(state, &job, &mut note, WAITING);
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                status = &mut run => return status.map_err(unavailable),
+                () = tokio::time::sleep(TICK) => {
+                    if is_overridden(state, &task.id, &checked_head) {
+                        return Err(Verdict::Overridden);
+                    }
+                    if !is_wanted(state, &task.id).await {
+                        return Err(Verdict::Stopped);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn select_crates(
+        &mut self,
+        dir: &Path,
+        changed: &[String],
+        rules: &GateRules,
+    ) -> Result<Vec<String>, Verdict> {
+        let graph = if remote_exec::hub_runs_no_project_work(self.state) {
+            let script = METADATA_SCRIPT.to_string();
+            let status = self
+                .run_on_worker(script, dir, METADATA_TIMEOUT, &[])
+                .await?;
+            crates_from(&status)
+        } else {
+            read_crates(dir, &run_tag(&self.task.id)).await
+        };
+        graph
+            .and_then(|graph| graph.affected(changed, rules))
+            .map_err(unavailable)
+    }
+
+    fn nextest_args(&self) -> String {
+        let packages: String = self
+            .check
+            .crates
+            .iter()
+            .map(|name| format!(" -p {}", sh_quote(name)))
+            .collect();
+        format!("cargo nextest run --retries 1 --no-tests=pass --no-fail-fast{packages}")
+    }
+
+    /// why: one run, so the tests find what the prepare steps built.
+    async fn run_tests_on_worker(&mut self, rules: &GateRules, dir: &Path) -> Verdict {
+        let steps: Vec<&str> = rules
+            .prepare
+            .iter()
+            .filter(|step| {
+                step.when_crate
+                    .as_ref()
+                    .is_none_or(|name| self.check.crates.contains(name))
+            })
+            .map(|step| step.run.as_str())
+            .collect();
+        let mut script = "unset GIT_EDITOR\n\
+            echo nextest > \"$ROGER_EXEC_SCRATCH/step\"\n\
+            cargo nextest --version || exit $?\n"
+            .to_string();
+        for (index, step) in steps.iter().enumerate() {
+            script.push_str(&format!(
+                "echo {index} > \"$ROGER_EXEC_SCRATCH/step\"\n(\n{step}\n) || exit $?\n"
+            ));
+        }
+        script.push_str(&format!(
+            "echo tests > \"$ROGER_EXEC_SCRATCH/step\"\n\
+            printf '[profile.default.junit]\\npath = \"%s/report.xml\"\\n' \"$ROGER_EXEC_SCRATCH\" > \"$ROGER_EXEC_SCRATCH/nextest.toml\"\n\
+            {} --tool-config-file \"roger:$ROGER_EXEC_SCRATCH/nextest.toml\"\n",
+            self.nextest_args()
+        ));
+        let timeout = self.budget;
+        let status = match self
+            .run_on_worker(script, dir, timeout, &["step", "report.xml"])
+            .await
+        {
+            Ok(status) => status,
+            Err(verdict) => return verdict,
+        };
+        let report = status.files.get("report.xml");
+        if let Some(report) = report {
+            self.publish_report(report);
+        }
+        let output = strip_ansi_sequences(&status.output);
+        if status.state == WorkerExecState::TimedOut {
+            return self.unfinished(Run::TimedOut(output), "cargo nextest");
+        }
+        let code = status.exit_code;
+        let step = status.files.get("step").map_or("", |step| step.trim());
+        match (step, code) {
+            (_, Some(0)) => Verdict::Passed,
+            ("nextest", Some(_)) => Verdict::Unavailable {
+                reason: "cargo nextest is not installed on the worker.".to_string(),
+                output,
+            },
+            ("tests", Some(NEXTEST_TESTS_FAILED | NEXTEST_BUILD_FAILED)) => Verdict::Failed {
+                tests: report.map(|xml| failed_tests(xml)).unwrap_or_default(),
+                output,
+            },
+            (step, code) => {
+                let prepare = step
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| steps.get(index));
+                match (prepare, code) {
+                    (Some(_), Some(code)) if !matches!(code, 126 | 127) => Verdict::Failed {
+                        tests: Vec::new(),
+                        output,
+                    },
+                    (Some(run), code) => {
+                        self.unfinished(Run::Finished { code, output }, &format!("`{run}`"))
+                    }
+                    (None, code) => {
+                        self.unfinished(Run::Finished { code, output }, "cargo nextest")
+                    }
+                }
+            }
         }
     }
 
@@ -418,6 +659,9 @@ impl Session<'_> {
     }
 
     async fn run_tests(&mut self, rules: &GateRules, dir: &Path) -> Verdict {
+        if remote_exec::hub_runs_no_project_work(self.state) {
+            return self.run_tests_on_worker(rules, dir).await;
+        }
         match self.run("cargo nextest --version", dir).await {
             Run::Finished { code: Some(0), .. } => {}
             Run::Finished { output, .. } => {
@@ -464,14 +708,9 @@ impl Session<'_> {
                 output: String::new(),
             };
         }
-        let packages: String = self
-            .check
-            .crates
-            .iter()
-            .map(|name| format!(" -p {}", sh_quote(name)))
-            .collect();
         let script = format!(
-            "cargo nextest run --retries 1 --no-tests=pass --no-fail-fast --tool-config-file {}{packages}",
+            "{} --tool-config-file {}",
+            self.nextest_args(),
             sh_quote(&format!("roger:{}", config.display())),
         );
         let run = self.run(&script, dir).await;
@@ -560,6 +799,7 @@ impl Session<'_> {
         self.check.reason = None;
         let code = match verdict {
             Verdict::Stopped => return Gate::Stopped,
+            Verdict::Overridden => return Gate::Clear,
             Verdict::Passed => {
                 self.check.state = MergeCheckState::Passed;
                 self.save();
@@ -708,7 +948,7 @@ async fn test_checkout(
         Ok(head) => head,
         Err(e) => return Gate::Refused(e),
     };
-    if is_covered(state, task, place, &head, true).await {
+    if is_covered(state, task, place, &head, false).await {
         return Gate::Clear;
     }
     let base_ref = place.base_ref(state, task, false).await;
@@ -760,10 +1000,9 @@ async fn test_checkout(
         return session.finish(Verdict::Passed);
     }
 
-    let tag = run_tag(&task.id);
-    let mut crates = match select_crates(dir, &tag, &changed, &rules).await {
+    let mut crates = match session.select_crates(dir, &changed, &rules).await {
         Ok(crates) => crates,
-        Err(reason) => return session.finish(unavailable(reason)),
+        Err(verdict) => return session.finish(verdict),
     };
     if crates.is_empty() {
         return session.finish(Verdict::Passed);
@@ -775,9 +1014,9 @@ async fn test_checkout(
                 place.base_branch
             ));
         }
-        crates = match select_crates(dir, &tag, &changed, &rules).await {
+        crates = match session.select_crates(dir, &changed, &rules).await {
             Ok(crates) => crates,
-            Err(reason) => return session.finish(unavailable(reason)),
+            Err(verdict) => return session.finish(verdict),
         };
         if checkout.is_threads_own {
             session.check.head_sha = match git_diff::resolve_commit(repo, &place.branch).await {
@@ -812,15 +1051,6 @@ fn unavailable(reason: String) -> Verdict {
     }
 }
 
-async fn select_crates(
-    dir: &Path,
-    tag: &str,
-    changed: &[String],
-    rules: &GateRules,
-) -> Result<Vec<String>, String> {
-    read_crates(dir, tag).await?.affected(changed, rules)
-}
-
 pub(super) fn moving_base_blocker(
     state: &AppState,
     task: &OrchTask,
@@ -844,11 +1074,10 @@ pub(super) fn moving_base_blocker(
 }
 
 pub(super) async fn override_check(state: &AppState, task: &OrchTask) -> Result<OrchTask, String> {
-    let held = task.merge_check.as_ref().filter(|c| {
-        matches!(
-            c.state,
-            MergeCheckState::Failed | MergeCheckState::Unavailable
-        )
+    let held = task.merge_check.as_ref().filter(|c| match c.state {
+        MergeCheckState::Failed | MergeCheckState::Unavailable => true,
+        MergeCheckState::Running => c.reason.as_ref().is_some_and(|r| r.starts_with(WAITING)),
+        _ => false,
     });
     let place = Place::of(state, task).await;
     let (Some(check), Some(place)) = (held, place) else {
@@ -863,6 +1092,10 @@ pub(super) async fn override_check(state: &AppState, task: &OrchTask) -> Result<
     }
     let check = MergeCheck {
         state: MergeCheckState::Overridden,
+        reason: check
+            .reason
+            .clone()
+            .filter(|_| check.state != MergeCheckState::Running),
         ..check.clone()
     };
     save(state, &task.id, &check, None);

@@ -1,9 +1,10 @@
 use super::{effective_worker_max_slots, field, CREDENTIALS};
+use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::NativeAction;
 use roger_protocol::{
     ApiCommand, ApiResponse, IntegrationCheck, McpCommand, McpReply, SettingsCommand,
-    SettingsReply, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
+    SettingsReply, WorkerCatchUp, WorkerCommand, WorkerNodeStatus, WorkerNodeView, WorkerReply,
 };
 
 fn counted(count: usize, noun: &str) -> String {
@@ -17,6 +18,48 @@ pub fn status_label(status: WorkerNodeStatus) -> &'static str {
         WorkerNodeStatus::Draining => "Draining",
         WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => "Offline",
     }
+}
+
+fn span(secs: u64) -> String {
+    match secs {
+        0..60 => "under 1 min".to_string(),
+        60..3_600 => format!("{} min", secs / 60),
+        3_600..86_400 => format!("{} h", secs / 3_600),
+        _ => format!("{} d", secs / 86_400),
+    }
+}
+
+pub fn worker_status_line(worker: &WorkerNodeView, now_ms: i64) -> String {
+    let status = status_label(worker.status);
+    let offline = matches!(
+        worker.status,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown
+    );
+    let seen = worker.last_seen_at.as_deref().and_then(parse_iso_ms);
+    match seen.filter(|_| offline) {
+        Some(seen) => match u64::try_from((now_ms - seen) / 1_000).unwrap_or(0) {
+            0..60 => format!("{status} · last seen just now"),
+            secs => format!("{status} · last seen {} ago", span(secs)),
+        },
+        None => status.to_string(),
+    }
+}
+
+pub fn catch_up_summary(catch_up: &WorkerCatchUp) -> Option<String> {
+    let mut parts = Vec::new();
+    if catch_up.away_secs > 0 {
+        parts.push(format!("Back after {}", span(catch_up.away_secs)));
+    }
+    if catch_up.turns_received > 0 {
+        parts.push(format!(
+            "{} received",
+            counted(catch_up.turns_received as usize, "turn")
+        ));
+    }
+    if catch_up.config_updated {
+        parts.push("config updated".to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 impl AppState {

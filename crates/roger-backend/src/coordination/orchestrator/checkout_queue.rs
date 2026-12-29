@@ -478,6 +478,26 @@ fn mark_task_checkout_failed(state: &AppState, task_id: &str, message: String) {
     }
 }
 
+fn wait_for_worker_checkout(state: &AppState, task_id: &str, node_id: &str, worker_label: &str) {
+    if !matches!(
+        store::get_task(&state.db, task_id),
+        Ok(Some(task)) if task.status == OrchTaskStatus::Queued
+    ) {
+        return;
+    }
+    let reason = format!("Waiting for {worker_label}");
+    if let Err(e) = store::set_queue_reason(&state.db, task_id, Some(&reason)) {
+        eprintln!("[checkout_queue] cannot make {task_id} wait: {e}");
+        return;
+    }
+    if let Ok(Some(task)) = store::get_task(&state.db, task_id) {
+        state
+            .orchestrator
+            .publish_event(state, OrchEvent::TaskUpdated { task });
+    }
+    super::ticket_manager::maybe_spawn_offline_fallback(state, task_id, node_id);
+}
+
 pub fn spawn_checkout_and_start(
     state: AppState,
     task_id: String,
@@ -669,6 +689,14 @@ pub fn spawn_checkout_and_start(
                 }
                 WorkerCheckoutOutcome::State(CheckoutState::Failed { reason, message }) => {
                     if planned.is_target {
+                        if reason == CheckoutFailure::Unreachable {
+                            if let Some(ref node_id) = plan.worker_node_id {
+                                if state.workers.lost_contact_with(&state, node_id, &message).await {
+                                    wait_for_worker_checkout(&state, &task_id, node_id, worker_label);
+                                    return;
+                                }
+                            }
+                        }
                         let detail = format!(
                             "Failed to clone {} on {worker_label} ({reason:?}): {message}",
                             planned.github_repo

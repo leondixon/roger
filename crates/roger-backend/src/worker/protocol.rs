@@ -139,6 +139,8 @@ pub struct WorkerNodeView {
     pub update_status: WorkerUpdateStatus,
     pub last_seen_at: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<roger_protocol::WorkerCatchUp>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -197,6 +199,7 @@ impl WorkerNodeView {
             update_status,
             last_seen_at: rec.last_seen_at,
             last_error: rec.last_error,
+            catch_up: None,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         }
@@ -389,9 +392,105 @@ impl std::fmt::Debug for RemoteTurnDispatch {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TurnRef {
+    pub task_id: String,
+    pub run_id: String,
+}
+
+/// why: the whole turn, not the last delta, as anything streamed while the hub was away is gone.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FinishedTurn {
+    pub task_id: String,
+    pub run_id: String,
+    pub outcome: String,
+    #[serde(default)]
+    pub acp_session_id: Option<String>,
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub dirty: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub thought: String,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallRecord>,
+}
+
+/// why: sent first on every connection; a worker that never sends it cannot keep a turn's result.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReturnReport {
+    #[serde(default)]
+    pub running: Vec<TurnRef>,
+    #[serde(default)]
+    pub finished: Vec<FinishedTurn>,
+    #[serde(default)]
+    pub worktrees: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatchUp {
+    #[serde(default)]
+    pub accepted: Vec<String>,
+    #[serde(default)]
+    pub cancel: Vec<String>,
+    #[serde(default)]
+    pub remove_worktrees: Vec<String>,
+}
+
+/// why: `POST /worker/exec` runs a hub's check on a commit, as a hub with no project work cannot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkerExecReq {
+    pub exec_id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    pub repo_slug: String,
+    pub head_sha: String,
+    /// why: a base64 git bundle, for commits this worker may not have.
+    #[serde(default)]
+    pub bundle_b64: Option<String>,
+    pub script: String,
+    pub timeout_secs: u64,
+    /// why: written into `$ROGER_EXEC_SCRATCH` before the script starts.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    /// why: read back from `$ROGER_EXEC_SCRATCH` after the script ends.
+    #[serde(default)]
+    pub collect: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerExecState {
+    #[default]
+    Running,
+    Finished,
+    TimedOut,
+}
+
+/// why: the reply of `GET /worker/exec/{exec_id}`; an unknown id answers 404.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkerExecStatus {
+    pub state: WorkerExecState,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum HubToWorkerFrame {
+    #[serde(rename = "hub:catch_up")]
+    CatchUp(CatchUp),
     #[serde(rename = "task:start_turn")]
     TaskStartTurn {
         req_id: String,
@@ -489,6 +588,10 @@ pub enum HubToWorkerFrame {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum WorkerToHubFrame {
+    #[serde(rename = "worker:return_report")]
+    ReturnReport(Box<ReturnReport>),
+    #[serde(rename = "task:turn_recovered")]
+    TurnRecovered(Box<FinishedTurn>),
     #[serde(rename = "worker:heartbeat")]
     WorkerHeartbeat(Box<WorkerHeartbeat>),
     #[serde(rename = "task:progress")]
@@ -635,6 +738,8 @@ impl std::fmt::Debug for WorkerToHubFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WorkerHeartbeat(hb) => f.debug_tuple("WorkerHeartbeat").field(hb).finish(),
+            Self::ReturnReport(report) => f.debug_tuple("ReturnReport").field(report).finish(),
+            Self::TurnRecovered(turn) => f.debug_tuple("TurnRecovered").field(turn).finish(),
             Self::TaskProgress {
                 task_id,
                 run_id,

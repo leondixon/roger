@@ -57,14 +57,17 @@ impl AppState {
 
     pub fn hub_transfer_target(&self) -> Option<&WorkerNodeView> {
         let picked = self.features.settings.transfer.picked.as_deref();
+        let named = |part: &str| {
+            self.workers
+                .iter()
+                .find(|worker| worker.name.to_lowercase().contains(part))
+        };
         self.workers
             .iter()
             .find(|worker| Some(worker.id.as_str()) == picked)
-            .or_else(|| {
-                self.workers
-                    .iter()
-                    .find(|worker| worker.name.to_lowercase().contains("mini"))
-            })
+            .or_else(|| self.workers.iter().find(|worker| worker.no_project_work))
+            .or_else(|| named("pi"))
+            .or_else(|| named("mini"))
             .or_else(|| self.workers.first())
     }
 
@@ -274,11 +277,12 @@ fn demo_report(node_id: String, target: String) -> TransferReport {
     };
     let mut checks = vec![
         check("Worker online", format!("{target} answered.")),
-        check("Same Roger build", "Both Macs run the same build.".into()),
+        check("Same Roger build", "Both machines run the same build.".into()),
         check("Disk space", "212 GB free.".into()),
     ];
     let mut warnings = vec!["1 thread on Linux Builder is unfinished.".to_string()];
-    if !target.to_lowercase().contains("mini") {
+    let name = target.to_lowercase();
+    if !name.contains("mini") && !name.contains("pi") {
         checks[1] = TransferCheck {
             name: "Same Roger build".to_string(),
             ok: false,
@@ -289,7 +293,7 @@ fn demo_report(node_id: String, target: String) -> TransferReport {
             name: "Always on".to_string(),
             ok: false,
             detail: format!("{target} is set to sleep."),
-            fix: Some("Turn off automatic sleep in System Settings.".to_string()),
+            fix: Some("Turn off automatic sleep on that machine.".to_string()),
         };
         warnings.clear();
     }
@@ -317,7 +321,7 @@ fn demo_status(node_id: String, target: String, state: TransferState) -> Transfe
             name,
             state,
             detail: match (name, state) {
-                (TransferStepName::Backup, Done) => Some("Both Macs backed up.".to_string()),
+                (TransferStepName::Backup, Done) => Some("Both machines backed up.".to_string()),
                 (TransferStepName::Copy, Running) => Some("Copying 1.2 of 3.4 GB".to_string()),
                 _ => None,
             },

@@ -1,3 +1,4 @@
+use crate::coordination::orchestrator::remote_exec;
 use crate::coordination::orchestrator::types::{
     OrchEvent, OrchTask, ResolvedRunTarget, RunTargetSource, StartTaskTestRunReq,
     StartTaskTestRunResponse, TaskTestRun,
@@ -5,6 +6,7 @@ use crate::coordination::orchestrator::types::{
 use crate::app::AppState;
 use crate::models::{sanitize_run_commands, RunCommandSpec, UpdateProjectReq};
 use crate::workspace::run_targets::resolve_task_run_targets;
+use crate::worker::protocol::WorkerExecState;
 use crate::workspace::terminal::{CommandSessionParams, TerminalManager};
 use axum::http::StatusCode;
 use chrono::Utc;
@@ -15,6 +17,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use uuid::Uuid;
 
 const OUTPUT_TAIL_BYTES: usize = 512;
+const REMOTE_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 struct ActiveTaskRun {
     run: TaskTestRun,
@@ -270,6 +273,17 @@ impl TaskTestRunner {
             resolve_safe_subdir(&base_dir, selected.cwd_rel.as_deref())
                 .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
 
+        let is_remote = remote_exec::hub_runs_no_project_work(state) && task.project_id.is_some();
+        if let Some(url) = selected.url.as_deref().filter(|_| is_remote) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "This hub runs no project work, so it can't serve {} at {url}. Run it on a worker instead.",
+                    selected.label
+                ),
+            ));
+        }
+
         let saved_project = if req.remember_for_project {
             if let Some(proj) = project.clone() {
                 let target_key = (
@@ -420,19 +434,33 @@ impl TaskTestRunner {
             }
         });
 
+        let remote = if is_remote {
+            Some(
+                RemoteRun::prepare(state, task, &base_dir, normalized_cwd_rel.as_deref(), &selected.command, &run_id)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?,
+            )
+        } else {
+            None
+        };
+        let command = remote
+            .as_ref()
+            .map_or_else(|| selected.command.clone(), RemoteRun::follow_script);
+        let on_output = remote.is_none().then_some(on_output);
+
         let session = state
             .terminals
             .create_command_session(CommandSessionParams {
                 chat_id: Some(task_id.clone()),
                 cwd: Some(resolved_cwd.to_string_lossy().to_string()),
-                command: selected.command.clone(),
+                command,
                 env: vec![
                     ("ROGER_TEST_RUN_TASK_ID".to_string(), task_id.clone()),
                     ("ROGER_TEST_RUN_ID".to_string(), run_id.clone()),
                 ],
                 cols: req.cols,
                 rows: req.rows,
-                on_output: Some(on_output),
+                on_output,
                 on_exit: Some(on_exit),
             })
             .await
@@ -487,6 +515,10 @@ impl TaskTestRunner {
                 run: Some(run.clone()),
             },
         );
+
+        if let Some(remote) = remote {
+            tokio::spawn(remote.run(self.clone(), state.clone()));
+        }
 
         if let Some(exit_code) = early_exit {
             if exit_code == Some(0) {
@@ -558,6 +590,99 @@ impl TaskTestRunner {
         }))
         .await;
     }
+}
+
+/// why: the run happens on a worker, and a terminal that follows it keeps the hub's test run,
+/// its exit code and its stop button as they are.
+struct RemoteRun {
+    task_id: String,
+    run_id: String,
+    dir: PathBuf,
+    job: remote_exec::Job,
+}
+
+impl RemoteRun {
+    async fn prepare(
+        state: &AppState,
+        task: &OrchTask,
+        base_dir: &Path,
+        cwd_rel: Option<&str>,
+        command: &str,
+        run_id: &str,
+    ) -> Result<Self, String> {
+        let head = remote_exec::snapshot_head(base_dir).await?;
+        let enter = cwd_rel
+            .map(|cwd| format!("cd {} || exit 1\n", sh_quote(cwd)))
+            .unwrap_or_default();
+        let script = format!(
+            "export ROGER_TEST_RUN_TASK_ID={}\nexport ROGER_TEST_RUN_ID={}\n{enter}{command}",
+            sh_quote(&task.id),
+            sh_quote(run_id),
+        );
+        let dir = std::env::temp_dir().join(format!("roger-remote-{run_id}"));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        Ok(Self {
+            task_id: task.id.clone(),
+            run_id: run_id.to_string(),
+            job: remote_exec::Job::new(state, task, base_dir, head, script, REMOTE_RUN_TIMEOUT),
+            dir,
+        })
+    }
+
+    fn follow_script(&self) -> String {
+        let dir = sh_quote(&self.dir.to_string_lossy());
+        format!(
+            "d={dir}; echo 'This hub runs no project work: running on a worker.'; \
+            until [ -f \"$d/code\" ]; do \
+            if [ -f \"$d/waiting\" ] && [ -z \"$said\" ]; then cat \"$d/waiting\"; said=1; fi; \
+            sleep 0.2; done; \
+            cat \"$d/output\"; code=$(cat \"$d/code\"); rm -rf \"$d\"; exit \"$code\""
+        )
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        let partial = self.dir.join(format!("{name}.partial"));
+        if let Err(e) = std::fs::write(&partial, content)
+            .and_then(|()| std::fs::rename(&partial, self.dir.join(name)))
+        {
+            eprintln!("[test_runner] could not record the run of {}: {e}", self.task_id);
+        }
+    }
+
+    async fn run(self, runner: TaskTestRunner, state: AppState) {
+        let mut note = |waiting: Option<String>| {
+            if let Some(waiting) = waiting {
+                self.write("waiting", &format!("{waiting}\n"));
+            }
+        };
+        let work = remote_exec::run(&state, &self.job, &mut note, "Waiting for a worker to test");
+        tokio::pin!(work);
+        let status = loop {
+            tokio::select! {
+                status = &mut work => break status,
+                () = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
+                    if runner.get_run(&self.task_id).is_none_or(|run| run.id != self.run_id) {
+                        let _ = std::fs::remove_dir_all(&self.dir);
+                        return;
+                    }
+                }
+            }
+        };
+        let (output, code) = match status {
+            Ok(status) if status.state == WorkerExecState::TimedOut => (
+                format!("{}\n[the test run timed out]", status.output),
+                1,
+            ),
+            Ok(status) => (status.output, status.exit_code.unwrap_or(1)),
+            Err(e) => (format!("Could not run on a worker: {e}"), 1),
+        };
+        self.write("output", &output);
+        self.write("code", &code.to_string());
+    }
+}
+
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 fn select_run_target(
@@ -835,5 +960,44 @@ mod tests {
         assert!(resolve_task_base_dir(&state, &task).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_hub_with_no_project_work_runs_tests_on_a_worker() {
+        use crate::coordination::orchestrator::lifecycle_tests::fixture;
+        use crate::coordination::orchestrator::merge_gate_tests::{
+            pair, run_no_project_work, FakeWorker,
+        };
+
+        let f = fixture().await;
+        let (worker, url) = FakeWorker::start(&f).await;
+        pair(&f.state, &url);
+        run_no_project_work(&f.state);
+        let (task, _dir) = f.thread("tested remotely", None).await;
+        let runner = TaskTestRunner::default();
+        let request = |command: &str, url: Option<&str>| StartTaskTestRunReq {
+            command: Some(command.to_string()),
+            url: url.map(str::to_string),
+            ..Default::default()
+        };
+
+        let refused = runner
+            .start_run(&f.state, &task, request("serve", Some("http://localhost:3000")))
+            .await;
+        assert!(refused.is_err_and(|(_, e)| e.contains("runs no project work")));
+
+        runner
+            .start_run(&f.state, &task, request("exit 4", None))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while runner.get_run(&task.id).is_some_and(|run| run.status != "exited") {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the run should end");
+        assert_eq!(runner.get_run(&task.id).unwrap().exit_code, Some(4));
+        assert_eq!(worker.exec_count(), 1);
     }
 }

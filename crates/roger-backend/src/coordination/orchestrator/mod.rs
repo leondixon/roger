@@ -29,6 +29,7 @@ pub mod plan_explainer;
 pub mod plan_replies;
 pub mod plan_side_chat;
 pub mod presets;
+mod remote_exec;
 pub mod restart_resume;
 pub mod review_jobs;
 pub mod routes;

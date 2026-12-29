@@ -12,15 +12,16 @@ use roger_kit::{
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq, SetWorkerProjectsRootReq, SyncState,
+    CatchUpState, LoadStage, NodeRoutingMode, OrchTaskStatus, OriginSync, PatchWorkerReq,
+    SetWorkerProjectsRootReq, SyncState,
     TerminalTarget, UpsertWorkerGithubTokenReq, WorkerCapabilities, WorkerCommand,
     WorkerGithubTokenStatus, WorkerGithubTokenView, WorkerHubBuildInfo, WorkerMismatchKind,
     WorkerNodeStatus,
     WorkerNodeView, WorkerPairReq, WorkerTelemetry, WorkerUpdateState,
 };
 use roger_state::features::settings::{
-    field, status_label, HubBusy, HubStatus, HubStatusTone, HUB_ACTION_CONNECT,
-    HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
+    catch_up_summary, field, worker_status_line, HubBusy, HubStatus, HubStatusTone,
+    HUB_ACTION_CONNECT, HUB_ACTION_DISCONNECT, HUB_ACTION_TEST,
 };
 
 use roger_state::AppState;
@@ -1756,17 +1757,33 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
     let tone = match worker.status {
         WorkerNodeStatus::Online => Tone::Success,
         WorkerNodeStatus::Degraded | WorkerNodeStatus::Draining => Tone::Warning,
-        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => Tone::Danger,
+        WorkerNodeStatus::Offline | WorkerNodeStatus::Unknown => Tone::Muted,
     };
-    let (sync_label, sync_tone) = if worker.config_in_sync {
-        ("In sync", Tone::Success)
+    let catch_up = worker.catch_up.as_ref();
+    let catch_up_state = catch_up.map(|c| c.state);
+    let catching_up = catch_up_state == Some(CatchUpState::CatchingUp) && !is_offline(worker);
+    let catch_up_failed = catch_up_state == Some(CatchUpState::Failed);
+    let mut badges = vec![view
+        .status_badge(tone, worker_status_line(worker, view.state.now_ms))
+        .with_test_id(format!("worker-status-{id}"))];
+    if catching_up {
+        badges.push(
+            view.status_badge(Tone::Neutral, "Catching up")
+                .with_test_id(format!("worker-catching-up-{id}")),
+        );
+    }
+    let sync_badge = if worker.config_in_sync {
+        Some((Tone::Success, "In sync"))
+    } else if catching_up || is_offline(worker) {
+        None
+    } else if catch_up_failed {
+        Some((Tone::Warning, "Out of date"))
     } else {
-        ("Out of date", Tone::Warning)
+        Some((Tone::Neutral, "Out of date"))
     };
-    let mut badges = vec![
-        view.status_badge(tone, status_label(worker.status)),
-        view.status_badge(sync_tone, sync_label),
-    ];
+    if let Some((sync_tone, sync_label)) = sync_badge {
+        badges.push(view.status_badge(sync_tone, sync_label));
+    }
     if worker.no_project_work {
         badges.push(
             view.status_badge(Tone::Neutral, "Machine actions only")
@@ -2067,12 +2084,36 @@ fn worker(view: &View<'_>, worker: &WorkerNodeView) -> Element {
                 .with_test_id(format!("worker-origin-error-{id}")),
         );
     }
+    if let Some(catch_up) = catch_up {
+        if catch_up.state == CatchUpState::Failed {
+            let problem = catch_up
+                .problem
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("Catching up failed.");
+            card = card.child(
+                view.banner_simple(Tone::Warning, problem, None)
+                    .with_test_id(format!("worker-catch-up-failed-{id}")),
+            );
+        } else if catch_up.state == CatchUpState::Done && !is_offline(worker) {
+            if let Some(summary) = catch_up_summary(catch_up) {
+                card = card.child(
+                    paragraph(&summary, 11.5, tokens.text_secondary, 1.4)
+                        .with_test_id(format!("worker-catch-up-{id}"))
+                        .with_label(summary.clone()),
+                );
+            }
+        }
+    }
     if worker.update_status.state != WorkerUpdateState::Restarting {
         if let Some(error) = worker.last_error.as_deref().filter(|e| !e.is_empty()) {
-            card = card.child(
+            let shown = if is_offline(worker) {
+                paragraph(error, 11.5, tokens.text_muted, 1.4).with_label(error.to_string())
+            } else {
                 view.error(error)
-                    .with_test_id(format!("worker-last-error-{id}")),
-            );
+            };
+            card = card.child(shown.with_test_id(format!("worker-last-error-{id}")));
         }
     }
     if let Some(compare) = build_comparison(view, worker) {

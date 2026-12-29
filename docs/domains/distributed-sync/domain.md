@@ -8,7 +8,7 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-sync/` — `src/{lib,catalog,change,exchange,journal,marks,merge,rows}.rs` *(SQLite journal, triggers, merge, protocol v1)*
 - `crates/roger-backend/src/sync/` — `{mod,catalog,wire,link,member,hub_side,arrivals,files,away,requests,clashes}.rs` *(hub-spoke HTTP sync, away middleware, outbox, clash cards)*
 - `crates/roger-backend/src/hub/` — `{mod,cli,backup}.rs` *(machine identity, `hub` CLI subcommands, 24h online SQLite backups)*
-- `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire}.rs` *(one-run hub transfer to a paired worker's Mac: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
+- `crates/roger-backend/src/hub/transfer/` — `{run,routes,source,receive,host,wire,check_log}.rs` *(one-run hub transfer to a paired worker's Mac or Linux machine: `/api/hub/transfer*`, `/worker/hub/*`, record `hub-transfer.json`, event `hub:transfer_updated`; see [sync.md](../../sync.md))*
 - `crates/roger-backend/src/worker/` — `{mod,cli,server,protocol,git_sync,mcp_proxy,config_sync,builds,self_update,launchd,systemd}.rs` *(remote worker daemon, WS protocol v2, git/config sync, MCP proxy, self-update)*
 - Coordinator-side bridges *(owned by `coordination` / `workspace-persistence`, tightly coupled here)*:
   - `crates/roger-backend/src/coordination/orchestrator/{nodes,node_routing,pair_card,home}.rs`

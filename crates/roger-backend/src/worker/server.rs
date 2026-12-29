@@ -13,12 +13,14 @@ use crate::runtime::compute_monitor::{
 use crate::runtime::process_tree::ProcessSnapshot;
 use crate::runtime::providers;
 use crate::worker::config_sync;
+use crate::worker::exec::{self, ExecStore};
 use crate::worker::git_sync;
 use crate::worker::github_tokens;
 use crate::worker::mcp_proxy::{ProxiedHttpResponse, WorkerMcpProxy};
+use crate::worker::outbox::{Outbox, TurnTranscript};
 use crate::worker::protocol::{
-    validate_runtime_env_name, CheckoutState, HubToWorkerFrame, LoadStage, OriginSync,
-    RemoteTurnDispatch, WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq,
+    validate_runtime_env_name, CatchUp, CheckoutState, FinishedTurn, HubToWorkerFrame, LoadStage,
+    OriginSync, RemoteTurnDispatch, ReturnReport, TurnRef, WorkerAgentCapability, WorkerCapabilities, WorkerCheckoutReq,
     WorkerCheckoutResp, WorkerConfigSyncBundle, WorkerCreateTerminalReq, WorkerHeartbeat,
     WorkerNodeStatus, WorkerProbeResponse, WorkerPushBranchReq, WorkerRepoSyncReq,
     WorkerSeedOriginReq, WorkerSetProjectsRootReq, WorkerSetRepoPathReq, WorkerSetRuntimeEnvReq,
@@ -53,6 +55,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify};
@@ -63,6 +66,7 @@ const HEARTBEAT_INTERVAL_SECS: u64 = 3;
 const LOAD_SAMPLE_INTERVAL_SECS: u64 = 3;
 const DELTA_FLUSH_MS: u64 = 200;
 const AGENT_CAPS_CACHE_TTL_SECS: u64 = 60;
+const MAX_PING_PAYLOAD_BYTES: usize = 125;
 const WORKER_SAFETY_CAP_TURNS: u32 = 32;
 const TURN_PAUSE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -99,6 +103,11 @@ pub struct WorkerServerConfig {
 }
 
 type TaskWorktreeEntry = (String, String, String, PathBuf);
+
+struct RunningTurn {
+    run_id: String,
+    cancelled: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 struct AgentCapsCache {
@@ -159,6 +168,10 @@ pub struct WorkerServerState {
     repo_writes: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     task_worktrees: Arc<Mutex<HashMap<String, TaskWorktreeEntry>>>,
     ws_outbound: Arc<RwLock<Option<mpsc::UnboundedSender<WorkerToHubFrame>>>>,
+    /// why: every dispatched turn, including one still preparing its worktree.
+    running_turns: Arc<std::sync::Mutex<HashMap<String, RunningTurn>>>,
+    outbox: Outbox,
+    pub(super) execs: ExecStore,
     ws_shutdown: watch::Sender<Option<String>>,
     ws_session_closed: Arc<Notify>,
     cached_agent_caps: Arc<std::sync::Mutex<AgentCapsCache>>,
@@ -170,6 +183,7 @@ impl WorkerServerState {
     pub async fn new(cfg: WorkerServerConfig) -> Result<(Self, tokio::task::JoinHandle<()>), String> {
         git_sync::cleanup_stale_temp_bundles(&cfg.data_dir);
         let db = Database::open(&cfg.data_dir)?;
+        let task_worktrees = load_task_worktrees(&db)?;
         db.with_conn(|conn| {
             conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS repo_checkouts (
@@ -225,7 +239,7 @@ impl WorkerServerState {
             mcp_proxy,
             proxy_port,
             allow_terminals: cfg.allow_terminals,
-            terminals: WorkerTerminalManager::new().in_data_dir(cfg.data_dir),
+            terminals: WorkerTerminalManager::new().in_data_dir(cfg.data_dir.clone()),
             update_target: cfg.update_target,
             source_dir: cfg.source_dir,
             config_path: cfg.config_path,
@@ -236,8 +250,11 @@ impl WorkerServerState {
             last_turn_pause_at: Arc::new(Mutex::new(None)),
             turn_locks: Arc::new(Mutex::new(HashMap::new())),
             repo_writes: Arc::new(Mutex::new(HashMap::new())),
-            task_worktrees: Arc::new(Mutex::new(HashMap::new())),
+            task_worktrees: Arc::new(Mutex::new(task_worktrees)),
             ws_outbound: Arc::new(RwLock::new(None)),
+            running_turns: Arc::default(),
+            outbox: Outbox::new(&cfg.data_dir),
+            execs: ExecStore::new(&cfg.data_dir),
             ws_shutdown: watch::channel(None).0,
             ws_session_closed: Arc::new(Notify::new()),
             cached_agent_caps: Arc::new(std::sync::Mutex::new(AgentCapsCache::default())),
@@ -255,7 +272,7 @@ impl WorkerServerState {
             .unwrap_or_else(|| "roger-worker".to_string())
     }
 
-    async fn repo_write_lock(&self, key: &str) -> Arc<Mutex<()>> {
+    pub(super) async fn repo_write_lock(&self, key: &str) -> Arc<Mutex<()>> {
         let mut guard = self.repo_writes.lock().await;
         guard
             .entry(key.to_string())
@@ -341,7 +358,7 @@ impl WorkerServerState {
             .unwrap_or_default()
     }
 
-    fn resolve_checkout_path_for_keys(&self, keys: &[&str]) -> Option<PathBuf> {
+    pub(super) fn resolve_checkout_path_for_keys(&self, keys: &[&str]) -> Option<PathBuf> {
         for key in keys {
             let trimmed = key.trim();
             if trimmed.is_empty() {
@@ -355,6 +372,200 @@ impl WorkerServerState {
             }
         }
         None
+    }
+
+    fn running_turns(&self) -> std::sync::MutexGuard<'_, HashMap<String, RunningTurn>> {
+        self.running_turns.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn deliver_turn_result(
+        &self,
+        dispatched_on: &mpsc::UnboundedSender<WorkerToHubFrame>,
+        turn: FinishedTurn,
+    ) {
+        // why: held until the turn leaves the running list, so a new session's report, built
+        // under the write lock, lists every turn exactly once.
+        let session = self.ws_outbound.read().unwrap_or_else(|e| e.into_inner());
+        // why: a session never comes back, so still being current means the hub saw it all.
+        let steady = session
+            .as_ref()
+            .is_some_and(|tx| tx.same_channel(dispatched_on) && !tx.is_closed());
+        if let Err(e) = self.outbox.save(&turn) {
+            eprintln!(
+                "[worker] failed to keep the result of run '{}': {e}",
+                turn.run_id
+            );
+        }
+        let mut running = self.running_turns();
+        if running
+            .get(&turn.task_id)
+            .is_some_and(|r| r.run_id == turn.run_id)
+        {
+            running.remove(&turn.task_id);
+        }
+        drop(running);
+        if let Some(tx) = session.as_ref() {
+            let frame = if steady {
+                WorkerToHubFrame::TaskTurnFinished {
+                    task_id: turn.task_id,
+                    run_id: turn.run_id,
+                    outcome: turn.outcome,
+                    acp_session_id: turn.acp_session_id,
+                    head_sha: turn.head_sha,
+                    dirty: turn.dirty,
+                    error: turn.error,
+                }
+            } else {
+                WorkerToHubFrame::TurnRecovered(Box::new(turn))
+            };
+            let _ = tx.send(frame);
+        }
+    }
+
+    async fn open_session(&self, tx: &mpsc::UnboundedSender<WorkerToHubFrame>) {
+        let worktrees: Vec<String> = self
+            .task_worktrees
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, (_, _, _, path))| path.is_dir())
+            .map(|(task_id, _)| task_id.clone())
+            .collect();
+        let mut session = self.ws_outbound.write().unwrap_or_else(|e| e.into_inner());
+        let running = self
+            .running_turns()
+            .iter()
+            .map(|(task_id, turn)| TurnRef {
+                task_id: task_id.clone(),
+                run_id: turn.run_id.clone(),
+            })
+            .collect();
+        let _ = tx.send(WorkerToHubFrame::ReturnReport(Box::new(ReturnReport {
+            running,
+            finished: self.outbox.load(),
+            worktrees,
+        })));
+        *session = Some(tx.clone());
+    }
+
+    async fn pending_turn_permissions(&self) -> Vec<WorkerToHubFrame> {
+        let pending = self.acp_manager.list_pending_permissions().await;
+        let running = self.running_turns();
+        pending
+            .into_iter()
+            .filter(|ev| running.contains_key(&ev.chat_id))
+            .map(|ev| WorkerToHubFrame::TaskPermissionRequested {
+                task_id: ev.chat_id.clone(),
+                request_id: ev.id.clone(),
+                event: ev,
+            })
+            .collect()
+    }
+
+    async fn remember_task_worktree(&self, task_id: &str, entry: TaskWorktreeEntry) {
+        let (project_id, repo_slug, branch, path) = &entry;
+        let saved = self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO task_worktrees (task_id, project_id, repo_slug, branch, path)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![task_id, project_id, repo_slug, branch, path.to_string_lossy()],
+            )
+            .map_err(|e| format!("save task worktree: {e}"))
+        });
+        if let Err(e) = saved {
+            eprintln!("[worker] {e}");
+        }
+        self.task_worktrees
+            .lock()
+            .await
+            .insert(task_id.to_string(), entry);
+    }
+
+    async fn forget_task_worktree(&self, task_id: &str) -> Option<TaskWorktreeEntry> {
+        let deleted = self.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM task_worktrees WHERE task_id = ?1",
+                rusqlite::params![task_id],
+            )
+            .map_err(|e| format!("forget task worktree: {e}"))
+        });
+        if let Err(e) = deleted {
+            eprintln!("[worker] {e}");
+        }
+        self.task_worktrees.lock().await.remove(task_id)
+    }
+
+    async fn cleanup_task(&self, task_id: &str) -> Result<(), String> {
+        self.cancel_active_turn(task_id).await;
+        let _ = self.acp_manager.evict_chat_sessions(task_id).await;
+        self.forget_task_worktree(task_id).await;
+        self.turn_locks.lock().await.remove(task_id);
+        self.mcp_proxy.clear_task_token(task_id);
+        self.session_tokens.revoke_for_chat(task_id);
+        crate::vault::drops::DropFileStore::new(&self.data_dir).shred_task_drops(task_id);
+        let ro_res =
+            cleanup_readonly_worktrees_for_task(&self.data_dir.join("worktrees"), task_id).await;
+        let scratch_res = git_sync::cleanup_task_scratch_dir(&self.data_dir, task_id);
+        ro_res.and(scratch_res)
+    }
+
+    async fn cleanup_branch_worktree(&self, project_id: &str, branch: &str) -> Result<(), String> {
+        let checkout_path = self.resolve_checkout_path_for_keys(&[project_id]);
+        let lock_key = match checkout_path {
+            Some(ref path) => format!("checkout:{}", path.display()),
+            None => format!("bare:{project_id}"),
+        };
+        let lock = self.repo_write_lock(&lock_key).await;
+        let _writing = lock.lock().await;
+        match checkout_path {
+            Some(checkout_path) => {
+                git_sync::cleanup_worktree_in_repo(&self.data_dir, &checkout_path, branch).await
+            }
+            None => git_sync::cleanup_worktree(&self.data_dir, project_id, branch).await,
+        }
+    }
+
+    async fn remove_task_worktree(&self, task_id: &str) -> Result<(), String> {
+        self.cancel_active_turn(task_id).await;
+        let turn_lock = self.turn_locks.lock().await.get(task_id).cloned();
+        let _ended = match turn_lock.as_ref() {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        if self.running_turns().contains_key(task_id) {
+            return Ok(());
+        }
+        let entry = self.task_worktrees.lock().await.get(task_id).cloned();
+        if let Some((project_id, _, branch, path)) = entry {
+            let shared = self
+                .task_worktrees
+                .lock()
+                .await
+                .iter()
+                .any(|(other, (_, _, _, p))| other != task_id && *p == path);
+            if !project_id.is_empty() && !shared {
+                self.cleanup_branch_worktree(&project_id, &branch).await?;
+            }
+        }
+        self.cleanup_task(task_id).await
+    }
+
+    /// why: the removals are spawned, but a turn dispatched right after must not be cancelled.
+    async fn apply_catch_up(&self, catch_up: CatchUp) {
+        for run_id in &catch_up.accepted {
+            self.outbox.remove(run_id);
+        }
+        for task_id in &catch_up.cancel {
+            self.cancel_active_turn(task_id).await;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            for task_id in &catch_up.remove_worktrees {
+                if let Err(e) = state.remove_task_worktree(task_id).await {
+                    eprintln!("[worker] failed to remove the worktree of task '{task_id}': {e}");
+                }
+            }
+        });
     }
 
     fn invalidate_agent_caps_cache(&self) {
@@ -493,6 +704,9 @@ impl WorkerServerState {
     }
 
     async fn cancel_active_turn(&self, task_id: &str) {
+        if let Some(turn) = self.running_turns().get(task_id) {
+            turn.cancelled.store(true, Ordering::SeqCst);
+        }
         let removed = self.active_tasks.lock().await.remove(task_id);
         if let Some(mut turn) = removed {
             if let Ok(mut guard) = turn.cancel_reason.lock() {
@@ -827,6 +1041,39 @@ impl WorkerServerState {
     }
 }
 
+fn load_task_worktrees(db: &Database) -> Result<HashMap<String, TaskWorktreeEntry>, String> {
+    db.with_conn(|conn| {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_worktrees (
+                task_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                repo_slug TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                path TEXT NOT NULL
+            );",
+        )
+        .map_err(|e| format!("init task_worktrees table: {e}"))?;
+        let mut stmt = conn
+            .prepare("SELECT task_id, project_id, repo_slug, branch, path FROM task_worktrees")
+            .map_err(|e| format!("list task worktrees: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        PathBuf::from(row.get::<_, String>(4)?),
+                    ),
+                ))
+            })
+            .map_err(|e| format!("list task worktrees: {e}"))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| format!("read task worktrees: {e}"))
+    })
+}
+
 fn register_mock_agent(agents: &AgentRegistry) -> Result<(), String> {
     if agents.get("mock").is_some() {
         return Ok(());
@@ -919,6 +1166,14 @@ pub fn build_worker_router(state: WorkerServerState) -> Router {
             post(update_handler).layer(DefaultBodyLimit::max(self_update::MAX_BUILD_BYTES)),
         )
         .route("/worker/update/from-git", post(update_from_git_handler))
+        .route(
+            "/worker/exec",
+            post(exec::start_handler).layer(DefaultBodyLimit::max(MAX_BUNDLE_BODY_BYTES)),
+        )
+        .route(
+            "/worker/exec/{exec_id}",
+            get(exec::status_handler).delete(exec::delete_handler),
+        )
         .with_state(state.clone())
         .merge(receive::router(receiver))
         .layer(middleware::from_fn_with_state(state, worker_auth_middleware))
@@ -1096,7 +1351,7 @@ async fn update_handler(
             "This worker cannot update itself.".into(),
         );
     };
-    if !query.force && !state.active_tasks.lock().await.is_empty() {
+    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
@@ -1145,7 +1400,7 @@ async fn update_from_git_handler(
             "A git self-update build is already running on this worker.".into(),
         );
     };
-    if !query.force && !state.active_tasks.lock().await.is_empty() {
+    if !query.force && (!state.active_tasks.lock().await.is_empty() || state.execs.has_running()) {
         return refuse(
             StatusCode::CONFLICT,
             "A thread is running on this worker.".into(),
@@ -1742,11 +1997,7 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     let (tx, mut rx) = mpsc::unbounded_channel::<WorkerToHubFrame>();
     let mut shutdown_rx = state.ws_shutdown.subscribe();
 
-    {
-        if let Ok(mut guard) = state.ws_outbound.write() {
-            *guard = Some(tx.clone());
-        }
-    }
+    state.open_session(&tx).await;
     state.mcp_proxy.set_outbound(Some(tx.clone()));
 
     let (close_tx, mut close_rx) = oneshot::channel::<Option<CloseFrame>>();
@@ -1760,6 +2011,14 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                         if let Ok(text) = serde_json::to_string(&frame) {
                             if sender.send(Message::Text(text.into())).await.is_err() {
                                 return;
+                            }
+                            // why: the pong proves the hub's socket read past the result.
+                            if let WorkerToHubFrame::TaskTurnFinished { run_id, .. } = frame {
+                                if run_id.len() <= MAX_PING_PAYLOAD_BYTES
+                                    && sender.send(Message::Ping(run_id.into())).await.is_err()
+                                {
+                                    return;
+                                }
                             }
                         }
                     }
@@ -1786,6 +2045,9 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
     });
 
     let mut ev_rx = state.events.subscribe();
+    for frame in state.pending_turn_permissions().await {
+        let _ = tx.send(frame);
+    }
     let perm_tx = tx.clone();
     let perm_forwarder = tokio::spawn(async move {
         loop {
@@ -1822,6 +2084,13 @@ async fn handle_worker_session(socket: WebSocket, state: WorkerServerState) {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(frame) = serde_json::from_str::<HubToWorkerFrame>(&text) {
                             handle_hub_frame(state.clone(), tx.clone(), frame).await;
+                        }
+                    }
+                    Some(Ok(Message::Pong(payload))) => {
+                        if let Ok(run_id) = std::str::from_utf8(&payload) {
+                            if !run_id.is_empty() {
+                                state.outbox.remove(run_id);
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -1863,6 +2132,9 @@ async fn handle_hub_frame(
     frame: HubToWorkerFrame,
 ) {
     match frame {
+        HubToWorkerFrame::CatchUp(catch_up) => {
+            state.apply_catch_up(catch_up).await;
+        }
         HubToWorkerFrame::TaskStartTurn { dispatch, .. } => {
             tokio::spawn(run_remote_turn(state, tx, dispatch));
         }
@@ -1987,33 +2259,12 @@ async fn handle_hub_frame(
         }
         HubToWorkerFrame::TaskCleanup { req_id, task_id } => {
             tokio::spawn(async move {
-                state.cancel_active_turn(&task_id).await;
-                let _ = state.acp_manager.evict_chat_sessions(&task_id).await;
-                state.task_worktrees.lock().await.remove(&task_id);
-                state.turn_locks.lock().await.remove(&task_id);
-                state.mcp_proxy.clear_task_token(&task_id);
-                state.session_tokens.revoke_for_chat(&task_id);
-                crate::vault::drops::DropFileStore::new(&state.data_dir)
-                    .shred_task_drops(&task_id);
-                let ro_res = cleanup_readonly_worktrees_for_task(
-                    &state.data_dir.join("worktrees"),
-                    &task_id,
-                )
-                .await;
-                let scratch_res = git_sync::cleanup_task_scratch_dir(&state.data_dir, &task_id);
-                let frame = match (ro_res, scratch_res) {
-                    (Ok(()), Ok(())) => WorkerToHubFrame::TaskCleanupResponse {
-                        req_id,
-                        ok: true,
-                        error: None,
-                    },
-                    (Err(e), _) | (_, Err(e)) => WorkerToHubFrame::TaskCleanupResponse {
-                        req_id,
-                        ok: false,
-                        error: Some(e),
-                    },
-                };
-                let _ = tx.send(frame);
+                let res = state.cleanup_task(&task_id).await;
+                let _ = tx.send(WorkerToHubFrame::TaskCleanupResponse {
+                    req_id,
+                    ok: res.is_ok(),
+                    error: res.err(),
+                });
             });
         }
         HubToWorkerFrame::WorktreeCleanup {
@@ -2022,35 +2273,18 @@ async fn handle_hub_frame(
             branch,
         } => {
             tokio::spawn(async move {
-                let res = {
-                    let checkout_path = state.resolve_checkout_path_for_keys(&[&project_id]);
-                    let lock_key = match checkout_path {
-                        Some(ref path) => format!("checkout:{}", path.display()),
-                        None => format!("bare:{project_id}"),
-                    };
-                    let lock = state.repo_write_lock(&lock_key).await;
-                    let _writing = lock.lock().await;
-                    if let Some(checkout_path) = checkout_path {
-                        git_sync::cleanup_worktree_in_repo(&state.data_dir, &checkout_path, &branch)
-                            .await
-                    } else {
-                        git_sync::cleanup_worktree(&state.data_dir, &project_id, &branch).await
-                    }
-                };
+                let res = state.cleanup_branch_worktree(&project_id, &branch).await;
                 if res.is_ok() {
-                    let removed_ids: Vec<String> = {
-                        let mut map = state.task_worktrees.lock().await;
-                        let ids: Vec<String> = map
-                            .iter()
-                            .filter(|(_, (p, _, b, _))| p == &project_id && b == &branch)
-                            .map(|(id, _)| id.clone())
-                            .collect();
-                        for id in &ids {
-                            map.remove(id);
-                        }
-                        ids
-                    };
+                    let removed_ids: Vec<String> = state
+                        .task_worktrees
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|(_, (p, _, b, _))| p == &project_id && b == &branch)
+                        .map(|(id, _)| id.clone())
+                        .collect();
                     for id in removed_ids {
+                        state.forget_task_worktree(&id).await;
                         state.mcp_proxy.clear_task_token(&id);
                         state.session_tokens.revoke_for_chat(&id);
                         crate::vault::drops::DropFileStore::new(&state.data_dir)
@@ -2267,7 +2501,24 @@ async fn run_remote_turn(
         .or_default()
         .clone();
     state.cancel_active_turn(&task_id).await;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    state.running_turns().insert(
+        task_id.clone(),
+        RunningTurn {
+            run_id: run_id.clone(),
+            cancelled: cancelled.clone(),
+        },
+    );
     let _one_turn = turn_lock.lock().await;
+    state.outbox.remove_task(&task_id);
+    let failed = |error: String, acp_session_id: Option<String>| FinishedTurn {
+        task_id: task_id.clone(),
+        run_id: run_id.clone(),
+        outcome: "failed".to_string(),
+        acp_session_id,
+        error: Some(error),
+        ..Default::default()
+    };
 
     let current_settings = state.db.get_settings().unwrap_or_default();
     let ram_pct = if state.compute.has_sample() {
@@ -2277,15 +2528,7 @@ async fn run_remote_turn(
     };
     let active_count = state.active_tasks.lock().await.len();
     if let Err(err) = state.evaluate_turn_admission(active_count, ram_pct) {
-        let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
-            task_id,
-            run_id,
-            outcome: "failed".to_string(),
-            acp_session_id: dispatch.acp_session_id,
-            head_sha: None,
-            dirty: false,
-            error: Some(err),
-        });
+        state.deliver_turn_result(&tx, failed(err, dispatch.acp_session_id));
         return;
     }
     let is_repoless = dispatch.project_id.trim().is_empty();
@@ -2342,28 +2585,22 @@ async fn run_remote_turn(
     let wt_path = match made {
         Ok(p) => p,
         Err(e) => {
-            let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
-                task_id,
-                run_id,
-                outcome: "failed".to_string(),
-                acp_session_id: dispatch.acp_session_id,
-                head_sha: None,
-                dirty: false,
-                error: Some(e),
-            });
+            state.deliver_turn_result(&tx, failed(e, dispatch.acp_session_id));
             return;
         }
     };
 
-    state.task_worktrees.lock().await.insert(
-        task_id.clone(),
-        (
-            dispatch.project_id.clone(),
-            dispatch.repo_slug.clone(),
-            branch.clone(),
-            wt_path.clone(),
-        ),
-    );
+    state
+        .remember_task_worktree(
+            &task_id,
+            (
+                dispatch.project_id.clone(),
+                dispatch.repo_slug.clone(),
+                branch.clone(),
+                wt_path.clone(),
+            ),
+        )
+        .await;
 
     let cwd_str = wt_path.to_string_lossy().to_string();
     if let Some(sid) = dispatch
@@ -2512,9 +2749,13 @@ async fn run_remote_turn(
             pre_cancel_processes: pre_cancel_processes.clone(),
         },
     );
+    // why: a cancel that came while the worktree was being made found no turn to stop.
+    if cancelled.load(Ordering::SeqCst) {
+        state.cancel_active_turn(&task_id).await;
+    }
 
     let (ev_tx, mut ev_rx) = mpsc::channel::<AcpStreamEvent>(128);
-    let fwd_tx = tx.clone();
+    let fwd_state = state.clone();
     let fwd_task_id = task_id.clone();
     let fwd_run_id = run_id.clone();
     let forwarder = tokio::spawn(async move {
@@ -2522,6 +2763,7 @@ async fn run_remote_turn(
         let mut last_flush = Instant::now();
         let flush_interval = Duration::from_millis(DELTA_FLUSH_MS);
         let mut last_error: Option<String> = None;
+        let mut transcript = TurnTranscript::default();
 
         let mut ticker = tokio::time::interval(flush_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2531,11 +2773,12 @@ async fn run_remote_turn(
                 maybe_ev = ev_rx.recv() => {
                     match maybe_ev {
                         Some(AcpStreamEvent::Delta(chunk)) => {
+                            transcript.content.push_str(&chunk);
                             delta_buf.push_str(&chunk);
                             if last_flush.elapsed() >= flush_interval {
                                 let out = std::mem::take(&mut delta_buf);
                                 last_flush = Instant::now();
-                                let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                                fwd_state.send_ws_frame(WorkerToHubFrame::TaskProgress {
                                     task_id: fwd_task_id.clone(),
                                     run_id: fwd_run_id.clone(),
                                     delta: Some(out),
@@ -2546,11 +2789,12 @@ async fn run_remote_turn(
                             }
                         }
                         Some(AcpStreamEvent::Thought(thought)) => {
+                            transcript.thought.push_str(&thought);
                             let pending_delta = (!delta_buf.is_empty()).then(|| {
                                 last_flush = Instant::now();
                                 std::mem::take(&mut delta_buf)
                             });
-                            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                            fwd_state.send_ws_frame(WorkerToHubFrame::TaskProgress {
                                 task_id: fwd_task_id.clone(),
                                 run_id: fwd_run_id.clone(),
                                 delta: pending_delta,
@@ -2560,6 +2804,7 @@ async fn run_remote_turn(
                             });
                         }
                         Some(AcpStreamEvent::ToolCall(tc)) => {
+                            transcript.record_tool_call(&tc);
                             let files_changed = !is_repoless
                                 && matches!(
                                     tc.kind.as_str(),
@@ -2569,7 +2814,7 @@ async fn run_remote_turn(
                                 last_flush = Instant::now();
                                 std::mem::take(&mut delta_buf)
                             });
-                            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                            fwd_state.send_ws_frame(WorkerToHubFrame::TaskProgress {
                                 task_id: fwd_task_id.clone(),
                                 run_id: fwd_run_id.clone(),
                                 delta: pending_delta,
@@ -2589,7 +2834,7 @@ async fn run_remote_turn(
                     if !delta_buf.is_empty() {
                         let out = std::mem::take(&mut delta_buf);
                         last_flush = Instant::now();
-                        let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+                        fwd_state.send_ws_frame(WorkerToHubFrame::TaskProgress {
                             task_id: fwd_task_id.clone(),
                             run_id: fwd_run_id.clone(),
                             delta: Some(out),
@@ -2603,7 +2848,7 @@ async fn run_remote_turn(
         }
 
         if !delta_buf.is_empty() {
-            let _ = fwd_tx.send(WorkerToHubFrame::TaskProgress {
+            fwd_state.send_ws_frame(WorkerToHubFrame::TaskProgress {
                 task_id: fwd_task_id,
                 run_id: fwd_run_id,
                 delta: Some(delta_buf),
@@ -2612,14 +2857,14 @@ async fn run_remote_turn(
                 files_changed: false,
             });
         }
-        last_error
+        (last_error, transcript)
     });
 
     let turn_res = state
         .acp_manager
         .stream_turn_with_recap(req, dispatch.recap.clone(), ev_tx, cancel_rx)
         .await;
-    let stream_err = forwarder.await.ok().flatten();
+    let (stream_err, mut transcript) = forwarder.await.unwrap_or_default();
     state.active_tasks.lock().await.remove(&task_id);
 
     let recorded_cancel = cancel_reason
@@ -2648,10 +2893,12 @@ async fn run_remote_turn(
 
     let dirty_readonly = check_and_reset_readonly_worktrees(&readonly_companions).await;
     if let Some(note) = format_dirty_readonly_note(&dirty_readonly) {
-        let _ = tx.send(WorkerToHubFrame::TaskProgress {
+        let delta = format!("\n\n{note}");
+        transcript.content.push_str(&delta);
+        state.send_ws_frame(WorkerToHubFrame::TaskProgress {
             task_id: task_id.clone(),
             run_id: run_id.clone(),
-            delta: Some(format!("\n\n{note}")),
+            delta: Some(delta),
             thought: None,
             tool_call: None,
             files_changed: false,
@@ -2681,15 +2928,21 @@ async fn run_remote_turn(
         },
     };
 
-    let _ = tx.send(WorkerToHubFrame::TaskTurnFinished {
-        task_id,
-        run_id,
-        outcome,
-        acp_session_id,
-        head_sha,
-        dirty,
-        error,
-    });
+    state.deliver_turn_result(
+        &tx,
+        FinishedTurn {
+            task_id,
+            run_id,
+            outcome,
+            acp_session_id,
+            head_sha,
+            dirty,
+            error,
+            content: transcript.content,
+            thought: transcript.thought,
+            tool_calls: transcript.tool_calls,
+        },
+    );
 }
 
 pub(crate) const READONLY_WORKTREES_DIR: &str = "readonly";
@@ -2958,11 +3211,14 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
     let active_tasks = state.active_tasks.clone();
     let terminals = state.terminals.clone();
     // why: a held lock means a task is starting or ending right now.
+    let awake_execs = state.execs.clone();
     let _keep_awake = crate::runtime::keep_awake::spawn_keep_awake(move || {
         active_tasks.try_lock().map_or(true, |tasks| !tasks.is_empty())
             || terminals.has_open_terminals()
+            || awake_execs.has_running()
     });
     let ws_shutdown = state.ws_shutdown.clone();
+    let execs = state.execs.clone();
     let app = build_worker_router(state);
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -2976,6 +3232,7 @@ pub async fn serve_worker(cfg: WorkerServerConfig) -> Result<(), String> {
         })
         .await
         .map_err(|e| format!("Worker server error: {e}"));
+    execs.shutdown().await;
     load_handle.abort();
     proxy_handle.abort();
     res
@@ -3506,6 +3763,7 @@ for raw in sys.stdin:
             let saved_sid = saved_sid.to_string();
             async move {
                 let (tx, mut rx) = mpsc::unbounded_channel();
+                *state.ws_outbound.write().unwrap() = Some(tx.clone());
                 let dispatch = RemoteTurnDispatch {
                     task_id: task_id.clone(),
                     run_id: format!("run_{task_id}"),
@@ -3600,6 +3858,9 @@ for raw in sys.stdin:
             HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
         );
         let (mut ws_stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+
+        let report = ws_stream.next().await.expect("ws frame").expect("ok frame");
+        assert!(report.to_text().unwrap().contains("worker:return_report"));
 
         let first_frame = tokio::time::timeout(Duration::from_secs(2), ws_stream.next())
             .await
