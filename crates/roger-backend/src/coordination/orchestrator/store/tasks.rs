@@ -6,7 +6,7 @@ use super::super::types::{
     cap_text, AutonomyMode, ConflictResolution, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
     OrchTask, OrchTaskStatus, RoutingSlot,
 };
-use super::super::waits::finished_outcome_sql;
+use super::super::waits::{finished_outcome_sql, settled_outcome_sql};
 use crate::coordination::work::extract_linear_keys;
 use crate::db::Database;
 use crate::models::Attachment;
@@ -123,7 +123,12 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
                 'task_id', w.waits_for_id, 'title', w.waits_for_title,
                 'kind', CASE WHEN w.rule = 'linear_settled' THEN 'linear' ELSE 'thread' END,
                 'outcome', w.outcome,
-                'created_at', w.created_at, 'resolved_at', w.released_at))
+                'created_at', w.created_at, 'resolved_at', w.released_at,
+                'require_merge', json(CASE WHEN w.require_merge THEN 'true' ELSE 'false' END),
+                'ended', CASE WHEN w.require_merge AND w.released_at IS NULL THEN
+                    (SELECT ", settled_outcome_sql!(), "
+                     FROM (SELECT w.waits_for_id AS id) x LEFT JOIN orch_tasks t ON t.id = x.id)
+                    END))
      FROM (SELECT * FROM orch_task_waits
            WHERE task_id = orch_tasks.id AND rule IN ('settled', 'linear_settled')
            ORDER BY created_at, rowid) w),

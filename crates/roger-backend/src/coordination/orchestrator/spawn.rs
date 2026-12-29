@@ -1,4 +1,5 @@
 use super::blockers;
+use roger_protocol::ThreadProposalBlocker;
 use super::checkout_queue::{
     self, resolve_task_repo, resolve_task_repo_default_branch, resolve_task_repo_name,
     resolve_task_repo_path,
@@ -91,6 +92,7 @@ pub struct SpawnTaskRequest {
     pub model: Option<String>,
     pub work_key: Option<String>,
     pub blocked_by: Vec<String>,
+    pub merge_blockers: Vec<ThreadProposalBlocker>,
     pub block_note: Option<String>,
     pub autonomy_mode: AutonomyMode,
     pub loop_config: Option<OrchLoopConfig>,
@@ -121,6 +123,7 @@ impl Default for SpawnTaskRequest {
             model: None,
             work_key: None,
             blocked_by: Vec::new(),
+            merge_blockers: Vec::new(),
             block_note: None,
             autonomy_mode: AutonomyMode::Off,
             loop_config: None,
@@ -233,7 +236,18 @@ pub async fn spawn_orchestrator_task(
     }
     let linear_note = linear_blockers::format_block_note(&resolved_linear);
     let linear_blockers_list = resolved_linear.linear_blockers;
-    let has_blockers = !blocker_ids.is_empty() || !linear_blockers_list.is_empty();
+    let mut merge_blockers = Vec::new();
+    for blocker in &req.merge_blockers {
+        let merged = store::get_task(&state.db, &blocker.id)
+            .map_err(SpawnTaskError::Internal)?
+            .is_some_and(|t| t.settled_as() == Some("merged"));
+        if !merged {
+            merge_blockers.push(blocker.clone());
+        }
+    }
+    let has_blockers = !blocker_ids.is_empty()
+        || !linear_blockers_list.is_empty()
+        || !merge_blockers.is_empty();
 
     let project_id = req
         .project_id
@@ -520,7 +534,14 @@ pub async fn spawn_orchestrator_task(
             &linear_blockers_list,
             note.as_deref(),
         )
-        .await;
+        .await
+        .and_then(|task| {
+            if merge_blockers.is_empty() {
+                Ok(task)
+            } else {
+                blockers::hold_until_merged(state, &task.id, &merge_blockers)
+            }
+        });
         return match held {
             Ok(task) => {
                 if let Some(proposal) = unclassified_proposal {

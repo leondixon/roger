@@ -5,6 +5,7 @@ use super::lifecycle_tests::{commit_file, fixture, git, within_deadline, Fixture
 use super::restart_resume::claim_interrupted_threads;
 use super::routes::reconcile_interrupted_tasks;
 use super::store::{self, CreateOrchDecisionParams, UpdateOrchTaskParams};
+use super::thread_proposals::{parse_thread_proposal_block, persist_parsed_proposals, ParsedProposal};
 use super::types::{OrchTask, OrchTaskStatus};
 use crate::db::Database;
 use serde_json::{json, Value};
@@ -686,4 +687,130 @@ async fn start_anyway_unblock_clears_linear_waits_and_merge_releases_linear_key(
 async fn sweep_linear_waits_is_noop_when_empty() {
     let f = fixture().await;
     super::linear_blockers::sweep_linear_waits(&f.state).await;
+}
+
+impl Fixture {
+    fn proposal(&self, blocked_by: Value) -> String {
+        let block = json!({ "title": "Shut down", "prompt": "Shut it down", "blocked_by": blocked_by });
+        let parsed = parse_thread_proposal_block(&block.to_string()).unwrap();
+        persist_parsed_proposals(
+            &self.state,
+            "standalone",
+            "chat",
+            "message",
+            None,
+            vec![ParsedProposal::NewThread(parsed)],
+        )
+        .remove(0)
+        .id
+    }
+
+    async fn start(&self, proposal: &str) -> (u16, Value) {
+        self.post(&format!("/api/orchestrator/thread-proposals/{proposal}/start"), None)
+            .await
+    }
+
+    async fn start_held(&self, proposal: &str) -> String {
+        let (status, body) = self.start(proposal).await;
+        assert_eq!(status, 200, "{body}");
+        body["task"]["id"].as_str().unwrap().to_string()
+    }
+
+    fn ended(&self, id: &str) -> Vec<Option<String>> {
+        self.get(id).waiting_for().map(|b| b.ended.clone()).collect()
+    }
+}
+
+#[tokio::test]
+async fn a_proposed_thread_starts_only_once_every_blocker_is_merged() {
+    within_deadline(async {
+        let f = fixture().await;
+        let (first, wt) = f.thread("seed to map", None).await;
+        commit_file(&wt, "map.txt", "map\n");
+        f.set_status(&first.id, OrchTaskStatus::ReadyToShip);
+        let (second, wt) = f.thread("renderer", None).await;
+        commit_file(&wt, "render.txt", "render\n");
+        f.set_status(&second.id, OrchTaskStatus::ReadyToShip);
+
+        let held = f.start_held(&f.proposal(json!([first.id, second.id]))).await;
+        assert!(f.get(&held).blocked_by.iter().all(|b| b.require_merge));
+        assert_eq!(f.ended(&held), [None, None]);
+        f.stays_quiet(&held).await;
+
+        let (status, body) = f.merge(&first.id, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(f.get(&held).is_blocked());
+        f.stays_quiet(&held).await;
+
+        let (status, body) = f.merge(&second.id, None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(f.first_prompt(&held).await.starts_with("Shut it down"));
+
+        let late = f.start_held(&f.proposal(json!(first.id))).await;
+        assert!(f.get(&late).blocked_by.is_empty());
+        assert!(f.first_prompt(&late).await.contains("Shut it down"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_proposed_thread_stays_on_hold_when_its_blocker_ends_without_a_merge() {
+    within_deadline(async {
+        let f = fixture().await;
+        let [closed, cancelled, discarded] =
+            ["closed", "cancelled", "discarded"].map(|t| f.bare_thread(t, None));
+        f.set_status(&closed.id, OrchTaskStatus::Completed);
+        let cards = [&closed, &cancelled, &discarded].map(|b| f.proposal(json!([b.id])));
+        let mut held = Vec::new();
+        for card in &cards[..2] {
+            held.push(f.start_held(card).await);
+        }
+
+        assert_eq!(f.accept(&closed.id, None).await.0, 200);
+        let path = format!("/api/orchestrator/tasks/{}/cancel", cancelled.id);
+        assert_eq!(f.post(&path, None).await.0, 200);
+        let deleted = f
+            .client
+            .delete(format!("{}/api/orchestrator/tasks/{}", f.base, discarded.id))
+            .send()
+            .await
+            .unwrap();
+        assert!(deleted.status().is_success());
+        held.push(f.start_held(&cards[2]).await);
+
+        blockers::sweep(&f.state, true).await;
+        for (id, ended) in held.iter().zip(["closed", "cancelled", "discarded"]) {
+            assert_eq!(f.ended(id), [Some(ended.to_string())]);
+            assert!(f.get(id).is_blocked());
+            f.stays_quiet(id).await;
+        }
+
+        let (status, body) = f.unblock(&held[0], None).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(f.first_prompt(&held[0]).await.starts_with("Shut it down"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_proposal_naming_no_thread_cannot_start_until_the_blocker_is_removed() {
+    within_deadline(async {
+        let f = fixture().await;
+        let card = f.proposal(json!(["AOES-999"]));
+        let (status, body) = f.start(&card).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.to_string().contains("AOES-999"), "{body}");
+
+        let patched = f
+            .client
+            .patch(format!("{}/api/orchestrator/thread-proposals/{card}", f.base))
+            .json(&json!({ "blocked_by": [] }))
+            .send()
+            .await
+            .unwrap();
+        assert!(patched.status().is_success());
+        let started = f.start_held(&card).await;
+        assert!(f.get(&started).blocked_by.is_empty());
+    })
+    .await;
 }

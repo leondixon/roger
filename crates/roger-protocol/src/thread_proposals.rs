@@ -59,6 +59,13 @@ impl ThreadProposalStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ThreadProposalBlocker {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct OrchThreadProposal {
     pub id: String,
     #[serde(default)]
@@ -83,6 +90,8 @@ pub struct OrchThreadProposal {
     pub requested_node_id: Option<String>,
     #[serde(default)]
     pub target_task_id: Option<String>,
+    #[serde(default)]
+    pub blocked_by: Vec<ThreadProposalBlocker>,
     #[serde(default)]
     pub delivery_outcome: Option<ThreadProposalDeliveryOutcome>,
     #[serde(default)]
@@ -123,6 +132,8 @@ pub struct PatchThreadProposalBody {
         deserialize_with = "double_option"
     )]
     pub requested_node_id: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<Vec<String>>,
 }
 
 fn default_true() -> bool {

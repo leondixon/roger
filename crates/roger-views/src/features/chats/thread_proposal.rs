@@ -1,3 +1,4 @@
+use crate::features::cards::blocked::blocker_chip;
 use crate::features::cards::head::{node_label, node_menu_items, node_status_color};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -10,7 +11,7 @@ use roger_kit::{
 };
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle, Placement, Side};
 use roger_protocol::{
-    OrchTask, OrchTaskStatus, OrchThreadProposal, ThreadProposalDeliveryOutcome,
+    OrchTask, OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, ThreadProposalDeliveryOutcome,
     ThreadProposalStatus, NO_REPO_PROJECT_ID,
 };
 use roger_state::features::chats::ThreadProposalEditDraft;
@@ -246,7 +247,8 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
             )
             .with_style(LayoutStyle::default().w_full().min_w(0.0)),
         )
-        .child(meta);
+        .child(meta)
+        .children(blocker_line(ctx, proposal, starting));
 
     if let Some(preview) = truncate_preview(&proposal.prompt) {
         row = row.child(
@@ -260,6 +262,74 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     }
 
     row.child(actions)
+}
+
+fn blocker_line(
+    ctx: &RenderCtx<'_>,
+    proposal: &OrchThreadProposal,
+    starting: bool,
+) -> Vec<Element> {
+    let tokens = ctx.tokens;
+    proposal
+        .blocked_by
+        .iter()
+        .map(|blocker| {
+            let line = Element::row(Role::Region).with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .align(Align::Center)
+                    .shrink(0.0),
+            );
+            let line = if blocker.title.is_empty() {
+                line.child(
+                    label(
+                        format!("No thread matches “{}”", blocker.id),
+                        11.0,
+                        FontWeight::Medium,
+                        tokens.warning,
+                    )
+                    .ellipsis(),
+                )
+            } else {
+                let chip = OrchTaskBlocker {
+                    task_id: blocker.id.clone(),
+                    title: blocker.title.clone(),
+                    ..Default::default()
+                };
+                line.child(label(
+                    "Starts after",
+                    11.0,
+                    FontWeight::Medium,
+                    tokens.text_secondary,
+                ))
+                .child(blocker_chip(ctx, &chip))
+                .child(label(
+                    "is merged",
+                    11.0,
+                    FontWeight::Regular,
+                    tokens.text_secondary,
+                ))
+            };
+            let mut remove = compact_button(
+                ctx,
+                &format!("proposal-unblock-{}-{}", proposal.id, blocker.id),
+                "Remove",
+                ButtonVariant::Ghost,
+                None,
+                ChatsAction::RemoveThreadProposalBlocker {
+                    proposal_id: proposal.id.clone(),
+                    blocker_id: blocker.id.clone(),
+                }
+                .into(),
+            );
+            if starting {
+                remove = remove.with_disabled(true).with_effects(0.5, 0.0, 0.0);
+            }
+            line.child(remove)
+        })
+        .collect()
 }
 
 fn pending_send_message_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {

@@ -350,31 +350,36 @@ impl AppState {
             ));
         }
 
-        if let Some(blocked_id) = &self.blocked_card_task_id {
-            if let Some(task) = task_map.get(blocked_id.as_str()).copied() {
-                let card_id = format!("blocked:{}", task.id);
-                let card = DeckCard {
-                    id: card_id.clone(),
-                    kind: DeckCardKind::Blocked,
-                    task_id: task.id.clone(),
-                    ticket_number: task.ticket_number,
-                    decision_id: None,
-                    title: task.title.clone(),
-                    subtitle: task
-                        .block_note
-                        .clone()
-                        .unwrap_or_else(|| "Waiting for blocker".to_string()),
-                    summary: task.goal.clone(),
-                    ask: None,
-                };
-                entries.push((
-                    DeckCardKind::Blocked.sort_rank(),
-                    task.ticket_number,
-                    task.created_at.clone(),
-                    card_id,
-                    card,
-                ));
-            }
+        let opened = self
+            .blocked_card_task_id
+            .as_deref()
+            .and_then(|id| task_map.get(id).copied());
+        let stuck = self.tasks.iter().filter(|task| {
+            self.is_stuck_unseen(task) && opened.is_none_or(|shown| shown.id != task.id)
+        });
+        for task in opened.into_iter().chain(stuck) {
+            let card_id = format!("blocked:{}", task.id);
+            let card = DeckCard {
+                id: card_id.clone(),
+                kind: DeckCardKind::Blocked,
+                task_id: task.id.clone(),
+                ticket_number: task.ticket_number,
+                decision_id: None,
+                title: task.title.clone(),
+                subtitle: task
+                    .block_note
+                    .clone()
+                    .unwrap_or_else(|| "Waiting for blocker".to_string()),
+                summary: task.goal.clone(),
+                ask: None,
+            };
+            entries.push((
+                DeckCardKind::Blocked.sort_rank(),
+                task.ticket_number,
+                task.created_at.clone(),
+                card_id,
+                card,
+            ));
         }
 
         if let Some(thread_id) = &self.thread_card_task_id {
@@ -669,6 +674,10 @@ impl AppState {
 
     /// Returns IDs of tasks that need user attention, excluding live tasks with stale
     /// pending plan/decision cards.
+    fn is_stuck_unseen(&self, task: &OrchTask) -> bool {
+        task.is_stuck() && !self.prefs.dismissed_ended_tasks.contains_key(&task.id)
+    }
+
     pub fn needs_attention_task_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
         let mut push_unique = |tid: String| {
@@ -677,6 +686,10 @@ impl AppState {
             }
         };
         for task in &self.tasks {
+            if self.is_stuck_unseen(task) {
+                push_unique(task.id.clone());
+                continue;
+            }
             if is_thread_blocked(task) {
                 continue;
             }
@@ -745,6 +758,14 @@ impl AppState {
         let mut effect = None;
         match (card.kind, card.decision_id) {
             (DeckCardKind::Blocked, _) => {
+                if self.task_by_id(&card.task_id).is_some_and(OrchTask::is_stuck) {
+                    let dismissed_at =
+                        dismiss_timestamp(self.now_ms, self.task_by_id(&card.task_id));
+                    let task_id = card.task_id.clone();
+                    self.edit_prefs(|prefs| {
+                        prefs.dismissed_ended_tasks.insert(task_id, dismissed_at);
+                    });
+                }
                 if self.blocked_card_task_id.as_deref() == Some(card.task_id.as_str()) {
                     self.blocked_card_task_id = None;
                 }

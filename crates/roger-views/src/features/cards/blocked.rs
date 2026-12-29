@@ -91,7 +91,11 @@ pub fn build_blocked_card(
         .filter(|blocker| blocker.outcome.as_deref() != Some("removed"))
         .collect();
     blockers.sort_by_key(|blocker| blocker.outcome.is_some());
-    let rule = if blockers.iter().any(|blocker| is_linear_blocker(blocker)) {
+    let rule = if blockers.iter().any(|blocker| blocker.is_stuck()) {
+        "It will not start by itself. Use Start anyway, or leave it on hold."
+    } else if blockers.iter().all(|blocker| blocker.require_merge) {
+        "It stays on hold until every thread here is merged."
+    } else if blockers.iter().any(|blocker| is_linear_blocker(blocker)) {
         "It stays on hold until every blocker here is settled."
     } else {
         "It stays on hold until every thread here is dealt with."
@@ -223,6 +227,15 @@ fn blocker_row(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
             "{}. Nothing left to do.",
             outcome_label(outcome).unwrap_or(outcome)
         ),
+        None if blocker.is_stuck() => format!(
+            "{} without a merge.",
+            blocker
+                .ended
+                .as_deref()
+                .and_then(outcome_label)
+                .unwrap_or("Ended")
+        ),
+        None if blocker.require_merge => "Must be merged.".to_string(),
         None if linear => "Must be completed or canceled in Linear.".to_string(),
         None => "Must be merged, closed, cancelled or discarded.".to_string(),
     };
@@ -230,11 +243,15 @@ fn blocker_row(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
         need,
         11.5,
         FontWeight::Regular,
-        tokens.text_muted,
+        if blocker.is_stuck() {
+            tokens.warning
+        } else {
+            tokens.text_muted
+        },
     ))
 }
 
-fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
+pub(crate) fn blocker_chip(ctx: &RenderCtx<'_>, blocker: &OrchTaskBlocker) -> Element {
     let tokens = ctx.tokens;
     let id = blocker.task_id.as_str();
     let thread: Option<&OrchTask> = ctx.state.task_by_id(id);

@@ -102,6 +102,9 @@ export interface OrchTaskBlocker {
   outcome: OrchBlockerOutcome | null;
   created_at: string;
   resolved_at: string | null;
+  require_merge?: boolean;
+  /** How a thread that must be merged ended instead; null while it can still merge. */
+  ended?: 'merged' | 'closed' | 'cancelled' | 'discarded' | null;
 }
 
 export type RoutingSlot =

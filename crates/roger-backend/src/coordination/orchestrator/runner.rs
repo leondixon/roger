@@ -547,12 +547,17 @@ pub(crate) fn build_assignments_block(db: &Database, own_task_id: Option<&str>) 
 }
 
 /// The other threads a worker can wait for, so it can tell which ones the user means.
-fn build_open_threads_block(db: &Database, own_task_id: &str) -> Result<Option<String>, String> {
+pub(super) fn open_thread_lines(
+    db: &Database,
+    own_task_id: Option<&str>,
+) -> Result<Vec<String>, String> {
     let prefixes = store::project_prefix_map(db);
-    let lines: Vec<String> = store::list_tasks(db, None, None, None)?
+    Ok(store::list_tasks(db, None, None, None)?
         .iter()
         .filter(|t| {
-            t.id != own_task_id && t.settled_as().is_none() && t.parent_task_id.is_none()
+            Some(t.id.as_str()) != own_task_id
+                && t.settled_as().is_none()
+                && t.parent_task_id.is_none()
         })
         .take(30)
         .map(|t| {
@@ -563,7 +568,11 @@ fn build_open_threads_block(db: &Database, own_task_id: &str) -> Result<Option<S
                 None => format!("- “{title}” (`{}`): {status}", t.id),
             }
         })
-        .collect();
+        .collect())
+}
+
+fn build_open_threads_block(db: &Database, own_task_id: &str) -> Result<Option<String>, String> {
+    let lines = open_thread_lines(db, Some(own_task_id))?;
     Ok((!lines.is_empty()).then(|| {
         format!(
             "### Open Threads\nOther threads the user has open. Use this only to find the ids for `task_block` and for live status links (`[Name](status:<id>)`).\n{}",
