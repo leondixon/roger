@@ -5,7 +5,7 @@ use roger_core::{
     Border, CanvasMode, CanvasStyle, Color, CursorKind, Edges, FontWeight, IconKind,
     PixelSpriteKind, RobotFace, Role, UiAction, Wave,
 };
-use roger_kit::{label, spacer};
+use roger_kit::{label, spacer, wrapping_row};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 
 const ORBIT_STYLE_POPOVER: &str = "orbit-style-menu";
@@ -274,7 +274,9 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 .px(10.0)
                 .gap(5.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_radius(999.0)
         .child(Element::icon(
@@ -290,7 +292,7 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
             },
             11.0,
         ))
-        .child(label(repos_label, 11.0, FontWeight::Medium, repos_fg))
+        .child(label(repos_label, 11.0, FontWeight::Medium, repos_fg).ellipsis())
         .child(Element::icon(
             IconKind::ChevronDown,
             if repos_active || repos_hovered {
@@ -317,8 +319,7 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
         }
     }
 
-    let right_group = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().align(Align::Center).gap(6.0).shrink(0.0))
+    let right_group = wrapping_row(6.0)
         .child(plain_btn)
         .child(segmented)
         .child(gear_btn)
@@ -342,6 +343,8 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                 ))
                 .align(Align::Center)
                 .justify(Justify::SpaceBetween)
+                .wrapping()
+                .min_w(0.0)
                 .gap(8.0),
         );
 
@@ -373,7 +376,9 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                     .px(10.0)
                     .gap(6.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_background(pill_surface)
             .with_border(Border::new(1.0, pill_border))
@@ -389,16 +394,21 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                     },
                     16.0,
                 ))
-                .child(label("Roger dispatching…", 11.0, FontWeight::Medium, text_col));
+                .child(
+                    label("Roger dispatching…", 11.0, FontWeight::Medium, text_col).ellipsis(),
+                );
         } else if running > 0 {
             status_pill = status_pill
                 .child(ctx.pulsing(dot_el(tokens.success, 6.0), Wave::breathing(1.8)))
-                .child(label(
-                    format!("{running} active · 2.5D Orbit"),
-                    11.0,
-                    FontWeight::Medium,
-                    text_col,
-                ));
+                .child(
+                    label(
+                        format!("{running} active · 2.5D Orbit"),
+                        11.0,
+                        FontWeight::Medium,
+                        text_col,
+                    )
+                    .ellipsis(),
+                );
         } else {
             status_pill = status_pill
                 .child(Element::pixel_art(
@@ -410,12 +420,15 @@ pub(super) fn build_orbit_toolbar(ctx: &RenderCtx<'_>) -> Element {
                     },
                     16.0,
                 ))
-                .child(label(
-                    "Roger standing by · 2.5D Orbit",
-                    11.0,
-                    FontWeight::Medium,
-                    text_col,
-                ));
+                .child(
+                    label(
+                        "Roger standing by · 2.5D Orbit",
+                        11.0,
+                        FontWeight::Medium,
+                        text_col,
+                    )
+                    .ellipsis(),
+                );
         }
         bar = bar.child(status_pill);
     } else {

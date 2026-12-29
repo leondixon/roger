@@ -5,7 +5,7 @@ use roger_core::{
     UiAction,
 };
 use roger_kit::rich::MarkdownView;
-use roger_kit::{label, mono_line, paragraph, popover as panel, scroll_area, spacer};
+use roger_kit::{label, mono_line, paragraph, popover as panel, scroll_area, wrapping_row};
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
 use roger_protocol::{LinearCommand, LinearIssue};
 use roger_state::features::linear::LINEAR_ISSUE_POPOVER;
@@ -147,14 +147,14 @@ fn content(ctx: &RenderCtx<'_>, listed: &LinearIssue, detail: Option<&LinearIssu
 fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     let tokens = ctx.tokens;
     let shown = issue_preview(issue);
-    let mut meta = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(6.0).align(Align::Center).shrink(0.0))
-        .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
-                .child(Element::icon(IconKind::Ticket, tokens.accent_text, 11.0))
-                .child(mono_line(&shown.code, 11.0, tokens.accent_text)),
-        );
+    let mut meta = wrapping_row(6.0);
+    meta.style = meta.style.w_full().shrink(0.0);
+    meta = meta.child(
+        Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+            .child(Element::icon(IconKind::Ticket, tokens.accent_text, 11.0))
+            .child(mono_line(&shown.code, 11.0, tokens.accent_text)),
+    );
     if !shown.status.is_empty() {
         let status = linear_ticket_status(shown.status_type.as_deref(), &shown.status);
         let color = status_color(status, tokens);
@@ -165,25 +165,27 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
                     .px(7.0)
                     .gap(5.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_border(Border::new(1.0, tokens.border_medium))
             .with_radius(6.0)
             .child(Element::icon(super::status_icon(status), color, 12.0))
-            .child(label(
-                ticket_status_label(status, &shown.status),
-                11.0,
-                FontWeight::Medium,
-                color,
-            ));
+            .child(
+                label(
+                    ticket_status_label(status, &shown.status),
+                    11.0,
+                    FontWeight::Medium,
+                    color,
+                )
+                .ellipsis(),
+            );
         meta = meta.child(status_pill);
         if let Some(original) = original_status_name(status, &shown.status) {
-            meta = meta.child(label(
-                original,
-                11.0,
-                FontWeight::Regular,
-                tokens.text_muted,
-            ));
+            meta = meta.child(
+                label(original, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis(),
+            );
         }
     }
     if !shown.priority.is_empty() {
@@ -248,17 +250,19 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
     let chip = |icon: IconKind, text: &str| {
         Element::row(Role::Region)
             .with_label(text)
-            .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).shrink(0.0))
+            .with_style(
+                LayoutStyle::row()
+                    .gap(3.0)
+                    .align(Align::Center)
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
+            )
             .child(Element::icon(icon, tokens.text_muted, 10.0))
-            .child(label(text, 11.0, FontWeight::Regular, tokens.text_muted))
+            .child(label(text, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis())
     };
-    let mut footer = Element::row(Role::Region).with_style(
-        LayoutStyle::row()
-            .gap(8.0)
-            .align(Align::Center)
-            .shrink(0.0)
-            .clip(),
-    );
+    let mut footer = wrapping_row(6.0);
+    footer.style = footer.style.w_full().shrink(0.0);
     if !shown.assignee.is_empty() {
         let tip = format!("Assignee: {}", shown.assignee);
         footer = footer.child(
@@ -279,7 +283,7 @@ fn preview(ctx: &RenderCtx<'_>, issue: &LinearIssue) -> Vec<Element> {
         ));
     }
     if !shown.assignee.is_empty() || !shown.labels.is_empty() {
-        parts.push(footer.child(spacer()));
+        parts.push(footer);
     }
     parts
 }

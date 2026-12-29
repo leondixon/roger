@@ -80,12 +80,15 @@ pub(super) fn trust_banner(ctx: &RenderCtx<'_>, width: f32) -> Option<Element> {
     };
     let mut text_col = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0).gap(2.0))
-        .child(label(
-            title.clone(),
-            12.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .child(
+            label(
+                title.clone(),
+                12.0,
+                FontWeight::SemiBold,
+                tokens.text_strong,
+            )
+            .ellipsis(),
+        )
         .child(
             Element::column(Role::Text)
                 .with_test_id("workspace-trust-body")

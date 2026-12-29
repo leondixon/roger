@@ -199,7 +199,14 @@ fn worker_alert_view(ctx: &RenderCtx<'_>, alert: WorkerMismatchAlert, width: f32
         ));
 
     let actions = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
+        .with_style(
+            LayoutStyle::row()
+                .gap(4.0)
+                .align(Align::Center)
+                .wrapping()
+                .min_w(0.0)
+                .shrink(0.0),
+        )
         .child(banner_action(
             ctx,
             "version-mismatch-open-workers",
@@ -273,12 +280,9 @@ fn banner_body(
 ) -> Element {
     let mut text = Element::column(Role::Region)
         .with_style(LayoutStyle::column().w(0.0).grow(1.0).min_w(0.0).gap(2.0))
-        .child(label(
-            title,
-            12.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ));
+        .child(
+            label(title, 12.0, FontWeight::SemiBold, tokens.text_strong).ellipsis(),
+        );
     if let Some(detail) = detail {
         text = text.child(paragraph(detail, 12.0, tokens.text_primary, 1.4));
     }
