@@ -22,6 +22,18 @@ use std::future::Future;
 use std::path::{Path as FsPath, PathBuf};
 use std::pin::Pin;
 
+pub(super) fn resolve_task_default_branch_hint(
+    state: &AppState,
+    task: &super::types::OrchTask,
+) -> Option<String> {
+    task.project_id
+        .as_deref()
+        .and_then(|pid| state.db.get_project(pid).ok().flatten())
+        .and_then(|p| {
+            resolve_task_repo_default_branch(&p, task.repo_id.as_deref()).map(str::to_string)
+        })
+}
+
 pub(super) fn resolve_task_base_branch_hint(state: &AppState, task: &super::types::OrchTask) -> Option<String> {
     if let Some(b) = task
         .base_branch
@@ -31,12 +43,7 @@ pub(super) fn resolve_task_base_branch_hint(state: &AppState, task: &super::type
     {
         return Some(b.to_string());
     }
-    task.project_id
-        .as_deref()
-        .and_then(|pid| state.db.get_project(pid).ok().flatten())
-        .and_then(|p| {
-            resolve_task_repo_default_branch(&p, task.repo_id.as_deref()).map(str::to_string)
-        })
+    resolve_task_default_branch_hint(state, task)
 }
 
 
