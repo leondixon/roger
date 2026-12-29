@@ -216,8 +216,31 @@ impl AppState {
             } => return self.answer_permission(&permission_id, tier, option_id.as_deref()),
             CardsAction::TogglePreview(permission_id) => {
                 let expanded = &mut self.features.cards.expanded_previews;
-                if !expanded.remove(&permission_id) {
-                    expanded.insert(permission_id);
+                let now_present = if expanded.remove(&permission_id) {
+                    false
+                } else {
+                    expanded.insert(permission_id.clone());
+                    true
+                };
+                if let Some(task_id) = permission_id.strip_prefix("card-activity:") {
+                    let is_live = self
+                        .task_by_id(task_id)
+                        .is_some_and(|task| task.status.is_live());
+                    let activity_open = if is_live { !now_present } else { now_present };
+                    if activity_open
+                        && !self.features.inspector.summaries.contains_key(task_id)
+                    {
+                        self.enqueue(roger_protocol::TaskCommand::ActivitySummary {
+                            task_id: task_id.to_string(),
+                            refresh: false,
+                        });
+                    }
+                } else if let Some(task_id) = permission_id.strip_prefix("card-raw-log:") {
+                    if now_present && !self.task_messages.contains_key(task_id) {
+                        self.enqueue(roger_protocol::TaskCommand::Detail {
+                            task_id: task_id.to_string(),
+                        });
+                    }
                 }
             }
             CardsAction::ShowSlackSource {

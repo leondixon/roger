@@ -820,15 +820,15 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "thread-open-activity" }
+            { "op": "click", "test_id": "thread-open-activity" },
+            { "op": "assert_node", "test_id": "thread-live-section" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t2"));
+    assert_eq!(app.state().inspector_task_id, None);
 
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "inspector-close" },
             { "op": "click", "test_id": "thread-dismiss" },
             { "op": "assert_absent", "test_id": "thread-card" }
         ]),
@@ -851,10 +851,11 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "failed-open-activity" }
+            { "op": "click", "test_id": "failed-open-activity" },
+            { "op": "assert_node", "test_id": "thread-live-section" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t4"));
+    assert_eq!(app.state().inspector_task_id, None);
 }
 
 #[test]
