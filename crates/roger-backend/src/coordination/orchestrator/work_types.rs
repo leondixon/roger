@@ -188,11 +188,11 @@ pub fn format_work_type_index_prompt(db: &Database) -> String {
     let settings = db.get_settings().unwrap_or_default();
     let entries = merged_work_type_index(&settings.work_type_index_overrides);
     let mut lines = vec![
-        "  Difficulty scale (judge difficulty without counting `one_way_door` risk; pick `routing_slot` within the work type's allowed range or omit to use its default):".to_string(),
+        "  Difficulty scale (judge difficulty by technical complexity AND real-world blast radius/project stakes, without counting `one_way_door` risk; pick `routing_slot` within the work type's allowed range or omit to use its default):".to_string(),
         "    easy     the answer or edit is obvious".to_string(),
         "    medium   clear path in one area".to_string(),
         "    hard     several parts interact, or the request is unclear".to_string(),
-        "    hardest  spans systems, or has no known approach".to_string(),
+        "    hardest  high technical complexity AND high real-world blast radius/stakes (not scope alone; unreleased/local apps with no live customers stay medium or hard)".to_string(),
     ];
     for slot in RoutingSlot::WORKER_SLOTS {
         let slot_entries: Vec<&WorkTypeEntry> =

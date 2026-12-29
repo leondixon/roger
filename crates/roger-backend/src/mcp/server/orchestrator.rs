@@ -327,7 +327,7 @@ fn subthread_items_schema() -> Value {
                 "prompt": { "type": "string", "description": "Complete instructions for this sub-thread, including the context it needs." },
                 "goal": { "type": "string", "description": "Goal and success criteria (defaults to prompt)." },
                 "work_type": { "type": "string", "description": "Slug from the Work Type Index (or 'unclassified')." },
-                "one_way_door": { "type": "boolean", "description": "Bump the resolved routing slot up by one step when touching contracts, schemas, or borderline complexity." },
+                "one_way_door": { "type": "boolean", "description": "Bump the resolved routing slot up by one step when mistakes are costly or hard to reverse in real-world stakes (live production data/schemas, public contracts with real consumers, security/auth) — not merely wide scope on an unreleased/local app." },
                 "fallback_slot": { "type": "string", "enum": worker_slot_enum_json(), "description": "Fallback worker slot when work_type is 'unclassified'." },
                 "suggested_slug": { "type": "string", "description": "Proposed slug when work_type is 'unclassified'." },
                 "unclassified_reason": { "type": "string", "description": "Why no existing Work Type Index entry fits." },
@@ -456,7 +456,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                     },
                     "one_way_door": {
                         "type": "boolean",
-                        "description": "Pass true when borderline or touching public contracts, schemas, wire protocols, or core architectural boundaries to escalate the resolved slot by one step."
+                        "description": "Pass true when mistakes are costly or hard to reverse in real-world stakes (live production data/schemas, public contracts/wire protocols with real consumers, security/auth) to escalate the resolved slot by one step — not merely wide scope on an unreleased/local app."
                     },
                     "fallback_slot": {
                         "type": "string",

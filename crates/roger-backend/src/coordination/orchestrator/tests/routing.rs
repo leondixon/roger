@@ -2054,9 +2054,13 @@ async fn multi_difficulty_slot_resolution_ranges_user_override_one_way_door_and_
 
     let prompt_index = super::super::work_types::format_work_type_index_prompt(&state.db);
     assert!(prompt_index.contains("easy     the answer or edit is obvious"));
-    assert!(prompt_index.contains("hardest  spans systems, or has no known approach"));
+    assert!(prompt_index.contains("high real-world blast radius/stakes"));
     assert!(prompt_index.contains("`feature_spec` (default hard; medium to hardest):"));
     assert!(prompt_index.contains("`breaking_data_migration` (default hardest; hardest only):"));
+
+    let ctx = super::super::bus::build_orchestrator_context_block(&state).await;
+    assert!(ctx.contains("real-world blast radius/project stakes"));
+    assert!(ctx.contains("unreleased/local app"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
