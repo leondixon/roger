@@ -250,7 +250,7 @@ fn autofix_link_row(
         AutofixLinkState::PendingReload => (
             "Fix merged",
             tokens.success,
-            "Resumes after backend reload",
+            "Resumes once the fix is live",
         ),
     };
     let written = ctx.state.format_source_thread_ref(&link.task_id);

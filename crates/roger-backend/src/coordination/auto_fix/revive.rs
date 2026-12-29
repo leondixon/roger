@@ -12,14 +12,21 @@ use crate::coordination::orchestrator::turbo;
 use crate::coordination::orchestrator::types::{
     compact_single_line, OrchEvent, OrchTask, OrchTaskStatus,
 };
-use crate::coordination::orchestrator::waits::{self, AutofixClaim, WaitRule};
+use crate::coordination::orchestrator::waits::{self, AutofixClaim, Wait, WaitRule};
+use crate::worker::protocol::WorkerMismatchKind;
 use crate::workspace::git_diff;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::time::Duration;
 
 const MAX_AUTOFIX_REVIVES_PER_THREAD: i64 = 2;
 const MAX_REVIVAL_SUMMARY_CHARS: usize = 600;
+const WORKER_UPDATE_POLL: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 
 fn is_backend_reloaded_path(path: &str) -> bool {
     let p = path.trim();
@@ -150,13 +157,59 @@ pub async fn sweep_pending_revivals(state: &AppState) {
         }
     };
     for wait in pending {
-        tokio::spawn(revive_broken_thread(
-            state.clone(),
-            wait.task_id,
-            wait.waits_for_id,
-            None,
-        ));
+        let state = state.clone();
+        tokio::spawn(async move {
+            match wait_for_worker_update(&state, &wait).await {
+                Ok(true) => {
+                    revive_broken_thread(state, wait.task_id, wait.waits_for_id, None).await;
+                }
+                Ok(false) => {}
+                Err(e) => eprintln!(
+                    "[auto-fix] failed to check the worker for {}: {e}",
+                    wait.task_id
+                ),
+            }
+        });
     }
+}
+
+fn outdated_worker_name(state: &AppState, task_id: &str) -> Result<Option<String>, String> {
+    let Some(node_id) = store::get_task(&state.db, task_id)?.and_then(|t| t.node_id) else {
+        return Ok(None);
+    };
+    Ok(state
+        .db
+        .get_worker_node(node_id.trim())?
+        .filter(|node| {
+            state
+                .workers
+                .classify_capabilities_mismatch(&node.capabilities)
+                .is_some_and(WorkerMismatchKind::allows_auto_update)
+        })
+        .map(|node| node.name))
+}
+
+// why: reloading this backend does not update its workers. A thread revived on a worker that still
+// runs the old build fails with the error that was just fixed.
+async fn wait_for_worker_update(state: &AppState, wait: &Wait) -> Result<bool, String> {
+    let mut announced = false;
+    while let Some(worker) = outdated_worker_name(state, &wait.task_id)? {
+        if !announced {
+            eprintln!(
+                "[auto-fix] {} resumes once {worker} runs this build",
+                wait.task_id
+            );
+            announced = true;
+        }
+        tokio::time::sleep(WORKER_UPDATE_POLL).await;
+        let still_pending = waits::pending_reload_autofix_waits(&state.db)?
+            .iter()
+            .any(|w| w.task_id == wait.task_id && w.waits_for_id == wait.waits_for_id);
+        if !still_pending {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn revive_broken_thread(
