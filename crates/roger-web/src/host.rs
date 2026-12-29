@@ -32,6 +32,23 @@ struct Host {
 
 type Shared = Rc<RefCell<Host>>;
 
+thread_local! {
+    static HOST: RefCell<Option<std::rc::Weak<RefCell<Host>>>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn bundled_fonts() -> FontEngine {
+    FontEngine::from_font_bytes(SANS_FONT.to_vec(), MONO_FONT.to_vec())
+}
+
+pub fn request_redraw() {
+    wasm_bindgen_futures::spawn_local(async {
+        let host = HOST.with(|slot| slot.borrow().as_ref().and_then(std::rc::Weak::upgrade));
+        if let Some(host) = host {
+            schedule(&host);
+        }
+    });
+}
+
 fn now_ms() -> f64 {
     web_sys::window()
         .and_then(|w| w.performance())
@@ -356,7 +373,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         .ok_or("missing #roger-canvas")?
         .dyn_into()?;
 
-    let fonts = FontEngine::from_font_bytes(SANS_FONT.to_vec(), MONO_FONT.to_vec());
+    let fonts = bundled_fonts();
 
     let instance = GpuDevice::create_web_instance();
     let surface = instance
@@ -412,6 +429,7 @@ pub async fn run(source: Box<dyn FrameSource>) -> Result<(), JsValue> {
         frames: 0,
     }));
 
+    HOST.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&host)));
     canvas.set_attribute("data-backend", &backend)?;
     install_pointer(&host, &canvas)?;
     {

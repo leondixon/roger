@@ -91,7 +91,7 @@ impl FrameSource for TestFrame {
             accent,
         ));
         let pulse = (0.5 + 0.5 * (time_sec * 2.0).sin()) as f32;
-        let tap_fill = if self.taps % 2 == 0 { accent } else { Color::rgb(0.2, 0.8, 0.5) };
+        let tap_fill = if self.taps.is_multiple_of(2) { accent } else { Color::rgb(0.2, 0.8, 0.5) };
         list.push(panel(Rect::new(16.0, 104.0, 96.0, 48.0), 0.0, tap_fill));
         list.push(panel(Rect::new(124.0, 104.0, 96.0, 48.0), 14.0, Color::rgb(0.9, 0.4 + 0.2 * pulse, 0.35)));
         list.push(PaintCommand::Rect {
@@ -112,9 +112,9 @@ impl FrameSource for TestFrame {
             if y > viewport.height {
                 break;
             }
-            let shade = if index % 2 == 0 { 0.13 } else { 0.16 };
+            let shade = if index.is_multiple_of(2) { 0.13 } else { 0.16 };
             list.push(panel(Rect::new(12.0, y + 4.0, viewport.width - 24.0, ROW_HEIGHT - 8.0), 12.0, Color::rgb(shade, shade, shade + 0.03)));
-            let (font, label) = if index % 2 == 0 {
+            let (font, label) = if index.is_multiple_of(2) {
                 (FontKind::Sans, format!("Row {index} — agent session"))
             } else {
                 (FontKind::Mono, format!("row_{index:02}: cargo test"))

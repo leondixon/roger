@@ -41,3 +41,78 @@ html, body {
   -webkit-user-select: text;
   user-select: text;
 }
+
+.pair {
+  position: fixed;
+  inset: 0;
+  padding: calc(env(safe-area-inset-top) + 48px) 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+  margin: 0 auto;
+  font: 16px -apple-system, system-ui, sans-serif;
+  color: #e9e9ee;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pair h1 {
+  font-size: 26px;
+  margin: 0 0 4px;
+}
+
+.pair-hint {
+  margin: 0 0 12px;
+  color: #a2a3ad;
+  line-height: 1.4;
+}
+
+.pair label {
+  font-size: 14px;
+  color: #a2a3ad;
+}
+
+.pair input {
+  font: inherit;
+  font-size: 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #34343d;
+  background: #1c1c23;
+  color: #f2f2f5;
+}
+
+#pair-code {
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-family: ui-monospace, monospace;
+}
+
+.pair button {
+  margin-top: 12px;
+  min-height: 48px;
+  font: inherit;
+  font-weight: 600;
+  border: 0;
+  border-radius: 12px;
+  background: #5b84ff;
+  color: #fff;
+}
+
+.pair button:disabled {
+  opacity: 0.6;
+}
+
+.pair-error {
+  min-height: 1.2em;
+  margin: 0;
+  color: #ff8a80;
+}
+
+.roger-surface {
+  position: fixed;
+  border: 0;
+  background: #fff;
+  z-index: 1;
+}
