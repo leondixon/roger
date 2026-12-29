@@ -22,8 +22,7 @@ pub(crate) use super::decisions::{
     auto_resolve_pending_decisions_for_task, resolve_decision_with_attachments,
 };
 pub(super) use super::merging::{
-    cancel_queued_merge_impl, resolve_task_base_branch_hint, resolve_task_merge_base,
-    resolve_task_primary_repo_dir,
+    cancel_queued_merge_impl, resolve_task_merge_base, resolve_task_primary_repo_dir,
 };
 pub(crate) use super::merging::{
     capture_task_git_diff, capture_task_review_diff, maybe_run_queued_merge,

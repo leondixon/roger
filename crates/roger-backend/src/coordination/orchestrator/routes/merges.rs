@@ -8,7 +8,7 @@ use super::super::merging::{
     finalize_merged_task, find_current_merge_blocker, maybe_run_queued_merge,
     parse_queued_merge_strategy, prepare_merge_worktree, release_unmerged_task,
     resolve_task_auto_push_on_merge, resolve_task_base_branch_hint,
-    resolve_task_default_branch_hint, resolve_task_primary_repo_dir,
+    resolve_task_default_branch_hint, resolve_task_merge_base, resolve_task_primary_repo_dir,
     start_conflict_resolution, task_feature_branch, MergeTaskBody, MergeTaskStrategy,
     ResolutionRequest, UNCOMMITTED_CHECK_FILES_MESSAGE,
 };
@@ -176,7 +176,7 @@ async fn merge_now(
             Err(resp) => resp,
         };
     }
-    let base_hint = resolve_task_base_branch_hint(&state, &task);
+    let base_branch = resolve_task_merge_base(&state, &task, &repo_dir).await;
 
     // Serialize merges per repository so parallel threads never collide on `.git/index.lock`.
     let repo_key = canonical_repo_lock_key(&repo_dir);
@@ -279,7 +279,7 @@ async fn merge_now(
             &bg_state.db.worktrees_dir,
             &merge_wt_path,
             &wt_branch,
-            base_hint.as_deref(),
+            Some(base_branch.as_str()),
             &task_merging.title,
             MergeWorktreeOptions {
                 strategy,
@@ -772,14 +772,35 @@ pub(super) async fn api_check_task_merge(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Task not found"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let blocker = match checked {
-        Some(blocker) if stored.updated_at == task.updated_at => blocker,
+    let outcome = match checked {
+        Some(outcome) if stored.updated_at == task.updated_at => outcome,
         _ => return Json(json!({ "task": stored })).into_response(),
     };
-    if blocker == stored.merge_blocker {
+    let base_changed = stored
+        .base_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|saved| saved != outcome.base_branch);
+    let blocker_changed = outcome.blocker != stored.merge_blocker;
+    if !base_changed && !blocker_changed {
         return Json(json!({ "task": stored })).into_response();
     }
-    match store::set_merge_blocker(&state.db, &id, blocker.as_ref()) {
+    let updated = if base_changed {
+        store::update_task(
+            &state.db,
+            &id,
+            UpdateOrchTaskParams {
+                base_branch: Some(Some(outcome.base_branch)),
+                merge_blocker: Some(outcome.blocker),
+                preserve_updated_at: true,
+                ..Default::default()
+            },
+        )
+    } else {
+        store::set_merge_blocker(&state.db, &id, outcome.blocker.as_ref())
+    };
+    match updated {
         Ok(Some(updated)) => {
             state
                 .orchestrator
@@ -865,8 +886,8 @@ pub(super) async fn api_merge_task(
                 "Cannot locate primary repository directory for this task",
             );
         };
-        let base_hint = resolve_task_base_branch_hint(&state, &task);
-        let fallback_base = base_hint.clone().unwrap_or_else(|| "main".to_string());
+        let fallback_base = resolve_task_merge_base(&state, &task, &repo_dir).await;
+        let base_hint = Some(fallback_base.clone());
         let source_branch = task.branch.clone().unwrap_or_default();
 
         let repo_key = canonical_repo_lock_key(&repo_dir);
@@ -1132,9 +1153,9 @@ pub(super) async fn api_merge_task(
         }
     };
 
-    let base_hint = resolve_task_base_branch_hint(&state, &task);
-
     if merge_body.strategy == MergeTaskStrategy::RebaseInThread {
+        let target_base = resolve_task_merge_base(&state, &task, &repo_dir).await;
+        let base_hint = Some(target_base.clone());
         if state.orchestrator.is_task_busy(&id).await {
             let msg =
                 "Task is currently running — wait for it to finish or cancel it before rebasing"
@@ -1221,12 +1242,6 @@ pub(super) async fn api_merge_task(
                 Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
             };
         }
-        let target_base = match base_hint {
-            Some(b) => b,
-            None => git_diff::current_git_branch(&repo_dir)
-                .await
-                .unwrap_or_else(|| "main".to_string()),
-        };
         let files_clean: Vec<String> = merge_body
             .conflict_files
             .into_iter()

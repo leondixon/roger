@@ -132,7 +132,12 @@ async fn give_task_worktree(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let current_branch = git_diff::current_git_branch(&repo_dir).await;
+    let current_branch = match git_diff::default_base_branch(&repo_dir).await {
+        Some(base) => Some(base),
+        None => git_diff::current_git_branch(&repo_dir)
+            .await
+            .filter(|b| !git_diff::is_thread_branch(b)),
+    };
     let fallback_task_branch = task
         .branch
         .as_deref()

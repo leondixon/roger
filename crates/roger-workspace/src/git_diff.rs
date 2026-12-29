@@ -511,6 +511,46 @@ pub async fn current_git_branch(dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+pub async fn default_base_branch(repo_dir: &Path) -> Option<String> {
+    if !repo_dir.is_dir() {
+        return None;
+    }
+    if let Some(current) = current_git_branch(repo_dir)
+        .await
+        .filter(|b| !is_thread_branch(b))
+    {
+        if local_branch_exists(repo_dir, &current).await {
+            return Some(current);
+        }
+    }
+    if let Ok(origin_head) = run_git(
+        repo_dir,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+    {
+        let trimmed = origin_head.trim();
+        let branch = trimmed.strip_prefix("origin/").unwrap_or(trimmed);
+        if !branch.is_empty()
+            && !is_thread_branch(branch)
+            && local_branch_exists(repo_dir, branch).await
+        {
+            return Some(branch.to_string());
+        }
+    }
+    for candidate in ["main", "master"] {
+        if local_branch_exists(repo_dir, candidate).await {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
 pub async fn is_git_repo(dir: &Path) -> bool {
     dir.is_dir() && run_git(dir, &["rev-parse", "--show-toplevel"]).await.is_ok()
 }
@@ -879,10 +919,22 @@ pub async fn resolve_merge_base_ref(
     }
     let local = format!("refs/heads/{base_branch}");
     let remote = format!("refs/remotes/origin/{base_branch}");
-    if run_git(repo_dir, &["merge-base", "--is-ancestor", &local, &remote])
+    let use_remote = run_git(repo_dir, &["merge-base", "--is-ancestor", &local, &remote])
         .await
         .is_ok()
-    {
+        || (!local_branch_exists(repo_dir, base_branch).await
+            && run_git(
+                repo_dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{remote}^{{commit}}"),
+                ],
+            )
+            .await
+            .is_ok());
+    if use_remote {
         format!("origin/{base_branch}")
     } else {
         base_branch.to_string()

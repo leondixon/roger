@@ -1400,3 +1400,322 @@ async fn branch_without_worktree_path_diffs_blocks_accept_and_merges_cleanly() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn merge_check_and_merge_recover_when_recorded_base_branch_was_deleted() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let repo_dir = tmp.join("repo-deleted-base");
+    init_temp_git_repo(&repo_dir);
+
+    let proj = state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "deleted-base-repo".into(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
+            color: String::new(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let stale_base = "roger/plan-multi-difficulty-work-types-otask83a";
+    git_sync(&repo_dir, &["checkout", "-b", stale_base]);
+    std::fs::write(repo_dir.join("wip.txt"), "temporary wip\n").unwrap();
+    git_sync(&repo_dir, &["add", "wip.txt"]);
+    git_sync(&repo_dir, &["commit", "-m", "Stale WIP base"]);
+    git_sync(&repo_dir, &["checkout", "main"]);
+
+    let wt_clean = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("clean rebased feature"),
+    )
+    .await
+    .unwrap();
+    std::fs::write(wt_clean.path.join("feature.rs"), "pub fn shipped() {}\n").unwrap();
+    git_sync(&wt_clean.path, &["add", "feature.rs"]);
+    git_sync(&wt_clean.path, &["commit", "-m", "Feature commit"]);
+
+    let wt_conflict = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("conflicting feature"),
+    )
+    .await
+    .unwrap();
+    std::fs::write(wt_conflict.path.join("shared.txt"), "from conflict wt\n").unwrap();
+    git_sync(&wt_conflict.path, &["add", "shared.txt"]);
+    git_sync(&wt_conflict.path, &["commit", "-m", "Conflict branch edit"]);
+
+    let wt_empty = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("unchanged feature"),
+    )
+    .await
+    .unwrap();
+
+    std::fs::write(repo_dir.join("shared.txt"), "from main\n").unwrap();
+    git_sync(&repo_dir, &["add", "shared.txt"]);
+    git_sync(&repo_dir, &["commit", "-m", "Main edit"]);
+
+    git_sync(&repo_dir, &["branch", "-D", stale_base]);
+    assert!(!crate::workspace::git_diff::local_branch_exists(&repo_dir, stale_base).await);
+
+    let clean_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Clean rebased task".into(),
+            goal: "Ship clean feature".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(wt_clean.branch.clone()),
+            base_branch: Some(stale_base.into()),
+            worktree_path: Some(wt_clean.path.to_string_lossy().to_string()),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let clean_task = store::update_task(
+        &state.db,
+        &clean_task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::ReadyToShip),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+
+    let check_resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/merge-check",
+            clean_task.id
+        ))
+        .json(&json!({ "recheck": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(check_resp.status(), StatusCode::OK);
+    let check_body: Value = check_resp.json().await.unwrap();
+    assert_eq!(check_body["task"]["base_branch"], "main");
+    assert!(check_body["task"]["merge_blocker"].is_null());
+    assert_eq!(
+        check_body["task"]["updated_at"].as_str(),
+        Some(clean_task.updated_at.as_str())
+    );
+
+    let conflict_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Conflicting stale-base task".into(),
+            goal: "Detect conflict against fallback main".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(wt_conflict.branch.clone()),
+            base_branch: Some(stale_base.into()),
+            worktree_path: Some(wt_conflict.path.to_string_lossy().to_string()),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &conflict_task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::ReadyToShip),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let conflict_resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/merge-check",
+            conflict_task.id
+        ))
+        .json(&json!({ "recheck": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::OK);
+    let conflict_body: Value = conflict_resp.json().await.unwrap();
+    assert_eq!(conflict_body["task"]["base_branch"], "main");
+    assert_eq!(
+        conflict_body["task"]["merge_blocker"]["code"],
+        "merge_conflict"
+    );
+    assert_eq!(conflict_body["task"]["merge_blocker"]["base_branch"], "main");
+
+    let empty_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Clean worktree with deleted base".into(),
+            goal: "Accept cleanly without failing on deleted base".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(wt_empty.branch.clone()),
+            base_branch: Some(stale_base.into()),
+            worktree_path: Some(wt_empty.path.to_string_lossy().to_string()),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &empty_task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::ReadyToShip),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let accept_resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/accept",
+            empty_task.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accept_resp.status(), StatusCode::OK);
+
+    let wt_direct_merge = crate::workspace::git_diff::create_git_worktree(
+        &repo_dir,
+        &state.db.worktrees_dir,
+        &proj.name,
+        Some("main"),
+        Some("direct merge deleted base"),
+    )
+    .await
+    .unwrap();
+    std::fs::write(wt_direct_merge.path.join("direct.rs"), "pub fn ok() {}\n").unwrap();
+    git_sync(&wt_direct_merge.path, &["add", "direct.rs"]);
+    git_sync(&wt_direct_merge.path, &["commit", "-m", "Direct merge edit"]);
+
+    let direct_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Direct merge with deleted base".into(),
+            goal: "Merge without prior merge-check".into(),
+            project_id: Some(proj.id.clone()),
+            branch: Some(wt_direct_merge.branch.clone()),
+            base_branch: Some(stale_base.into()),
+            worktree_path: Some(wt_direct_merge.path.to_string_lossy().to_string()),
+            agent_id: "mock".into(),
+            model: "mock-default".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &direct_task.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::ReadyToShip),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let merge_resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/merge",
+            direct_task.id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(merge_resp.status(), StatusCode::OK);
+    let merge_body: Value = merge_resp.json().await.unwrap();
+    assert_eq!(merge_body["merge"]["merged"], true);
+    assert_eq!(merge_body["merge"]["base_branch"], "main");
+    assert_eq!(merge_body["task"]["base_branch"], "main");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("direct.rs")).unwrap(),
+        "pub fn ok() {}\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn spawn_task_ignores_checked_out_thread_branch_when_resolving_base() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    let repo_dir = tmp.join("repo-thread-checked-out");
+    init_temp_git_repo(&repo_dir);
+    let main_sha = crate::workspace::git_diff::resolve_commit(&repo_dir, "main")
+        .await
+        .unwrap();
+
+    let checked_out_thread_branch = "roger/plan-multi-difficulty-work-types-otask83a";
+    git_sync(&repo_dir, &["checkout", "-b", checked_out_thread_branch]);
+    std::fs::write(repo_dir.join("wip_only.txt"), "do not inherit\n").unwrap();
+    git_sync(&repo_dir, &["add", "wip_only.txt"]);
+    git_sync(&repo_dir, &["commit", "-m", "WIP on thread branch"]);
+
+    let proj = state
+        .db
+        .create_project(crate::models::CreateProjectReq {
+            name: "thread-branch-repo".into(),
+            description: String::new(),
+            path: Some(repo_dir.to_string_lossy().to_string()),
+            github: None,
+            color: String::new(),
+            default_use_worktree: Some(true),
+            auto_push_on_merge: Some(false),
+            linear_team_keys: None,
+            linear_project_ids: None,
+            ticket_prefix: None,
+            run_commands: None,
+            default_node_id: None,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let outcome = super::super::spawn::spawn_orchestrator_task(
+        &state,
+        super::super::spawn::SpawnTaskRequest {
+            title: "New feature while thread branch is checked out".into(),
+            goal: Some("Do not branch off checked-out thread branch".into()),
+            project_id: Some(proj.id.clone()),
+            explicit_use_worktree: Some(true),
+            start: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.task.base_branch.as_deref(), Some("main"));
+    let wt_path = std::path::PathBuf::from(outcome.task.worktree_path.as_deref().unwrap());
+    assert_eq!(
+        crate::workspace::git_diff::resolve_commit(&wt_path, "HEAD")
+            .await
+            .unwrap(),
+        main_sha
+    );
+    assert!(!wt_path.join("wip_only.txt").exists());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+

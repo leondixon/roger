@@ -36,7 +36,10 @@ async fn resolve_base_branch(
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         })
-        .or(git_diff::current_git_branch(repo_path).await)
+        .or(git_diff::default_base_branch(repo_path).await)
+        .or(git_diff::current_git_branch(repo_path)
+            .await
+            .filter(|b| !git_diff::is_thread_branch(b)))
         .unwrap_or_else(|| "main".to_string())
 }
 
