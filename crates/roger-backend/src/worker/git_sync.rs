@@ -272,16 +272,53 @@ fn validate_commit_ish(raw: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-async fn ensure_bare_repo(bare: &Path) -> Result<(), String> {
+fn object_format_of(sha: &str) -> Option<&'static str> {
+    match sha.trim().len() {
+        40 => Some("sha1"),
+        64 => Some("sha256"),
+        _ => None,
+    }
+}
+
+async fn repo_object_format(repo: &Path) -> Result<String, String> {
+    let format = run_git_cmd(Some(repo), &["rev-parse", "--show-object-format"], 10).await?;
+    Ok(format.trim().to_string())
+}
+
+async fn init_bare_repo(bare: &Path, object_format: Option<&str>) -> Result<(), String> {
+    let bare_str = bare.to_string_lossy().to_string();
+    let format_arg = object_format.map(|format| format!("--object-format={format}"));
+    let mut args = vec!["init", "--bare"];
+    args.extend(format_arg.as_deref());
+    args.push(&bare_str);
+    run_git_cmd(None, &args, GIT_LOCAL_TIMEOUT_SECS).await?;
+    Ok(())
+}
+
+async fn ensure_bare_repo(bare: &Path, object_format: Option<&str>) -> Result<(), String> {
     if bare.is_dir() && run_git_cmd(Some(bare), &["rev-parse", "--git-dir"], 10).await.is_ok() {
-        return Ok(());
+        let Some(wanted) = object_format else {
+            return Ok(());
+        };
+        let current = repo_object_format(bare).await?;
+        if current == wanted {
+            return Ok(());
+        }
+        // why: git cannot convert a repository between hash formats. A mirror without refs or
+        // worktrees holds no work, so it is safe to recreate; any other mirror is kept.
+        let refs = run_git_cmd(Some(bare), &["for-each-ref", "--count=1"], 10).await?;
+        if !refs.trim().is_empty() || bare.join("worktrees").exists() {
+            return Err(format!(
+                "Worker mirror {} uses {current} objects but the project uses {wanted}, and it still holds branches or worktrees",
+                bare.display()
+            ));
+        }
+        remove_dir_if_exists(bare)?;
     }
     if let Some(parent) = bare.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    let bare_str = bare.to_string_lossy().to_string();
-    run_git_cmd(None, &["init", "--bare", &bare_str], GIT_LOCAL_TIMEOUT_SECS).await?;
-    Ok(())
+    init_bare_repo(bare, object_format).await
 }
 
 #[cfg(test)]
@@ -479,8 +516,7 @@ async fn restore_empty_objects(bare: &Path, source: ObjectSource<'_>) -> Result<
     }
     let scratch = bare.join("roger-restore.git");
     remove_dir_if_exists(&scratch)?;
-    let scratch_str = scratch.to_string_lossy().to_string();
-    run_git_cmd(None, &["init", "--bare", &scratch_str], GIT_LOCAL_TIMEOUT_SECS).await?;
+    init_bare_repo(&scratch, Some(&repo_object_format(bare).await?)).await?;
     match source {
         ObjectSource::Origin(url) => {
             run_git_cmd(
@@ -754,19 +790,25 @@ pub async fn sync_origin(
     let bare = repo_dir(data_dir, &id)?;
     remove_unreadable_origin_refs(&bare)?;
 
-    if let Err(err) = run_git_cmd(
+    let listed = run_git_cmd(
         None,
         &["ls-remote", "--", origin_url],
         GIT_TRANSFER_TIMEOUT_SECS,
     )
-    .await
-    {
+    .await;
+    let ready = match listed {
+        Ok(remote_refs) => {
+            let object_format = remote_refs.split_whitespace().next().and_then(object_format_of);
+            ensure_bare_repo(&bare, object_format).await
+        }
+        Err(err) => Err(err),
+    };
+    if let Err(err) = ready {
         let origin = classify_origin_error(err);
         let refs = list_project_refs(data_dir, &id).await?;
         return Ok(WorkerRepoSyncResp { refs, origin });
     }
 
-    ensure_bare_repo(&bare).await?;
     sync_loose_objects_to_disk(&bare).await?;
     configure_origin_remote(&bare, origin_url).await?;
 
@@ -853,7 +895,7 @@ pub async fn apply_bundle(
 ) -> Result<WorkerRefsResponse, String> {
     let id = validate_project_id(project_id)?;
     let bare = repo_dir(data_dir, &id)?;
-    ensure_bare_repo(&bare).await?;
+    ensure_bare_repo(&bare, base_sha.and_then(object_format_of)).await?;
     sync_loose_objects_to_disk(&bare).await?;
 
     if !bundle_bytes.is_empty() {
@@ -1685,6 +1727,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fetch_spec.trim(), ORIGIN_FETCH_REFSPEC);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn sha256_project_syncs_into_missing_and_empty_sha1_mirrors() {
+        let root = std::env::temp_dir().join(format!("roger-gs-sha256-{}", Uuid::new_v4()));
+        let hub_repo = root.join("hub");
+        fs::create_dir_all(&hub_repo).unwrap();
+        run_git_cmd(Some(&hub_repo), &["init", "-b", "main", "--object-format=sha256"], 10)
+            .await
+            .unwrap();
+        let base_sha = init_sample_repo(&hub_repo).await;
+        assert_eq!(base_sha.len(), 64);
+        let bundle =
+            run_git_bytes(Some(&hub_repo), &["bundle", "create", "-", "refs/heads/main"], 20)
+                .await
+                .unwrap();
+        let sync_req = || WorkerRepoSyncReq {
+            origin_url: hub_repo.to_string_lossy().to_string(),
+            base_branch: "main".to_string(),
+        };
+
+        let worker_data = root.join("worker");
+        for id in ["bundle-old", "sync-old"] {
+            let bare = repo_dir(&worker_data, id).unwrap();
+            ensure_bare_repo(&bare, Some("sha1")).await.unwrap();
+        }
+        for id in ["bundle-new", "bundle-old"] {
+            let refs = apply_bundle(&worker_data, id, &bundle, Some("main"), Some(&base_sha))
+                .await
+                .unwrap();
+            assert_eq!(refs.refs.get("refs/heads/main"), Some(&base_sha));
+        }
+        for id in ["sync-new", "sync-old"] {
+            let synced = sync_origin(&worker_data, id, sync_req()).await.unwrap();
+            assert_eq!(synced.refs.refs.get("refs/heads/main"), Some(&base_sha));
+        }
+
+        let bare = repo_dir(&worker_data, "bundle-old").unwrap();
+        let blob = run_git_cmd(Some(&bare), &["rev-parse", "main:README.md"], 10).await.unwrap();
+        let (prefix, name) = blob.trim().split_at(2);
+        fs::create_dir_all(bare.join("objects").join(prefix)).unwrap();
+        fs::write(bare.join("objects").join(prefix).join(name), "").unwrap();
+        apply_bundle(&worker_data, "bundle-old", &bundle, Some("main"), Some(&base_sha))
+            .await
+            .unwrap();
+        assert!(empty_loose_objects(&bare).unwrap().is_empty());
+
+        let used_repo = root.join("used");
+        let used_sha = init_sample_repo(&used_repo).await;
+        let used_bundle =
+            run_git_bytes(Some(&used_repo), &["bundle", "create", "-", "refs/heads/main"], 20)
+                .await
+                .unwrap();
+        apply_bundle(&worker_data, "used", &used_bundle, Some("main"), Some(&used_sha))
+            .await
+            .unwrap();
+        let err = apply_bundle(&worker_data, "used", &bundle, Some("main"), Some(&base_sha))
+            .await
+            .unwrap_err();
+        assert!(err.contains("uses sha1 objects but the project uses sha256"), "{err}");
+        let kept = sync_origin(&worker_data, "used", sync_req()).await.unwrap();
+        assert!(matches!(kept.origin, OriginSync::Unreachable { .. }));
+        assert_eq!(kept.refs.refs.get("refs/heads/main"), Some(&used_sha));
 
         let _ = fs::remove_dir_all(&root);
     }
