@@ -7,7 +7,9 @@ use roger_core::{
     Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, OutcomeApply,
     Role, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{badge, divider, label, text_field, ButtonVariant, FieldProps, Tone};
+use roger_kit::{
+    badge, divider, label, text_field, wrapping_row, ButtonVariant, FieldProps, Tone,
+};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchDecisionChatMessage, StreamTarget};
 use roger_state::features::chats::{discussion_target, DiscussionScope, OUTCOME_FIELD};
@@ -189,23 +191,29 @@ fn topbar(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             LayoutStyle::row()
                 .padding(Edges::xy(7.0, 2.0))
                 .align(Align::Center)
-                .shrink(0.0),
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
         )
         .with_background(tokens.bg_selected)
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(999.0)
-        .child(label(
-            format!("{} · Read-only", pane.scope.label),
-            10.5,
-            FontWeight::Regular,
-            tokens.text_muted,
-        ));
+        .child(
+            label(
+                format!("{} · Read-only", pane.scope.label),
+                10.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     let heading = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
                 .align(Align::Center)
                 .gap(7.0)
                 .grow(1.0)
+                .shrink(1.0)
                 .min_w(0.0),
         )
         .child(label(
@@ -530,6 +538,8 @@ fn invitation(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
                 LayoutStyle::row()
                     .padding(Edges::xy(11.0, 5.0))
                     .align(Align::Center)
+                    .min_w(0.0)
+                    .max_w_full()
                     .shrink(0.0),
             )
             .with_background(if hovered {
@@ -546,36 +556,25 @@ fn invitation(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
                 },
             ))
             .with_radius(999.0)
-            .child(label(
-                text,
-                11.0,
-                FontWeight::Regular,
-                if hovered {
-                    tokens.text_strong
-                } else {
-                    tokens.text_secondary
-                },
-            ))
+            .child(
+                label(
+                    text,
+                    11.0,
+                    FontWeight::Regular,
+                    if hovered {
+                        tokens.text_strong
+                    } else {
+                        tokens.text_secondary
+                    },
+                )
+                .ellipsis(),
+            )
     };
-    let row1 = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .gap(6.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
+    let mut starters = wrapping_row(6.0)
         .child(starter_chip(0, STARTERS[0]))
-        .child(starter_chip(1, STARTERS[1]));
-    let row2 = Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .gap(6.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .shrink(0.0),
-        )
+        .child(starter_chip(1, STARTERS[1]))
         .child(starter_chip(2, STARTERS[2]));
+    starters.style = starters.style.w_full().justify(Justify::Center).shrink(0.0);
     Element::column(Role::Region)
         .with_test_id("dchat-empty")
         .with_style(
@@ -586,12 +585,21 @@ fn invitation(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
                 .align(Align::Center)
                 .shrink(0.0),
         )
-        .child(label(
-            format!("Discuss {} without leaving this card", pane.scope.label),
-            13.0,
-            FontWeight::SemiBold,
-            tokens.text_strong,
-        ))
+        .child(
+            Element::text(
+                format!("Discuss {} without leaving this card", pane.scope.label),
+                TextStyle {
+                    font: FontKind::Sans,
+                    size: 13.0,
+                    weight: FontWeight::SemiBold,
+                    line_height: 1.35,
+                    color: tokens.text_strong,
+                    align: TextAlign::Center,
+                    wrap: true,
+                },
+            )
+            .with_style(LayoutStyle::default().w_full().min_w(0.0)),
+        )
         .child(
             Element::text(
                 "Ask trade-off questions or verify repository details read-only. This never edits \
@@ -608,17 +616,7 @@ fn invitation(ctx: &RenderCtx<'_>, pane: &Pane<'_>) -> Element {
             )
             .with_style(LayoutStyle::default().max_w(460.0)),
         )
-        .child(
-            Element::column(Role::Region)
-                .with_style(
-                    LayoutStyle::column()
-                        .gap(6.0)
-                        .align(Align::Center)
-                        .shrink(0.0),
-                )
-                .child(row1)
-                .child(row2),
-        )
+        .child(starters)
 }
 
 fn hint(reply: &DecisionChatReply, allow_custom: bool) -> Option<String> {
@@ -654,15 +652,15 @@ fn proposal(
     let Some(hint) = hint(reply, pane.scope.allow_custom) else {
         return Some(actions);
     };
-    let head = Element::row(Role::Region)
-        .with_style(row().w_full().justify(Justify::SpaceBetween))
+    let mut head = wrapping_row(6.0)
         .child(label(
             "Suggested outcome",
             tokens.size_xs,
             FontWeight::SemiBold,
             tokens.text_muted,
         ))
-        .child(text_line(hint, tokens.size_xs, tokens.text_secondary));
+        .child(text_line(hint, tokens.size_xs, tokens.text_secondary).ellipsis());
+    head.style = head.style.w_full().justify(Justify::SpaceBetween);
     let mut card = Element::column(Role::Region)
         .with_test_id(format!("dchat-outcome-{message_id}"))
         .with_label("Suggested outcome")
@@ -735,7 +733,9 @@ fn choices(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str, proposed: boo
 }
 
 fn action_row() -> Element {
-    Element::row(Role::Region).with_style(row().w_full().gap(6.0))
+    let mut el = wrapping_row(6.0);
+    el.style = el.style.w_full();
+    el
 }
 
 fn edit_box(ctx: &RenderCtx<'_>, pane: &Pane<'_>, message_id: &str) -> Element {

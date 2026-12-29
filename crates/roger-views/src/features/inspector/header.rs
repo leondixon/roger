@@ -174,6 +174,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: Option<&OrchTask>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .h(43.0)
                 .shrink(0.0)
                 .padding(Edges::new(0.0, 12.0, 0.0, 88.0))
@@ -461,25 +462,33 @@ fn identity(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     for source in &task.source_task_ids {
         let source_ref = state.format_source_thread_ref(source);
         if auto_fix {
+            let mut chip = status_chip(ctx, "inspector-source-chip", source, &source_ref);
+            chip.style = chip.style.max_w(140.0).min_w(0.0).shrink(1.0).clip();
             row = row.child(
                 hstack(5.0)
-                    .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).shrink(0.0))
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(5.0)
+                            .align(Align::Center)
+                            .shrink(1.0)
+                            .min_w(0.0),
+                    )
                     .child(label("Fixes", tokens.size_xs, FontWeight::Regular, tokens.text_muted))
-                    .child(status_chip(ctx, "inspector-source-chip", source, &source_ref)),
+                    .child(chip),
             );
         } else {
             let id = format!("inspector-source-chip-{source}");
-            row = row.child(
-                small_button(
-                    ctx,
-                    &id,
-                    format!("From {source_ref}"),
-                    ButtonVariant::Secondary,
-                    None,
-                    UiAction::OpenThreadCard(source.clone()),
-                )
-                .with_tooltip(format!("Open source thread {source_ref}")),
-            );
+            let mut btn = small_button(
+                ctx,
+                &id,
+                format!("From {source_ref}"),
+                ButtonVariant::Secondary,
+                None,
+                UiAction::OpenThreadCard(source.clone()),
+            )
+            .with_tooltip(format!("Open source thread {source_ref}"));
+            btn.style = btn.style.max_w(140.0).min_w(0.0).shrink(1.0);
+            row = row.child(btn);
         }
     }
     row
@@ -683,12 +692,14 @@ fn tab_button(
 fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let tokens = ctx.tokens;
     let state = ctx.state;
-    let mut row = Element::row(Role::Region).with_style(
+    let mut middle = Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .gap(5.0)
-            .shrink(0.0)
+            .shrink(1.0)
+            .min_w(0.0)
             .align(Align::Center)
-            .padding(Edges::default()),
+            .padding(Edges::default())
+            .clip(),
     );
 
     let tab = state.features.inspector.open_file.is_none();
@@ -701,7 +712,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
                 refresh,
             })
         });
-        row = row
+        middle = middle
             .child(compact_badge(text, tone, tokens).with_test_id("inspector-status"))
             .child(
                 xs_icon_button(
@@ -724,7 +735,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         let loading = state.is_loading(ReviewCommand::Diff {
             task_id: task.id.clone(),
         });
-        row = row
+        middle = middle
             .children(crate::features::diff::header_meta(ctx, task))
             .child(xs_icon_button(
                 ctx,
@@ -744,7 +755,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         let loading = state.is_loading(ReviewCommand::Diff {
             task_id: task.id.clone(),
         });
-        row = row
+        middle = middle
             .children(crate::features::diff::header_meta(ctx, task))
             .child(xs_icon_button(
                 ctx,
@@ -766,7 +777,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         }) || state.is_loading(ReviewCommand::GenerateGuide {
             task_id: task.id.clone(),
         });
-        row = row.child(xs_icon_button(
+        middle = middle.child(xs_icon_button(
             ctx,
             "inspector-refresh-guide",
             "Refresh review guide",
@@ -781,9 +792,9 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     if tab == Some(InspectorTab::Artifacts) {
-        row = row.children(crate::features::artifacts::header_actions(ctx, task));
+        middle = middle.children(crate::features::artifacts::header_actions(ctx, task));
     } else if matches!(tab, Some(InspectorTab::Diff | InspectorTab::ReviewGuide)) {
-        row = row.children(crate::features::artifacts::export_actions(ctx, task));
+        middle = middle.children(crate::features::artifacts::export_actions(ctx, task));
     }
 
     let models = state.features.settings.models.as_ref();
@@ -803,7 +814,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         } else {
             tokens.text_muted
         };
-        row = row.child(
+        middle = middle.child(
             Element::row(Role::Button)
                 .with_test_id(pill_id)
                 .with_label(route_badge)
@@ -840,7 +851,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     if state.can_action_in_repo(task) {
-        row = row.child(pill_chip(
+        middle = middle.child(pill_chip(
             ctx,
             "inspector-action-in-repo-btn",
             "Action in repo…",
@@ -860,7 +871,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             LoopBadgeTone::Neutral => Tone::Muted,
         };
         let (bg, _, fg) = tone.colors(tokens);
-        row = row.child(
+        middle = middle.child(
             Element::row(Role::Badge)
                 .with_test_id("inspector-loop-badge")
                 .with_label(loop_badge.label.clone())
@@ -890,7 +901,7 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     ) || task.merged_at.is_some();
     if !ended {
         let autonomous = state.is_autonomous(&task.id);
-        row = row.child(
+        middle = middle.child(
             roger_kit::mode_toggle(
                 "inspector-autonomy",
                 state.autonomy_tag(&task.id),
@@ -902,8 +913,16 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
             .with_checked(Some(autonomous)),
         );
     }
-    if !row.children.is_empty() {
-        row = row.child(sep(tokens));
+    let mut row = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .gap(5.0)
+            .shrink(1.0)
+            .min_w(0.0)
+            .align(Align::Center)
+            .padding(Edges::default()),
+    );
+    if !middle.children.is_empty() {
+        row = row.child(middle).child(sep(tokens));
     }
     row.child(close_button(ctx))
 }

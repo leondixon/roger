@@ -5,7 +5,7 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, NativeAction, Role,
     TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{label, mono_line, Tone};
+use roger_kit::{label, mono_line, split_wrapping_row, wrapping_row, Tone};
 use roger_layout::{Align, Element, LayoutStyle};
 use roger_protocol::{OrchTask, RunCommand, StartTaskTestRunBody, TaskTestRun};
 use roger_state::logic::threads::task_run_helpers::{
@@ -52,6 +52,8 @@ fn action_btn(
                 .h(24.0)
                 .px(9.0)
                 .gap(5.0)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0)
                 .align(Align::Center),
         )
@@ -66,7 +68,7 @@ fn action_btn(
         .with_focused(focused)
         .with_cursor(CursorKind::Pointer)
         .child(Element::icon(icon.0, fg, icon.1))
-        .child(label(text, tokens.size_xs, FontWeight::Medium, fg))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis())
 }
 
 pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
@@ -131,6 +133,7 @@ fn subbar(
         mono_line(clip(text), tokens.size_xs, tokens.text_primary)
             .with_test_id("run-command")
             .with_value(text)
+            .ellipsis()
     };
     match &run {
         Some(run) => {
@@ -168,8 +171,7 @@ fn subbar(
         None => left = left.child(command(&task.title)),
     }
 
-    let mut right = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().shrink(0.0).gap(8.0).align(Align::Center));
+    let mut right = wrapping_row(6.0);
     if run.is_some() || starting {
         let status = format_run_status(run.as_ref(), starting);
         right = right.child(status_pill(ctx, "run-status", &status));
@@ -237,20 +239,13 @@ fn subbar(
         back_to_card(ctx).with_tooltip("Close viewer and keep app running in the background"),
     );
 
-    Element::row(Role::Region)
+    let mut bar = split_wrapping_row(8.0)
         .with_test_id("run-toolbar")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .px(14.0)
-                .py(6.0)
-                .gap(10.0)
-                .align(Align::Center),
-        )
         .with_background(tokens.bg_surface)
         .child(left)
-        .child(right)
+        .child(right);
+    bar.style = bar.style.shrink(0.0).px(14.0).py(6.0);
+    bar
 }
 
 fn restart_body(run: &TaskTestRun) -> StartTaskTestRunBody {

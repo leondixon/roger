@@ -267,7 +267,14 @@ pub fn toolbar(
 ) -> Element {
     let tokens = ctx.tokens;
     let group = |gap: f32| {
-        Element::row(Role::Region).with_style(LayoutStyle::row().gap(gap).align(Align::Center))
+        Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .gap(gap)
+                .align(Align::Center)
+                .wrapping()
+                .min_w(0.0)
+                .max_w_full(),
+        )
     };
     let mut left = group(6.0);
     if !ctx.state.is_artifact_truncated(&artifact.id) {
@@ -297,6 +304,7 @@ pub fn toolbar(
     let bar_style = if narrow {
         LayoutStyle::column()
             .w_full()
+            .min_w(0.0)
             .min_h(40.0)
             .shrink(0.0)
             .padding(Edges::xy(12.0, 5.0))
@@ -305,12 +313,14 @@ pub fn toolbar(
     } else {
         LayoutStyle::row()
             .w_full()
+            .min_w(0.0)
             .min_h(40.0)
             .shrink(0.0)
             .padding(Edges::xy(12.0, 5.0))
             .gap(8.0)
             .align(Align::Center)
             .justify(Justify::SpaceBetween)
+            .wrapping()
     };
     let row = Element::container(Role::Region)
         .with_test_id("artifact-toolbar")

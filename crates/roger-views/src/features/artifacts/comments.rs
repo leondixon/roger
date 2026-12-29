@@ -7,7 +7,7 @@ use roger_core::{
     Border, Color, CommentFilter, CursorKind, DocMode, DocumentAction, Edges, FontKind, FontWeight,
     IconKind, Role, SubmitKey, TextAlign, TextStyle, UiAction,
 };
-use roger_kit::{label, scroll_area};
+use roger_kit::{label, scroll_area, wrapping_row};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchArtifact, OrchArtifactAnnotation};
 use roger_state::features::artifacts::documents::{
@@ -283,17 +283,11 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
         ),
         (CommentFilter::All, "all", "All".to_string()),
     ];
-    let mut tabs = Element::row(Role::TabList)
+    let mut tabs = wrapping_row(4.0)
+        .with_role(Role::TabList)
         .with_label("Filter annotations")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(8.0, 6.0))
-                .gap(2.0)
-                .align(Align::Center),
-        )
         .arrow_navigation(true);
+    tabs.style = tabs.style.w_full().shrink(0.0).padding(Edges::xy(8.0, 6.0));
     for (target, name, text) in filters {
         let selected = filter == target;
         let id = format!("comments-filter-{name}");
@@ -319,6 +313,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             .with_style(
                 LayoutStyle::row()
                     .grow(1.0)
+                    .min_w(0.0)
                     .h(24.0)
                     .px(4.0)
                     .align(Align::Center)
@@ -331,7 +326,7 @@ pub fn rail(ctx: &RenderCtx<'_>, artifact: &OrchArtifact) -> Element {
             .with_focusable(true)
             .with_focused(focused)
             .with_cursor(CursorKind::Pointer)
-            .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
+            .child(label(text, tokens.size_xs, FontWeight::Medium, fg).ellipsis());
         if focused {
             tab = tab.with_border(Border::new(1.0, tokens.focus_ring));
         }
@@ -514,8 +509,13 @@ fn card(
         ctx.state.now_ms,
         ctx.state.utc_offset_minutes,
     );
-    let mut head = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center));
+    let mut head = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .align(Align::Center),
+    );
     if comment.kind == "pin" {
         if let Some(number) = pin_number {
             let sent = comment.status == "sent";
@@ -547,18 +547,21 @@ fn card(
         }
     }
     let head = head
-        .child(Element::text(
-            target(comment),
-            TextStyle {
-                font: FontKind::Mono,
-                size: tokens.size_2xs,
-                weight: FontWeight::Regular,
-                line_height: 1.45,
-                color: tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                target(comment),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: tokens.size_2xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.45,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        )
         .child(roger_kit::spacer())
         .child(
             Element::text(
@@ -573,6 +576,7 @@ fn card(
                     wrap: false,
                 },
             )
+            .with_style(LayoutStyle::default().shrink(0.0))
             .with_tooltip(format_full_timestamp(
                 &comment.created_at,
                 ctx.state.utc_offset_minutes,

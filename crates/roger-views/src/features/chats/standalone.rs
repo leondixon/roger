@@ -10,7 +10,7 @@ use roger_core::{
     AnchorTo, Border, ChatPane, ChatsAction, Color, CursorKind, Edges, FontWeight, IconKind,
     InspectorAction, Role, ThemeMode, UiAction, UiCommand,
 };
-use roger_kit::{button, divider, label, spacer, ButtonVariant};
+use roger_kit::{button, divider, label, spacer, wrapping_row, ButtonVariant};
 use roger_layout::{Align, Dim, Element, ElementKind, LayoutStyle};
 use roger_protocol::{OrchStandaloneChat, StreamTarget};
 use roger_state::fields::chat_field;
@@ -302,18 +302,24 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
                         .px(8.0)
                         .gap(5.0)
                         .align(Align::Center)
-                        .shrink(0.0),
+                        .max_w(200.0)
+                        .min_w(0.0)
+                        .shrink(0.0)
+                        .clip(),
                 )
                 .with_background(tokens.bg_elevated)
                 .with_border(Border::new(1.0, tokens.border_subtle))
                 .with_radius(999.0)
                 .child(lead)
-                .child(label(
-                    project.name.clone(),
-                    tokens.size_xs,
-                    FontWeight::Medium,
-                    tokens.text_secondary,
-                )),
+                .child(
+                    label(
+                        project.name.clone(),
+                        tokens.size_xs,
+                        FontWeight::Medium,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                ),
         );
     }
     let threads = chat
@@ -350,20 +356,12 @@ fn context_strip(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Option<Eleme
         ));
     }
     (!pills.is_empty()).then(|| {
-        let style = LayoutStyle::row()
-            .w_full()
-            .shrink(0.0)
-            .px(18.0)
-            .py(8.0)
-            .gap(6.0)
-            .align(Align::Center)
-            .clip();
-        let row = Element::row(Role::Region)
+        let mut row = wrapping_row(6.0)
             .with_test_id("standalone-context")
             .with_label("Chat context")
-            .with_style(style)
             .with_background(tokens.text_primary.with_alpha(0.02))
             .children(pills);
+        row.style = row.style.w_full().shrink(0.0).px(18.0).py(8.0);
         Element::column(Role::Region)
             .with_style(LayoutStyle::column().w_full().shrink(0.0))
             .child(row)
@@ -453,13 +451,12 @@ fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
         ThemeMode::Dark => Color::rgba(1.0, 1.0, 1.0, 0.03),
         ThemeMode::Light => Color::rgba(0.0, 0.0, 0.0, 0.03),
     };
-    let mut starters = Element::column(Role::Region).with_style(
-        LayoutStyle::column()
-            .align(Align::Start)
-            .gap(5.0)
-            .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
-            .shrink(0.0),
-    );
+    let mut starters = wrapping_row(6.0);
+    starters.style = starters
+        .style
+        .w_full()
+        .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
+        .shrink(0.0);
     for (index, prompt) in STANDALONE_CHAT_STARTERS.into_iter().enumerate() {
         let id = format!("standalone-starter-{index}");
         let hovered = ctx.is_hovered(&id);
@@ -480,6 +477,8 @@ fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
                     LayoutStyle::row()
                         .padding(Edges::xy(10.0, 5.0))
                         .align(Align::Center)
+                        .min_w(0.0)
+                        .max_w_full()
                         .shrink(0.0),
                 )
                 .with_background(if hovered {
@@ -496,16 +495,19 @@ fn intro(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat) -> Element {
                     },
                 ))
                 .with_radius(8.0)
-                .child(label(
-                    prompt,
-                    11.0,
-                    FontWeight::Medium,
-                    if hovered {
-                        tokens.text_strong
-                    } else {
-                        tokens.text_primary
-                    },
-                )),
+                .child(
+                    label(
+                        prompt,
+                        11.0,
+                        FontWeight::Medium,
+                        if hovered {
+                            tokens.text_strong
+                        } else {
+                            tokens.text_primary
+                        },
+                    )
+                    .ellipsis(),
+                ),
         );
     }
     Element::column(Role::Region)
@@ -666,19 +668,24 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
                 .px(7.0)
                 .gap(6.0)
                 .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
                 .shrink(0.0),
         )
         .children(brand_logo(display.brand, 12.0, tokens))
-        .child(label(
-            model_label,
-            11.0,
-            FontWeight::Medium,
-            if hovered {
-                tokens.text_strong
-            } else {
-                tokens.text_secondary
-            },
-        ));
+        .child(
+            label(
+                model_label,
+                11.0,
+                FontWeight::Medium,
+                if hovered {
+                    tokens.text_strong
+                } else {
+                    tokens.text_secondary
+                },
+            )
+            .ellipsis(),
+        );
     if let Some(tag) = display.tag {
         button = button.child(label(tag, 10.5, FontWeight::Regular, tokens.text_muted));
     }
@@ -689,9 +696,8 @@ fn model_row(ctx: &RenderCtx<'_>, chat: &OrchStandaloneChat, replying: bool) -> 
     if replying {
         button = button.with_disabled(true).with_effects(0.5, 0.0, 0.0);
     }
-    let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().shrink(0.0).gap(6.0))
-        .child(button);
+    let mut row = wrapping_row(6.0).child(button);
+    row.style = row.style.w_full().shrink(0.0);
     if let Some(picker) = &effort_picker {
         row = row.children(side_chat_effort_controls(
             ctx,

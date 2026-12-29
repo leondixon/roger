@@ -70,6 +70,7 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
+                        .min_w(0.0)
                         .shrink(0.0)
                         .padding(Edges::xy(16.0, 8.0))
                         .gap(8.0)
@@ -81,11 +82,15 @@ pub fn build(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> E
                     ctx.tokens.warning,
                     12.0,
                 ))
-                .child(text_line(
-                    format!("{reason} Showing plain text."),
-                    ctx.tokens.size_xs,
-                    ctx.tokens.text_secondary,
-                ));
+                .child(
+                    roger_kit::paragraph(
+                        format!("{reason} Showing plain text."),
+                        ctx.tokens.size_xs,
+                        ctx.tokens.text_secondary,
+                        1.4,
+                    )
+                    .with_style(LayoutStyle::default().grow(1.0).shrink(1.0).min_w(0.0)),
+                );
             let raw_list = lines::list_text(
                 ctx,
                 lines::Code {
@@ -788,6 +793,7 @@ fn case_row(
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .padding(Edges::xy(12.0, 1.0))
                 .gap(8.0)
                 .align(Align::Center),
@@ -867,10 +873,11 @@ fn file_line_link(
         .with_style(
             LayoutStyle::row()
                 .max_w(280.0)
+                .min_w(0.0)
                 .padding(Edges::xy(6.0, 2.0))
                 .gap(4.0)
                 .align(Align::Center)
-                .shrink(0.0)
+                .shrink(1.0)
                 .clip(),
         )
         .child(Element::icon(IconKind::FileCode2, tokens.accent_text, 11.0))

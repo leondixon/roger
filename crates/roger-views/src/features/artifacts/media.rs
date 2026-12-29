@@ -53,10 +53,12 @@ pub(super) fn picture(ctx: &RenderCtx<'_>, spec: &PictureSpec<'_>) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .shrink(0.0)
                 .padding(Edges::new(12.0, 16.0, 12.0, 20.0))
                 .gap(12.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .wrapping(),
         );
     let step = |suffix: &str,
                 text: &str,
@@ -465,7 +467,14 @@ pub fn link(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> El
             Element::row(Role::Button)
                 .with_test_id("artifact-url")
                 .with_label(path)
-                .with_style(LayoutStyle::row().gap(6.0).shrink(0.0).align(Align::Center))
+                .with_style(
+                    LayoutStyle::row()
+                        .gap(6.0)
+                        .min_w(0.0)
+                        .max_w_full()
+                        .shrink(1.0)
+                        .align(Align::Center),
+                )
                 .with_action(UiAction::Native(NativeAction::OpenExternal(
                     path.to_string(),
                 )))
@@ -473,7 +482,10 @@ pub fn link(ctx: &RenderCtx<'_>, task: &OrchTask, artifact: &OrchArtifact) -> El
                 .with_focused(ctx.is_focused("artifact-url"))
                 .with_cursor(CursorKind::Pointer)
                 .child(Element::icon(IconKind::ExternalLink, tokens.accent_text, 12.0))
-                .child(Element::rich_text(RichText::new(&style, vec![span]))),
+                .child(
+                    Element::rich_text(RichText::new(&style, vec![span]))
+                        .with_style(LayoutStyle::default().min_w(0.0).max_w_full().shrink(1.0)),
+                ),
         );
     } else if !path.is_empty() {
         rows.push(mono_line(path, tokens.size_xs, tokens.text_muted));
