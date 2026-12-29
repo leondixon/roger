@@ -3,7 +3,7 @@ use crate::logic::review::review_card::{
     has_pending_merge_push_error, is_reviewable_status, is_task_closed_or_merging,
 };
 use crate::logic::threads::failed_cards::{dismiss_timestamp, failed_deck_candidates};
-use crate::logic::threads::subthreads::{is_waiting_on_subthreads, parent_of};
+use crate::logic::threads::subthreads::parent_of;
 use crate::logic::threads::thread_blocking::is_thread_blocked;
 use crate::logic::threads::thread_status::describe_thread_status;
 use crate::features::cards::OnSuccess;
@@ -19,11 +19,11 @@ use std::collections::{HashMap, HashSet};
 
 pub const CHAT_CARD_ID: &str = "standalone_chat";
 
-pub(crate) fn is_actively_working(task: &OrchTask) -> bool {
-    task.status.is_live()
-        || is_waiting_on_subthreads(task)
-        || task.merge_queued
-        || task.merge_in_progress
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OpenedCard {
+    pub task_id: String,
+    pub from_canvas: roger_core::CanvasMode,
+    pub from_card: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -434,7 +434,7 @@ impl AppState {
                             card_id,
                             card,
                         ));
-                    } else if !is_actively_working(task) {
+                    } else {
                         let card_id = format!("thread:{}", task.id);
                         let status = describe_thread_status(task);
                         let card = DeckCard {
@@ -772,6 +772,14 @@ impl AppState {
                 if self.thread_card_task_id.as_deref() == Some(card.task_id.as_str()) {
                     self.thread_card_task_id = None;
                 }
+            }
+            (DeckCardKind::Thread, _)
+                if self
+                    .opened_card
+                    .as_ref()
+                    .is_some_and(|opened| opened.task_id == card.task_id) =>
+            {
+                return self.close_opened_card();
             }
             (DeckCardKind::Thread, _) => {
                 if self.thread_card_task_id.as_deref() == Some(card.task_id.as_str()) {

@@ -29,7 +29,7 @@ pub use client::{
     LinkEvent, LinkHandle, WakeCallback, DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
 };
 pub use decisions::PlanStage;
-pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
+pub use deck::{DeckCard, DeckCardKind, OpenedCard, CHAT_CARD_ID};
 pub use effect::{BackendEffect, HubEffect};
 pub use features::chats::ThreadProposalEditDraft;
 pub use features::settings::HubEvent;
@@ -325,6 +325,7 @@ pub struct AppState {
     pub blocked_card_task_id: Option<String>,
     #[serde(default)]
     pub thread_card_task_id: Option<String>,
+    pub opened_card: Option<OpenedCard>,
     #[serde(skip)]
     pub paused_card_task_id: Option<String>,
     #[serde(default = "default_mcp_add_mode")]
@@ -531,6 +532,7 @@ impl Default for AppState {
             selected_audit_suggestions: Vec::new(),
             blocked_card_task_id: None,
             thread_card_task_id: None,
+            opened_card: None,
             paused_card_task_id: None,
             mcp_add_mode: default_mcp_add_mode(),
             orbit_focused_planet: None,

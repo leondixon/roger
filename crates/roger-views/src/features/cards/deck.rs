@@ -68,6 +68,7 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
         .shrink(0.0);
     deck_shell_style.max_height = Dim::Percent(100.0);
 
+    let closable = ctx.state.opened_card_shown();
     let mut deck_shell = Element::column(Role::Region)
         .with_style(deck_shell_style)
         .with_motion(
@@ -120,7 +121,14 @@ pub(crate) fn build_card_deck_stage(ctx: &RenderCtx<'_>) -> Element {
             .grow(1.0)
             .shrink(0.0),
     );
-    Element::column(Role::Region)
+    let mut stage = Element::column(Role::Region);
+    if closable {
+        // why: only identified elements take clicks, so the gap beside the card stays inside it.
+        deck_shell = deck_shell.with_test_id("deck-shell");
+        stage = stage.with_test_id("deck-backdrop");
+        stage.action = Some(UiAction::CloseThreadCard);
+    }
+    stage
         .with_style(
             LayoutStyle::column()
                 .w_full()

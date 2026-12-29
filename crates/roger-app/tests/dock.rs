@@ -835,40 +835,104 @@ fn clicking_failed_or_inactive_thread_in_dock_opens_card_view_and_keeps_activity
 }
 
 #[test]
-fn actively_building_threads_stay_out_of_card_deck_and_open_inspector() {
+fn a_thread_of_any_status_opens_as_a_card_that_clicking_off_removes() {
     let mut state = loaded();
-    state.failed_tasks[0].acknowledged_at = Some(RECENT.into());
+    state.tasks.push(thread(
+        "t6",
+        "Choose the receipt printer",
+        OrchTaskStatus::NeedsDecision,
+    ));
+    state.history_tasks = vec![thread(
+        "t7",
+        "Tidy the price labels",
+        OrchTaskStatus::Completed,
+    )];
     let mut app = harness(state);
     requests(&mut app);
+    let canvas = app.state().canvas_mode;
+    let cards = app.state().deck_cards().len();
 
-    assert!(
-        !app.state()
-            .deck_cards()
-            .iter()
-            .any(|card| card.task_id == "t1")
-    );
+    for id in ["t1", "t2", "t6", "t7"] {
+        if id == "t7" {
+            run(
+                &mut app,
+                json!([{ "op": "click", "test_id": "dock-view-history" }]),
+            );
+        }
+        let row = format!("task-row-{id}");
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": row },
+                { "op": "assert_node", "test_id": "thread-card" },
+                { "op": "assert_absent", "test_id": "inspector-close" }
+            ]),
+        );
+        shots(&mut app, &format!("thread-card-{id}"));
+        assert_eq!(app.state().thread_card_task_id.as_deref(), Some(id));
+        run(
+            &mut app,
+            json!([
+                { "op": "click", "test_id": "thread-card" },
+                { "op": "assert_node", "test_id": "thread-card" },
+                { "op": "click_point", "x": 100.0, "y": 450.0 },
+                { "op": "assert_absent", "test_id": "thread-card" },
+                { "op": "assert_node", "test_id": row }
+            ]),
+        );
+        assert_eq!(app.state().canvas_mode, canvas);
+        assert_eq!(app.state().thread_card_task_id, None);
+        assert_eq!(app.state().inspector_task_id, None);
+        assert_eq!(app.state().deck_cards().len(), cards);
+    }
 
     run(
         &mut app,
         json!([
+            { "op": "click", "test_id": "dock-view-recent" },
             { "op": "click", "test_id": "task-row-t1" },
-            { "op": "assert_node", "test_id": "inspector-close" },
-            { "op": "assert_absent", "test_id": "thread-card" }
+            { "op": "press_key", "key": "Escape" },
+            { "op": "assert_absent", "test_id": "thread-card" },
+            { "op": "click", "test_id": "task-row-t1" },
+            { "op": "click", "test_id": "thread-dismiss" },
+            { "op": "assert_absent", "test_id": "thread-card" },
+            { "op": "assert_node", "test_id": "task-row-t1" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
-    assert_eq!(app.state().thread_card_task_id, None);
-    assert!(
-        !app.state()
-            .deck_cards()
-            .iter()
-            .any(|card| card.task_id == "t1")
+    assert_eq!(app.state().canvas_mode, canvas);
+    assert!(requests(&mut app).is_empty());
+}
+
+#[test]
+fn a_card_stays_open_while_its_thread_starts_building() {
+    let mut app = harness(loaded());
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([{ "op": "click", "test_id": "task-row-t2" }]),
     );
+
+    let mut started = app.state().task_by_id("t2").unwrap().clone();
+    started.status = OrchTaskStatus::Running;
+    app.state_mut()
+        .apply_server_event(ServerEvent::OrchestratorEvent(OrchEvent::TaskUpdated {
+            task: started,
+        }));
+
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "thread-card" }]),
+    );
+}
+
+#[test]
+fn a_resumed_thread_leaves_its_paused_card() {
+    let mut app = harness(loaded());
+    requests(&mut app);
 
     run(
         &mut app,
         json!([
-            { "op": "click", "test_id": "inspector-close" },
             { "op": "click", "test_id": "task-row-t3" },
             { "op": "assert_node", "test_id": "paused-card-panel" }
         ]),
@@ -960,11 +1024,11 @@ fn a_paused_thread_opens_a_fleeting_card_that_closes_back_to_the_threads_list() 
         json!([
             { "op": "click", "test_id": "paused-close" },
             { "op": "click", "test_id": "task-row-t1" },
-            { "op": "assert_node", "test_id": "inspector-close" },
+            { "op": "assert_node", "test_id": "thread-card" },
             { "op": "assert_absent", "test_id": "paused-card-panel" }
         ]),
     );
-    assert_eq!(app.state().inspector_task_id.as_deref(), Some("t1"));
+    assert_eq!(app.state().inspector_task_id, None);
 }
 
 #[test]
