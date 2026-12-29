@@ -3,18 +3,22 @@ use super::shell::{
     body, checkout_progress_section, footer, head, heading, markdown, prose, CardButton,
 };
 use crate::features::status_chips::relations_strip;
-use crate::features::widgets::banner;
+use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
     BlockBreak, Border, CardsAction, Color, CursorKind, DockAction, Edges, FontKind, FontWeight,
-    IconKind, InspectorTab, Role, Selectable, TextAlign, TextStyle, UiAction, Wave,
+    IconKind, InspectorAction, Role, Selectable, TextAlign, TextStyle, UiAction, Wave,
 };
 use roger_kit::{badge, divider, hstack, label, paragraph, spacer, ButtonVariant, Tone};
 use roger_layout::{Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
-    OrchActivityStep, OrchTask, OrchTaskStatus, StatusRefTone, TaskCommand, ToolCallRecord,
+    OrchActivityStep, OrchActivitySummary, OrchTask, OrchTaskMessage, OrchTaskStatus,
+    StatusRefTone, TaskCommand, ToolCallRecord,
 };
 use roger_state::features::dock::can_resume;
+use roger_state::logic::threads::activity::{
+    format_activity_model_label, format_raw_log_toggle_label, is_waiting_task_status,
+};
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
 use roger_state::logic::threads::status_ref_text::strip_status_refs;
 use roger_state::logic::threads::thread_blocking::is_thread_blocked;
@@ -262,17 +266,264 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
-pub(super) fn live_iteration_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
+fn card_activity_key(task_id: &str) -> String {
+    format!("card-activity:{task_id}")
+}
+
+fn card_raw_log_key(task_id: &str) -> String {
+    format!("card-raw-log:{task_id}")
+}
+
+pub(super) fn is_card_activity_open(ctx: &RenderCtx<'_>, task: &OrchTask) -> bool {
+    let toggled = ctx
+        .state
+        .features
+        .cards
+        .expanded_previews
+        .contains(&card_activity_key(&task.id));
+    if task.status.is_live() {
+        !toggled
+    } else {
+        toggled
+    }
+}
+
+pub(super) fn toggle_card_activity_action(task_id: &str) -> UiAction {
+    CardsAction::TogglePreview(card_activity_key(task_id)).into()
+}
+
+fn card_model_pill(ctx: &RenderCtx<'_>, summary: &OrchActivitySummary) -> Element {
+    let tokens = ctx.tokens;
+    let text = format_activity_model_label(summary);
+    let accent = summary.source == "ai";
+    let (bg, border, fg) = if accent {
+        Tone::Accent.colors(tokens)
+    } else {
+        (tokens.bg_surface, tokens.border_subtle, tokens.text_muted)
+    };
+    Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .padding(Edges::xy(7.0, 2.0))
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(bg)
+        .with_border(Border::new(1.0, border))
+        .with_radius(999.0)
+        .child(label(text, tokens.size_2xs, FontWeight::Medium, fg))
+}
+
+fn card_message_row(ctx: &RenderCtx<'_>, index: usize, message: &OrchTaskMessage) -> Element {
+    let tokens = ctx.tokens;
+    let worker = message.role == "assistant";
+    let who = if worker { "THREAD WORKER" } else { "PROMPT" };
+    let mut column = Element::column(Role::ListItem)
+        .with_test_id(format!("card-raw-message-{index}"))
+        .with_label(if worker { "Thread worker" } else { "Prompt" })
+        .with_style(
+            LayoutStyle::column()
+                .w_full()
+                .gap(6.0)
+                .padding(Edges::xy(12.0, 10.0))
+                .shrink(0.0),
+        )
+        .with_radius(tokens.radius_md)
+        .with_background(if worker {
+            tokens.bg_elevated
+        } else {
+            tokens.bg_surface
+        })
+        .with_border(Border::new(1.0, tokens.border_subtle))
+        .child(
+            label(who, tokens.size_2xs, FontWeight::SemiBold, tokens.text_muted)
+                .with_letter_spacing_em(0.03),
+        );
+    for (tool_index, call) in message.tool_calls.iter().enumerate() {
+        column = column.child(live_tool_row(ctx, tool_index, call));
+    }
+    let body_text = strip_status_refs(message.content.trim()).into_owned();
+    if !body_text.is_empty() {
+        column = column.child(paragraph(body_text, 12.0, tokens.text_primary, 1.45));
+    }
+    column
+}
+
+fn raw_log_section(
+    ctx: &RenderCtx<'_>,
+    task: &OrchTask,
+    summary: Option<&OrchActivitySummary>,
+    live_tools: &[ToolCallRecord],
+    live_preview: Option<&str>,
+) -> Option<Element> {
+    let state = ctx.state;
+    let tokens = ctx.tokens;
+    let id = task.id.as_str();
+    let messages = state
+        .task_messages
+        .get(id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let recorded: usize = messages.iter().map(|m| m.tool_calls.len()).sum();
+    let live_count = recorded + live_tools.len();
+    let tools = if live_count > 0 {
+        live_count
+    } else {
+        summary.map_or(0, |s| s.tool_call_count)
+    };
+    let msg_count = if !messages.is_empty() {
+        messages.len()
+    } else {
+        summary.map_or(0, |s| s.message_count)
+    };
+    if tools == 0 && msg_count == 0 && live_tools.is_empty() && live_preview.is_none() {
+        return None;
+    }
+
+    let key = card_raw_log_key(id);
+    let expanded = state.features.cards.expanded_previews.contains(&key);
+    let text = format_raw_log_toggle_label(expanded, tools, msg_count);
+    let chevron = if expanded {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let hovered = ctx.is_hovered("card-raw-log-toggle");
+    let fg = if hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let border = if hovered {
+        tokens.border_medium
+    } else {
+        tokens.border_subtle
+    };
+    let mut toggle = Element::row(Role::Button)
+        .with_test_id("card-raw-log-toggle")
+        .with_label(text.clone())
+        .with_value(if expanded { "expanded" } else { "collapsed" })
+        .with_checked(Some(expanded))
+        .with_action(CardsAction::TogglePreview(key).into())
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .h(30.0)
+                .px(11.0)
+                .gap(6.0)
+                .shrink(0.0)
+                .align(Align::Center),
+        )
+        .with_background(if hovered {
+            tokens.bg_surface_hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .with_border(Border::new(1.0, border))
+        .with_radius(tokens.radius_md)
+        .child(Element::icon(chevron, fg, 13.0))
+        .child(Element::icon(IconKind::Wrench, fg, 11.0))
+        .child(label(text, tokens.size_xs, FontWeight::Medium, fg));
+    if !messages.is_empty() && tools > 0 {
+        let noun = if messages.len() == 1 { "turn" } else { "turns" };
+        toggle = toggle.child(label(
+            format!("{} {noun}", messages.len()),
+            tokens.size_2xs,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    }
+
+    let mut wrapper = Element::column(Role::Region)
+        .with_label("Raw tool calls and dialogue")
+        .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0))
+        .child(
+            Element::row(Role::Region)
+                .with_style(LayoutStyle::row().w_full().align(Align::Center).shrink(0.0))
+                .child(toggle),
+        );
+
+    if expanded {
+        let loading_detail = state.is_loading(TaskCommand::Detail {
+            task_id: task.id.clone(),
+        });
+        let mut log_body = Element::column(Role::Region)
+            .with_test_id("card-raw-log-body")
+            .with_label("Raw tool log")
+            .with_style(LayoutStyle::column().w_full().gap(8.0).shrink(0.0));
+        if !live_tools.is_empty() || live_preview.is_some() {
+            let mut live_box = Element::column(Role::Region)
+                .with_style(
+                    LayoutStyle::column()
+                        .w_full()
+                        .gap(6.0)
+                        .padding(Edges::xy(12.0, 10.0))
+                        .shrink(0.0),
+                )
+                .with_background(tokens.bg_surface)
+                .with_border(Border::new(1.0, tokens.border_subtle))
+                .with_radius(tokens.radius_md)
+                .child(
+                    label(
+                        "LIVE TURN",
+                        tokens.size_2xs,
+                        FontWeight::SemiBold,
+                        tokens.text_muted,
+                    )
+                    .with_letter_spacing_em(0.04),
+                );
+            for (index, call) in live_tools.iter().enumerate() {
+                live_box = live_box.child(live_tool_row(ctx, index, call));
+            }
+            if let Some(preview) = live_preview {
+                live_box = live_box.child(paragraph(
+                    strip_status_refs(preview).into_owned(),
+                    12.0,
+                    tokens.text_secondary,
+                    1.45,
+                ));
+            }
+            log_body = log_body.child(live_box);
+        }
+        if messages.is_empty() {
+            if loading_detail {
+                log_body = log_body.child(prose(
+                    "Loading raw tool log…",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            } else if live_tools.is_empty() && live_preview.is_none() {
+                log_body = log_body.child(prose(
+                    "No tool calls recorded yet.",
+                    12.0,
+                    FontWeight::Regular,
+                    tokens.text_muted,
+                ));
+            }
+        } else {
+            for (index, message) in messages.iter().enumerate() {
+                log_body = log_body.child(card_message_row(ctx, index, message));
+            }
+        }
+        wrapper = wrapper.child(log_body);
+    }
+
+    Some(wrapper)
+}
+
+pub(super) fn card_activity_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     let state = ctx.state;
     let tokens = ctx.tokens;
     let id = task.id.as_str();
     let summary = state.features.inspector.summaries.get(id);
-    let loading_summary = [false, true].into_iter().any(|refresh| {
-        state.is_loading(TaskCommand::ActivitySummary {
-            task_id: task.id.clone(),
-            refresh,
-        })
+    let commands = [false, true].map(|refresh| TaskCommand::ActivitySummary {
+        task_id: task.id.clone(),
+        refresh,
     });
+    let loading_summary = commands.iter().any(|c| state.is_loading(c.clone()));
+    let summary_error = commands.iter().find_map(|c| state.load_error(c.clone()));
 
     let non_empty = |value: Option<&str>| {
         value
@@ -280,56 +531,80 @@ pub(super) fn live_iteration_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> El
             .filter(|text| !text.is_empty())
             .map(str::to_string)
     };
-    let activity = non_empty(state.live_activity.get(id).map(String::as_str))
-        .or_else(|| non_empty(task.current_activity.as_deref()))
-        .or_else(|| non_empty(summary.and_then(|s| s.current_focus.as_deref())))
-        .unwrap_or_else(|| format!("{}…", describe_thread_status(task).label));
-    let activity = strip_status_refs(&activity).into_owned();
-
-    let (bg, border, fg) = Tone::Accent.colors(tokens);
-    let mut activity_text = paragraph(activity.clone(), 12.5, tokens.text_primary, 1.45)
-        .with_selectable(Selectable {
-            key: format!("thread-live:{id}"),
-            brk: BlockBreak::Paragraph,
-            ..Selectable::default()
-        });
-    activity_text.style.flex_grow = 1.0;
-    activity_text.style.flex_shrink = 1.0;
-    activity_text.style.min_width = Dim::Px(0.0);
-
-    let live_strip = Element::row(Role::Region)
-        .with_test_id("thread-live-status")
-        .with_label("Right now")
-        .with_value(activity)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .padding(Edges::xy(12.0, 9.0))
-                .align(Align::Center)
-                .shrink(0.0),
-        )
-        .with_background(bg)
-        .with_border(Border::new(1.0, border))
-        .with_radius(tokens.radius_md)
-        .child(ctx.pulsing(
-            Element::container(Role::Region)
-                .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
-                .with_background(fg)
-                .with_radius(3.5),
-            Wave::breathing(1.5),
-        ))
-        .child(
-            label("RIGHT NOW", tokens.size_2xs, FontWeight::SemiBold, fg)
-                .with_letter_spacing_em(0.04)
-                .with_style(LayoutStyle::default().shrink(0.0)),
-        )
-        .child(activity_text);
 
     let mut section = Element::column(Role::Region)
         .with_test_id("thread-live-section")
-        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0))
-        .child(live_strip);
+        .with_label("Thread activity")
+        .with_style(LayoutStyle::column().w_full().gap(10.0).shrink(0.0));
+
+    let waiting = is_waiting_task_status(task.status);
+    let show_focus = task.status.is_active() || waiting || task.status == OrchTaskStatus::Paused;
+    if show_focus {
+        let activity = if task.status.is_active() {
+            non_empty(state.live_activity.get(id).map(String::as_str))
+                .or_else(|| non_empty(task.current_activity.as_deref()))
+                .or_else(|| non_empty(summary.and_then(|s| s.current_focus.as_deref())))
+                .unwrap_or_else(|| format!("{}…", describe_thread_status(task).label))
+        } else {
+            non_empty(summary.and_then(|s| s.current_focus.as_deref()))
+                .or_else(|| non_empty(task.current_activity.as_deref()))
+                .unwrap_or_else(|| "Waiting for your input".to_string())
+        };
+        let activity = strip_status_refs(&activity).into_owned();
+        let (badge_name, tone, live_indicator) = if task.status == OrchTaskStatus::Paused {
+            ("PAUSED", Tone::Warning, false)
+        } else if waiting {
+            ("WAITING", Tone::Warning, false)
+        } else {
+            ("RIGHT NOW", Tone::Accent, true)
+        };
+        let (bg, border, fg) = tone.colors(tokens);
+        let mut activity_text = paragraph(activity.clone(), 12.5, tokens.text_primary, 1.45)
+            .with_selectable(Selectable {
+                key: format!("thread-live:{id}"),
+                brk: BlockBreak::Paragraph,
+                ..Selectable::default()
+            });
+        activity_text.style.flex_grow = 1.0;
+        activity_text.style.flex_shrink = 1.0;
+        activity_text.style.min_width = Dim::Px(0.0);
+
+        let indicator = if live_indicator {
+            ctx.pulsing(
+                Element::container(Role::Region)
+                    .with_style(LayoutStyle::default().w(7.0).h(7.0).shrink(0.0))
+                    .with_background(fg)
+                    .with_radius(3.5),
+                Wave::breathing(1.5),
+            )
+        } else {
+            Element::icon(IconKind::Clock, fg, 11.0)
+        };
+
+        let live_strip = Element::row(Role::Region)
+            .with_test_id("thread-live-status")
+            .with_label(badge_name)
+            .with_value(activity)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .gap(8.0)
+                    .padding(Edges::xy(12.0, 9.0))
+                    .align(Align::Center)
+                    .shrink(0.0),
+            )
+            .with_background(bg)
+            .with_border(Border::new(1.0, border))
+            .with_radius(tokens.radius_md)
+            .child(indicator)
+            .child(
+                label(badge_name, tokens.size_2xs, FontWeight::SemiBold, fg)
+                    .with_letter_spacing_em(0.04)
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+            )
+            .child(activity_text);
+        section = section.child(live_strip);
+    }
 
     let live_tools = state
         .features
@@ -368,7 +643,8 @@ pub(super) fn live_iteration_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> El
                     },
                 )
                 .with_letter_spacing_em(0.05),
-            );
+            )
+            .child(card_model_pill(ctx, summary));
         if loading_summary {
             head = head
                 .child(spacer())
@@ -498,6 +774,26 @@ pub(super) fn live_iteration_section(ctx: &RenderCtx<'_>, task: &OrchTask) -> El
             )
             .with_test_id("thread-live-loading"),
         );
+    } else if let Some(error) = summary_error {
+        section = section.child(banner(
+            ctx,
+            "card-activity-error",
+            Tone::Danger,
+            "",
+            error,
+            vec![small_button(
+                ctx,
+                "card-activity-retry",
+                "Retry",
+                ButtonVariant::Secondary,
+                None,
+                InspectorAction::RefreshActivity(task.id.clone()).into(),
+            )],
+        ));
+    }
+
+    if let Some(raw) = raw_log_section(ctx, task, summary, live_tools, live_preview) {
+        section = section.child(raw);
     }
 
     section
@@ -603,6 +899,7 @@ pub fn build_thread_card(
         }),
     );
 
+    let activity_open = is_card_activity_open(ctx, task);
     if let Some(push_err) = task
         .merge_push_error
         .as_deref()
@@ -618,7 +915,9 @@ pub fn build_thread_card(
             Vec::new(),
         ));
     } else if task.status.is_live() {
-        content = content.child(live_iteration_section(ctx, task));
+        if activity_open {
+            content = content.child(card_activity_section(ctx, task));
+        }
     } else if task.status == OrchTaskStatus::Queued {
         if let Some(reason) = task
             .queue_reason
@@ -637,6 +936,10 @@ pub fn build_thread_card(
             );
         }
         content = content.children(checkout_progress_section(ctx, task));
+    }
+
+    if !task.status.is_live() && activity_open {
+        content = content.child(card_activity_section(ctx, task));
     }
 
     let summary = task.latest_summary.trim();
@@ -739,11 +1042,12 @@ pub fn build_thread_card(
             .build(ctx),
             CardButton::new(
                 "thread-open-activity",
-                "Open activity",
-                UiAction::OpenInspector {
-                    task_id: id.to_string(),
-                    tab: InspectorTab::Activity,
+                if activity_open {
+                    "Hide activity"
+                } else {
+                    "Open activity"
                 },
+                toggle_card_activity_action(id),
             )
             .variant(ButtonVariant::Ghost)
             .icon(IconKind::Activity)
@@ -1109,6 +1413,58 @@ mod tests {
             .ui_tree
             .find_by_test_id("thread-prev-summary-body")
             .is_some());
+
+        let raw_toggle = expanded_frame
+            .ui_tree
+            .find_by_test_id("card-raw-log-toggle")
+            .expect("raw tool log toggle on card");
+        assert_eq!(raw_toggle.value.as_deref(), Some("collapsed"));
+        assert!(expanded_frame
+            .ui_tree
+            .find_by_test_id("card-raw-log-body")
+            .is_none());
+
+        state.apply_action(
+            roger_core::CardsAction::TogglePreview("card-raw-log:otask_live_1".to_string()).into(),
+        );
+        let raw_effects = state.take_effects();
+        assert!(
+            raw_effects.iter().any(|effect| matches!(
+                effect,
+                roger_state::BackendEffect::Api(cmd)
+                    if matches!(
+                        cmd.as_ref(),
+                        roger_protocol::ApiCommand::Task(
+                            roger_protocol::TaskCommand::Detail { task_id }
+                        ) if task_id == "otask_live_1"
+                    )
+            )),
+            "expanding raw tool log on card should fetch task detail"
+        );
+        let raw_expanded_frame = render_view_with(
+            &state,
+            &tokens,
+            viewport,
+            ViewMode::Main,
+            0.0,
+            &ui,
+            0,
+            &engine,
+        );
+        assert_eq!(
+            raw_expanded_frame
+                .ui_tree
+                .find_by_test_id("card-raw-log-toggle")
+                .expect("raw toggle")
+                .value
+                .as_deref(),
+            Some("expanded")
+        );
+        assert!(raw_expanded_frame
+            .ui_tree
+            .find_by_test_id("card-raw-log-body")
+            .is_some());
+        assert_eq!(state.inspector_task_id, None);
     }
 
     #[test]

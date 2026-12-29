@@ -6,7 +6,7 @@ use crate::features::status_chips::{relations_strip, status_chip};
 use crate::features::widgets::{banner, small_button};
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, InspectorTab, Role,
+    BlockBreak, Border, DockAction, Edges, FontKind, FontWeight, IconKind, Role,
     Selectable, SetupStep, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{badge, divider, hstack, label, mono_line, ButtonVariant, Tone};
@@ -178,6 +178,11 @@ pub fn build_failed_card(
         content = content.child(markdown(ctx, &key, task.goal.trim(), Some(id)));
     }
 
+    let activity_open = super::thread::is_card_activity_open(ctx, task);
+    if activity_open {
+        content = content.child(super::thread::card_activity_section(ctx, task));
+    }
+
     let retrying = ctx.state.is_loading(TaskCommand::Resume {
         task_id: id.to_string(),
         prompt: None,
@@ -195,11 +200,12 @@ pub fn build_failed_card(
             .build(ctx),
             CardButton::new(
                 "failed-open-activity",
-                "Open activity",
-                UiAction::OpenInspector {
-                    task_id: id.to_string(),
-                    tab: InspectorTab::Activity,
+                if activity_open {
+                    "Hide activity"
+                } else {
+                    "Open activity"
                 },
+                super::thread::toggle_card_activity_action(id),
             )
             .variant(ButtonVariant::Ghost)
             .icon(IconKind::Activity)

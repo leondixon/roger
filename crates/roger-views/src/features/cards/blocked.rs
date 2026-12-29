@@ -3,7 +3,7 @@ use crate::features::composer::hover_preview;
 use crate::features::status_chips::relations_strip;
 use crate::main_view::RenderCtx;
 use roger_core::{
-    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorTab,
+    BlockBreak, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
     NativeAction, Role, Selectable, TextAlign, TextStyle, UiAction,
 };
 use roger_kit::{divider, label, mode_toggle, ButtonVariant};
@@ -146,6 +146,11 @@ pub fn build_blocked_card(
         )));
     }
 
+    let activity_open = super::thread::is_card_activity_open(ctx, task);
+    if activity_open {
+        content = content.child(super::thread::card_activity_section(ctx, task));
+    }
+
     let starting = ctx.state.is_loading(TaskCommand::Unblock {
         task_id: id.to_string(),
         body: UnblockTaskBody::default(),
@@ -153,11 +158,12 @@ pub fn build_blocked_card(
     let actions = footer(
         vec![CardButton::new(
             "blocked-open-activity",
-            "Open activity",
-            UiAction::OpenInspector {
-                task_id: id.to_string(),
-                tab: InspectorTab::Activity,
+            if activity_open {
+                "Hide activity"
+            } else {
+                "Open activity"
             },
+            super::thread::toggle_card_activity_action(id),
         )
         .variant(ButtonVariant::Ghost)
         .icon(IconKind::Activity)

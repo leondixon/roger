@@ -583,8 +583,8 @@ impl<'a, 'c> Card<'a, 'c> {
             .with_test_id("review-title"),
         );
         copy = copy.children(self.domains());
-        if self.task.status == OrchTaskStatus::Testing {
-            copy = copy.child(super::thread::live_iteration_section(self.ctx, self.task));
+        if super::thread::is_card_activity_open(self.ctx, self.task) {
+            copy = copy.child(super::thread::card_activity_section(self.ctx, self.task));
         }
         if self.outcome_pending {
             return copy.child(

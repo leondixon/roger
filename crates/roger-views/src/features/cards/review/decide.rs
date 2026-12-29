@@ -773,8 +773,17 @@ fn leading(card: &Card) -> Element {
         left = left.child(card.act(close));
     }
     let open = |tab| card.open(&card.task.id, tab);
-    let activity = Act::new("review-activity", "Activity", open(InspectorTab::Activity))
-        .icon(IconKind::Activity);
+    let activity_open = super::super::thread::is_card_activity_open(card.ctx, card.task);
+    let activity = Act::new(
+        "review-activity",
+        if activity_open {
+            "Hide activity"
+        } else {
+            "Activity"
+        },
+        super::super::thread::toggle_card_activity_action(&card.task.id),
+    )
+    .icon(IconKind::Activity);
     left = left.child(card.act(activity));
     let artifacts = card.artifact_count();
     if artifacts > 0 {
