@@ -5,6 +5,11 @@ import { fileURLToPath } from "node:url";
 import { chromium, devices, webkit } from "playwright";
 import { PNG } from "pngjs";
 
+const profile = devices["iPhone 14 Pro"];
+if (!profile) throw new Error("Playwright has no iPhone 14 Pro profile");
+// why: Playwright 1.42 WebKit hangs opening a page with isMobile on current macOS; touch, viewport and scale still apply.
+const phone = { ...profile, isMobile: false };
+
 const here = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(here, "../../..");
 const webDir = process.env.ROGER_WEB_DIR || join(root, "target/web");
@@ -45,7 +50,7 @@ const check = (ok, message) => {
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const browser = await engine.launch({ headless: true });
-const context = await browser.newContext({ ...devices["iPhone 15"] });
+const context = await browser.newContext(phone);
 const page = await context.newPage();
 const errors = [];
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -55,7 +60,7 @@ const canvas = page.locator("#roger-canvas");
 const status = async () => (await canvas.getAttribute("data-status")) || "";
 const field = async (name) => Number(((await status()).match(new RegExp(`${name}=(\\d+)`)) || [])[1]);
 
-await page.goto(base);
+await page.goto(`${base}?test-frame`);
 await page.waitForFunction(() => Number(document.querySelector("#roger-canvas")?.dataset.frames) > 0, null, {
   timeout: 30000,
 });
