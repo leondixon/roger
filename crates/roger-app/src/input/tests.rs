@@ -439,8 +439,10 @@ fn send_message_action_card_edits_queues_and_opens_target_thread() {
 
     app.click_test_id("proposal-open-tprop_demo_send_1")
         .unwrap();
+    assert_eq!(app.state().inspector_task_id, None);
+    assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
     assert_eq!(
-        app.state().inspector_task_id.as_deref(),
+        app.state().selected_task_id.as_deref(),
         Some("otask_fruit_3")
     );
 }

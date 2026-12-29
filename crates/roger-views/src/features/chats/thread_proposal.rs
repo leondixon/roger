@@ -5,8 +5,8 @@ use crate::features::routing_badge::{
 };
 use crate::main_view::RenderCtx;
 use roger_core::{
-    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
-    InspectorTab, Role, SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
+    AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, Role,
+    SubmitKey, TextAlign, TextStyle, UiAction, UiCommand,
 };
 use roger_kit::{
     button, divider, label, menu, mono_line, paragraph, text_field, ButtonVariant, FieldProps,
@@ -1025,10 +1025,7 @@ fn started_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
             "Open thread",
             ButtonVariant::Ghost,
             Some(IconKind::ArrowUpRight),
-            UiAction::OpenInspector {
-                task_id: task_id.clone(),
-                tab: InspectorTab::Activity,
-            },
+            UiAction::OpenThreadCard(task_id.clone()),
         ));
     }
 
@@ -1078,10 +1075,7 @@ fn started_send_message_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) 
             "Open thread",
             ButtonVariant::Ghost,
             Some(IconKind::ArrowUpRight),
-            UiAction::OpenInspector {
-                task_id: task_id.clone(),
-                tab: InspectorTab::Activity,
-            },
+            UiAction::OpenThreadCard(task_id.clone()),
         ));
     }
 

@@ -435,7 +435,7 @@ impl<'a, 'c> Card<'a, 'c> {
                     label_str,
                     ButtonVariant::Ghost,
                     None,
-                    self.open(source, InspectorTab::Activity),
+                    UiAction::OpenThreadCard(source.clone()),
                 );
                 items.push(HeadItem::new(
                     chip.with_label(format!("From source thread {name}"))
@@ -1087,7 +1087,7 @@ impl<'a, 'c> Card<'a, 'c> {
                 .picker_link(
                     &format!("review-open-thread-{}", action.id),
                     "Open thread",
-                    self.open(&holder.id, InspectorTab::Activity),
+                    UiAction::OpenThreadCard(holder.id.clone()),
                 )
                 .with_label(format!("Open thread {title}"));
             let note = format!("Being worked on in “{title}”.");

@@ -11,8 +11,8 @@ use crate::logic::threads::thread_status::describe_thread_status;
 use crate::logic::threads::threads_hud::format_thread_age;
 use crate::{AppState, BackendEffect};
 use roger_core::{
-    ApiKeyAction, InspectorTab, PaletteCommand, SearchFilter, SearchTarget, SettingsSection,
-    ShellAction, ShellCommand, UiAction,
+    ApiKeyAction, PaletteCommand, SearchFilter, SearchTarget, SettingsSection, ShellAction,
+    ShellCommand, UiAction,
 };
 use roger_protocol::OrchTask;
 
@@ -173,15 +173,7 @@ impl AppState {
     pub(super) fn choose_search(&mut self, target: SearchTarget) -> Option<BackendEffect> {
         self.features.shell.search = None;
         let command = match target {
-            SearchTarget::Thread(task_id) => {
-                if self.opens_paused_card(&task_id) {
-                    return self.open_thread_card(task_id);
-                }
-                return self.apply_action_inner(UiAction::OpenInspector {
-                    task_id,
-                    tab: InspectorTab::Activity,
-                })
-            }
+            SearchTarget::Thread(task_id) => return self.open_thread_card(task_id),
             SearchTarget::Command(command) => command,
         };
         match command {
