@@ -88,7 +88,7 @@ pub fn resolve_work_type_routing(
         };
         (stored, fallback_slot)
     } else if let Some(entry) = lookup_work_type(raw_wt, &settings.work_type_index_overrides) {
-        (entry.slug, entry.slot)
+        (entry.slug, entry.default_slot)
     } else {
         return Err(format!(
             "Unknown work_type '{raw_wt}': choose a slug from the Work Type Index or pass '{UNCLASSIFIED_WORK_TYPE}' with fallback_slot, suggested_slug, and reason"
@@ -143,7 +143,7 @@ pub fn format_work_type_index_prompt(db: &Database) -> String {
     let mut lines = Vec::new();
     for slot in RoutingSlot::WORKER_SLOTS {
         let slot_entries: Vec<&WorkTypeEntry> =
-            entries.iter().filter(|entry| entry.slot == slot).collect();
+            entries.iter().filter(|entry| entry.default_slot == slot).collect();
         if slot_entries.is_empty() {
             continue;
         }
@@ -401,7 +401,7 @@ pub async fn maybe_propose_index_update_from_feedback(
                 "Routing correction on \"{}\": prefer `{}` (`{}`).",
                 single_line_clean(&feedback.task_title, 100),
                 to_entry.slug,
-                to_entry.slot.as_str()
+                to_entry.default_slot.as_str()
             ),
             String::new(),
             format!("**`{}`**", to_entry.slug),
@@ -437,7 +437,7 @@ pub async fn maybe_propose_index_update_from_feedback(
         let slug = expected_wt.or(actual_wt)?;
         let entry = lookup_work_type(&slug, overrides)?;
         let new_slot = feedback.expected_slot.filter(|s| s.is_worker_slot())?;
-        if new_slot == entry.slot {
+        if new_slot == entry.default_slot {
             return None;
         }
         let summary_lines = [
@@ -448,7 +448,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             ),
             String::new(),
             format!("**`{}`**", entry.slug),
-            format!("- Old slot: `{}`", entry.slot.as_str()),
+            format!("- Old slot: `{}`", entry.default_slot.as_str()),
             format!("- New slot: `{}`", new_slot.as_str()),
         ];
         let proposal = FeedbackIndexProposal {
@@ -465,7 +465,7 @@ pub async fn maybe_propose_index_update_from_feedback(
             format!(
                 "Review proposed usual slot change for `{}` ({} -> {}).",
                 entry.slug,
-                entry.slot.as_str(),
+                entry.default_slot.as_str(),
                 new_slot.as_str()
             ),
             summary_lines.join("\n"),
@@ -622,11 +622,11 @@ fn closest_existing_work_types(
     let nearby = adjacent_slots(fallback_slot);
     let mut scored: Vec<(usize, usize, WorkTypeEntry)> = entries
         .iter()
-        .filter(|entry| nearby.contains(&entry.slot))
+        .filter(|entry| nearby.contains(&entry.default_slot))
         .map(|entry| {
             let entry_tokens = tokenize(&format!("{} {}", entry.slug, entry.description));
             let overlap = query_tokens.intersection(&entry_tokens).count();
-            let same_slot = usize::from(entry.slot == fallback_slot);
+            let same_slot = usize::from(entry.default_slot == fallback_slot);
             (overlap, same_slot, entry.clone())
         })
         .collect();
@@ -740,7 +740,7 @@ pub async fn maybe_spawn_evolution_thread(
             label: format!("Sharpen `{}` description", neighbor.slug),
             description: Some(format!(
                 "Currently ({}): {}",
-                neighbor.slot.as_str(),
+                neighbor.default_slot.as_str(),
                 neighbor.description
             )),
             recommended: idx == 0,
@@ -1034,7 +1034,8 @@ pub fn handle_evolution_decision_resolved(
         overrides.added.retain(|entry| normalize_work_type_slug(&entry.slug) != slug);
         overrides.added.push(WorkTypeEntry {
             slug: slug.clone(),
-            slot,
+            default_slot: slot,
+            allowed_slots: RoutingSlot::default_custom_allowed_slots(slot),
             description: description.clone(),
             builtin: false,
         });

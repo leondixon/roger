@@ -742,7 +742,7 @@ fn all_43_builtin_work_types_match_exact_spec_table() {
     for (slug, slot) in expected {
         let entry = lookup_work_type(slug, &WorkTypeIndexOverrides::default())
             .unwrap_or_else(|| panic!("missing builtin work_type {slug}"));
-        assert_eq!(entry.slot, slot, "wrong slot for {slug}");
+        assert_eq!(entry.default_slot, slot, "wrong slot for {slug}");
         assert!(entry.builtin, "{slug} must be marked builtin");
     }
 }
@@ -1103,7 +1103,7 @@ async fn unclassified_routing_and_evolution_decision_lifecycle() {
     let s_after_add = state.db.get_settings().unwrap();
     let added_entry = lookup_work_type("billing_audit", &s_after_add.work_type_index_overrides)
         .expect("billing_audit should now exist in overrides");
-    assert_eq!(added_entry.slot, RoutingSlot::Hard);
+    assert_eq!(added_entry.default_slot, RoutingSlot::Hard);
     assert!(!added_entry.builtin);
     assert_eq!(
         added_entry.description,
@@ -1631,7 +1631,7 @@ async fn routing_feedback_index_proposal_lifecycle_apply_rewrite_dismiss_slot_an
     assert_eq!(
         lookup_work_type("small_fix", &s_slot.work_type_index_overrides)
             .unwrap()
-            .slot,
+            .default_slot,
         RoutingSlot::Medium
     );
 

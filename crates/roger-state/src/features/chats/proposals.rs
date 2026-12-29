@@ -290,6 +290,7 @@ impl AppState {
                 prompt: (!prompt.is_empty()).then_some(prompt),
                 project_id: None,
                 work_type: None,
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 blocked_by: None,
@@ -315,6 +316,7 @@ impl AppState {
                 prompt: (!prompt.is_empty()).then_some(prompt),
                 project_id: Some(project_id),
                 work_type: (!work_type.is_empty()).then_some(work_type),
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: Some(requested_node_id),
                 blocked_by: None,
@@ -590,7 +592,8 @@ mod tests {
         custom_settings.work_type_index_overrides = WorkTypeIndexOverrides {
             added: vec![WorkTypeEntry {
                 slug: "custom_hard_job".to_string(),
-                slot: RoutingSlot::Hard,
+                default_slot: RoutingSlot::Hard,
+                allowed_slots: vec![],
                 description: "Custom hard work".to_string(),
                 builtin: false,
             }],

@@ -50,6 +50,7 @@ fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
         prompt: r.get(6)?,
         project_id: r.get(7)?,
         work_type: r.get(8)?,
+        routing_slot: None,
         work_key: r.get(9)?,
         requested_node_id: r.get(10)?,
         target_task_id: r.get(11)?,

@@ -475,6 +475,8 @@ pub struct OrchRoutingFeedback {
     #[serde(default)]
     pub actual_slot: Option<RoutingSlot>,
     #[serde(default)]
+    pub actual_base_slot: Option<RoutingSlot>,
+    #[serde(default)]
     pub actual_work_type: Option<String>,
     #[serde(default)]
     pub expected_agent_id: Option<String>,

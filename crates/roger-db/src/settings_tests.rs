@@ -130,35 +130,47 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
     slot_overrides.insert("dispatch_bad".to_string(), RoutingSlot::Dispatch);
     slot_overrides.insert("  ".to_string(), RoutingSlot::Hard);
 
+    let mut allowed_overrides = BTreeMap::new();
+    allowed_overrides.insert(
+        " Feature-Spec ".to_string(),
+        vec![RoutingSlot::Easy, RoutingSlot::Dispatch, RoutingSlot::Hardest],
+    );
+    allowed_overrides.insert("only_dispatch".to_string(), vec![RoutingSlot::Dispatch]);
+
     let overrides = WorkTypeIndexOverrides {
         added: vec![
             WorkTypeEntry {
                 slug: " My Custom-Type! ".to_string(),
-                slot: RoutingSlot::Hard,
+                default_slot: RoutingSlot::Hard,
+                allowed_slots: vec![],
                 description: " Custom work description ".to_string(),
                 builtin: true,
             },
             WorkTypeEntry {
                 slug: "my_custom_type".to_string(),
-                slot: RoutingSlot::Easy,
+                default_slot: RoutingSlot::Easy,
+                allowed_slots: vec![],
                 description: "Duplicate ignored".to_string(),
                 builtin: false,
             },
             WorkTypeEntry {
                 slug: "dispatch_not_allowed".to_string(),
-                slot: RoutingSlot::Dispatch,
+                default_slot: RoutingSlot::Dispatch,
+                allowed_slots: vec![],
                 description: "Must be dropped".to_string(),
                 builtin: false,
             },
             WorkTypeEntry {
                 slug: "   ".to_string(),
-                slot: RoutingSlot::Easy,
+                default_slot: RoutingSlot::Easy,
+                allowed_slots: vec![],
                 description: "Empty slug".to_string(),
                 builtin: false,
             },
         ],
         description_overrides,
         slot_overrides,
+        allowed_overrides,
         dismissed_slugs,
     };
 
@@ -178,7 +190,8 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
         saved.added,
         vec![WorkTypeEntry {
             slug: "my_custom_type".to_string(),
-            slot: RoutingSlot::Hard,
+            default_slot: RoutingSlot::Hard,
+            allowed_slots: vec![RoutingSlot::Medium, RoutingSlot::Hard, RoutingSlot::Hardest],
             description: "Custom work description".to_string(),
             builtin: false,
         }]
@@ -190,6 +203,11 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
     );
     assert_eq!(saved.slot_overrides.len(), 1);
     assert_eq!(saved.slot_overrides.get("small_fix"), Some(&RoutingSlot::Medium));
+    assert_eq!(saved.allowed_overrides.len(), 1);
+    assert_eq!(
+        saved.allowed_overrides.get("feature_spec"),
+        Some(&vec![RoutingSlot::Easy, RoutingSlot::Hardest])
+    );
     assert_eq!(saved.dismissed_slugs.len(), 1);
     assert_eq!(
         saved.dismissed_slugs.get("old_slug").map(String::as_str),

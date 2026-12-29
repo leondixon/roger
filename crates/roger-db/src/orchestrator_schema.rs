@@ -310,6 +310,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             prompt TEXT NOT NULL,
             project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
             work_type TEXT NOT NULL DEFAULT 'bounded_feature',
+            routing_slot TEXT,
             work_key TEXT,
             requested_node_id TEXT,
             target_task_id TEXT REFERENCES orch_tasks(id) ON DELETE SET NULL,
@@ -366,6 +367,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             actual_tier TEXT,
             actual_task_class TEXT,
             actual_slot TEXT,
+            actual_base_slot TEXT,
             actual_work_type TEXT,
             expected_agent_id TEXT,
             expected_model TEXT,
@@ -569,6 +571,7 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("read orch_routing_feedback columns: {e}"))?;
     for column in [
         "actual_slot",
+        "actual_base_slot",
         "actual_work_type",
         "expected_slot",
         "expected_work_type",
@@ -896,6 +899,10 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         (
             "blocked_by_json",
             "ALTER TABLE orch_thread_proposals ADD COLUMN blocked_by_json TEXT",
+        ),
+        (
+            "routing_slot",
+            "ALTER TABLE orch_thread_proposals ADD COLUMN routing_slot TEXT",
         ),
     ] {
         if !prop_cols.iter().any(|c| c == col) {

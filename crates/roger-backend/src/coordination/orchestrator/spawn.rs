@@ -90,6 +90,8 @@ pub struct SpawnTaskRequest {
     pub work_type: Option<String>,
     pub one_way_door: bool,
     pub routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
+    pub slot_requested_by_user: bool,
     pub fallback_slot: Option<RoutingSlot>,
     pub suggested_slug: Option<String>,
     pub unclassified_reason: Option<String>,
@@ -123,6 +125,7 @@ impl Default for SpawnTaskRequest {
             work_type: None,
             one_way_door: false,
             routing_slot: None,
+            slot_requested_by_user: false,
             fallback_slot: None,
             suggested_slug: None,
             unclassified_reason: None,

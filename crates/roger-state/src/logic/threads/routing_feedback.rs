@@ -221,7 +221,7 @@ pub fn preview_work_type_routing(
     let resolved_work_type = entry
         .as_ref()
         .map_or_else(|| work_type.trim().to_string(), |e| e.slug.clone());
-    let slot = entry.map_or(RoutingSlot::Medium, |e| e.slot);
+    let slot = entry.map_or(RoutingSlot::Medium, |e| e.default_slot);
     let default_settings = AppSettings::default();
     let active_settings = settings.unwrap_or(&default_settings);
     let options = resolve_configured_tier_options(active_settings, provider_models);

@@ -345,7 +345,7 @@ impl AppState {
                         .settings
                         .as_ref()
                         .map_or(&default_overrides, |s| &s.work_type_index_overrides);
-                    lookup_work_type(slug, overrides).map(|entry| entry.slot)
+                    lookup_work_type(slug, overrides).map(|entry| entry.default_slot)
                 });
                 if let Some(flag) = &mut self.features.dock.flag {
                     flag.expected_work_type = normalized;

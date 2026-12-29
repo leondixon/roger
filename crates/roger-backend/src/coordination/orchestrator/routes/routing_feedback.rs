@@ -66,7 +66,7 @@ pub(super) async fn api_create_task_routing_feedback(
     let settings = state.db.get_settings().unwrap_or_default();
     let work_type_default_slot = if let Some(ref wt) = normalized_expected_work_type {
         match lookup_work_type(wt, &settings.work_type_index_overrides) {
-            Some(entry) => Some(entry.slot),
+            Some(entry) => Some(entry.default_slot),
             None => {
                 return err_resp(
                     StatusCode::BAD_REQUEST,

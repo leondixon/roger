@@ -1,5 +1,5 @@
 use crate::common::double_option;
-use crate::OrchTask;
+use crate::{OrchTask, RoutingSlot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -85,6 +85,8 @@ pub struct OrchThreadProposal {
     #[serde(default)]
     pub work_type: String,
     #[serde(default)]
+    pub routing_slot: Option<RoutingSlot>,
+    #[serde(default)]
     pub work_key: Option<String>,
     #[serde(default)]
     pub requested_node_id: Option<String>,
@@ -120,6 +122,12 @@ pub struct PatchThreadProposalBody {
     pub project_id: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_type: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub routing_slot: Option<Option<RoutingSlot>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

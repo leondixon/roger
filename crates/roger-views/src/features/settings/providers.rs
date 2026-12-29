@@ -557,7 +557,10 @@ fn work_type_index(view: &View<'_>) -> Element {
     for slot in roger_protocol::RoutingSlot::WORKER_SLOTS {
         let (slot_fg, slot_bg_tint) =
             crate::features::routing_badge::slot_chip_colors(slot, tokens);
-        let slot_entries: Vec<_> = entries.iter().filter(|entry| entry.slot == slot).collect();
+        let slot_entries: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.default_slot == slot)
+            .collect();
         let mut slug_wrap = Element::row(Role::Region).with_style(
             LayoutStyle::row()
                 .grow(1.0)
@@ -569,7 +572,11 @@ fn work_type_index(view: &View<'_>) -> Element {
         );
         for entry in slot_entries {
             let color =
-                crate::features::routing_badge::work_type_color(&entry.slug, Some(entry.slot), tokens);
+                crate::features::routing_badge::work_type_color(
+                    &entry.slug,
+                    Some(entry.default_slot),
+                    tokens,
+                );
             let display = if entry.builtin {
                 entry.slug.clone()
             } else {

@@ -578,7 +578,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         ))
         .with_radius(tokens.radius_sm);
     if let Some(slug) = selected_wt {
-        let wt_slot = selected_wt_entry.as_ref().map(|e| e.slot);
+        let wt_slot = selected_wt_entry.as_ref().map(|e| e.default_slot);
         wt_btn = wt_btn.child(mono_line(
             slug,
             11.0,

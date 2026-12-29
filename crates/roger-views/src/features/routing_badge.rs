@@ -218,7 +218,7 @@ pub fn work_type_menu_popover(
             let active = ctx.is_hovered(&item_id) || ctx.is_focused(&item_id);
             let mut row = Element::row(Role::MenuItem)
                 .with_test_id(item_id)
-                .with_label(format!("{} ({})", entry.slug, entry.slot.as_str()))
+                .with_label(format!("{} ({})", entry.slug, entry.default_slot.as_str()))
                 .with_checked(Some(selected))
                 .with_action(on_pick(entry.slug.clone()))
                 .with_focusable(true)
@@ -249,13 +249,13 @@ pub fn work_type_menu_popover(
                 ))
                 .child(work_type_text(
                     &entry.slug,
-                    Some(entry.slot),
+                    Some(entry.default_slot),
                     tokens,
                     11.0,
                     true,
                 ))
                 .child(spacer())
-                .child(slot_chip(entry.slot, tokens, BadgeSize::Compact));
+                .child(slot_chip(entry.default_slot, tokens, BadgeSize::Compact));
             list = list.child(row);
         }
         Element::column(Role::Region)
