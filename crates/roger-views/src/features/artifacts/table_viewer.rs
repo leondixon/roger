@@ -21,9 +21,11 @@ fn bar() -> Element {
     Element::row(Role::Region).with_style(
         LayoutStyle::row()
             .w_full()
+            .min_w(0.0)
             .min_h(36.0)
             .shrink(0.0)
             .px(12.0)
+            .py(4.0)
             .gap(8.0)
             .align(Align::Center),
     )
@@ -57,6 +59,8 @@ pub fn build_table(ctx: &RenderCtx<'_>, name: &str, table: &CsvTable) -> Element
         .with_style(
             LayoutStyle::row()
                 .w(220.0)
+                .max_w_full()
+                .min_w(0.0)
                 .h(28.0)
                 .shrink(0.0)
                 .px(8.0)
@@ -80,6 +84,7 @@ pub fn build_table(ctx: &RenderCtx<'_>, name: &str, table: &CsvTable) -> Element
             .with_test_id("file-csv-count")
             .with_label(count),
     );
+    controls.style = controls.style.wrapping().min_w(0.0);
     if files.sort.is_some() {
         controls = controls.child(
             small_button(

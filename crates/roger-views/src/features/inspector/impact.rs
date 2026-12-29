@@ -7,7 +7,10 @@ use roger_core::{
     ImpactAction, InspectorTab, PaintCommand, Point, Rect, Role, ScrollAxis, Stroke, TextAlign,
     TextStyle, ThemeMode, UiAction, VectorPath,
 };
-use roger_kit::{badge, label, pannable, scroll_area, scroll_axis, ButtonVariant, Tone};
+use roger_kit::{
+    badge, label, pannable, scroll_area, scroll_axis, split_wrapping_row, wrapping_row,
+    ButtonVariant, Tone,
+};
 use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle};
 use roger_protocol::{
     GitDiffFile, OrchTask, ProjectCommand, ProjectRepoIndex, RepoDomainNode, ReviewCommand,
@@ -311,37 +314,24 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             )
             .ellipsis(),
         );
-    let mut row = Element::row(Role::Region)
-        .with_test_id("impact-summary")
-        .with_label(format!(
-            "{summary} +{} -{}",
-            impact.total_additions, impact.total_deletions
-        ))
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .shrink(0.0)
-                .padding(Edges::xy(11.0, 7.0))
-                .gap(8.0)
-                .align(Align::Center),
-        )
-        .with_background(tokens.bg_elevated)
-        .with_border(Border::new(1.0, accent.with_alpha(0.36)))
-        .with_radius(tokens.radius_md)
+    let mut left = wrapping_row(6.0)
         .child(mode_badge)
         .child(branch_chip)
-        .child(Element::text(
-            summary,
-            TextStyle {
-                font: FontKind::Mono,
-                size: tokens.size_xs,
-                weight: FontWeight::Regular,
-                line_height: 1.3,
-                color: tokens.text_secondary,
-                align: TextAlign::Left,
-                wrap: false,
-            },
-        ))
+        .child(
+            Element::text(
+                summary.clone(),
+                TextStyle {
+                    font: FontKind::Mono,
+                    size: tokens.size_xs,
+                    weight: FontWeight::Regular,
+                    line_height: 1.3,
+                    color: tokens.text_secondary,
+                    align: TextAlign::Left,
+                    wrap: false,
+                },
+            )
+            .ellipsis(),
+        )
         .children(delta(
             ctx,
             impact.total_additions,
@@ -349,7 +339,7 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             tokens.size_xs,
         ));
     if !impact.unmapped_files.is_empty() {
-        row = row.child(
+        left = left.child(
             small_button(
                 ctx,
                 "impact-unmapped",
@@ -366,8 +356,7 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             .with_tooltip("Files outside indexed domain globs — click to open in Diff"),
         );
     }
-    let bar = row
-        .child(roger_kit::spacer())
+    let right = wrapping_row(6.0)
         .child(
             mini_btn(
                 ctx,
@@ -379,6 +368,18 @@ fn strip(ctx: &RenderCtx<'_>, task: &OrchTask, map: &ImpactMap) -> Element {
             .with_tooltip("Bring the changed domains into view"),
         )
         .child(open_diff(ctx, "impact-open-diff"));
+    let mut bar = split_wrapping_row(8.0)
+        .with_test_id("impact-summary")
+        .with_label(format!(
+            "{summary} +{} -{}",
+            impact.total_additions, impact.total_deletions
+        ))
+        .with_background(tokens.bg_elevated)
+        .with_border(Border::new(1.0, accent.with_alpha(0.36)))
+        .with_radius(tokens.radius_md)
+        .child(left)
+        .child(right);
+    bar.style = bar.style.shrink(0.0).padding(Edges::xy(11.0, 7.0));
     Element::column(Role::Region)
         .with_style(
             LayoutStyle::column()
@@ -1162,7 +1163,7 @@ fn details(
     let touched = map.impact.domain(&domain.id);
     let chosen = ctx.state.features.impact.submodule.as_deref();
     let chosen = touched.zip(chosen).and_then(|(d, id)| d.submodule(id));
-    let mut kicker = roger_kit::hstack(6.0)
+    let mut kicker = wrapping_row(6.0)
         .child(badge(index.repo_name.clone(), Tone::Muted, tokens))
         .child(badge(layer(&domain.layer).to_string(), Tone::Muted, tokens));
     if let Some(touched) = touched {
@@ -1179,19 +1180,30 @@ fn details(
     let mut body = Element::column(Role::Region).with_style(
         LayoutStyle::column()
             .w_full()
+            .min_w(0.0)
             .shrink(0.0)
             .px(14.0)
             .py(12.0)
             .gap(10.0),
     );
     body = body.child(kicker).child(
-        roger_kit::hstack(8.0)
-            .child(label(
-                domain.label.clone(),
-                tokens.size_base,
-                FontWeight::SemiBold,
-                tokens.text_strong,
-            ))
+        Element::row(Role::Region)
+            .with_style(
+                LayoutStyle::row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .align(Align::Center),
+            )
+            .child(
+                label(
+                    domain.label.clone(),
+                    tokens.size_base,
+                    FontWeight::SemiBold,
+                    tokens.text_strong,
+                )
+                .ellipsis(),
+            )
             .child(roger_kit::spacer())
             .child(close),
     );
@@ -1228,12 +1240,15 @@ fn details(
                     ImpactAction::Submodule(None).into(),
                 );
                 body = body.child(
-                    roger_kit::hstack(8.0)
-                        .child(text_line(
-                            format!("Sub-domain: {}", sub.label),
-                            tokens.size_xs,
-                            tokens.text_secondary,
-                        ))
+                    split_wrapping_row(6.0)
+                        .child(
+                            text_line(
+                                format!("Sub-domain: {}", sub.label),
+                                tokens.size_xs,
+                                tokens.text_secondary,
+                            )
+                            .ellipsis(),
+                        )
                         .child(all),
                 );
             }
@@ -1249,21 +1264,19 @@ fn details(
                     || domain.label.clone(),
                     |sub| format!("{} · {}", domain.label, sub.label),
                 );
-                body = body.child(
-                    roger_kit::hstack(0.0).child(small_button(
-                        ctx,
-                        "impact-filter-diff",
-                        format!("Filter Diff to {scope} ({})", changes.files.len()),
-                        ButtonVariant::Secondary,
-                        Some(IconKind::GitCompare),
-                        DiffAction::Filter {
-                            task_id: task.id.clone(),
-                            paths: paths_of(&changes.files),
-                            label: scope,
-                        }
-                        .into(),
-                    )),
-                );
+                body = body.child(wrapping_row(6.0).child(small_button(
+                    ctx,
+                    "impact-filter-diff",
+                    format!("Filter Diff to {scope} ({})", changes.files.len()),
+                    ButtonVariant::Secondary,
+                    Some(IconKind::GitCompare),
+                    DiffAction::Filter {
+                        task_id: task.id.clone(),
+                        paths: paths_of(&changes.files),
+                        label: scope,
+                    }
+                    .into(),
+                )));
             }
             if !touched.submodules.is_empty() {
                 body = body.child(heading(ctx, "Affected Sub-modules"));
@@ -1272,7 +1285,7 @@ fn details(
                     let next = (!active).then(|| sub.id.clone());
                     let mark = if sub.emerging { "+ " } else { "" };
                     body = body.child(
-                        roger_kit::hstack(0.0).child(
+                        wrapping_row(6.0).child(
                             small_button(
                                 ctx,
                                 &format!("impact-sub-{}", sub.id),
@@ -1327,7 +1340,7 @@ fn details(
         ],
     ));
     for glob in domain.globs.iter().take(3) {
-        body = body.child(text_line(glob.clone(), tokens.size_xs, tokens.text_muted));
+        body = body.child(text_line(glob.clone(), tokens.size_xs, tokens.text_muted).ellipsis());
     }
     let connected: Vec<&RepoDomainNode> = index
         .edges
@@ -1342,7 +1355,7 @@ fn details(
     if !connected.is_empty() {
         body = body.child(heading(ctx, "Connected Domains"));
         for other in connected {
-            body = body.child(roger_kit::hstack(0.0).child(small_button(
+            body = body.child(wrapping_row(6.0).child(small_button(
                 ctx,
                 &format!("impact-connected-{}", other.id),
                 other.label.clone(),
@@ -1388,9 +1401,9 @@ fn file_row(ctx: &RenderCtx<'_>, task: &OrchTask, file: &GitDiffFile) -> Element
     let id = format!("impact-file-{}", file.path);
     let mut words = Element::column(Role::Region)
         .with_style(LayoutStyle::column().grow(1.0).min_w(0.0))
-        .child(text_line(name, tokens.size_sm, tokens.text_primary));
+        .child(text_line(name, tokens.size_sm, tokens.text_primary).ellipsis());
     if !folder.is_empty() {
-        words = words.child(text_line(folder, tokens.size_xs, tokens.text_muted));
+        words = words.child(text_line(folder, tokens.size_xs, tokens.text_muted).ellipsis());
     }
     let mut row = Element::row(Role::Button)
         .with_test_id(id.clone())
@@ -1399,6 +1412,7 @@ fn file_row(ctx: &RenderCtx<'_>, task: &OrchTask, file: &GitDiffFile) -> Element
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .shrink(0.0)
                 .px(6.0)
                 .py(3.0)
@@ -1420,11 +1434,17 @@ fn file_row(ctx: &RenderCtx<'_>, task: &OrchTask, file: &GitDiffFile) -> Element
         .child(words);
     if file.additions > 0 {
         let added = format!("+{}", file.additions);
-        row = row.child(text_line(added, tokens.size_xs, tokens.success));
+        row = row.child(
+            text_line(added, tokens.size_xs, tokens.success)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     if file.deletions > 0 {
         let removed = format!("-{}", file.deletions);
-        row = row.child(text_line(removed, tokens.size_xs, tokens.danger));
+        row = row.child(
+            text_line(removed, tokens.size_xs, tokens.danger)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     if ctx.is_hovered(&id) {
         row = row.with_background(tokens.bg_surface_hover);

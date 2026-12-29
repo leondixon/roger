@@ -7,7 +7,9 @@ use roger_core::{
     Border, Color, CursorKind, Edges, FontKind, FontWeight, IconKind, InspectorAction,
     InspectorTab, Role, Shadow, SubmitKey, TextAlign, TextStyle, ThemeMode, UiAction,
 };
-use roger_kit::{badge, label, paragraph, scroll_area, ButtonVariant, Tone};
+use roger_kit::{
+    badge, label, paragraph, scroll_area, split_wrapping_row, wrapping_row, ButtonVariant, Tone,
+};
 use roger_layout::{Align, Element, ElementKind, Justify, LayoutStyle};
 use roger_protocol::{Attachment, OrchQueuedMessage, OrchTask, OrchTaskStatus};
 use roger_state::features::inspector::{queued_edit_draft, QUEUED_EDIT_FIELD};
@@ -300,25 +302,30 @@ fn queued_tray(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
         task.status,
         OrchTaskStatus::Running | OrchTaskStatus::Shipping
     );
-    let mut head = Element::row(Role::Region)
+    let mut left = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
-                .w_full()
-                .min_h(22.0)
                 .gap(6.0)
-                .align(Align::Center),
+                .align(Align::Center)
+                .min_w(0.0)
+                .max_w_full()
+                .shrink(1.0),
         )
         .child(Element::icon(IconKind::Clock, tokens.text_muted, 12.0))
-        .child(label(
-            header,
-            tokens.size_xs,
-            FontWeight::Medium,
-            tokens.text_muted,
-        ));
+        .child(
+            label(
+                header,
+                tokens.size_xs,
+                FontWeight::Medium,
+                tokens.text_muted,
+            )
+            .ellipsis(),
+        );
     if messages.len() > 1 {
-        head = head.child(badge(messages.len().to_string(), Tone::Muted, tokens));
+        left = left.child(badge(messages.len().to_string(), Tone::Muted, tokens));
     }
-    head = head.child(roger_kit::spacer());
+    let mut head = split_wrapping_row(6.0).child(left);
+    head.style = head.style.min_h(22.0);
     if parked {
         head = head.child(xs_button(
             ctx,
@@ -410,16 +417,14 @@ fn queued_row(ctx: &RenderCtx<'_>, task: &OrchTask, message: &OrchQueuedMessage)
         });
         words = words.child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(5.0))
+                .with_style(LayoutStyle::row().w_full().gap(5.0).wrapping().min_w(0.0))
                 .children(chips),
         );
     }
     for file in files {
-        words = words.child(text_line(
-            file.original_name,
-            tokens.size_xs,
-            tokens.text_muted,
-        ));
+        words = words.child(
+            text_line(file.original_name, tokens.size_xs, tokens.text_muted).ellipsis(),
+        );
     }
     let actions = Element::row(Role::Region)
         .with_style(LayoutStyle::row().gap(2.0).align(Align::Center).shrink(0.0))
@@ -500,32 +505,36 @@ fn queued_editor(ctx: &RenderCtx<'_>, task: &OrchTask, message_id: &str) -> Elem
         .on_escape(InspectorAction::CancelQueuedEdit.into())
         .child(composer_el)
         .child(
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
-                .child(text_line(
-                    "Enter to save · Shift+Enter for newline · Esc to cancel",
-                    tokens.size_2xs,
-                    tokens.text_muted,
-                ))
-                .child(roger_kit::spacer())
-                .child(xs_button(
-                    ctx,
-                    "inspector-queued-cancel",
-                    "Cancel",
-                    ButtonVariant::Ghost,
-                    None,
-                    InspectorAction::CancelQueuedEdit.into(),
-                ))
+            split_wrapping_row(6.0)
                 .child(
-                    xs_button(
-                        ctx,
-                        "inspector-queued-save",
-                        "Save",
-                        ButtonVariant::Primary,
-                        None,
-                        save,
+                    text_line(
+                        "Enter to save · Shift+Enter for newline · Esc to cancel",
+                        tokens.size_2xs,
+                        tokens.text_muted,
                     )
-                    .with_disabled(!can_save),
+                    .ellipsis(),
+                )
+                .child(
+                    wrapping_row(5.0)
+                        .child(xs_button(
+                            ctx,
+                            "inspector-queued-cancel",
+                            "Cancel",
+                            ButtonVariant::Ghost,
+                            None,
+                            InspectorAction::CancelQueuedEdit.into(),
+                        ))
+                        .child(
+                            xs_button(
+                                ctx,
+                                "inspector-queued-save",
+                                "Save",
+                                ButtonVariant::Primary,
+                                None,
+                                save,
+                            )
+                            .with_disabled(!can_save),
+                        ),
                 ),
         )
 }

@@ -9,7 +9,7 @@ use roger_core::{
 use roger_kit::rich::MarkdownView;
 use roger_kit::{
     divider, label, mono_line, paragraph, preview_enter, quiet_scroll_area, spacer, tone_colors,
-    Tone,
+    wrapping_row, Tone,
 };
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayerSpec, LayoutStyle, Placement, Side};
 use roger_protocol::{AttachedContextItem, Attachment, OrchTaskStatus, StatusRefTone};
@@ -34,37 +34,12 @@ fn blend(base: Color, top: Color, alpha: f32) -> Color {
 }
 
 fn chip_strip(name: &str, items: Vec<(Element, f32)>) -> Element {
-    const MAX_ROW_WIDTH: f32 = 540.0;
-    let mut rows: Vec<Vec<Element>> = Vec::new();
-    let mut current: Vec<Element> = Vec::new();
-    let mut row_w = 0.0_f32;
-    for (el, est_w) in items {
-        let gap = if current.is_empty() { 0.0 } else { 6.0 };
-        if !current.is_empty() && row_w + gap + est_w > MAX_ROW_WIDTH {
-            rows.push(std::mem::take(&mut current));
-            row_w = 0.0;
-        }
-        row_w += if current.is_empty() { est_w } else { 6.0 + est_w };
-        current.push(el);
-    }
-    if !current.is_empty() {
-        rows.push(current);
-    }
-    if rows.len() == 1 {
-        let row = rows.pop().unwrap_or_default();
-        return Element::row(Role::List)
-            .with_label(name)
-            .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-            .children(row);
-    }
-    Element::column(Role::List)
+    let mut row = wrapping_row(6.0)
+        .with_role(Role::List)
         .with_label(name)
-        .with_style(LayoutStyle::column().w_full().gap(6.0))
-        .children(rows.into_iter().map(|row| {
-            Element::row(Role::Region)
-                .with_style(LayoutStyle::row().w_full().gap(6.0).align(Align::Center))
-                .children(row)
-        }))
+        .children(items.into_iter().map(|(el, _)| el));
+    row.style = row.style.w_full();
+    row
 }
 
 fn chip_remove_button(
@@ -360,7 +335,8 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
                         .gap(4.0)
                         .align(Align::Center)
                         .min_w(0.0)
-                        .shrink(0.0),
+                        .max_w_full()
+                        .shrink(1.0),
                 )
                 .child(Element::icon(IconKind::FolderGit2, tokens.text_secondary, 11.0))
                 .child(label(name.as_str(), 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
@@ -526,8 +502,7 @@ fn thread_preview(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem)
 fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextItem) -> Element {
     let tokens = ctx.tokens;
     let issue = preview_from_context_item(item);
-    let mut meta = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().w_full().gap(5.0).align(Align::Center))
+    let mut meta = wrapping_row(6.0)
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().gap(4.0).align(Align::Center).shrink(0.0))
@@ -545,6 +520,7 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
                     },
                 )),
         );
+    meta.style = meta.style.w_full();
     if !issue.status.is_empty() {
         let status = linear_ticket_status(issue.status_type.as_deref(), &issue.status);
         let color = status_color(status, tokens);
@@ -569,7 +545,9 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
                 )),
         );
         if let Some(original) = original_status_name(status, &issue.status) {
-            meta = meta.child(label(original, 11.0, FontWeight::Regular, tokens.text_muted));
+            meta = meta.child(
+                label(original, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis(),
+            );
         }
     }
     if !issue.priority.is_empty() {
@@ -638,17 +616,18 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
     let url = issue.url.clone().filter(|u| !u.is_empty());
     let has_footer = !issue.assignee.is_empty() || !visible_labels.is_empty() || url.is_some();
     if has_footer {
-        let mut foot = Element::row(Role::Region).with_style(
-            LayoutStyle::row()
-                .w_full()
-                .padding(Edges::new(4.0, 0.0, 0.0, 0.0))
-                .gap(6.0)
-                .align(Align::Center),
-        );
+        let mut foot = wrapping_row(6.0);
+        foot.style = foot.style.w_full().padding(Edges::new(4.0, 0.0, 0.0, 0.0));
         if !issue.assignee.is_empty() {
             foot = foot.child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).min_w(0.0))
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(3.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
                     .child(Element::icon(IconKind::User, tokens.text_muted, 10.0))
                     .child(label(&issue.assignee, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis()),
             );
@@ -656,7 +635,13 @@ fn issue_preview_card(ctx: &RenderCtx<'_>, anchor: &str, item: &AttachedContextI
         for name in visible_labels {
             foot = foot.child(
                 Element::row(Role::Region)
-                    .with_style(LayoutStyle::row().gap(3.0).align(Align::Center).min_w(0.0))
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(3.0)
+                            .align(Align::Center)
+                            .min_w(0.0)
+                            .max_w_full(),
+                    )
                     .child(Element::icon(IconKind::Tag, tokens.text_muted, 10.0))
                     .child(label(name, 11.0, FontWeight::Regular, tokens.text_muted).ellipsis()),
             );

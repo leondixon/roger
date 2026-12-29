@@ -261,7 +261,8 @@ fn skills_menu(
                 if let Some(argument) = skill.argument_hint.as_deref() {
                     top = top.child(
                         label(argument, 11.5, FontWeight::Regular, tokens.text_muted)
-                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                            .ellipsis(),
                     );
                 } else {
                     top = top.child(spacer());
@@ -284,18 +285,23 @@ fn skills_menu(
                     .with_style(
                         LayoutStyle::column()
                             .w_full()
+                            .min_w(0.0)
                             .padding(Edges::xy(10.0, 7.0))
                             .gap(2.0)
-                            .shrink(0.0),
+                            .shrink(0.0)
+                            .clip(),
                     )
                     .child(top);
                 if !skill.description.is_empty() {
-                    row = row.child(label(
-                        &skill.description,
-                        12.0,
-                        FontWeight::Regular,
-                        tokens.text_secondary,
-                    ));
+                    row = row.child(
+                        label(
+                            &skill.description,
+                            12.0,
+                            FontWeight::Regular,
+                            tokens.text_secondary,
+                        )
+                        .ellipsis(),
+                    );
                 }
                 if active {
                     row = row.with_background(tokens.bg_surface_hover);
@@ -646,7 +652,8 @@ fn linear_menu(
                             .gap(7.0)
                             .align(Align::Center)
                             .min_w(0.0)
-                            .shrink(0.0),
+                            .shrink(0.0)
+                            .clip(),
                     )
                     .child(Element::text(
                         issue.code,
@@ -662,7 +669,8 @@ fn linear_menu(
                     ))
                     .child(
                         label(issue.title, 12.5, FontWeight::Regular, tokens.text_primary)
-                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0)),
+                            .with_style(LayoutStyle::default().grow(1.0).min_w(0.0))
+                            .ellipsis(),
                     );
                 if !issue.status.is_empty() {
                     row = row.child(badge(issue.status, Tone::Muted, tokens));
