@@ -1,0 +1,36 @@
+selector = "cargo"
+timeout_minutes = 45
+
+[[prepare]]
+run = "cargo build -p roger-backend --bins"
+when_crate = "roger-backend"
+
+# why: a roger-workspace test reads this file.
+[[paths]]
+match = [".agents/roger/merge-gate.toml"]
+crates = ["roger-workspace"]
+
+# why: the app runs this script during a dev reload.
+[[paths]]
+match = ["scripts/build-linux-backend.sh"]
+crates = ["roger-app"]
+
+[[paths]]
+match = ["tokens/**"]
+crates = ["roger-tokens"]
+
+[[paths]]
+match = [
+    "docs/**",
+    "*.md",
+    ".agents/**",
+    ".claude/**",
+    ".github/**",
+    "packaging/**",
+    "public/**",
+    "scripts/**",
+    "LICENSE",
+    ".gitignore",
+    "clippy.toml",
+]
+crates = []

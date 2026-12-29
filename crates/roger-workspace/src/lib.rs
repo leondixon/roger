@@ -1,3 +1,4 @@
+pub mod affected_tests;
 pub mod attachments;
 pub mod cargo_seed;
 pub mod change_guide;

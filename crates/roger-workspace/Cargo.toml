@@ -18,4 +18,5 @@ ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+toml.workspace = true
 uuid = { version = "=1.16.0", features = ["v4"] }
