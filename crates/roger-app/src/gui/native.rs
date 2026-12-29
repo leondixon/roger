@@ -731,6 +731,10 @@ impl NativeApp {
             NativeRequest::SavePrefs => self.save_prefs(id),
             NativeRequest::Hub(effect) => {
                 if !self.template.state.connection.is_demo() {
+                    // why: the backend forgets the connection when told, so it must be on disk first.
+                    if effect == HubEffect::TransferAcknowledge {
+                        self.save_prefs(id)?;
+                    }
                     let sender = self.hub_sender();
                     self.hub.handle(&self.runtime, effect, sender);
                 }
