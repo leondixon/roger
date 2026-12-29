@@ -2160,3 +2160,110 @@ async fn test_dev_prepare_reload_auth_and_agent_session_forbidden() {
     server_handle.abort();
     stub_handle.abort();
 }
+
+#[tokio::test]
+async fn test_task_run_writers_accepts_routing_slot_and_enforces_allowed_range() {
+    let (addr, state, server_handle, stub_handle) = spawn_mcp_test_server("").await;
+    let client = reqwest::Client::new();
+    let worker_url = format!("http://{addr}/mcp/orchestrator?role=task-worker");
+
+    state
+        .db
+        .patch_settings(crate::models::PatchSettingsReq {
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("medium-model".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("hard-model".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let parent = crate::coordination::orchestrator::store::create_task(
+        &state.db,
+        crate::coordination::orchestrator::store::CreateOrchTaskParams {
+            title: "Plan-high parent".into(),
+            goal: "Delegate slices".into(),
+            agent_id: "claude".into(),
+            model: "hard-model".into(),
+            work_type: Some("swarm_plan".into()),
+            routing_slot: Some(roger_protocol::RoutingSlot::Hard),
+            base_routing_slot: Some(roger_protocol::RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let worker_tok = state
+        .session_tokens
+        .mint(&parent.id, "claude", "/tmp")
+        .token;
+
+    let rejected: Value = mcp_post(
+        &client,
+        &worker_url,
+        Some(&worker_tok),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "task_run_writers",
+                "arguments": {
+                    "items": [{
+                        "title": "Out of range slice",
+                        "prompt": "Try invalid slot",
+                        "work_type": "feature_spec",
+                        "routing_slot": "easy"
+                    }]
+                }
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(rejected["result"]["isError"], true);
+    let err_text = rejected["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(err_text.contains("feature_spec"));
+    assert!(err_text.contains("medium to hardest"));
+
+    let accepted: Value = mcp_post(
+        &client,
+        &worker_url,
+        Some(&worker_tok),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "task_run_writers",
+                "arguments": {
+                    "items": [{
+                        "title": "In range slice",
+                        "prompt": "Run medium feature_spec slice",
+                        "work_type": "feature_spec",
+                        "routing_slot": "medium"
+                    }]
+                }
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_ne!(accepted["result"]["isError"], true);
+    let data = parse_tool_json(&accepted);
+    let writers = data["writers"].as_array().unwrap();
+    assert_eq!(writers.len(), 1);
+    assert_eq!(writers[0]["work_type"], "feature_spec");
+    assert_eq!(writers[0]["routing_slot"], "medium");
+    assert_eq!(writers[0]["model"], "medium-model");
+
+    if let Some(wid) = writers[0]["id"].as_str() {
+        state.orchestrator.stop_active_task(wid).await;
+    }
+
+    server_handle.abort();
+    stub_handle.abort();
+}
