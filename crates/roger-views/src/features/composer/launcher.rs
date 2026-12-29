@@ -103,7 +103,7 @@ fn project<'a>(ctx: &RenderCtx<'a>, reference: &str) -> Option<&'a Project> {
     projects.find(|p| p.id == reference || p.name.eq_ignore_ascii_case(reference))
 }
 
-fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
+pub(crate) fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
     let live = ctx.state.is_roger_replying();
     let models = ctx.state.features.settings.models.as_ref();
@@ -367,7 +367,7 @@ fn autonomy_more(ctx: &RenderCtx<'_>) -> Element {
     btn
 }
 
-fn autonomous_group(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn autonomous_group(ctx: &RenderCtx<'_>) -> Element {
     Element::row(Role::Region)
         .with_style(LayoutStyle::row().align(Align::Center).shrink(0.0))
         .child(autonomous_chip(ctx))
@@ -394,7 +394,7 @@ fn autonomy_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     menu(ctx.ui, AUTONOMY_MENU, placement, items, ctx.tokens)
 }
 
-fn loop_chip(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn loop_chip(ctx: &RenderCtx<'_>) -> Element {
     let config = ctx.state.features.composer.loop_config.as_ref();
     let (text, tooltip) = match config {
         Some(config) => {
@@ -427,7 +427,7 @@ fn loop_chip(ctx: &RenderCtx<'_>) -> Element {
     )
 }
 
-fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn repo_chip(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let chosen = ctx.state.selected_project.as_deref();
     let found = chosen.and_then(|reference| project(ctx, reference));
@@ -504,7 +504,7 @@ fn repo_tag_badge(ctx: &RenderCtx<'_>, text: &str) -> Element {
         .child(label(text, 9.5, FontWeight::Medium, tokens.text_muted))
 }
 
-fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn repo_menu(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let chosen = ctx.state.selected_project.as_deref();
     let search_raw = ctx.state.workspace_search();
@@ -1067,7 +1067,7 @@ fn active_preset_label(ctx: &RenderCtx<'_>) -> String {
         .map_or_else(|| "Custom".to_string(), |preset| preset.name.clone())
 }
 
-fn preset_chip(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn preset_chip(ctx: &RenderCtx<'_>) -> Element {
     let name = active_preset_label(ctx);
     chip(
         ctx,
@@ -1122,7 +1122,7 @@ fn preset_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     menu(ctx.ui, PRESET_MENU, placement, items, ctx.tokens)
 }
 
-fn node_chip(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn node_chip(ctx: &RenderCtx<'_>) -> Element {
     let selected_worker = ctx
         .state
         .features
@@ -1716,6 +1716,38 @@ pub fn has_echo(ctx: &RenderCtx<'_>) -> bool {
     echo(ctx).is_some()
 }
 
+pub(crate) fn option_popovers(ctx: &RenderCtx<'_>) -> Vec<Element> {
+    let autofocus_field = if ctx.state.features.composer.loop_draft.mode == LoopMode::ShellCheck {
+        LOOP_COMMAND_FIELD
+    } else {
+        LOOP_CRITERIA_FIELD
+    };
+    let loop_popover = popover(
+        ctx.ui,
+        LOOP_POPOVER,
+        Placement {
+            side: Side::Top,
+            align: Align::Center,
+            offset: 8.0,
+        },
+        ctx.tokens,
+        || loop_settings(ctx),
+    )
+    .map(|mut el| {
+        if let Some(layer) = el.interact_mut().layer.as_mut() {
+            layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
+            layer.autofocus = Some(autofocus_field.to_string());
+        }
+        el
+    });
+    loop_popover
+        .into_iter()
+        .chain(preset_menu(ctx))
+        .chain(node_menu(ctx))
+        .chain(autonomy_menu(ctx))
+        .collect()
+}
+
 pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     let replying = ctx.state.is_roger_replying();
     let props = Composer {
@@ -1784,34 +1816,7 @@ pub fn launcher(ctx: &RenderCtx<'_>, left: f32, width: f32) -> Element {
     if ctx.state.repo_popover_open {
         stack = stack.child(repo_menu(ctx));
     }
-    let autofocus_field = if ctx.state.features.composer.loop_draft.mode == LoopMode::ShellCheck {
-        LOOP_COMMAND_FIELD
-    } else {
-        LOOP_CRITERIA_FIELD
-    };
-    let loop_popover = popover(
-        ctx.ui,
-        LOOP_POPOVER,
-        Placement {
-            side: Side::Top,
-            align: Align::Center,
-            offset: 8.0,
-        },
-        ctx.tokens,
-        || loop_settings(ctx),
-    )
-    .map(|mut el| {
-        if let Some(layer) = el.interact_mut().layer.as_mut() {
-            layer.anchor = Some(Anchor::Node("launcher-pill".to_string()));
-            layer.autofocus = Some(autofocus_field.to_string());
-        }
-        el
-    });
-    stack = stack
-        .children(loop_popover)
-        .children(preset_menu(ctx))
-        .children(node_menu(ctx))
-        .children(autonomy_menu(ctx));
+    stack = stack.children(option_popovers(ctx));
     stack
 }
 

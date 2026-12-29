@@ -149,6 +149,20 @@ impl AppState {
                         "Started thread"
                     };
                     self.features.composer.echo = Some(format!("{verb}: {}", task.title));
+                    if std::mem::take(&mut self.features.shell.new_thread_sent) {
+                        self.push_toast(
+                            format!("{verb}: {}", task.title),
+                            ToastVariant::Info,
+                            false,
+                            Some(crate::features::shell::ToastAction {
+                                label: "Open".to_string(),
+                                action: Box::new(UiAction::OpenInspector {
+                                    task_id: task.id.clone(),
+                                    tab: InspectorTab::Activity,
+                                }),
+                            }),
+                        );
+                    }
                 }
                 if self.selected_task_id.is_none() {
                     self.selected_task_id = Some(task.id.clone());

@@ -30,6 +30,54 @@ impl AppState {
         }
     }
 
+    pub(super) fn open_new_thread(&mut self) -> Option<BackendEffect> {
+        if self.features.shell.new_thread_open {
+            return None;
+        }
+        self.features.shell.new_thread_open = true;
+        self.features.shell.new_thread_options_open = false;
+        self.active_input = TextInputTarget::Launcher;
+        if self.composer_text.is_empty() && !self.prefs.new_thread_draft.is_empty() {
+            self.composer_text = self.prefs.new_thread_draft.clone();
+        }
+        self.pending_effects
+            .push(BackendEffect::Ui(UiCommand::Focus {
+                id: "launcher-input".into(),
+            }));
+        None
+    }
+
+    pub(super) fn close_new_thread(&mut self) {
+        self.features.shell.new_thread_open = false;
+        self.features.shell.new_thread_options_open = false;
+        self.repo_popover_open = false;
+    }
+
+    pub fn can_start_new_thread(&self) -> bool {
+        self.connection.is_connected() || self.connection.is_demo()
+    }
+
+    pub(crate) fn remember_new_thread_draft(&mut self) {
+        if !self.features.shell.new_thread_open || self.prefs.new_thread_draft == self.composer_text
+        {
+            return;
+        }
+        let draft = self.composer_text.clone();
+        self.edit_prefs(|prefs| prefs.new_thread_draft = draft);
+    }
+
+    pub(crate) fn forget_new_thread_draft(&mut self) {
+        if !self.prefs.new_thread_draft.is_empty() {
+            self.edit_prefs(|prefs| prefs.new_thread_draft.clear());
+        }
+    }
+
+    pub(crate) fn finish_new_thread(&mut self) {
+        self.close_new_thread();
+        self.features.shell.new_thread_sent = true;
+        self.set_compact_tab(CompactTab::Threads);
+    }
+
     pub fn has_shell_dialog(&self) -> bool {
         let shell = &self.features.shell;
         self.settings_open

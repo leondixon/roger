@@ -129,7 +129,10 @@ impl AppState {
             self.features.cards.holds.remove(id);
         }
         match id {
-            "launcher-input" => self.composer_text = text,
+            "launcher-input" => {
+                self.composer_text = text;
+                self.remember_new_thread_draft();
+            }
             "discuss-input" => self.discuss_input_text = text,
             "inspector-input" => self.inspector_input_text = text,
             "search-input" => self.set_search_query(text),

@@ -4,6 +4,7 @@ pub(crate) mod compact;
 mod connection;
 mod dev_capture;
 mod lightbox;
+pub(crate) mod new_thread;
 mod project_modal;
 mod search;
 mod toasts;

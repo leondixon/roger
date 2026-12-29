@@ -452,6 +452,24 @@ async fn devices_are_denied_the_sensitive_routes() {
     assert_eq!(hub_get.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn a_paired_phone_may_start_a_thread() {
+    let hub = start().await;
+    let (_, cookie) = hub.pair().await;
+    let resp = hub
+        .device_write(
+            reqwest::Method::POST,
+            "/api/chats/chat_missing/messages/stream",
+            &cookie,
+        )
+        .json(&json!({ "content": "Add a share button" }))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(resp.status(), StatusCode::FORBIDDEN);
+    assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[test]
 fn route_deny_list_decisions() {
     let allowed = |m: Method, p: &str| device_route_allowed(&m, p);
