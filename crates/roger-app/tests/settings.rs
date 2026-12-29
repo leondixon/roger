@@ -904,6 +904,81 @@ fn offline_worker_hides_build_mismatch_toast_banner_and_badges() {
 }
 
 #[test]
+fn offline_catching_up_returned_and_failed_workers_read_differently() {
+    let mut state = seeded();
+    state.now_ms = 1_798_563_600_000;
+    let worker = |id: &str, status, catch_up: Option<WorkerCatchUp>| WorkerNodeView {
+        id: id.into(),
+        name: id.into(),
+        enabled: true,
+        status,
+        catch_up,
+        ..Default::default()
+    };
+    let mut offline = worker("shed-box", WorkerNodeStatus::Offline, None);
+    offline.last_seen_at = Some(roger_state::clock::iso(state.now_ms - 2 * 3_600_000));
+    state.workers = vec![
+        offline,
+        worker(
+            "studio",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::CatchingUp,
+                ..Default::default()
+            }),
+        ),
+        worker(
+            "laptop",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::Done,
+                away_secs: 7_300,
+                turns_received: 1,
+                config_updated: true,
+                ..Default::default()
+            }),
+        ),
+        worker(
+            "attic",
+            WorkerNodeStatus::Online,
+            Some(WorkerCatchUp {
+                state: CatchUpState::Failed,
+                problem: Some("The config could not be copied.".into()),
+                ..Default::default()
+            }),
+        ),
+    ];
+    open_at(&mut state, SettingsSection::Workers);
+
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 1500.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "worker-status-shed-box", "label_contains": "Offline · last seen 2 h ago" },
+            { "op": "assert_node", "test_id": "worker-catching-up-studio", "label_contains": "Catching up" },
+            { "op": "assert_node", "test_id": "worker-catch-up-laptop", "label_contains": "Back after 2 h · 1 turn received · config updated" },
+            { "op": "assert_node", "test_id": "worker-catch-up-failed-attic", "label_contains": "The config could not be copied." },
+        ]),
+    );
+    let tree = app.dump_tree().unwrap();
+    assert_eq!(tree.matches("badge \"Out of date\"").count(), 2, "{tree}");
+    let top = app
+        .render_frame()
+        .unwrap()
+        .ui_tree
+        .find_by_test_id("worker-shed-box")
+        .unwrap()
+        .bounds
+        .y;
+    run(
+        &mut app,
+        json!([{ "op": "scroll", "test_id": "settings-scroll-workers", "dy": top - 420.0 }]),
+    );
+    shots(&mut app, "workers-catch-up");
+}
+
+#[test]
 fn worker_alert_minimizes_to_left_tray_and_reopens() {
     let mut state = seeded();
     state.workers = vec![WorkerNodeView {
