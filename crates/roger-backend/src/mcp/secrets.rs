@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -248,7 +249,7 @@ fn open(key: &[u8; KEY_LEN], name: &str, sealed: &str) -> Result<String, String>
 }
 
 /// The line `security -i` reads, so the key is never a process argument.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(target_os = "macos")]
 fn keychain_add_command(service: &str, account: &str, key: &str) -> Result<String, String> {
     if account.contains(['"', '\\', '\n', '\r']) {
         return Err("Roger can't save MCP keys for a data folder whose path has quotes, backslashes or line breaks".into());
@@ -258,8 +259,8 @@ fn keychain_add_command(service: &str, account: &str, key: &str) -> Result<Strin
     ))
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-mod key_store {
+#[cfg(target_os = "macos")]
+mod system_key {
     use std::io::Write;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -330,7 +331,6 @@ fn resolve_linux_key_path(xdg_config_home: Option<&str>, home: Option<&Path>) ->
     home.map(|h| h.join(".config").join("roger").join("mcp_secrets.key"))
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn create_file_key(key_path: &Path, key: &str) -> Result<(), String> {
     if let Some(parent) = key_path.parent() {
         std::fs::create_dir_all(parent)
@@ -340,7 +340,6 @@ fn create_file_key(key_path: &Path, key: &str) -> Result<(), String> {
         .map_err(|e| format!("write {}: {e}", key_path.display()))
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn load_file_key_with_migration(key_path: &Path, legacy_path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(key_path) {
         Ok(key) => Ok(Some(key)),
@@ -380,8 +379,8 @@ fn load_file_key_with_migration(key_path: &Path, legacy_path: &Path) -> Result<O
     }
 }
 
-#[cfg(all(not(target_os = "macos"), not(test)))]
-mod key_store {
+#[cfg(not(target_os = "macos"))]
+mod system_key {
     use std::path::{Path, PathBuf};
 
     fn key_path(data_dir: &Path) -> PathBuf {
@@ -403,16 +402,30 @@ mod key_store {
     }
 }
 
-#[cfg(test)]
+static USES_SYSTEM_KEY: AtomicBool = AtomicBool::new(false);
+
+/// why: only the real program may reach the Keychain, so it asks for it. Tests in any crate get a
+/// key file in their own data folder.
+pub fn use_system_key() {
+    USES_SYSTEM_KEY.store(true, Ordering::Relaxed);
+}
+
 mod key_store {
+    use super::{system_key, Ordering, USES_SYSTEM_KEY};
     use std::path::Path;
 
     pub fn load(data_dir: &Path) -> Result<Option<String>, String> {
+        if USES_SYSTEM_KEY.load(Ordering::Relaxed) {
+            return system_key::load(data_dir);
+        }
         let path = data_dir.join("mcp_secrets.key");
         super::load_file_key_with_migration(&path, &path)
     }
 
     pub fn create(data_dir: &Path, key: &str) -> Result<(), String> {
+        if USES_SYSTEM_KEY.load(Ordering::Relaxed) {
+            return system_key::create(data_dir, key);
+        }
         super::create_file_key(&data_dir.join("mcp_secrets.key"), key)
     }
 }
