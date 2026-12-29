@@ -31,7 +31,7 @@ pub use canvas::CanvasAction;
 pub use cards::{
     ApprovalField, CardsAction, HoldAction, InlinePlanViewMode, McpCardAction, McpEditing,
     PermissionTier, ResultsAction, SidePlanView, TerminalCardAction, VaultCardAction,
-    WorkerPairCardAction,
+    WorkerPairCardAction, WorkspaceRepoCardAction,
 };
 pub use chats::{ChatPane, ChatsAction, OutcomeApply};
 pub use composer::ComposerAction;

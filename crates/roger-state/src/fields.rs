@@ -156,6 +156,9 @@ impl AppState {
         if self.type_in_worker_pair_field(id, text.clone()) {
             return None;
         }
+        if self.type_in_workspace_repo_field(id, &text) {
+            return None;
+        }
         if self.type_in_terminal_card_field(id, text.clone()) {
             return None;
         }

@@ -6,8 +6,10 @@
 //! - `terminal`: interactive PTY terminal sessions
 //! - `skills`: slash commands and built-in skills
 
+pub(crate) mod gh;
 pub(crate) mod locate;
 pub mod markdown_files;
+pub(crate) mod project_edits;
 pub mod review_ranking;
 pub mod terminal;
 

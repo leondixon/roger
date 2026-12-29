@@ -7,12 +7,14 @@ mod results;
 mod terminal;
 mod vault;
 mod worker_pair;
+mod workspace_repo;
 pub use hold::HoldAction;
 pub use mcp::{McpCardAction, McpEditing};
 pub use results::ResultsAction;
 pub use terminal::TerminalCardAction;
 pub use vault::VaultCardAction;
 pub use worker_pair::WorkerPairCardAction;
+pub use workspace_repo::WorkspaceRepoCardAction;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SidePlanView {
@@ -156,6 +158,10 @@ pub enum CardsAction {
     WorkerPair {
         card_id: String,
         action: WorkerPairCardAction,
+    },
+    WorkspaceRepo {
+        card_id: String,
+        action: WorkspaceRepoCardAction,
     },
     TerminalCard {
         card_id: String,

@@ -577,7 +577,7 @@ pub fn router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-struct UiOnly;
+pub(super) struct UiOnly;
 
 impl<S: Send + Sync> FromRequestParts<S> for UiOnly {
     type Rejection = Response;

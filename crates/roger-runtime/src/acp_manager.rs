@@ -232,6 +232,14 @@ pub fn is_orchestrator_session(db: &Database, chat_id: &str) -> Result<bool, Str
     Ok(db.get_chat(chat_id)?.is_some_and(|c| c.is_orchestrator))
 }
 
+// why: it only opens a card the user has to confirm, and ACP sends MCP permission requests without a read kind.
+const CONFIRM_ONLY_CARD_TOOL: &str = "mcp__roger-integrations__workspace_repo_card";
+
+// why: the adapter sets `name`; `title` is display text that a command could imitate.
+fn is_confirm_only_card_call(tool_call: &Value) -> bool {
+    tool_call.get("name").and_then(Value::as_str) == Some(CONFIRM_ONLY_CARD_TOOL)
+}
+
 pub fn is_readonly_permission_request(tc_kind: &str, title: &str) -> bool {
     let kind = tc_kind.trim().to_ascii_lowercase();
     if !matches!(kind.as_str(), "read" | "search" | "fetch" | "think") {
@@ -1981,7 +1989,9 @@ impl AcpSessionManager {
                             option_id: None,
                         }
                     } else if is_decision_chat {
-                        if is_readonly_permission_request(&tc_kind, &title) {
+                        if is_confirm_only_card_call(&tool_call_val)
+                            || is_readonly_permission_request(&tc_kind, &title)
+                        {
                             let chosen = options
                                 .iter()
                                 .find(|o| o.kind == "allow_once" || o.kind == "allow_always")
@@ -3891,6 +3901,17 @@ mod tests {
         assert!(!is_readonly_permission_request("read", "Read and edit src/main.rs"));
         assert!(!is_readonly_permission_request("search", "Run command rg foo"));
         assert!(!is_readonly_permission_request("", "Read file"));
+
+        let call = |name: &str| json!({ "kind": "other", "name": name, "title": CONFIRM_ONLY_CARD_TOOL });
+        assert!(is_confirm_only_card_call(&call(CONFIRM_ONLY_CARD_TOOL)));
+        for name in [
+            "mcp__roger-integrations__slack_post",
+            "mcp__other__workspace_repo_card",
+            "mcp__roger-integrations__workspace_repo_card_apply",
+            "Bash",
+        ] {
+            assert!(!is_confirm_only_card_call(&call(name)), "{name}");
+        }
     }
 
     #[test]

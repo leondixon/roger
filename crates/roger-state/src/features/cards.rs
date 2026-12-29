@@ -14,6 +14,7 @@ pub mod terminal;
 pub mod ticket;
 pub mod vault;
 pub mod worker_pair;
+pub mod workspace_repo;
 
 pub use approval::{approval_field, ApprovalDraft, ApprovalForm};
 pub use results::ResultsState;
@@ -102,6 +103,8 @@ pub struct CardsState {
     pub mcp: mcp::McpCards,
     #[serde(skip)]
     pub worker_pair: worker_pair::WorkerPairCards,
+    #[serde(skip)]
+    pub workspace_repo: workspace_repo::WorkspaceRepoCards,
     #[serde(skip)]
     pub terminal: terminal::TerminalCards,
     #[serde(skip)]
@@ -256,6 +259,9 @@ impl AppState {
             CardsAction::Mcp { setup_id, action } => return self.apply_mcp_card(&setup_id, action),
             CardsAction::WorkerPair { card_id, action } => {
                 return self.apply_worker_pair_card(&card_id, action)
+            }
+            CardsAction::WorkspaceRepo { card_id, action } => {
+                return self.apply_workspace_repo_card(&card_id, action)
             }
             CardsAction::Vault { card_id, action } => {
                 return self.apply_vault_card(&card_id, action)
@@ -438,6 +444,7 @@ impl AppState {
             | DeckCardKind::Blocked
             | DeckCardKind::McpSetup
             | DeckCardKind::WorkerPair
+            | DeckCardKind::WorkspaceRepo
             | DeckCardKind::Terminal
             | DeckCardKind::VaultSecret
             | DeckCardKind::Chat

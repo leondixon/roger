@@ -1482,3 +1482,192 @@ fn a_thread_whose_blocker_can_no_longer_merge_returns_to_the_deck_until_dismisse
     assert!(app.state().deck_cards().is_empty());
     assert!(app.state().needs_attention_task_ids().is_empty());
 }
+
+fn sent_project(app: &mut TestHarness<impl ViewRenderer>) -> Vec<ProjectCommand> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            BackendEffect::Api(command) => match *command {
+                ApiCommand::Project(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn repo_card(action: RepoCardAction) -> WorkspaceRepoCard {
+    let choice = |project_id: &str, name: &str| RepoCardWorkspace {
+        project_id: project_id.into(),
+        name: name.into(),
+    };
+    WorkspaceRepoCard {
+        id: "r1".into(),
+        action,
+        repo: "acme/till".into(),
+        project_id: (action != RepoCardAction::Create).then(|| "p1".into()),
+        workspace_name: "till".into(),
+        choices: vec![choice("p1", "Orchard"), choice("p2", "Payments")],
+        private: Some(true),
+        clone_destination: (action != RepoCardAction::Remove).then(|| "~/coding/till".into()),
+        ..Default::default()
+    }
+}
+
+fn repo_card_arrives(state: &mut AppState, card: WorkspaceRepoCard) {
+    state.apply_server_event(ServerEvent::OrchestratorEvent(
+        OrchEvent::WorkspaceRepoCardUpdated {
+            update: WorkspaceRepoCardUpdate {
+                card_id: card.id.clone(),
+                card: Some(Box::new(card)),
+            },
+        },
+    ));
+}
+
+fn repo_card_app(card: WorkspaceRepoCard) -> TestHarness<impl ViewRenderer> {
+    let mut state = live();
+    repo_card_arrives(&mut state, card);
+    state.take_effects();
+    harness(state)
+}
+
+fn confirmed(project_id: Option<&str>, name: Option<&str>) -> ProjectCommand {
+    ProjectCommand::ConfirmRepoCard {
+        id: "r1".into(),
+        body: RepoCardConfirmReq {
+            project_id: project_id.map(Into::into),
+            name: name.map(Into::into),
+        },
+    }
+}
+
+#[test]
+fn a_repo_is_added_to_the_workspace_picked_on_the_card() {
+    let mut app = repo_card_app(repo_card(RepoCardAction::Add));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-repo-repo", "label_contains": "acme/till" },
+            { "op": "assert_node", "test_id": "workspace-repo-visibility", "label_contains": "private, verified" },
+            { "op": "assert_node", "test_id": "workspace-repo-select", "label_contains": "Orchard" },
+            { "op": "assert_node", "test_id": "workspace-repo-note", "label_contains": "Clone: on first use, into ~/coding/till" },
+            { "op": "assert_node", "test_id": "workspace-repo-confirm", "label_contains": "Add repo" }
+        ]),
+    );
+    shots(&mut app, "workspace-repo-add");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "workspace-repo-select" },
+            { "op": "click", "test_id": "workspace-repo-choice-p2" },
+            { "op": "assert_node", "test_id": "workspace-repo-select", "label_contains": "Payments" },
+            { "op": "assert_absent", "test_id": "workspace-repo-choice-p2" }
+        ]),
+    );
+    assert_eq!(sent_project(&mut app), []);
+    run(&mut app, json!([{ "op": "click", "test_id": "workspace-repo-confirm" }]));
+    assert_eq!(sent_project(&mut app), [confirmed(Some("p2"), None)]);
+}
+
+#[test]
+fn a_workspace_is_created_under_the_edited_name_and_done_closes_the_card() {
+    let mut app = repo_card_app(repo_card(RepoCardAction::Create));
+    let field = "workspace-repo:r1:name";
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-repo-confirm", "label_contains": "Create workspace" },
+            { "op": "assert_absent", "test_id": "workspace-repo-select" },
+            { "op": "click", "test_id": field },
+            { "op": "press_key", "key": "cmd+a" },
+            { "op": "type_text", "text": "Payments desk" }
+        ]),
+    );
+    shots(&mut app, "workspace-repo-create");
+    run(&mut app, json!([{ "op": "click", "test_id": "workspace-repo-confirm" }]));
+    let sent = confirmed(None, Some("Payments desk"));
+    assert_eq!(sent_project(&mut app), std::slice::from_ref(&sent));
+
+    let done = WorkspaceRepoCard {
+        state: RepoCardStatus::Done,
+        ..repo_card(RepoCardAction::Create)
+    };
+    app.state_mut().apply_response(
+        &sent.into(),
+        ApiResponse::Project(ProjectReply::ConfirmRepoCard(Box::new(done))),
+    );
+    assert_eq!(
+        app.state_mut().take_effects(),
+        [BackendEffect::Api(Box::new(ProjectCommand::List {}.into()))]
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-repo-success", "label_contains": "Payments desk" },
+            { "op": "assert_absent", "test_id": "workspace-repo-confirm" },
+            { "op": "assert_absent", "test_id": "workspace-repo-cancel" }
+        ]),
+    );
+    shots(&mut app, "workspace-repo-done");
+    run(&mut app, json!([{ "op": "click", "test_id": "workspace-repo-done" }]));
+    assert_eq!(
+        sent_project(&mut app),
+        [ProjectCommand::DismissRepoCard { id: "r1".into() }]
+    );
+}
+
+#[test]
+fn removing_says_what_stays_and_cancel_only_dismisses() {
+    let mut app = repo_card_app(repo_card(RepoCardAction::Remove));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-repo-note", "label_contains": "local clone and its history stay" },
+            { "op": "assert_node", "test_id": "workspace-repo-confirm", "label_contains": "Remove repo" }
+        ]),
+    );
+    shots(&mut app, "workspace-repo-remove");
+    run(&mut app, json!([{ "op": "click", "test_id": "workspace-repo-cancel" }]));
+    assert_eq!(
+        sent_project(&mut app),
+        [ProjectCommand::DismissRepoCard { id: "r1".into() }]
+    );
+}
+
+#[test]
+fn a_refused_change_is_explained_on_the_card_and_an_incomplete_one_cannot_be_sent() {
+    let refused = WorkspaceRepoCard {
+        project_id: None,
+        error: Some("acme/till is unknown or you do not have access to it.".into()),
+        ..repo_card(RepoCardAction::Add)
+    };
+    let mut app = repo_card_app(refused);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "workspace-repo-error", "label_contains": "do not have access" },
+            { "op": "assert_node", "test_id": "workspace-repo-select", "label_contains": "Choose a workspace" },
+            { "op": "click", "test_id": "workspace-repo-confirm" }
+        ]),
+    );
+    assert_eq!(sent_project(&mut app), []);
+    shots(&mut app, "workspace-repo-error");
+}
+
+#[test]
+fn a_repo_card_that_arrives_during_a_side_chat_is_reachable_from_its_tab() {
+    let mut state = live();
+    state.features.chats.standalone_open = true;
+    repo_card_arrives(&mut state, repo_card(RepoCardAction::Add));
+    let mut app = harness(state);
+    app.set_viewport(Size::new(1280.0, 820.0));
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_absent", "test_id": "workspace-repo-confirm" },
+            { "op": "click", "test_id": "deck-tab-1" },
+            { "op": "assert_node", "test_id": "workspace-repo-confirm" }
+        ]),
+    );
+}

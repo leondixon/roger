@@ -421,6 +421,7 @@ async fn test_mcp_integrations_tools_and_approval_gate() {
         "slack_channels",
         "slack_history",
         "slack_post",
+        "workspace_repo_card",
         "browser_capture",
     ]
     .into_iter()

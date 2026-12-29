@@ -170,7 +170,7 @@ pub fn resolve_task_repo_name<'a>(project: &'a Project, repo_id: Option<&str>) -
     project.name.as_str()
 }
 
-fn repo_has_valid_local_checkout(repo: &WorkspaceRepo) -> bool {
+pub(super) fn repo_has_valid_local_checkout(repo: &WorkspaceRepo) -> bool {
     let trimmed = repo.path.trim();
     if trimmed.is_empty() {
         return false;

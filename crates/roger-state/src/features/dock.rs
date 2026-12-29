@@ -126,6 +126,7 @@ fn thread_steps(cards: &[DeckCard]) -> HashMap<&str, ThreadStep> {
                 | DeckCardKind::Reply
                 | DeckCardKind::McpSetup
                 | DeckCardKind::WorkerPair
+                | DeckCardKind::WorkspaceRepo
                 | DeckCardKind::Terminal
                 | DeckCardKind::VaultSecret => continue,
             };

@@ -31,6 +31,7 @@ mod ticket;
 mod unblocked;
 mod vault;
 mod worker_pair;
+mod workspace_repo;
 
 pub(crate) use deck::{active_card_max_width, build_card_deck_stage};
 pub(crate) use paused::build_paused_card;
