@@ -597,6 +597,16 @@ impl AppState {
                     .repo_checkouts
                     .insert((repo_id, node_id), state);
             }
+            OrchEvent::RoutingCorrected {
+                feedback,
+                task,
+                switched: _,
+            } => {
+                self.receive_task(*task);
+                let list = &mut self.features.settings.routing_feedback;
+                list.retain(|item| item.id != feedback.id);
+                list.insert(0, *feedback);
+            }
             OrchEvent::Unknown => {
                 tracing::warn!("ignoring an unknown orchestrator event from the backend");
             }

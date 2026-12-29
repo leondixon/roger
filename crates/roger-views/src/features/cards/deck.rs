@@ -38,7 +38,10 @@ use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{
     assigned_issue_key, is_auto_fix_task, thread_ticket_id,
 };
-use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
+use crate::features::routing_badge::badge_extra_width;
+use roger_state::logic::threads::routing_feedback::{
+    format_task_routing_badge, task_routing_badge_parts,
+};
 use roger_state::logic::threads::threads_hud::compute_threads_dock_layout;
 use roger_state::{AppState, DeckCard, DeckCardKind, PlanStage};
 
@@ -976,8 +979,10 @@ pub(super) fn build_card_head(
         if let Some(flag) = model_flag(ctx, t) {
             let models = ctx.state.features.settings.models.as_ref();
             let shown = format_task_routing_badge(t, models);
+            let parts = task_routing_badge_parts(t, ctx.state.settings.as_ref(), models);
             let width =
                 measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                    + badge_extra_width(&parts)
                     + 14.0;
             items.push(HeadItem::new(flag, width));
         }

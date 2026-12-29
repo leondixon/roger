@@ -1,5 +1,8 @@
 use crate::features::cards::blocked::blocker_chip;
 use crate::features::cards::head::{node_label, node_menu_items, node_status_color};
+use crate::features::routing_badge::{
+    classification_badge, slot_chip, work_type_color, work_type_menu_popover, BadgeSize,
+};
 use crate::main_view::RenderCtx;
 use roger_core::{
     AnchorTo, Border, ChatsAction, Color, CursorKind, Edges, FontKind, FontWeight, IconKind,
@@ -70,6 +73,13 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         proposal.work_type.trim()
     };
 
+    let parts = roger_protocol::RoutingBadgeParts {
+        slot: Some(routing.slot),
+        work_type: (!work_type.is_empty()).then(|| work_type.to_string()),
+        work_type_usual_slot: Some(routing.slot),
+        model_label: routing.model_label.clone(),
+    };
+
     let mut meta = Element::row(Role::Region)
         .with_style(
             LayoutStyle::row()
@@ -83,16 +93,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         .child(color_dot(project_color))
         .child(label(project_name, 11.0, FontWeight::Regular, tokens.text_secondary).ellipsis())
         .child(dot_sep(ctx))
-        .child(mono_line(work_type, 10.5, tokens.text_muted))
-        .child(dot_sep(ctx))
-        .child(
-            mono_line(
-                format!("{} → {}", routing.slot_label, routing.model_label),
-                10.5,
-                tokens.text_muted,
-            )
-            .ellipsis(),
-        );
+        .child(classification_badge(&parts, tokens, BadgeSize::Regular));
     if let Some(work_key) = proposal
         .work_key
         .as_deref()
@@ -626,6 +627,7 @@ fn edit_row(
     };
     let wt_open = ctx.ui.popovers.anchor(&wt_menu_id).is_some();
     let wt_hovered = ctx.is_hovered(&wt_btn_id);
+    let wt_ink = work_type_color(wt_display, Some(routing.slot), tokens);
     let wt_btn = selector_trigger(
         ctx,
         &wt_btn_id,
@@ -633,15 +635,7 @@ fn edit_row(
         format!("Work type: {wt_display}"),
         wt_open || wt_hovered,
     )
-    .child(mono_line(
-        wt_display,
-        10.5,
-        if wt_open || wt_hovered {
-            tokens.text_strong
-        } else {
-            tokens.text_secondary
-        },
-    ))
+    .child(mono_line(wt_display, 10.5, wt_ink))
     .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
 
     let placement = Placement {
@@ -679,26 +673,23 @@ fn edit_row(
         }
         menu(ctx.ui, &repo_menu_id, placement, items, tokens)
     });
+    let proposal_id_wt = proposal.id.clone();
     let wt_popover = wt_open.then(|| {
-        let items = ctx
-            .state
-            .available_work_types()
-            .into_iter()
-            .map(|entry| {
-                MenuItem::new(
-                    format!("proposal-work-type-opt-{}-{}", proposal.id, entry.slug),
-                    entry.slug.clone(),
-                    ChatsAction::SetThreadProposalWorkType {
-                        proposal_id: proposal.id.clone(),
-                        work_type: entry.slug.clone(),
-                    }
-                    .into(),
-                )
-                .plain_hint(entry.slot.as_str())
-                .checked(draft.work_type == entry.slug)
-            })
-            .collect();
-        menu(ctx.ui, &wt_menu_id, placement, items, tokens)
+        work_type_menu_popover(
+            ctx,
+            &wt_menu_id,
+            placement,
+            ctx.state.available_work_types(),
+            Some(draft.work_type.as_str()),
+            &format!("proposal-work-type-opt-{}", proposal.id),
+            move |slug| {
+                ChatsAction::SetThreadProposalWorkType {
+                    proposal_id: proposal_id_wt.clone(),
+                    work_type: slug,
+                }
+                .into()
+            },
+        )
     });
 
     let mut selectors = Element::row(Role::Region)
@@ -771,14 +762,11 @@ fn edit_row(
         selectors = selectors.child(node_btn).children(node_popover.flatten());
     }
 
-    let selectors = selectors.child(
-        mono_line(
-            format!("{} → {}", routing.slot_label, routing.model_label),
-            10.5,
-            tokens.text_muted,
-        )
-        .ellipsis(),
-    );
+    let selectors = selectors
+        .child(slot_chip(routing.slot, tokens, BadgeSize::Regular))
+        .child(
+            mono_line(format!("→ {}", routing.model_label), 10.5, tokens.text_muted).ellipsis(),
+        );
 
     let prompt_input = Element::column(Role::Region)
         .with_style(

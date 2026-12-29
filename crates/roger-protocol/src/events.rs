@@ -221,6 +221,12 @@ pub enum OrchEvent {
         node_id: String,
         state: CheckoutState,
     },
+    RoutingCorrected {
+        feedback: Box<OrchRoutingFeedback>,
+        task: Box<OrchTask>,
+        #[serde(default)]
+        switched: bool,
+    },
     #[serde(other)]
     Unknown,
 }

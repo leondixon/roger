@@ -2,8 +2,9 @@ use super::text::non_empty;
 use crate::logic::integrations::engine_setup::TierId;
 use crate::logic::integrations::models::format_compact_task_model_label;
 use roger_protocol::{
-    builtin_preset_binding, format_routing_badge, lookup_work_type, AppSettings,
-    IntegrationsModelsResponse, OrchTask, OrchTaskStatus, RoutingSlot, WorkTypeIndexOverrides,
+    builtin_preset_binding, format_routing_badge, lookup_work_type, routing_badge_parts,
+    AppSettings, IntegrationsModelsResponse, OrchTask, OrchTaskStatus, RoutingBadgeParts,
+    RoutingSlot, WorkTypeIndexOverrides,
 };
 
 pub fn slot_description(slot: RoutingSlot) -> &'static str {
@@ -113,6 +114,28 @@ pub fn format_task_routing_badge(
         raw_label
     };
     format_routing_badge(task.routing_slot, task.work_type.as_deref(), &model_label)
+}
+
+pub fn task_routing_badge_parts(
+    task: &OrchTask,
+    settings: Option<&AppSettings>,
+    provider_models: Option<&IntegrationsModelsResponse>,
+) -> RoutingBadgeParts {
+    let raw_label = format_compact_task_model_label(&task.model, provider_models)
+        .map_or_else(|| task.model.trim().to_string(), |d| d.label);
+    let model_label = if task.routing_slot.is_some() || task.work_type.is_some() {
+        short_routing_model_label(&raw_label)
+    } else {
+        raw_label
+    };
+    let default_overrides = WorkTypeIndexOverrides::default();
+    let overrides = settings.map_or(&default_overrides, |s| &s.work_type_index_overrides);
+    routing_badge_parts(
+        task.routing_slot,
+        task.work_type.as_deref(),
+        &model_label,
+        overrides,
+    )
 }
 
 pub fn task_routing_escalation_note(task: &OrchTask) -> Option<String> {
@@ -296,7 +319,10 @@ pub fn can_switch_thread_model(status: OrchTaskStatus) -> bool {
 pub fn default_switch_active_thread(status: OrchTaskStatus) -> bool {
     matches!(
         status,
-        OrchTaskStatus::Queued | OrchTaskStatus::NeedsDecision | OrchTaskStatus::NeedsApproval
+        OrchTaskStatus::Queued
+            | OrchTaskStatus::Running
+            | OrchTaskStatus::NeedsDecision
+            | OrchTaskStatus::NeedsApproval
     )
 }
 

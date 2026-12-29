@@ -28,9 +28,9 @@ use roger_core::{
     ThreadsDockView, UiAction, UiCommand,
 };
 use roger_protocol::{
-    ApiCommand, BlockTaskBody, ComputeSnapshot, CreateOrchRoutingFeedbackRequest, OrchTask,
-    OrchTaskBlocker, OrchTaskStatus, RoutingSlot, SettingsCommand, TaskCommand, TaskReply,
-    WorkerCommand,
+    lookup_work_type, ApiCommand, BlockTaskBody, ComputeSnapshot, CreateOrchRoutingFeedbackRequest,
+    OrchTask, OrchTaskBlocker, OrchTaskStatus, RoutingSlot, SettingsCommand, TaskCommand,
+    TaskReply, WorkTypeIndexOverrides, WorkerCommand,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -51,6 +51,8 @@ pub struct BlockPicker {
 pub struct FlagDraft {
     pub task_id: String,
     pub tier: String,
+    #[serde(default)]
+    pub expected_work_type: Option<String>,
     pub show_specific: bool,
     pub specific: String,
     pub switch_now: bool,
@@ -332,6 +334,29 @@ impl AppState {
                     flag.tier = tier;
                     flag.specific.clear();
                 }
+            }
+            DockAction::SetFlagWorkType(work_type) => {
+                let normalized = work_type
+                    .map(|w| w.trim().to_string())
+                    .filter(|w| !w.is_empty());
+                let matched_slot = normalized.as_deref().and_then(|slug| {
+                    let default_overrides = WorkTypeIndexOverrides::default();
+                    let overrides = self
+                        .settings
+                        .as_ref()
+                        .map_or(&default_overrides, |s| &s.work_type_index_overrides);
+                    lookup_work_type(slug, overrides).map(|entry| entry.slot)
+                });
+                if let Some(flag) = &mut self.features.dock.flag {
+                    flag.expected_work_type = normalized;
+                    if let Some(slot) = matched_slot {
+                        flag.tier = slot.as_str().to_string();
+                        flag.specific.clear();
+                    }
+                }
+                return Some(BackendEffect::Ui(UiCommand::ClosePopover {
+                    id: "dock-flag-work-types".to_string(),
+                }));
             }
             DockAction::FlagToggleSpecific => {
                 if let Some(flag) = &mut self.features.dock.flag {
@@ -656,6 +681,12 @@ impl AppState {
         let actual = self.routing_tier_of(task);
         let flag = FlagDraft {
             tier: pick_default_expected_tier(actual).as_str().to_string(),
+            expected_work_type: task
+                .work_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .map(str::to_string),
             show_specific: false,
             specific: String::new(),
             switch_now: default_switch_active_thread(task.status),
@@ -678,6 +709,26 @@ impl AppState {
         self.routing_tier_of(task).map(RoutingSlot::as_str) != Some(flag.tier.as_str())
     }
 
+    pub fn flag_has_changes(&self) -> bool {
+        let Some(flag) = &self.features.dock.flag else {
+            return false;
+        };
+        let Some(task) = self.task_by_id(&flag.task_id) else {
+            return false;
+        };
+        let current_wt = task
+            .work_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty());
+        let expected_wt = flag
+            .expected_work_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty());
+        self.flag_changes_model() || current_wt != expected_wt
+    }
+
     pub fn is_model_flagged(&self, task_id: &str) -> bool {
         let feedback = &self.features.settings.routing_feedback;
         feedback
@@ -691,10 +742,11 @@ impl AppState {
     }
 
     fn submit_flag(&mut self) -> Option<BackendEffect> {
-        if !self.flag_changes_model() {
+        if !self.flag_has_changes() {
             return None;
         }
         let flag = self.features.dock.flag.clone()?;
+        let model_changed = self.flag_changes_model();
         let can_switch = self
             .task_by_id(&flag.task_id)
             .is_some_and(|task| can_switch_thread_model(task.status));
@@ -705,11 +757,11 @@ impl AppState {
             .flatten();
         let body = CreateOrchRoutingFeedbackRequest {
             expected_slot,
-            expected_work_type: None,
+            expected_work_type: flag.expected_work_type.clone(),
             expected_model: specific.map(|(_, model)| model.to_string()),
             expected_agent_id: specific.map(|(agent, _)| agent.to_string()),
             reason: Some(self.field_text(DOCK_FLAG_REASON).trim().to_string()),
-            switch_active_thread: Some(can_switch && flag.switch_now),
+            switch_active_thread: Some(can_switch && model_changed && flag.switch_now),
         };
         if self.connection.is_demo() {
             self.features.dock.flag = None;

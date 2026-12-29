@@ -9,7 +9,11 @@ use roger_kit::{label, spacer};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{OrchTask, OrchTaskStatus};
 use roger_state::features::dock::{can_resume, is_cancellable, section_key};
-use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
+use crate::features::routing_badge::{classification_badge, BadgeSize};
+use roger_protocol::RoutingBadgeParts;
+use roger_state::logic::threads::routing_feedback::{
+    format_task_routing_badge, task_routing_badge_parts,
+};
 use roger_state::logic::threads::assignments::{
     is_auto_fix_task, thread_display_title, thread_label, thread_ticket_id,
 };
@@ -423,33 +427,55 @@ fn meta(
     section: ThreadDockSection,
     task: &OrchTask,
     open_subs: &[&OrchTask],
-) -> Option<(String, bool, bool)> {
+    detail_color: Color,
+) -> Option<DetailSpec> {
     let state = dock.ctx.state;
     if section == ThreadDockSection::Blocked {
-        return Some((state.blocked_row_detail(task), true, false));
+        return Some(DetailSpec::Plain(
+            state.blocked_row_detail(task),
+            detail_color,
+            true,
+            false,
+        ));
     }
     if section == ThreadDockSection::Queued {
         if let Some(reason) = task.queue_reason.as_deref().filter(|r| !r.is_empty()) {
-            return Some((reason.to_string(), true, false));
+            return Some(DetailSpec::Plain(
+                reason.to_string(),
+                detail_color,
+                true,
+                false,
+            ));
         }
         if is_compute_paused_task(task) {
-            return Some((
+            return Some(DetailSpec::Plain(
                 "Paused for compute — will resume automatically".to_string(),
+                detail_color,
                 true,
                 false,
             ));
         }
     }
     if !open_subs.is_empty() {
-        return Some((describe_group_progress(task, open_subs), false, true));
+        return Some(DetailSpec::Plain(
+            describe_group_progress(task, open_subs),
+            detail_color,
+            false,
+            true,
+        ));
     }
     let models = state.features.settings.models.as_ref();
     let route = format_task_routing_badge(task, models);
     if route.is_empty() {
         return None;
     }
+    let parts = task_routing_badge_parts(task, state.settings.as_ref(), models);
     if section != ThreadDockSection::Working && !needs_card(section) {
-        return Some((route, false, true));
+        return Some(DetailSpec::Classification {
+            prefix: None,
+            prefix_color: detail_color,
+            parts,
+        });
     }
     let status = if task.merge_queued {
         describe_thread_status(&OrchTask {
@@ -460,7 +486,11 @@ fn meta(
     } else {
         describe_thread_status(task).label
     };
-    Some((format!("{status} · {route}"), false, true))
+    Some(DetailSpec::Classification {
+        prefix: Some(format!("{status} · ")),
+        prefix_color: detail_color,
+        parts,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -842,6 +872,11 @@ enum DetailSpec {
         rest: String,
         rest_color: Color,
     },
+    Classification {
+        prefix: Option<String>,
+        prefix_color: Color,
+        parts: RoutingBadgeParts,
+    },
 }
 
 struct Line<'a> {
@@ -924,8 +959,10 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         )
         .child(title_row);
     if let Some(detail) = line.detail {
-        let flagged = matches!(detail, DetailSpec::Plain(_, _, _, true))
-            && ctx.state.is_model_flagged(&line.task.id);
+        let flagged = matches!(
+            detail,
+            DetailSpec::Plain(_, _, _, true) | DetailSpec::Classification { .. }
+        ) && ctx.state.is_model_flagged(&line.task.id);
         let mut detail_row = Element::row(Role::Region).with_style(
             LayoutStyle::row()
                 .w_full()
@@ -935,7 +972,7 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
         );
         if flagged {
             detail_row = detail_row.child(
-                Element::icon(IconKind::Flag, tokens.spark, 8.0)
+                Element::icon(IconKind::Flag, tokens.warning, 8.0)
                     .with_label("Model routing flagged"),
             );
         }
@@ -969,6 +1006,19 @@ fn main_part(dock: &Dock<'_, '_>, line: Line<'_>) -> Element {
                             .with_style(LayoutStyle::default().shrink(0.0)),
                     )
                     .child(text_line(rest, 9.5, FontWeight::Regular, 1.25, rest_color).ellipsis());
+            }
+            DetailSpec::Classification {
+                prefix,
+                prefix_color,
+                parts,
+            } => {
+                if let Some(prefix) = prefix {
+                    detail_row = detail_row.child(
+                        text_line(prefix, 9.5, FontWeight::Regular, 1.25, prefix_color)
+                            .with_style(LayoutStyle::default().shrink(0.0)),
+                    );
+                }
+                detail_row = detail_row.child(classification_badge(&parts, tokens, BadgeSize::Compact));
             }
         }
         text = text.child(detail_row);
@@ -1212,8 +1262,7 @@ fn row(dock: &Dock<'_, '_>, section: ThreadDockSection, task: &OrchTask) -> Elem
         badges: badges(dock, task, open_row),
         ticket,
         title,
-        detail: meta(dock, section, task, &open_subs)
-            .map(|(text, ellipsis, is_model)| DetailSpec::Plain(text, detail_color, ellipsis, is_model)),
+        detail: meta(dock, section, task, &open_subs, detail_color),
         age,
         crew_tag,
         trailing_opacity: 1.0 - hover_t,

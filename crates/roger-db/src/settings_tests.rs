@@ -125,6 +125,11 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
     dismissed_slugs.insert("  ".to_string(), "2026-12-27T00:00:00Z".to_string());
     dismissed_slugs.insert("empty_ts".to_string(), "  ".to_string());
 
+    let mut slot_overrides = BTreeMap::new();
+    slot_overrides.insert(" Small-Fix ".to_string(), RoutingSlot::Medium);
+    slot_overrides.insert("dispatch_bad".to_string(), RoutingSlot::Dispatch);
+    slot_overrides.insert("  ".to_string(), RoutingSlot::Hard);
+
     let overrides = WorkTypeIndexOverrides {
         added: vec![
             WorkTypeEntry {
@@ -153,6 +158,7 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
             },
         ],
         description_overrides,
+        slot_overrides,
         dismissed_slugs,
     };
 
@@ -182,6 +188,8 @@ fn test_patch_settings_round_trips_work_type_index_overrides() {
         saved.description_overrides.get("lookup").map(String::as_str),
         Some("Updated lookup desc")
     );
+    assert_eq!(saved.slot_overrides.len(), 1);
+    assert_eq!(saved.slot_overrides.get("small_fix"), Some(&RoutingSlot::Medium));
     assert_eq!(saved.dismissed_slugs.len(), 1);
     assert_eq!(
         saved.dismissed_slugs.get("old_slug").map(String::as_str),

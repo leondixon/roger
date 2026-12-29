@@ -242,6 +242,29 @@ fn a_wrong_model_is_flagged_from_the_menu() {
     };
     assert_eq!(task_id, "t1");
     assert_eq!(body.expected_slot, Some(RoutingSlot::Build3d));
+    assert_eq!(body.switch_active_thread, Some(true));
+
+    let mut app = harness(loaded());
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "right_click", "test_id": "task-row-t1" },
+            { "op": "click", "test_id": "menu-flag" },
+            { "op": "wait", "seconds": 1 },
+            { "op": "click", "test_id": "dock-flag-work-type" },
+            { "op": "click", "test_id": "dock-flag-work-type-lookup" },
+            { "op": "click", "test_id": "dock-flag-switch" },
+            { "op": "click", "test_id": "dock-flag-submit" }
+        ]),
+    );
+    let sent = requests(&mut app);
+    let [ApiCommand::Task(TaskCommand::SubmitRoutingFeedback { task_id, body })] = &sent[..] else {
+        panic!("not one feedback request: {sent:?}");
+    };
+    assert_eq!(task_id, "t1");
+    assert_eq!(body.expected_work_type.as_deref(), Some("lookup"));
+    assert_eq!(body.expected_slot, Some(RoutingSlot::Easy));
     assert_eq!(body.switch_active_thread, Some(false));
 }
 

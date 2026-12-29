@@ -426,6 +426,7 @@ pub(super) async fn dismiss_decision(
     let dismissed = store::resolve_decision(&state.db, id, "dismissed", None)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
         .ok_or_else(|| (StatusCode::NOT_FOUND, "Decision not found".to_string()))?;
+    let _ = store::update_routing_feedback_outcome_by_decision(&state.db, &dismissed.id, "dismissed");
     super::decision_chat::evict_decision_chat_sessions(state, id).await;
     plan_replies::close_open_replies(state, id)
         .await

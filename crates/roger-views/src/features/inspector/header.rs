@@ -18,9 +18,8 @@ use roger_state::logic::threads::assignments::{
 };
 use roger_state::logic::threads::design_canvas::is_design_kind;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
-use roger_state::logic::threads::routing_feedback::{
-    format_task_routing_badge, task_routing_escalation_note,
-};
+use crate::features::routing_badge::{task_classification_badge, BadgeSize};
+use roger_state::logic::threads::routing_feedback::task_routing_escalation_note;
 use roger_state::logic::threads::shell_script::is_shell_script_artifact;
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::{
@@ -794,24 +793,55 @@ fn actions(ctx: &RenderCtx<'_>, task: &OrchTask) -> Element {
     }
 
     let models = state.features.settings.models.as_ref();
-    let route_badge = format_task_routing_badge(task, models);
-    if !route_badge.is_empty() {
-        let mut tip = format!("{route_badge} — Click to flag wrong model");
+    if let Some((badge, route_badge, _parts)) =
+        task_classification_badge(ctx, task, BadgeSize::Regular)
+    {
+        let mut tip = format!("{route_badge} — Click to fix classification");
         if let Some(esc) = task_routing_escalation_note(task) {
             tip = format!("{tip}\n{esc}");
         }
         let tip = with_standing_in_note(&tip, task.preferred_model.as_deref(), models);
+        let flagged = state.is_model_flagged(&task.id);
+        let pill_id = "inspector-routing-pill";
+        let hovered = ctx.is_hovered(pill_id) || ctx.is_focused(pill_id);
+        let flag_color = if flagged || hovered {
+            tokens.warning
+        } else {
+            tokens.text_muted
+        };
         row = row.child(
-            pill_chip(
-                ctx,
-                "inspector-routing-pill",
-                route_badge,
-                Some(IconKind::Flag),
-                state.is_model_flagged(&task.id),
-                true,
-                DockAction::FlagModel(task.id.clone()).into(),
-            )
-            .with_tooltip(tip),
+            Element::row(Role::Button)
+                .with_test_id(pill_id)
+                .with_label(route_badge)
+                .with_tooltip(tip)
+                .with_action(DockAction::FlagModel(task.id.clone()).into())
+                .with_focusable(true)
+                .with_cursor(CursorKind::Pointer)
+                .with_style(
+                    LayoutStyle::row()
+                        .h(22.0)
+                        .px(7.0)
+                        .gap(4.0)
+                        .align(Align::Center)
+                        .min_w(0.0)
+                        .shrink(1.0),
+                )
+                .with_background(if hovered {
+                    tokens.bg_surface_hover
+                } else {
+                    tokens.bg_surface
+                })
+                .with_border(Border::new(
+                    1.0,
+                    if hovered {
+                        tokens.border_medium
+                    } else {
+                        tokens.border_subtle
+                    },
+                ))
+                .with_radius(tokens.radius_sm)
+                .child(badge)
+                .child(Element::icon(IconKind::Flag, flag_color, 10.0)),
         );
     }
 

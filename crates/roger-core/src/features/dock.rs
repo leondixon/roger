@@ -29,6 +29,7 @@ pub enum DockAction {
     ConfirmBlock,
     FlagModel(String),
     FlagTier(String),
+    SetFlagWorkType(Option<String>),
     FlagToggleSpecific,
     FlagSpecific(String),
     FlagReason(String),

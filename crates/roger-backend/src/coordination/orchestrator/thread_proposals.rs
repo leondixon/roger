@@ -537,16 +537,16 @@ pub(super) fn build_thread_proposal_context_block(
         }
     }
 
-    let settings = db.get_settings().unwrap_or_default();
-    let index = merged_work_type_index(&settings.work_type_index_overrides);
-    if !index.is_empty() {
+    let work_type_index = super::work_types::format_work_type_index_prompt(db);
+    if !work_type_index.is_empty() {
         lines.push(String::new());
-        lines.push("Work Type Index (`slug` -> `slot`):".to_string());
-        let compact: Vec<String> = index
-            .iter()
-            .map(|e| format!("`{}` -> `{}`", e.slug, e.slot.as_str()))
-            .collect();
-        lines.push(compact.join(", "));
+        lines.push("**Work Type Index:**".to_string());
+        lines.push(work_type_index);
+    }
+
+    if let Some(feedback_block) = super::work_types::format_routing_feedback_prompt(db, 15) {
+        lines.push(String::new());
+        lines.push(feedback_block);
     }
 
     lines.join("\n")

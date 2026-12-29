@@ -481,8 +481,15 @@ impl<'a, 'c> Card<'a, 'c> {
             let shown = roger_state::logic::threads::routing_feedback::format_task_routing_badge(
                 task, models,
             );
+            let parts = roger_state::logic::threads::routing_feedback::task_routing_badge_parts(
+                task,
+                ctx.state.settings.as_ref(),
+                models,
+            );
             let width =
-                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular) + 14.0;
+                measure_head_text(&shown, FontKind::Sans.normal(), 11.0, FontWeight::Regular)
+                    + crate::features::routing_badge::badge_extra_width(&parts)
+                    + 14.0;
             items.push(HeadItem::new(model, width));
         }
 

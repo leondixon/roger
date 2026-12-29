@@ -61,6 +61,7 @@ pub enum SettingsAction {
     NamePreset(bool),
     DeletePreset(String),
     ClearRoutingFeedback,
+    ResetBuiltinWorkType(String),
     SetPairAutoSync(bool),
     PairWorker,
     DeleteWorker(String),

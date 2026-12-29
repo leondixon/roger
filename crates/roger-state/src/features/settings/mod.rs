@@ -212,6 +212,20 @@ impl AppState {
                 self.features.settings.draft.confirming = None;
                 return self.request(TaskCommand::ClearRoutingFeedback {});
             }
+            SettingsAction::ResetBuiltinWorkType(slug) => {
+                let mut overrides = self
+                    .settings
+                    .as_ref()
+                    .map(|s| s.work_type_index_overrides.clone())
+                    .unwrap_or_default();
+                if overrides.reset_builtin(&slug) {
+                    if let Ok(value) = serde_json::to_value(&overrides) {
+                        return self.patch_settings(serde_json::json!({
+                            "work_type_index_overrides": value
+                        }));
+                    }
+                }
+            }
             SettingsAction::SetPairAutoSync(sync) => {
                 self.features.settings.draft.pair_without_sync = !sync;
             }

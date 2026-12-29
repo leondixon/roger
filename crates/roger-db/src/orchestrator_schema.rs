@@ -372,6 +372,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
             expected_slot TEXT,
             expected_work_type TEXT,
             reason TEXT NOT NULL DEFAULT '',
+            index_decision_id TEXT,
+            index_outcome TEXT,
             created_at TEXT NOT NULL
         );
 
@@ -565,6 +567,8 @@ pub fn init_orchestrator_tables(conn: &Connection) -> Result<(), String> {
         "actual_work_type",
         "expected_slot",
         "expected_work_type",
+        "index_decision_id",
+        "index_outcome",
     ] {
         if !fb_cols.iter().any(|c| c == column) {
             conn.execute(

@@ -303,7 +303,7 @@ fn format_prior_transcript(messages: &[OrchStandaloneChatMessage]) -> Option<Str
     Some(cap_text(&lines.join("\n\n"), MAX_PRIOR_TRANSCRIPT_CHARS))
 }
 
-async fn build_standalone_context_block(
+pub(super) async fn build_standalone_context_block(
     state: &AppState,
     chat: &OrchStandaloneChat,
     prior_messages: &[OrchStandaloneChatMessage],

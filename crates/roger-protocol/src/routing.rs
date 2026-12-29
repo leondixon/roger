@@ -142,6 +142,8 @@ pub struct WorkTypeIndexOverrides {
     #[serde(default)]
     pub description_overrides: BTreeMap<String, String>,
     #[serde(default)]
+    pub slot_overrides: BTreeMap<String, RoutingSlot>,
+    #[serde(default)]
     pub dismissed_slugs: BTreeMap<String, String>,
 }
 
@@ -171,6 +173,14 @@ impl WorkTypeIndexOverrides {
                 (!slug.is_empty() && !desc.is_empty()).then_some((slug, desc))
             })
             .collect();
+        let slot_overrides = self
+            .slot_overrides
+            .into_iter()
+            .filter_map(|(k, slot)| {
+                let slug = normalize_work_type_slug(&k);
+                (!slug.is_empty() && slot.is_worker_slot()).then_some((slug, slot))
+            })
+            .collect();
         let dismissed_slugs = self
             .dismissed_slugs
             .into_iter()
@@ -183,8 +193,36 @@ impl WorkTypeIndexOverrides {
         Self {
             added,
             description_overrides,
+            slot_overrides,
             dismissed_slugs,
         }
+    }
+
+    pub fn is_builtin_modified(&self, slug: &str) -> bool {
+        let norm = normalize_work_type_slug(slug);
+        if norm.is_empty() {
+            return false;
+        }
+        self.description_overrides.contains_key(&norm)
+            || self.slot_overrides.contains_key(&norm)
+            || self
+                .added
+                .iter()
+                .any(|entry| normalize_work_type_slug(&entry.slug) == norm)
+    }
+
+    pub fn reset_builtin(&mut self, slug: &str) -> bool {
+        let norm = normalize_work_type_slug(slug);
+        if norm.is_empty() {
+            return false;
+        }
+        let mut changed = self.description_overrides.remove(&norm).is_some();
+        changed |= self.slot_overrides.remove(&norm).is_some();
+        let before = self.added.len();
+        self.added
+            .retain(|entry| normalize_work_type_slug(&entry.slug) != norm);
+        changed |= self.added.len() != before;
+        changed
     }
 }
 
@@ -423,6 +461,11 @@ pub fn builtin_work_types() -> Vec<WorkTypeEntry> {
 pub fn merged_work_type_index(overrides: &WorkTypeIndexOverrides) -> Vec<WorkTypeEntry> {
     let mut entries = builtin_work_types();
     for entry in &mut entries {
+        if let Some(&slot) = overrides.slot_overrides.get(&entry.slug) {
+            if slot.is_worker_slot() {
+                entry.slot = slot;
+            }
+        }
         if let Some(desc) = overrides.description_overrides.get(&entry.slug) {
             if !desc.trim().is_empty() {
                 entry.description = desc.trim().to_string();
@@ -434,26 +477,37 @@ pub fn merged_work_type_index(overrides: &WorkTypeIndexOverrides) -> Vec<WorkTyp
         if slug.is_empty() || !custom.slot.is_worker_slot() {
             continue;
         }
+        let slot = overrides
+            .slot_overrides
+            .get(&slug)
+            .copied()
+            .filter(|s| s.is_worker_slot())
+            .unwrap_or(custom.slot);
         let desc = overrides
             .description_overrides
             .get(&slug)
             .cloned()
             .unwrap_or_else(|| custom.description.trim().to_string());
         if let Some(existing) = entries.iter_mut().find(|e| e.slug == slug) {
-            existing.slot = custom.slot;
+            existing.slot = slot;
             if !desc.is_empty() {
                 existing.description = desc;
             }
         } else {
             entries.push(WorkTypeEntry {
                 slug,
-                slot: custom.slot,
+                slot,
                 description: desc,
                 builtin: false,
             });
         }
     }
     entries
+}
+
+pub fn is_unclassified_work_type(work_type: &str) -> bool {
+    let lower = work_type.trim().to_ascii_lowercase();
+    lower == UNCLASSIFIED_WORK_TYPE || lower.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"))
 }
 
 pub fn lookup_work_type(slug: &str, overrides: &WorkTypeIndexOverrides) -> Option<WorkTypeEntry> {
@@ -539,6 +593,39 @@ pub fn legacy_task_class_to_work_type(
     }
     let slot = raw_tier.and_then(RoutingSlot::parse_legacy_tier);
     (None, slot, false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingBadgeParts {
+    pub slot: Option<RoutingSlot>,
+    pub work_type: Option<String>,
+    pub work_type_usual_slot: Option<RoutingSlot>,
+    pub model_label: String,
+}
+
+pub fn routing_badge_parts(
+    slot: Option<RoutingSlot>,
+    work_type: Option<&str>,
+    model_label: &str,
+    overrides: &WorkTypeIndexOverrides,
+) -> RoutingBadgeParts {
+    let wt = work_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let work_type_usual_slot = wt.as_deref().and_then(|raw| {
+        if is_unclassified_work_type(raw) {
+            None
+        } else {
+            lookup_work_type(raw, overrides).map(|entry| entry.slot)
+        }
+    });
+    RoutingBadgeParts {
+        slot,
+        work_type: wt,
+        work_type_usual_slot,
+        model_label: model_label.trim().to_string(),
+    }
 }
 
 pub fn format_routing_badge(

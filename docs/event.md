@@ -89,6 +89,7 @@ Defined in `crates/roger-backend/src/coordination/orchestrator/types.rs` and `cr
 | `wakeup_status` | E | `wakeups.rs` | UI WS | `{ text }` |
 | `task_test_run_updated` | E | `test_runner.rs` | UI WS | `{ task_id, run: Option<TaskTestRun> }` |
 | `project_origin_status` | E | `origin_sync.rs` | UI WS | `{ project_id, origin_url?, hub, workers[] }` |
+| `routing_corrected` | P | `routes/routing_feedback.rs` | `orch_events`, `roger-state` | `{ feedback: OrchRoutingFeedback, task: OrchTask, switched }` |
 
 ## Client Inbound WS & HTTP SSE Streams
 

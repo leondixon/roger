@@ -484,6 +484,10 @@ pub struct OrchRoutingFeedback {
     pub expected_work_type: Option<String>,
     #[serde(default)]
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_decision_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_outcome: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }

@@ -10,9 +10,10 @@ use roger_layout::{Align, Dim, Element, Justify, LayoutStyle, Placement};
 use roger_protocol::{NodeRoutingMode, OrchTask, WorkerNodeStatus};
 use roger_state::features::settings::effective_worker_max_slots;
 use roger_state::logic::integrations::provider_limits::with_standing_in_note;
-use roger_state::logic::threads::routing_feedback::{
-    format_task_routing_badge, task_routing_escalation_note,
+use crate::features::routing_badge::{
+    badge_extra_width, task_classification_badge, BadgeSize,
 };
+use roger_state::logic::threads::routing_feedback::task_routing_escalation_note;
 use roger_state::logic::integrations::request_origin::request_origin_label;
 use roger_state::logic::plan::card_deck::should_show_card_header_title;
 use roger_state::logic::threads::assignments::{assigned_issue_key, internal_ticket_id};
@@ -189,28 +190,18 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
     const ID: &str = "card-model-flag";
     let tokens = ctx.tokens;
     let models = ctx.state.features.settings.models.as_ref();
-    let name = format_task_routing_badge(task, models);
-    if name.is_empty() {
-        return None;
-    }
+    let (badge, name, _parts) = task_classification_badge(ctx, task, BadgeSize::Regular)?;
     let flagged = ctx.state.is_model_flagged(&task.id);
     let mut title = if flagged {
-        format!("{name} — Model flagged (click to submit another note)")
+        format!("{name} — Classification flagged (click to fix again)")
     } else {
-        format!("{name} — Click to flag wrong model")
+        format!("{name} — Click to fix classification")
     };
     if let Some(esc) = task_routing_escalation_note(task) {
         title = format!("{title}\n{esc}");
     }
     let focused = ctx.is_focused(ID);
     let lit = ctx.is_hovered(ID) || focused;
-    let fg = if flagged {
-        tokens.warning
-    } else if lit {
-        tokens.text_primary
-    } else {
-        tokens.text_muted
-    };
     let flag = if flagged || lit {
         tokens.warning
     } else {
@@ -226,7 +217,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
     Some(
         Element::row(Role::Button)
             .with_test_id(ID)
-            .with_label(format!("Flag wrong model ({name})"))
+            .with_label(format!("Fix classification ({name})"))
             .with_tooltip(with_standing_in_note(
                 &title,
                 task.preferred_model.as_deref(),
@@ -242,7 +233,8 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
                     .margin(Edges::xy(-6.0, -1.0))
                     .gap(4.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .min_w(0.0)
+                    .shrink(1.0),
             )
             .with_background(if lit {
                 tokens.bg_surface_hover
@@ -251,10 +243,7 @@ pub(crate) fn model_flag(ctx: &RenderCtx<'_>, task: &OrchTask) -> Option<Element
             })
             .with_border(Border::new(1.0, border))
             .with_radius(5.0)
-            .child(Element::text(
-                name,
-                head_text_style(FontKind::Sans, FontWeight::Regular, fg),
-            ))
+            .child(badge)
             .child(Element::icon(IconKind::Flag, flag, 10.0)),
     )
 }
@@ -624,21 +613,20 @@ pub(super) fn request_head(
                     ));
                 items.push(HeadItem::new(name, width));
             }
-            let model_text =
-                format_task_routing_badge(task, ctx.state.features.settings.models.as_ref());
-            if !model_text.is_empty() {
+            if let Some((badge, model_text, parts)) =
+                task_classification_badge(ctx, task, BadgeSize::Regular)
+            {
                 let mut tip = task.model.clone();
                 if let Some(esc) = task_routing_escalation_note(task) {
                     tip = format!("{tip}\n{esc}");
                 }
-                let width =
-                    measure_head_text(&model_text, FontKind::Sans.normal(), 11.0, FontWeight::Regular);
-                items.push(HeadItem::new(
-                    meta(ctx, model_text)
-                        .with_tooltip(tip)
-                        .with_style(LayoutStyle::default().shrink(0.0)),
-                    width,
-                ));
+                let width = measure_head_text(
+                    &model_text,
+                    FontKind::Sans.normal(),
+                    11.0,
+                    FontWeight::Regular,
+                ) + badge_extra_width(&parts);
+                items.push(HeadItem::new(badge.with_tooltip(tip), width));
             }
         }
     }
