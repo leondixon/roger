@@ -3,16 +3,13 @@ use super::err_resp;
 use crate::coordination::orchestrator::origin_sync;
 use crate::db::ProjectWriteError;
 use crate::events::ServerEvent;
-use crate::models::{
-    CreateProjectReq, Project, RunCommandSpec, UpdateProjectReq,
+use crate::models::{CreateProjectReq, Project, RunCommandSpec, UpdateProjectReq};
+use crate::workspace::project_edits::{
+    self, spawn_project_repo_index, validate_project_path, ProjectEditError,
 };
 use crate::workspace::repo_index;
-use roger_protocol::{
-    AddWorkspaceRepoReq, SetProjectOriginReq, UpdateWorkspaceRepoReq, WorkspaceRepo,
-};
-use roger_workspace::github::{
-    canonical_https_url, github_repo_name, parse_github_repo, repo_id_for_github,
-};
+use roger_protocol::{AddWorkspaceRepoReq, SetProjectOriginReq, UpdateWorkspaceRepoReq};
+use roger_workspace::github::{canonical_https_url, parse_github_repo};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -74,27 +71,6 @@ async fn get_project(State(state): State<AppState>, Path(id): Path<String>) -> R
     }
 }
 
-fn spawn_project_repo_index(state: AppState, project: Project) {
-    let trimmed = project.path.trim().to_string();
-    if trimmed.is_empty() {
-        return;
-    }
-    tokio::spawn(async move {
-        let pid = project.id.clone();
-        let name = project.name.clone();
-        let path = PathBuf::from(trimmed);
-        let built = tokio::task::spawn_blocking(move || {
-            repo_index::build_repo_index(&pid, &name, &path)
-        })
-        .await;
-        if let Ok(Ok(index)) = built {
-            if state.db.upsert_repo_index(&index).is_ok() {
-                state.events.publish(ServerEvent::RepoIndexUpdated(index));
-            }
-        }
-    });
-}
-
 async fn index_project_now(
     state: &AppState,
     project: &Project,
@@ -118,32 +94,25 @@ async fn index_project_now(
     Ok(index)
 }
 
-fn validate_project_path(raw: &str) -> Result<(), String> {
-    let path = raw.trim();
-    if path.is_empty() {
-        return Ok(());
-    }
-    if !std::path::Path::new(path).is_absolute() {
-        return Err(format!(
-            "Folder path must be a full path, starting with /: {path}"
-        ));
-    }
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(format!("Path is not a folder: {path}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(format!("Folder does not exist: {path}"))
-        }
-        Err(e) => Err(format!("Could not read folder {path}: {e}")),
+fn project_edit_error_resp(err: ProjectEditError) -> Response {
+    match err {
+        ProjectEditError::Invalid(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
+        ProjectEditError::NotFound(msg) => err_resp(StatusCode::NOT_FOUND, msg),
+        ProjectEditError::Conflict(msg) => err_resp(StatusCode::CONFLICT, msg),
+        ProjectEditError::AlreadyInRoger { project_id } => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Already in Roger",
+                "project_id": project_id,
+            })),
+        )
+            .into_response(),
+        ProjectEditError::Internal(msg) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, msg),
     }
 }
 
 fn project_write_error_resp(err: ProjectWriteError) -> Response {
-    match err {
-        ProjectWriteError::Invalid(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
-        ProjectWriteError::Conflict(msg) => err_resp(StatusCode::CONFLICT, msg),
-        ProjectWriteError::Db(msg) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, msg),
-    }
+    project_edit_error_resp(err.into())
 }
 
 #[derive(serde::Deserialize)]
@@ -182,7 +151,7 @@ async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectBody>,
 ) -> Response {
-    let mut req = CreateProjectReq {
+    let req = CreateProjectReq {
         name: body.name,
         description: body.description,
         path: body.path,
@@ -198,43 +167,9 @@ async fn create_project(
         vault_secret_keys: body.vault_secret_keys,
         vault_project_id: body.vault_project_id,
     };
-    if let Some(raw_gh) = req.github.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(gh) = parse_github_repo(raw_gh) else {
-            return err_resp(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid GitHub repository '{raw_gh}'"),
-            );
-        };
-        match state.db.find_single_repo_project_by_github(&gh) {
-            Ok(Some(existing)) => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "Already in Roger",
-                        "project_id": existing.id,
-                    })),
-                )
-                    .into_response();
-            }
-            Ok(None) => {}
-            Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-        }
-        if req.name.trim().is_empty() {
-            req.name = github_repo_name(&gh).unwrap_or(&gh).to_string();
-        }
-        req.github = Some(gh);
-    }
-    if let Some(path) = req.path.as_deref() {
-        if let Err(e) = validate_project_path(path) {
-            return err_resp(StatusCode::BAD_REQUEST, e);
-        }
-    }
-    match state.db.create_project(req) {
-        Ok(p) => {
-            spawn_project_repo_index(state, p.clone());
-            (StatusCode::CREATED, Json(p)).into_response()
-        }
-        Err(e) => project_write_error_resp(e),
+    match project_edits::create_project(&state.db, &state.events, req) {
+        Ok(p) => (StatusCode::CREATED, Json(p)).into_response(),
+        Err(e) => project_edit_error_resp(e),
     }
 }
 
@@ -243,73 +178,9 @@ async fn add_workspace_repo(
     Path(id): Path<String>,
     Json(req): Json<AddWorkspaceRepoReq>,
 ) -> Response {
-    match state.db.get_project(&id) {
-        Ok(Some(_)) => {}
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Project not found".into()),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
-    let github_raw = req
-        .github
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let path_raw = req.path.as_deref().map(str::trim).unwrap_or("");
-    let (repo_id, github_repo, remote_url) = if let Some(raw) = github_raw {
-        let Some(gh) = parse_github_repo(raw) else {
-            return err_resp(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid GitHub repository '{raw}'"),
-            );
-        };
-        if !path_raw.is_empty() {
-            if let Err(e) = validate_project_path(path_raw) {
-                return err_resp(StatusCode::BAD_REQUEST, e);
-            }
-        }
-        let rid = repo_id_for_github(&gh);
-        let url = canonical_https_url(&gh);
-        (rid, Some(gh), Some(url))
-    } else {
-        if path_raw.is_empty() {
-            return err_resp(
-                StatusCode::BAD_REQUEST,
-                "Either github or path is required".to_string(),
-            );
-        }
-        if let Err(e) = validate_project_path(path_raw) {
-            return err_resp(StatusCode::BAD_REQUEST, e);
-        }
-        (format!("local-{}", uuid::Uuid::new_v4()), None, None)
-    };
-    let default_branch = req
-        .default_branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let is_main = req.is_main.unwrap_or(false);
-    let repo = WorkspaceRepo {
-        project_id: id.clone(),
-        repo_id,
-        github_repo,
-        remote_url,
-        default_branch,
-        is_main,
-        position: 0,
-        path: path_raw.to_string(),
-    };
-    if let Err(e) = state.db.add_workspace_repo(&id, repo) {
-        return project_write_error_resp(e);
-    }
-    match state.db.get_project(&id) {
-        Ok(Some(p)) => {
-            if is_main {
-                spawn_project_repo_index(state, p.clone());
-            }
-            (StatusCode::CREATED, Json(p)).into_response()
-        }
-        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Project not found".into()),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    match project_edits::add_workspace_repo(&state.db, &state.events, &id, req) {
+        Ok(p) => (StatusCode::CREATED, Json(p)).into_response(),
+        Err(e) => project_edit_error_resp(e),
     }
 }
 
@@ -343,7 +214,7 @@ async fn update_workspace_repo(
         Ok(Some(_)) => match state.db.get_project(&id) {
             Ok(Some(p)) => {
                 if should_reindex {
-                    spawn_project_repo_index(state, p.clone());
+                    spawn_project_repo_index(state.db.clone(), state.events.clone(), p.clone());
                 }
                 Json(p).into_response()
             }
@@ -359,42 +230,9 @@ async fn delete_workspace_repo(
     State(state): State<AppState>,
     Path((id, repo_id)): Path<(String, String)>,
 ) -> Response {
-    let repo = match state.db.get_workspace_repo(&id, &repo_id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Repository not found".into()),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    if repo.is_main {
-        return err_resp(
-            StatusCode::BAD_REQUEST,
-            "Cannot remove the main repository from a workspace".to_string(),
-        );
-    }
-    let active_threads: i64 = match state.db.with_conn(|conn| {
-        conn.query_row(
-            "SELECT COUNT(*) FROM orch_tasks WHERE project_id = ?1 AND repo_id = ?2 AND status NOT IN ('completed', 'cancelled')",
-            rusqlite::params![&id, &repo_id],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())
-    }) {
-        Ok(n) => n,
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    if active_threads > 0 {
-        return err_resp(
-            StatusCode::CONFLICT,
-            "Cannot remove a repository while active threads are using it".to_string(),
-        );
-    }
-    match state.db.delete_workspace_repo(&id, &repo_id) {
-        Ok(true) => match state.db.get_project(&id) {
-            Ok(Some(p)) => Json(p).into_response(),
-            Ok(None) => err_resp(StatusCode::NOT_FOUND, "Project not found".into()),
-            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
-        },
-        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Repository not found".into()),
-        Err(e) => project_write_error_resp(e),
+    match project_edits::delete_workspace_repo(&state.db, &id, &repo_id) {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => project_edit_error_resp(e),
     }
 }
 
@@ -455,7 +293,7 @@ async fn update_project(
     match state.db.update_project(&id, req) {
         Ok(Some(p)) => {
             if path_or_name_changed {
-                spawn_project_repo_index(state, p.clone());
+                spawn_project_repo_index(state.db.clone(), state.events.clone(), p.clone());
             }
             Json(p).into_response()
         }
@@ -648,6 +486,7 @@ mod tests {
     use crate::db::Database;
     use crate::runtime::agent_registry::AgentRegistry;
     use axum::body::{to_bytes, Body};
+    use roger_workspace::github::repo_id_for_github;
     use axum::http::Request;
     use serde_json::Value;
     use tower::ServiceExt;
