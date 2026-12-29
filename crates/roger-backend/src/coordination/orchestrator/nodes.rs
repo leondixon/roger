@@ -7079,6 +7079,7 @@ mod tests {
                         available: true,
                         version: None,
                         logged_in: true,
+                        problem: None,
                     })
                     .collect(),
                 max_concurrent_tasks: max_slots,

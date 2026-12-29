@@ -45,6 +45,7 @@ use crate::worker::self_update::{self, UpdateTarget};
 use base64::Engine;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use roger_backend_models::worker_types::AgentProblem;
 use roger_workspace::checkout::{
     ensure_checkout, expand_projects_root, validate_and_prepare_projects_root, CheckoutFailure,
     CheckoutProgressCallback, CheckoutRequest, DEFAULT_WORKER_PROJECTS_ROOT,
@@ -177,6 +178,21 @@ pub struct WorkerServerState {
     cached_agent_caps: Arc<std::sync::Mutex<AgentCapsCache>>,
     #[cfg(test)]
     agent_caps_probe_override: Arc<std::sync::Mutex<Option<TestAgentCapsProbe>>>,
+}
+
+const AGENT_PROBLEM_DETAIL_CHARS: usize = 300;
+
+fn agent_capability(id: &str, check: crate::models::IntegrationCheck) -> WorkerAgentCapability {
+    WorkerAgentCapability {
+        id: id.to_string(),
+        available: check.available,
+        version: check.version,
+        logged_in: check.available,
+        problem: check.problem.map(|kind| AgentProblem {
+            kind,
+            detail: check.detail.chars().take(AGENT_PROBLEM_DETAIL_CHARS).collect(),
+        }),
+    }
 }
 
 impl WorkerServerState {
@@ -596,6 +612,7 @@ impl WorkerServerState {
                 available,
                 version: available.then(|| "test".to_string()),
                 logged_in: available,
+                problem: None,
             });
         }
         agent_caps
@@ -618,18 +635,8 @@ impl WorkerServerState {
         }
         let checks = providers::check_all_integrations(settings).await;
         let mut agent_caps = vec![
-            WorkerAgentCapability {
-                id: "agy".to_string(),
-                available: checks.antigravity.available,
-                version: checks.antigravity.version,
-                logged_in: checks.antigravity.available,
-            },
-            WorkerAgentCapability {
-                id: "claude".to_string(),
-                available: checks.claude_code.available,
-                version: checks.claude_code.version,
-                logged_in: checks.claude_code.available,
-            },
+            agent_capability("agy", checks.antigravity),
+            agent_capability("claude", checks.claude_code),
         ];
         agent_caps.extend(self.quick_agent_capabilities(settings));
         agent_caps
@@ -3846,6 +3853,7 @@ for raw in sys.stdin:
                     available: true,
                     version: Some("1.0.0".to_string()),
                     logged_in: true,
+                    problem: None,
                 }]
             })
         }));
