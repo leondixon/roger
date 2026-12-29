@@ -1,5 +1,6 @@
 mod app;
 mod auth;
+mod build_stamp;
 mod coordination;
 #[cfg(test)]
 mod devices_tests;
@@ -144,6 +145,7 @@ fn format_top_level_help() -> String {
 }
 
 fn main() {
+    build_stamp::install();
     if let Some(code) = runtime::build_slots::run_if_requested() {
         std::process::exit(code);
     }

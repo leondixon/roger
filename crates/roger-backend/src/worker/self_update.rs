@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-const BUILD_INPUTS: &str = include_str!("../../build-inputs.txt");
 pub const BUILD_HEADER: &str = "x-roger-build";
 pub const MAX_BUILD_BYTES: usize = 1024 * 1024 * 1024;
 pub const DEFAULT_ROGER_REPO_URL: &str = "https://github.com/leondixon/roger.git";
@@ -102,40 +101,47 @@ pub fn build_id() -> Option<&'static str> {
         .as_deref()
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BuildStamp {
+    pub commit: Option<String>,
+    pub profile: Option<String>,
+    pub commit_epoch: Option<i64>,
+    pub built_at_epoch: Option<i64>,
+    pub git_dirty: Option<bool>,
+    pub inputs: &'static str,
+}
+
+static STAMP: OnceLock<BuildStamp> = OnceLock::new();
+
+pub fn install_build_stamp(stamp: BuildStamp) {
+    let _ = STAMP.set(stamp);
+}
+
+fn stamp() -> &'static BuildStamp {
+    static UNSTAMPED: OnceLock<BuildStamp> = OnceLock::new();
+    STAMP
+        .get()
+        .unwrap_or_else(|| UNSTAMPED.get_or_init(BuildStamp::default))
+}
+
 pub fn build_commit() -> Option<String> {
-    option_env!("ROGER_GIT_COMMIT")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    stamp().commit.clone()
 }
 
 pub fn build_profile() -> Option<String> {
-    option_env!("ROGER_BUILD_PROFILE")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    stamp().profile.clone()
 }
 
 pub fn build_commit_epoch() -> Option<i64> {
-    option_env!("ROGER_GIT_COMMIT_EPOCH")
-        .and_then(|s| s.trim().parse::<i64>().ok())
+    stamp().commit_epoch
 }
 
 pub fn built_at_epoch() -> Option<i64> {
-    option_env!("ROGER_BUILD_EPOCH")
-        .and_then(|s| s.trim().parse::<i64>().ok())
+    stamp().built_at_epoch
 }
 
 pub fn build_git_dirty() -> Option<bool> {
-    match option_env!("ROGER_GIT_DIRTY")?
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "1" | "true" | "yes" => Some(true),
-        "0" | "false" | "no" => Some(false),
-        _ => None,
-    }
+    stamp().git_dirty
 }
 
 pub fn hub_build_info() -> WorkerHubBuildInfo {
@@ -675,7 +681,7 @@ pub async fn rebuild_from_git(
     run_cmd("git", &["fetch", "origin", branch], Some(&source_dir), &path_env).await?;
     let remote_ref = format!("origin/{branch}");
     let mut log_args = vec!["log", "-1", "--format=%H", remote_ref.as_str(), "--"];
-    log_args.extend(BUILD_INPUTS.lines().map(str::trim).filter(|l| !l.is_empty()));
+    log_args.extend(stamp().inputs.lines().map(str::trim).filter(|l| !l.is_empty()));
     let remote_full = run_cmd("git", &log_args, Some(&source_dir), &path_env).await?;
     let remote_sha: String = remote_full.trim().chars().take(12).collect();
     if remote_sha.is_empty() {

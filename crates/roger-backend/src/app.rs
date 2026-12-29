@@ -86,6 +86,7 @@ impl AppState {
         data_dir: PathBuf,
         port: u16,
     ) -> Self {
+        crate::build_stamp::install();
         let events = EventHub::new();
         let session_tokens = SessionTokenStore::new();
         let mcp = McpRegistry::open(&data_dir).expect("Failed to initialize McpRegistry");

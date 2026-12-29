@@ -83,6 +83,7 @@ BACKEND_ALLOWED = {
             "mcp",
         }
     ),
+    "build_stamp": frozenset({"worker"}),
     "worker": frozenset(
         {
             "models",
