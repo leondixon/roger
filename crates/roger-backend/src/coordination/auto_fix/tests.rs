@@ -886,3 +886,99 @@ async fn merging_ui_autofix_revives_immediately_and_backend_autofix_waits_for_re
         AutofixClaim::OverCap
     );
 }
+
+#[tokio::test]
+async fn backend_autofix_waits_for_the_threads_worker_to_run_the_fix() {
+    use crate::coordination::orchestrator::types::AutofixLinkState;
+    use crate::coordination::orchestrator::waits::{self, WaitRule};
+    use crate::worker::protocol::{
+        WorkerCapabilities, WorkerNodeRecord, WorkerNodeStatus, WORKER_PROTOCOL_VERSION,
+    };
+
+    let f = fixture(Setup::GitProject).await;
+    let db = &f.state.db;
+    let outdated = WorkerCapabilities {
+        os: Some(std::env::consts::OS.into()),
+        arch: Some(std::env::consts::ARCH.into()),
+        protocol_version: Some(WORKER_PROTOCOL_VERSION),
+        can_self_update: Some(true),
+        ..Default::default()
+    };
+    let now = Utc::now().to_rfc3339();
+    db.insert_worker_node(&WorkerNodeRecord {
+        id: "node_old".into(),
+        name: "Old worker".into(),
+        tailscale_url: "http://127.0.0.1:1".into(),
+        token_secret_key: "worker_token_node_old".into(),
+        enabled: true,
+        auto_sync_configs: true,
+        routing_priority: 100,
+        max_slots_override: None,
+        status: WorkerNodeStatus::Online,
+        capabilities: outdated.clone(),
+        telemetry: Default::default(),
+        synced_config_hash: None,
+        synced_config_at: None,
+        last_seen_at: Some(now.clone()),
+        last_error: None,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+    .unwrap();
+
+    let broken = seed_failed_thread(&f, "Remote thread", "Worker rejected git bundle");
+    store::update_task(
+        db,
+        &broken.id,
+        UpdateOrchTaskParams {
+            node_id: Some(Some("node_old".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let fix = f.seed("worker", OrchTaskStatus::Running, None);
+    waits::add_waits(
+        db,
+        &broken.id,
+        std::slice::from_ref(&fix.id),
+        WaitRule::AutofixMerged,
+    )
+    .unwrap();
+    waits::mark_autofix_pending_reload(db, &fix.id).unwrap();
+
+    let revived = || {
+        store::list_task_messages(db, &broken.id)
+            .unwrap()
+            .iter()
+            .any(|m| m.content.contains(&format!("status:{}", fix.id)))
+    };
+    super::sweep_pending_revivals(&f.state).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!revived(), "must not run on a worker without the fix");
+    let held = store::get_task(db, &broken.id).unwrap().unwrap();
+    assert_eq!(held.status, OrchTaskStatus::Failed);
+    assert_eq!(
+        held.autofix_link.map(|link| link.state),
+        Some(AutofixLinkState::PendingReload)
+    );
+
+    let updated = WorkerCapabilities {
+        build_id: crate::worker::self_update::build_id().map(str::to_string),
+        ..outdated
+    };
+    db.update_worker_node_runtime(
+        "node_old",
+        WorkerNodeStatus::Online,
+        Some(&updated),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        wait_until(revived).await,
+        "should resume once the worker runs the fix"
+    );
+}
