@@ -378,6 +378,130 @@ fn conflicts_go_to_the_agent_or_are_fixed_by_hand() {
     );
 }
 
+fn failed_check() -> Value {
+    json!({
+        "state": "failed",
+        "head_sha": "1111111",
+        "base_sha": "2222222",
+        "crates": ["till-core", "till-views"],
+        "failed_tests": [
+            "till-core rounding::keeps_two_places",
+            "till-core rounding::refunds_match",
+            "till-views receipt::shows_the_total"
+        ],
+        "failed_total": 9
+    })
+}
+
+fn blocked_by_checks(code: &str, checks: Value) -> AppState {
+    let blocker = json!({ "code": code, "summary": "Held", "base_branch": "main", "checks": checks });
+    let mut held = task();
+    held.status = OrchTaskStatus::ReadyToShip;
+    blocked(showing(held, changes()), blocker)
+}
+
+#[test]
+fn failed_tests_hold_the_merge_until_fixed_or_confirmed() {
+    let state = blocked_by_checks("checks_failed", failed_check());
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-tests-failed");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-blocker", "label_contains": "Tests failed: 9 in 2 crates" },
+            { "op": "assert_absent", "test_id": "task-merge-t1" },
+            { "op": "assert_absent", "test_id": "review-resolve-merge" }
+        ]),
+    );
+    let tree = run_tree(&mut app);
+    assert!(tree.contains("till-core rounding::refunds_match"), "{tree}");
+    assert!(tree.contains("+6 more"), "{tree}");
+    let fix = post("merge", Some(json!({ "strategy": "fix_checks" })));
+    assert_eq!(pressed_on(&state, "review-fix-checks"), fix);
+    let primary = state.review_primary_action("t1").unwrap();
+    assert_eq!(commands(apply(&mut state.clone(), primary)), fix);
+    assert_eq!(pressed_on(&state, "review-retry-merge"), post("merge", None));
+
+    let confirm = ReviewAction::Merge {
+        task_id: "t1".into(),
+        choice: roger_core::MergeChoice::MergeAnyway,
+    };
+    assert_eq!(commands(apply(&mut state.clone(), confirm.into())), vec![]);
+    assert_eq!(press(&mut app, "review-merge-anyway"), vec![]);
+    shots(&mut app, "review-merge-anyway");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-merge-anyway-dialog", "label_contains": "without passing tests?" },
+            { "op": "assert_absent", "test_id": "review-fix-checks" }
+        ]),
+    );
+    let asking = app.state().clone();
+    assert_eq!(
+        pressed_on(&asking, "review-merge-anyway-confirm"),
+        post("merge", Some(json!({ "override_checks": true })))
+    );
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "review-merge-anyway-cancel" },
+            { "op": "assert_absent", "test_id": "review-merge-anyway-dialog" },
+            { "op": "assert_node", "test_id": "review-fix-checks" }
+        ]),
+    );
+}
+
+#[test]
+fn a_build_that_failed_shows_its_output_and_tests_that_could_not_run_say_why() {
+    let built = json!({ "state": "failed", "output_tail": "error[E0308]: mismatched types\n" });
+    let mut app = harness(blocked_by_checks("checks_failed", built));
+    shots(&mut app, "review-tests-no-build");
+    assert!(run_tree(&mut app).contains("mismatched types"));
+
+    let reason = "cargo-nextest is not installed";
+    let state = blocked_by_checks(
+        "checks_unavailable",
+        json!({ "state": "unavailable", "reason": reason }),
+    );
+    let mut app = harness(state.clone());
+    shots(&mut app, "review-tests-unavailable");
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "review-blocker", "label_contains": "Tests could not run" },
+            { "op": "assert_node", "test_id": "review-merge-anyway" },
+            { "op": "assert_absent", "test_id": "review-fix-checks" }
+        ]),
+    );
+    assert!(run_tree(&mut app).contains(reason));
+    assert_eq!(pressed_on(&state, "review-retry-merge"), post("merge", None));
+}
+
+#[test]
+fn a_merge_being_tested_says_so_and_can_be_cancelled() {
+    let mut testing = task();
+    testing.status = OrchTaskStatus::Shipping;
+    testing.merge_queued = true;
+    testing.merge_check = Some(MergeCheck {
+        crates: vec!["till-core".into(), "till-views".into()],
+        ..Default::default()
+    });
+    let mut state = showing(testing.clone(), changes());
+    let first = state.apply_action(UiAction::OpenInspector {
+        task_id: "t1".into(),
+        tab: InspectorTab::Activity,
+    });
+    settle(&mut state, first, &changes());
+    let mut app = harness(state);
+    shots(&mut app, "inspector-testing-before-merge");
+    let tree = run_tree(&mut app);
+    assert!(tree.contains("Testing 2 crates before merging into main"), "{tree}");
+    run(
+        &mut app,
+        json!([{ "op": "assert_node", "test_id": "inspector-cancel-merge" }]),
+    );
+}
+
 #[test]
 fn a_missing_worktree_can_only_be_dismissed() {
     let state = blocked(

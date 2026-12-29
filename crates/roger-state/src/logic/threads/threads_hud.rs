@@ -3,7 +3,7 @@ use super::subthreads::is_waiting_on_subthreads;
 use super::text::non_empty;
 use super::thread_blocking::is_thread_blocked;
 use super::time::parse_ms;
-use roger_protocol::{AfterResolve, LoopMode, LoopPhase, LoopStopReason, OrchTask, OrchTaskStatus};
+use roger_protocol::{AfterResolve, LoopMode, LoopPhase, LoopStopReason, MergeCheckState, OrchTask, OrchTaskStatus};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -175,6 +175,23 @@ pub fn can_cancel_merge(task: &OrchTask) -> bool {
     !task.merge_in_progress && (task.merge_queued || is_merging_after_resolve(task))
 }
 
+pub fn testing_before_merge(task: &OrchTask) -> Option<String> {
+    if !task.merge_queued || task.merge_in_progress {
+        return None;
+    }
+    let check = task.merge_check.as_ref();
+    let check = check.filter(|check| check.state == MergeCheckState::Running)?;
+    if let Some(reason) = non_empty(check.reason.as_deref()) {
+        return Some(reason.to_owned());
+    }
+    let base = non_empty(task.base_branch.as_deref()).unwrap_or("main");
+    Some(match check.crates.len() {
+        0 => format!("Preparing tests before merging into {base}"),
+        1 => format!("Testing 1 crate before merging into {base}"),
+        count => format!("Testing {count} crates before merging into {base}"),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergePill {
     pub label: &'static str,
@@ -185,6 +202,8 @@ pub fn describe_merge_pill(task: &OrchTask) -> Option<MergePill> {
     let base = non_empty(task.base_branch.as_deref()).unwrap_or("main");
     let (label, title) = if task.merge_in_progress {
         ("Merging…", format!("Merging into {base}…"))
+    } else if let Some(testing) = testing_before_merge(task) {
+        ("Testing", testing)
     } else if task.status == OrchTaskStatus::Shipping {
         ("Shipping", format!("Waiting to merge into {base}…"))
     } else if is_merging_after_resolve(task) {

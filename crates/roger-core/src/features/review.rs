@@ -28,6 +28,8 @@ pub enum ReviewAction {
     AskClose(String),
     CancelClose(String),
     CloseUnmerged(String),
+    AskMergeAnyway(String),
+    CancelMergeAnyway(String),
     Delete(String),
     Submit(String),
     SendFollowup(String),
@@ -60,4 +62,6 @@ pub enum MergeChoice {
     ResolveAndMerge,
     ResolveThenReview,
     RetryPush,
+    FixChecks,
+    MergeAnyway,
 }

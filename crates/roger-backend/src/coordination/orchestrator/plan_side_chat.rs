@@ -3351,6 +3351,7 @@ mod tests {
             auto_resumed_at: None,
             auto_resume_count: 0,
             merge_blocker: None,
+            merge_check: None,
             conflict_resolution: None,
             work_stage: "planning".into(),
             parent_task_id: None,

@@ -6,12 +6,14 @@ use roger_core::{
 };
 use roger_kit::{button_with_kbd, divider, hstack, label, paragraph, spacer, ButtonVariant};
 use roger_layout::{Align, Element, Justify, LayoutStyle};
-use roger_protocol::OrchTaskStatus;
-use roger_state::features::review::{ReviewBusy, CLOSE_CANCEL_ID};
+use roger_protocol::{MergeCheck, OrchTaskStatus};
+use roger_state::features::review::{ReviewBusy, CLOSE_CANCEL_ID, MERGE_ANYWAY_CANCEL_ID};
 use roger_state::logic::review::followup::no_diff_followup_button;
 use roger_state::logic::threads::merge_recovery::{describe_merge_blocker, MergeBlockerTone};
 
 const FILES_SHOWN: usize = 5;
+const FAILED_TESTS_SHOWN: usize = 6;
+const OUTPUT_LINES_SHOWN: usize = 8;
 
 struct Act<'a> {
     id: &'a str,
@@ -366,6 +368,10 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         body_items.push(indented(rows.child(current)));
     }
 
+    if let Some(check) = blocker.checks.as_ref().filter(|_| view.can_fix_checks) {
+        body_items.extend(failed_checks(card, check).map(indented));
+    }
+
     let worktree = card.task.worktree_path.as_deref().filter(|p| !p.is_empty());
     if let Some(path) = worktree.filter(|_| fixing) {
         let base = blocker.base_branch.as_deref().filter(|base| !base.is_empty());
@@ -421,8 +427,23 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         ));
     }
 
+    if view.can_merge_anyway && card.state.is_some_and(|c| c.confirming_merge_anyway) {
+        body_items.push(indented(merge_anyway_confirm(card)));
+        return Some(blocker_bar(card, danger, &view.title, &view.detail, body_items));
+    }
+
     let mut actions = Vec::new();
     let id = card.id();
+    if view.can_fix_checks {
+        let choice = MergeChoice::FixChecks;
+        let text = if card.merging(choice) {
+            "Sending to agent…"
+        } else {
+            "Fix & merge"
+        };
+        let fix = Act::new("review-fix-checks", text, card.merge(choice));
+        actions.push(card.act(fix.primary().icon(IconKind::Sparkle).kbd("⌘1")));
+    }
     if view.can_resolve_conflicts && fixing {
         let text = if card.doing(ReviewBusy::CheckAgain) {
             "Checking…"
@@ -510,14 +531,31 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
         actions.push(card.act(dismiss.secondary().icon(IconKind::Check)));
     }
     if view.can_retry {
+        let (text, tooltip) = if view.can_merge_anyway {
+            ("Run again", "Run the tests again and merge if they pass")
+        } else {
+            (
+                "Retry",
+                "Re-check primary checkout and try merging again",
+            )
+        };
         let retry = Act::new(
             "review-retry-merge",
-            "Retry",
+            text,
             card.merge(MergeChoice::Default),
         )
         .icon(IconKind::RotateCw)
-        .tooltip("Re-check primary checkout and try merging again");
+        .tooltip(tooltip);
+        let retry = match (view.can_merge_anyway, view.can_fix_checks) {
+            (true, false) => retry.primary().kbd("⌘1"),
+            (true, true) => retry.secondary(),
+            _ => retry,
+        };
         actions.push(card.act(retry));
+    }
+    if view.can_merge_anyway {
+        let ask = ReviewAction::AskMergeAnyway(id.clone());
+        actions.push(card.act(Act::new("review-merge-anyway", "Merge anyway", ask)));
     }
     if view.can_dismiss {
         let cancel = ReviewAction::DismissBlocker(id);
@@ -527,12 +565,101 @@ fn blocker_recovery(card: &Card) -> Option<Element> {
     if let Some(hint) = view.hint.filter(|_| !fixing) {
         body_items.push(indented(paragraph(hint, 10.0, tokens.text_muted, 1.4)));
     }
-    Some(bar_inner(
+    Some(blocker_bar(card, danger, &view.title, &view.detail, body_items))
+}
+
+fn blocker_bar(
+    card: &Card,
+    danger: bool,
+    title: &str,
+    detail: &str,
+    items: Vec<Element>,
+) -> Element {
+    bar_inner(
         bar(card, danger, "review-blocker")
-            .with_label(view.title.clone())
-            .with_value(view.detail.clone()),
-        body_items,
-    ))
+            .with_label(title)
+            .with_value(detail),
+        items,
+    )
+}
+
+fn failed_checks(card: &Card, check: &MergeCheck) -> Option<Element> {
+    let tokens = card.ctx.tokens;
+    let mono = |text: &str, color| {
+        Element::text(
+            text,
+            TextStyle {
+                font: FontKind::Mono,
+                size: 10.5,
+                weight: FontWeight::Regular,
+                line_height: 1.4,
+                color,
+                align: TextAlign::Left,
+                wrap: true,
+            },
+        )
+    };
+    let list = Element::column(Role::Region)
+        .with_test_id("review-failed-tests")
+        .with_style(LayoutStyle::column().w_full().gap(3.0).shrink(0.0));
+    if check.failed_tests.is_empty() {
+        let lines: Vec<&str> = check.output_tail.trim_end().lines().collect();
+        let tail = lines[lines.len().saturating_sub(OUTPUT_LINES_SHOWN)..].join("\n");
+        return (!tail.is_empty()).then(|| {
+            list.with_label("Test output")
+                .child(mono(&tail, tokens.text_primary))
+        });
+    }
+    let shown = check.failed_tests.len().min(FAILED_TESTS_SHOWN);
+    let more = check.failed_total.max(check.failed_tests.len()) - shown;
+    Some(
+        list.with_label("Failing tests")
+            .children(
+                check.failed_tests[..shown]
+                    .iter()
+                    .map(|name| mono(name, tokens.text_primary)),
+            )
+            .children(
+                (more > 0).then(|| mono(&format!("+{more} more"), tokens.text_muted)),
+            ),
+    )
+}
+
+fn merge_anyway_confirm(card: &Card) -> Element {
+    let tokens = card.ctx.tokens;
+    let base = &card.facts.base_branch;
+    let message = format!("Merge into {base} without passing tests?");
+    let description =
+        "The tests did not pass for this commit. The thread will record that you merged it anyway.";
+    let cancel = ReviewAction::CancelMergeAnyway(card.id());
+    let text = if card.merging(MergeChoice::MergeAnyway) {
+        "Merging…"
+    } else {
+        "Merge anyway"
+    };
+    let merge = Act::new(
+        "review-merge-anyway-confirm",
+        text,
+        card.merge(MergeChoice::MergeAnyway),
+    );
+    Element::column(Role::Dialog)
+        .with_test_id("review-merge-anyway-dialog")
+        .with_label(message.clone())
+        .with_value(description)
+        .with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0))
+        .child(label(
+            message,
+            12.0,
+            FontWeight::SemiBold,
+            tokens.text_strong,
+        ))
+        .child(paragraph(description, 11.0, tokens.text_secondary, 1.4))
+        .child(
+            line()
+                .child(card.act(Act::new(MERGE_ANYWAY_CANCEL_ID, "Cancel", cancel.clone()).secondary()))
+                .child(card.act(merge.primary())),
+        )
+        .on_escape(cancel.into())
 }
 
 pub(super) fn close_confirm(card: &Card) -> Option<Element> {
@@ -706,7 +833,7 @@ fn trailing(card: &Card) -> Element {
             .tooltip(tooltip);
         return right.child(card.act(followup)).child(card.act(accept));
     }
-    if card.has_conflicts() {
+    if card.has_conflicts() || card.held_by_tests() {
         return right;
     }
     merge_actions(card, right)

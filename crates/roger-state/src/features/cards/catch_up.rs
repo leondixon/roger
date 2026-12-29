@@ -8,7 +8,7 @@ use crate::logic::threads::subthreads::short_subthread_names;
 use crate::{AppState, BackendEffect, DeckCard, DeckCardKind};
 use roger_core::{CanvasMode, ViewMode};
 use roger_protocol::{
-    CatchUpPoint, CatchUpSource, OrchTaskStatus, TaskCommand, ThreadCatchUp, ThreadCatchUpRequest,
+    CatchUpPoint, CatchUpSource, MergeBlockerCode, OrchTaskStatus, TaskCommand, ThreadCatchUp, ThreadCatchUpRequest,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -302,10 +302,26 @@ impl AppState {
                 tone: CatchUpNeedTone::Danger,
             };
         }
-        if task.merge_blocker.is_some() {
+        if let Some(blocker) = &task.merge_blocker {
+            let (text, tone) = match blocker.code {
+                MergeBlockerCode::MergeConflict | MergeBlockerCode::ResolutionIncomplete => (
+                    "Merge blocked — resolve conflicts to ship",
+                    CatchUpNeedTone::Warning,
+                ),
+                MergeBlockerCode::ChecksFailed => {
+                    ("Tests failed — fix or merge anyway", CatchUpNeedTone::Danger)
+                }
+                MergeBlockerCode::ChecksUnavailable => {
+                    ("Tests could not run — run again", CatchUpNeedTone::Warning)
+                }
+                _ => (
+                    "Merge blocked — needs your attention",
+                    CatchUpNeedTone::Warning,
+                ),
+            };
             return CatchUpNeed {
-                text: "Merge blocked — resolve conflicts to ship".to_string(),
-                tone: CatchUpNeedTone::Warning,
+                text: text.to_string(),
+                tone,
             };
         }
         if task.status == OrchTaskStatus::Testing {

@@ -1383,6 +1383,7 @@ async fn start_turn(
             auto_resumed_at: (!after_restart).then_some(None),
             auto_resume_count: (!after_restart).then_some(0),
             merge_blocker: Some(None),
+            merge_check: Some(None),
             conflict_resolution: Some(conflict_resolution),
             loop_state: next_loop_state,
             ..Default::default()

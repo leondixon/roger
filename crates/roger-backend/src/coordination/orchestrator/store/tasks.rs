@@ -3,7 +3,7 @@ use super::super::home::HERE;
 use super::{now_rfc3339, opt_trimmed, to_optional_json, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS};
 use super::super::media_snapshot;
 use super::super::types::{
-    cap_text, AutonomyMode, ConflictResolution, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
+    cap_text, AutonomyMode, ConflictResolution, MergeCheck, OrchLoopConfig, OrchLoopState, OrchSuggestedAction,
     OrchTask, OrchTaskStatus, RoutingSlot,
 };
 use super::super::waits::{finished_outcome_sql, settled_outcome_sql};
@@ -88,6 +88,7 @@ pub struct UpdateOrchTaskParams {
     /// Outer Option = whether to update; inner Option = Some(blocker) or None to clear.
     pub merge_blocker: Option<Option<MergeBlockerInfo>>,
     /// Outer Option = whether to update; inner Option = Some(resolution) or None to clear.
+    pub merge_check: Option<Option<MergeCheck>>,
     pub conflict_resolution: Option<Option<ConflictResolution>>,
     pub compute_paused_at: Option<Option<String>>,
     pub autonomy_mode: Option<AutonomyMode>,
@@ -180,7 +181,8 @@ const TASK_COLS: &str = concat!("id, title, goal, status, project_id, branch, ba
      ORDER BY w.created_at DESC, w.rowid DESC
      LIMIT 1),
     repo_id,
-    vault_secret_keys_json");
+    vault_secret_keys_json,
+    merge_check_json");
 
 
 /// An item stays held until its thread is merged, accepted, cancelled, or deleted.
@@ -194,6 +196,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
     let merge_queued_int: i64 = r.get(16)?;
     let merge_in_progress_int: i64 = r.get(18)?;
     let merge_blocker_json: Option<String> = r.get(27)?;
+    let merge_check_json: Option<String> = r.get(58)?;
     let conflict_resolution_json: Option<String> = r.get(28)?;
     let blocked_by_json: String = r.get(30)?;
     let queued_messages_json: String = r.get(38)?;
@@ -243,6 +246,7 @@ fn row_to_task(r: &Row<'_>) -> rusqlite::Result<OrchTask> {
         auto_resumed_at: r.get(25)?,
         auto_resume_count: r.get(26)?,
         merge_blocker: merge_blocker_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        merge_check: merge_check_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         conflict_resolution: conflict_resolution_json
             .and_then(|raw| serde_json::from_str(&raw).ok()),
         work_stage: r.get(29)?,
@@ -1006,6 +1010,9 @@ fn update_task_on(
     if let Some(blocker) = patch.merge_blocker {
         task.merge_blocker = blocker;
     }
+    if let Some(check) = patch.merge_check {
+        task.merge_check = check;
+    }
     if let Some(resolution) = patch.conflict_resolution {
         task.conflict_resolution = resolution;
     }
@@ -1055,6 +1062,7 @@ fn update_task_on(
     let run_targets_json =
         serde_json::to_string(&task.run_targets).map_err(|e| e.to_string())?;
     let merge_blocker_json = to_optional_json(task.merge_blocker.as_ref())?;
+    let merge_check_json = to_optional_json(task.merge_check.as_ref())?;
     let conflict_resolution_json = to_optional_json(task.conflict_resolution.as_ref())?;
     let loop_config_json = to_optional_json(task.loop_config.as_ref())?;
     let loop_state_json = to_optional_json(task.loop_state.as_ref())?;
@@ -1063,7 +1071,7 @@ fn update_task_on(
 
     conn.execute(
         "UPDATE orch_tasks
-         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40
+         SET status = ?1, agent_id = ?2, model = ?3, work_type = ?4, routing_slot = ?5, latest_summary = ?6, current_activity = ?7, error = ?8, branch = ?9, base_branch = ?10, worktree_path = ?11, suggested_actions_json = ?12, merge_queued = ?13, merge_queued_strategy = ?14, merge_in_progress = ?15, merged_at = ?16, acknowledged_at = ?17, merge_push_error = ?18, updated_at = ?19, pre_merge_status = COALESCE(?21, pre_merge_status), auto_resumed_at = ?22, auto_resume_count = ?23, merge_blocker_json = ?24, conflict_resolution_json = ?25, preferred_agent_id = ?26, preferred_model = ?27, queued_start = CASE WHEN ?1 = 'cancelled' THEN NULL ELSE queued_start END, compute_paused_at = ?28, autonomy_mode = ?29, run_targets_json = ?30, loop_config_json = ?31, loop_state_json = ?32, node_id = ?33, requested_node_id = ?34, remote_branch_sha = ?35, base_routing_slot = ?36, slot_escalation_reason = ?37, verification_failures_on_slot = ?38, is_writer = ?39, vault_secret_keys_json = ?40, merge_check_json = ?41
          WHERE id = ?20",
         params![
             task.status.as_str(),
@@ -1105,7 +1113,8 @@ fn update_task_on(
             task.slot_escalation_reason,
             task.verification_failures_on_slot as i64,
             if task.is_writer { 1i64 } else { 0i64 },
-            vault_secret_keys_json
+            vault_secret_keys_json,
+            merge_check_json
         ],
     )
     .map_err(|e| e.to_string())?;

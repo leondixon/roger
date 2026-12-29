@@ -113,6 +113,12 @@ impl Card<'_, '_> {
             describe_merge_blocker(blocker, &self.facts.base_branch).can_resolve_conflicts
         })
     }
+
+    fn held_by_tests(&self) -> bool {
+        self.task.merge_blocker.as_ref().is_some_and(|blocker| {
+            describe_merge_blocker(blocker, &self.facts.base_branch).can_merge_anyway
+        })
+    }
 }
 
 fn disabled(element: Element, off: bool) -> Element {
@@ -1461,6 +1467,8 @@ impl<'a, 'c> Card<'a, 'c> {
                 (status.to_string(), muted, true)
             } else if self.has_conflicts() {
                 (format!("Conflicts with {base}"), tokens.danger, true)
+            } else if self.held_by_tests() {
+                ("Not merged".to_string(), tokens.warning, true)
             } else if task.status == OrchTaskStatus::ReadyToShip {
                 (status.to_string(), tokens.warning, true)
             } else {
