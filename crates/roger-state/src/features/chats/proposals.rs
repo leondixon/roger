@@ -3,9 +3,10 @@ use crate::logic::threads::routing_feedback::slot_configured;
 use crate::{AppState, BackendEffect};
 use roger_core::UiCommand;
 use roger_protocol::{
-    AppSettings, ChatCommand, DismissThreadProposalBody, OrchQueuedMessage, OrchTask,
-    OrchTaskStatus, OrchThreadProposal, PatchThreadProposalBody, ThreadProposalDeliveryOutcome,
-    ThreadProposalKind, ThreadProposalStatus, NO_REPO_PROJECT_ID,
+    lookup_work_type, AppSettings, ChatCommand, DismissThreadProposalBody, OrchQueuedMessage,
+    OrchTask, OrchTaskStatus, OrchThreadProposal, PatchThreadProposalBody, RoutingSlot,
+    ThreadProposalDeliveryOutcome, ThreadProposalKind, ThreadProposalStatus,
+    WorkTypeIndexOverrides, NO_REPO_PROJECT_ID,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ pub struct ThreadProposalEditDraft {
     pub proposal_id: String,
     pub project_id: Option<String>,
     pub work_type: String,
+    pub routing_slot: Option<RoutingSlot>,
     pub requested_node_id: Option<String>,
 }
 
@@ -152,6 +154,7 @@ impl AppState {
             proposal_id: proposal.id,
             project_id: proposal.project_id,
             work_type: proposal.work_type,
+            routing_slot: proposal.routing_slot,
             requested_node_id: proposal.requested_node_id,
         });
         self.features.chats.proposal_errors.remove(&proposal_id);
@@ -183,6 +186,12 @@ impl AppState {
         proposal_id: String,
         work_type: String,
     ) -> Option<BackendEffect> {
+        let default_overrides = WorkTypeIndexOverrides::default();
+        let overrides = self
+            .settings
+            .as_ref()
+            .map_or(&default_overrides, |s| &s.work_type_index_overrides);
+        let entry = lookup_work_type(&work_type, overrides);
         if let Some(draft) = self
             .features
             .chats
@@ -191,9 +200,33 @@ impl AppState {
             .filter(|draft| draft.proposal_id == proposal_id)
         {
             draft.work_type = work_type;
+            if let Some(slot) = draft.routing_slot {
+                if !entry.as_ref().is_some_and(|e| e.allows_slot(slot)) {
+                    draft.routing_slot = None;
+                }
+            }
         }
         Some(BackendEffect::Ui(UiCommand::ClosePopover {
             id: format!("proposal-work-type-menu-{proposal_id}"),
+        }))
+    }
+
+    pub(crate) fn set_thread_proposal_slot(
+        &mut self,
+        proposal_id: String,
+        routing_slot: Option<RoutingSlot>,
+    ) -> Option<BackendEffect> {
+        if let Some(draft) = self
+            .features
+            .chats
+            .editing_proposal
+            .as_mut()
+            .filter(|draft| draft.proposal_id == proposal_id)
+        {
+            draft.routing_slot = routing_slot;
+        }
+        Some(BackendEffect::Ui(UiCommand::ClosePopover {
+            id: format!("proposal-slot-menu-{proposal_id}"),
         }))
     }
 
@@ -307,6 +340,10 @@ impl AppState {
                     .map(|p| p.work_type.trim().to_string())
                     .unwrap_or_default(),
             };
+            let routing_slot = match &draft {
+                Some(draft) => draft.routing_slot,
+                None => existing.as_ref().and_then(|p| p.routing_slot),
+            };
             let requested_node_id = match &draft {
                 Some(draft) => draft.requested_node_id.clone(),
                 None => existing.as_ref().and_then(|p| p.requested_node_id.clone()),
@@ -316,7 +353,7 @@ impl AppState {
                 prompt: (!prompt.is_empty()).then_some(prompt),
                 project_id: Some(project_id),
                 work_type: (!work_type.is_empty()).then_some(work_type),
-                routing_slot: None,
+                routing_slot: Some(routing_slot),
                 work_key: None,
                 requested_node_id: Some(requested_node_id),
                 blocked_by: None,
@@ -338,6 +375,9 @@ impl AppState {
                 }
                 if let Some(next_work_type) = body.work_type {
                     proposal.work_type = next_work_type;
+                }
+                if let Some(next_routing_slot) = body.routing_slot {
+                    proposal.routing_slot = next_routing_slot;
                 }
                 if let Some(next_node_id) = body.requested_node_id {
                     proposal.requested_node_id = next_node_id;
@@ -439,7 +479,8 @@ impl AppState {
         let now = self.now_iso();
         match proposal.kind {
             ThreadProposalKind::NewThread => {
-                let preview = self.preview_work_type_routing(&proposal.work_type);
+                let preview =
+                    self.preview_proposal_routing(&proposal.work_type, proposal.routing_slot);
                 let default_settings = AppSettings::default();
                 let active_settings = self.settings.as_ref().unwrap_or(&default_settings);
                 let (agent, model) = slot_configured(preview.slot, active_settings);
@@ -1119,6 +1160,86 @@ mod tests {
                 .unwrap()
                 .delivery_outcome,
             Some(ThreadProposalDeliveryOutcome::Started)
+        );
+    }
+
+    #[test]
+    fn proposal_routing_preview_and_work_type_slot_preservation() {
+        let mut state = AppState::demo();
+
+        let default_preview = state.preview_proposal_routing("feature_spec", None);
+        assert_eq!(default_preview.slot, RoutingSlot::Hard);
+        assert_eq!(default_preview.default_slot, RoutingSlot::Hard);
+
+        let override_preview =
+            state.preview_proposal_routing("feature_spec", Some(RoutingSlot::Medium));
+        assert_eq!(override_preview.slot, RoutingSlot::Medium);
+        assert_eq!(override_preview.default_slot, RoutingSlot::Hard);
+        assert_eq!(override_preview.slot_label, "medium");
+
+        let prop = state.find_thread_proposal("tprop_demo_2").unwrap();
+        assert_eq!(prop.work_type, "feature_spec");
+        assert_eq!(prop.routing_slot, Some(RoutingSlot::Medium));
+
+        state.apply_action(UiAction::from(ChatsAction::EditThreadProposal {
+            proposal_id: "tprop_demo_2".to_string(),
+        }));
+        assert_eq!(
+            state
+                .features
+                .chats
+                .editing_proposal
+                .as_ref()
+                .and_then(|d| d.routing_slot),
+            Some(RoutingSlot::Medium)
+        );
+
+        state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
+            proposal_id: "tprop_demo_2".to_string(),
+            work_type: "bounded_feature".to_string(),
+        }));
+        assert_eq!(
+            state
+                .features
+                .chats
+                .editing_proposal
+                .as_ref()
+                .and_then(|d| d.routing_slot),
+            Some(RoutingSlot::Medium)
+        );
+
+        state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
+            proposal_id: "tprop_demo_2".to_string(),
+            work_type: "repo_rearchitecture".to_string(),
+        }));
+        assert_eq!(
+            state
+                .features
+                .chats
+                .editing_proposal
+                .as_ref()
+                .and_then(|d| d.routing_slot),
+            None
+        );
+
+        state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
+            proposal_id: "tprop_demo_2".to_string(),
+            work_type: "feature_spec".to_string(),
+        }));
+        state.apply_action(UiAction::from(ChatsAction::SetThreadProposalSlot {
+            proposal_id: "tprop_demo_2".to_string(),
+            routing_slot: Some(RoutingSlot::Medium),
+        }));
+        state.apply_action(UiAction::from(ChatsAction::SaveThreadProposal {
+            proposal_id: "tprop_demo_2".to_string(),
+            start: false,
+        }));
+        assert_eq!(
+            state
+                .find_thread_proposal("tprop_demo_2")
+                .unwrap()
+                .routing_slot,
+            Some(RoutingSlot::Medium)
         );
     }
 }

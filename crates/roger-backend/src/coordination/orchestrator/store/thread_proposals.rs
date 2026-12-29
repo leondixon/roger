@@ -3,7 +3,7 @@ use super::super::types::{
     cap_text, OrchThreadProposal, ThreadProposalDeliveryOutcome, ThreadProposalKind,
     ThreadProposalStatus,
 };
-use roger_protocol::ThreadProposalBlocker;
+use roger_protocol::{RoutingSlot, ThreadProposalBlocker};
 use crate::db::Database;
 use rusqlite::{params, OptionalExtension, Row};
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 const MAX_PROPOSAL_TITLE_CHARS: usize = 120;
 const MAX_PROPOSAL_PROMPT_CHARS: usize = 8_000;
 
-const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at, blocked_by_json";
+const THREAD_PROPOSAL_COLS: &str = "id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, routing_slot, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at, blocked_by_json";
 
 fn parse_kind(raw: &str) -> ThreadProposalKind {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -38,8 +38,9 @@ fn parse_status(raw: &str) -> ThreadProposalStatus {
 
 fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
     let kind_raw: String = r.get(4)?;
-    let delivery_raw: Option<String> = r.get(12)?;
-    let status_raw: String = r.get(13)?;
+    let routing_slot_raw: Option<String> = r.get(9)?;
+    let delivery_raw: Option<String> = r.get(13)?;
+    let status_raw: String = r.get(14)?;
     Ok(OrchThreadProposal {
         id: r.get(0)?,
         chat_kind: r.get(1)?,
@@ -50,22 +51,25 @@ fn row_to_thread_proposal(r: &Row<'_>) -> rusqlite::Result<OrchThreadProposal> {
         prompt: r.get(6)?,
         project_id: r.get(7)?,
         work_type: r.get(8)?,
-        routing_slot: None,
-        work_key: r.get(9)?,
-        requested_node_id: r.get(10)?,
-        target_task_id: r.get(11)?,
+        routing_slot: routing_slot_raw
+            .as_deref()
+            .and_then(RoutingSlot::parse)
+            .filter(|s| s.is_worker_slot()),
+        work_key: r.get(10)?,
+        requested_node_id: r.get(11)?,
+        target_task_id: r.get(12)?,
         delivery_outcome: delivery_raw.as_deref().and_then(parse_delivery_outcome),
         status: parse_status(&status_raw),
-        spawned_task_id: r.get(14)?,
-        position: r.get(15)?,
-        created_at: r.get(16)?,
-        updated_at: r.get(17)?,
+        spawned_task_id: r.get(15)?,
+        position: r.get(16)?,
+        created_at: r.get(17)?,
+        updated_at: r.get(18)?,
         blocked_by: r
-            .get::<_, Option<String>>(18)?
+            .get::<_, Option<String>>(19)?
             .map(|raw| serde_json::from_str(&raw))
             .transpose()
             .map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(18, rusqlite::types::Type::Text, e.into())
+                rusqlite::Error::FromSqlConversionFailure(19, rusqlite::types::Type::Text, e.into())
             })?
             .unwrap_or_default(),
     })
@@ -80,6 +84,7 @@ pub struct CreateThreadProposalParams<'a> {
     pub prompt: &'a str,
     pub project_id: Option<&'a str>,
     pub work_type: &'a str,
+    pub routing_slot: Option<RoutingSlot>,
     pub work_key: Option<&'a str>,
     pub requested_node_id: Option<&'a str>,
     pub target_task_id: Option<&'a str>,
@@ -98,14 +103,18 @@ pub fn create_thread_proposal(
     let prompt = cap_text(p.prompt, MAX_PROPOSAL_PROMPT_CHARS);
     let project_id = opt_trimmed(p.project_id);
     let work_type = opt_trimmed(Some(p.work_type)).unwrap_or_else(|| "bounded_feature".to_string());
+    let routing_slot = p
+        .routing_slot
+        .filter(|s| s.is_worker_slot())
+        .map(RoutingSlot::as_str);
     let work_key = opt_trimmed(p.work_key);
     let requested_node_id = opt_trimmed(p.requested_node_id);
     let target_task_id = opt_trimmed(p.target_task_id);
     db.with_conn(|conn| {
         if let Some(pos) = p.position {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, 'pending', NULL, ?13, ?14, ?14)",
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, routing_slot, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 'pending', NULL, ?14, ?15, ?15)",
                 params![
                     id,
                     p.chat_kind,
@@ -116,6 +125,7 @@ pub fn create_thread_proposal(
                     prompt,
                     project_id,
                     work_type,
+                    routing_slot,
                     work_key,
                     requested_node_id,
                     target_task_id,
@@ -126,10 +136,10 @@ pub fn create_thread_proposal(
             .map_err(|e| format!("insert thread proposal: {e}"))?;
         } else {
             conn.execute(
-                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, 'pending', NULL,
+                "INSERT INTO orch_thread_proposals (id, chat_kind, chat_id, message_id, kind, title, prompt, project_id, work_type, routing_slot, work_key, requested_node_id, target_task_id, delivery_outcome, status, spawned_task_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, 'pending', NULL,
                          (SELECT COALESCE(MAX(position), -1) + 1 FROM orch_thread_proposals WHERE chat_kind = ?2 AND chat_id = ?3 AND message_id = ?4),
-                         ?13, ?13)",
+                         ?14, ?14)",
                 params![
                     id,
                     p.chat_kind,
@@ -140,6 +150,7 @@ pub fn create_thread_proposal(
                     prompt,
                     project_id,
                     work_type,
+                    routing_slot,
                     work_key,
                     requested_node_id,
                     target_task_id,
@@ -211,6 +222,7 @@ pub struct UpdateThreadProposalParams<'a> {
     pub prompt: Option<&'a str>,
     pub project_id: Option<Option<&'a str>>,
     pub work_type: Option<&'a str>,
+    pub routing_slot: Option<Option<RoutingSlot>>,
     pub work_key: Option<Option<&'a str>>,
     pub requested_node_id: Option<Option<&'a str>>,
     pub blocked_by: Option<&'a [ThreadProposalBlocker]>,
@@ -240,6 +252,10 @@ pub fn update_thread_proposal(
         Some(w) => w.to_string(),
         None => existing.work_type,
     };
+    let next_routing_slot = match p.routing_slot {
+        Some(slot) => slot.filter(|s| s.is_worker_slot()).map(RoutingSlot::as_str),
+        None => existing.routing_slot.map(RoutingSlot::as_str),
+    };
     let next_work_key = match p.work_key {
         Some(k) => opt_trimmed(k),
         None => existing.work_key,
@@ -251,7 +267,7 @@ pub fn update_thread_proposal(
     let updated = db.with_conn(|conn| {
         conn.execute(
             "UPDATE orch_thread_proposals
-             SET title = ?2, prompt = ?3, project_id = ?4, work_type = ?5, work_key = ?6, requested_node_id = ?7, updated_at = ?8
+             SET title = ?2, prompt = ?3, project_id = ?4, work_type = ?5, routing_slot = ?6, work_key = ?7, requested_node_id = ?8, updated_at = ?9
              WHERE id = ?1",
             params![
                 id,
@@ -259,6 +275,7 @@ pub fn update_thread_proposal(
                 next_prompt,
                 next_project_id,
                 next_work_type,
+                next_routing_slot,
                 next_work_key,
                 next_requested_node_id,
                 now_rfc3339()

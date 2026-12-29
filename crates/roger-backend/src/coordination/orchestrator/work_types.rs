@@ -47,26 +47,51 @@ pub fn resolve_work_type_routing(
     explicit_model: Option<&str>,
     default_work_type: &str,
 ) -> Result<ResolvedRouting, String> {
+    resolve_work_type_routing_with_caller(
+        db,
+        work_type,
+        one_way_door,
+        unclassified,
+        explicit_slot,
+        false,
+        explicit_agent,
+        explicit_model,
+        default_work_type,
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "explicit routing inputs")]
+pub fn resolve_work_type_routing_with_caller(
+    db: &Database,
+    work_type: Option<&str>,
+    one_way_door: bool,
+    unclassified: Option<&UnclassifiedProposal>,
+    explicit_slot: Option<RoutingSlot>,
+    slot_requested_by_user: bool,
+    explicit_agent: Option<&str>,
+    explicit_model: Option<&str>,
+    default_work_type: &str,
+) -> Result<ResolvedRouting, String> {
     let settings = db.get_settings().unwrap_or_default();
-    let raw_wt = match work_type {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return Err(format!(
-                    "Invalid empty work_type: specify a slug from the Work Type Index or '{UNCLASSIFIED_WORK_TYPE}'"
-                ));
-            }
-            trimmed
-        }
-        None => default_work_type.trim(),
+    let trimmed_wt = work_type.map(str::trim);
+    let wt_absent_or_empty = trimmed_wt.is_none_or(str::is_empty);
+    if trimmed_wt == Some("") && unclassified.is_none() {
+        return Err(format!(
+            "Invalid empty work_type: specify a slug from the Work Type Index or '{UNCLASSIFIED_WORK_TYPE}'"
+        ));
+    }
+
+    let raw_wt = match trimmed_wt {
+        Some(trimmed) if !trimmed.is_empty() => trimmed,
+        _ => default_work_type.trim(),
     };
 
     let lower_wt = raw_wt.to_ascii_lowercase();
-    let is_unclassified = lower_wt == UNCLASSIFIED_WORK_TYPE
-        || lower_wt.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"))
-        || unclassified.is_some();
+    let explicit_unclassified = lower_wt == UNCLASSIFIED_WORK_TYPE
+        || lower_wt.starts_with(&format!("{UNCLASSIFIED_WORK_TYPE}:"));
+    let is_unclassified = explicit_unclassified || (wt_absent_or_empty && unclassified.is_some());
 
-    let (stored_work_type, mut base_slot) = if is_unclassified {
+    let (stored_work_type, resolved_entry, mut base_slot) = if is_unclassified {
         let fallback_slot = unclassified
             .map(|p| p.fallback_slot)
             .filter(|s| s.is_worker_slot())
@@ -86,9 +111,11 @@ pub fn resolve_work_type_routing(
         } else {
             format!("{UNCLASSIFIED_WORK_TYPE}:{slug}")
         };
-        (stored, fallback_slot)
+        (stored, None, fallback_slot)
     } else if let Some(entry) = lookup_work_type(raw_wt, &settings.work_type_index_overrides) {
-        (entry.slug, entry.default_slot)
+        let default_slot = entry.default_slot;
+        let slug = entry.slug.clone();
+        (slug, Some(entry), default_slot)
     } else {
         return Err(format!(
             "Unknown work_type '{raw_wt}': choose a slug from the Work Type Index or pass '{UNCLASSIFIED_WORK_TYPE}' with fallback_slot, suggested_slug, and reason"
@@ -97,6 +124,18 @@ pub fn resolve_work_type_routing(
 
     if let Some(slot) = explicit_slot.filter(|s| s.is_worker_slot()) {
         base_slot = slot;
+    }
+
+    if let Some(ref entry) = resolved_entry {
+        if !slot_requested_by_user && !entry.allows_slot(base_slot) {
+            let allowed = format_allowed_range(&entry.allowed_slots, entry.default_slot);
+            return Err(format!(
+                "Routing slot '{}' is outside the allowed range for work_type '{}' ({allowed}); choose a slot in that range or omit routing_slot to use the default '{}'.",
+                base_slot.as_str(),
+                entry.slug,
+                entry.default_slot.as_str()
+            ));
+        }
     }
 
     let (slot, escalation_reason) = if one_way_door {
@@ -137,10 +176,24 @@ pub fn resolve_work_type_routing(
     })
 }
 
+fn format_allowed_range(allowed_slots: &[RoutingSlot], default_slot: RoutingSlot) -> String {
+    match allowed_slots {
+        [] => format!("{} only", default_slot.as_str()),
+        [only] => format!("{} only", only.as_str()),
+        [first, .., last] => format!("{} to {}", first.as_str(), last.as_str()),
+    }
+}
+
 pub fn format_work_type_index_prompt(db: &Database) -> String {
     let settings = db.get_settings().unwrap_or_default();
     let entries = merged_work_type_index(&settings.work_type_index_overrides);
-    let mut lines = Vec::new();
+    let mut lines = vec![
+        "  Difficulty scale (judge difficulty by technical complexity AND real-world blast radius/project stakes, without counting `one_way_door` risk; pick `routing_slot` within the work type's allowed range or omit to use its default):".to_string(),
+        "    easy     the answer or edit is obvious".to_string(),
+        "    medium   clear path in one area".to_string(),
+        "    hard     several parts interact, or the request is unclear".to_string(),
+        "    hardest  high technical complexity AND high real-world blast radius/stakes (not scope alone; unreleased/local apps with no live customers stay medium or hard)".to_string(),
+    ];
     for slot in RoutingSlot::WORKER_SLOTS {
         let slot_entries: Vec<&WorkTypeEntry> =
             entries.iter().filter(|entry| entry.default_slot == slot).collect();
@@ -149,7 +202,13 @@ pub fn format_work_type_index_prompt(db: &Database) -> String {
         }
         lines.push(format!("  - `{}`:", slot.as_str()));
         for entry in slot_entries {
-            lines.push(format!("    - `{}`: {}", entry.slug, entry.description));
+            let range = format_allowed_range(&entry.allowed_slots, entry.default_slot);
+            lines.push(format!(
+                "    - `{}` (default {}; {range}): {}",
+                entry.slug,
+                entry.default_slot.as_str(),
+                entry.description
+            ));
         }
     }
     lines.join("\n")
@@ -202,26 +261,33 @@ pub fn format_routing_feedback_prompt(db: &Database, limit: usize) -> Option<Str
             (None, Some(wt)) => format!(" (work_type `{wt}`)"),
             (None, None) => String::new(),
         };
+        let effective_wt = fb
+            .expected_work_type
+            .as_deref()
+            .or(fb.actual_work_type.as_deref());
         let expected_target = match (
             fb.expected_slot,
-            fb.expected_work_type.as_deref(),
+            effective_wt,
             fb.expected_model.as_deref(),
         ) {
             (Some(slot), Some(wt), Some(model)) => {
-                format!("`work_type: \"{wt}\"` (`{}` -> `{model}`)", slot.as_str())
+                format!(
+                    "work_type: \"{wt}\", routing_slot: \"{}\" (`{model}`)",
+                    slot.as_str()
+                )
             }
             (Some(slot), Some(wt), None) => {
-                format!("`work_type: \"{wt}\"` (`{}`)", slot.as_str())
+                format!("work_type: \"{wt}\", routing_slot: \"{}\"", slot.as_str())
             }
             (Some(slot), None, Some(model)) => {
-                format!("slot `{}` (`{model}`)", slot.as_str())
+                format!("routing_slot: \"{}\" (`{model}`)", slot.as_str())
             }
-            (Some(slot), None, None) => format!("slot `{}`", slot.as_str()),
+            (Some(slot), None, None) => format!("routing_slot: \"{}\"", slot.as_str()),
             (None, Some(wt), Some(model)) => {
-                format!("`work_type: \"{wt}\"` (`{model}`)")
+                format!("work_type: \"{wt}\" (`{model}`)")
             }
-            (None, Some(wt), None) => format!("`work_type: \"{wt}\"`"),
-            (None, None, Some(model)) => format!("`model: \"{model}\"`"),
+            (None, Some(wt), None) => format!("work_type: \"{wt}\""),
+            (None, None, Some(model)) => format!("model: \"{model}\""),
             (None, None, None) => "different slot".to_string(),
         };
         let reason_part = if fb.reason.trim().is_empty() {
@@ -258,6 +324,28 @@ struct FeedbackIndexProposal {
     slot_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     new_slot: Option<RoutingSlot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_allowed_slots: Option<Vec<RoutingSlot>>,
+}
+
+fn is_bumped_feedback(fb: &OrchRoutingFeedback) -> bool {
+    fb.actual_base_slot.is_some()
+        && fb.actual_slot.is_some()
+        && fb.actual_base_slot != fb.actual_slot
+}
+
+fn widen_allowed_slots(entry: &WorkTypeEntry, target_slot: RoutingSlot) -> Vec<RoutingSlot> {
+    let mut widened = entry.allowed_slots.clone();
+    if !widened.contains(&target_slot) {
+        widened.push(target_slot);
+    }
+    if entry.default_slot.ladder() == target_slot.ladder() {
+        RoutingSlot::normalize_allowed_slots(entry.default_slot, &widened)
+    } else {
+        widened
+    }
 }
 
 fn find_clause_marker(text: &str, marker: &str) -> Option<usize> {
@@ -396,6 +484,11 @@ pub async fn maybe_propose_index_update_from_feedback(
                 (from_entry, new_from_desc)
             });
 
+        let widened_allowed = feedback
+            .expected_slot
+            .filter(|s| s.is_worker_slot() && !to_entry.allows_slot(*s))
+            .map(|slot| widen_allowed_slots(&to_entry, slot));
+
         let mut summary_lines = vec![
             format!(
                 "Routing correction on \"{}\": prefer `{}` (`{}`).",
@@ -408,6 +501,16 @@ pub async fn maybe_propose_index_update_from_feedback(
             format!("- Old: {}", to_entry.description),
             format!("- New: {new_to_desc}"),
         ];
+        if let Some(ref next_allowed) = widened_allowed {
+            summary_lines.push(format!(
+                "- Old allowed range: {}",
+                format_allowed_range(&to_entry.allowed_slots, to_entry.default_slot)
+            ));
+            summary_lines.push(format!(
+                "- New allowed range: {}",
+                format_allowed_range(next_allowed, to_entry.default_slot)
+            ));
+        }
         if let Some((ref from_entry, ref new_from_desc)) = from_update {
             summary_lines.push(String::new());
             summary_lines.push(format!("**`{}`**", from_entry.slug));
@@ -423,6 +526,8 @@ pub async fn maybe_propose_index_update_from_feedback(
             new_from_desc: from_update.map(|(_, d)| d),
             slot_slug: None,
             new_slot: None,
+            allowed_slug: widened_allowed.as_ref().map(|_| to_entry.slug.clone()),
+            new_allowed_slots: widened_allowed,
         };
         (
             format!("Update Work Type Index: `{}`", to_entry.slug),
@@ -440,37 +545,107 @@ pub async fn maybe_propose_index_update_from_feedback(
         if new_slot == entry.default_slot {
             return None;
         }
-        let summary_lines = [
-            format!(
-                "Routing correction on \"{}\": change `{}` usual slot.",
-                single_line_clean(&feedback.task_title, 100),
-                entry.slug
-            ),
-            String::new(),
-            format!("**`{}`**", entry.slug),
-            format!("- Old slot: `{}`", entry.default_slot.as_str()),
-            format!("- New slot: `{}`", new_slot.as_str()),
-        ];
-        let proposal = FeedbackIndexProposal {
-            feedback_id: feedback.id.clone(),
-            to_slug: None,
-            new_to_desc: None,
-            from_slug: None,
-            new_from_desc: None,
-            slot_slug: Some(entry.slug.clone()),
-            new_slot: Some(new_slot),
-        };
-        (
-            format!("Update `{}` usual slot -> `{}`", entry.slug, new_slot.as_str()),
-            format!(
-                "Review proposed usual slot change for `{}` ({} -> {}).",
-                entry.slug,
-                entry.default_slot.as_str(),
-                new_slot.as_str()
-            ),
-            summary_lines.join("\n"),
-            proposal,
-        )
+        if entry.allows_slot(new_slot) {
+            if is_bumped_feedback(feedback) {
+                return None;
+            }
+            let history = store::list_routing_feedback(&state.db, Some(500)).unwrap_or_default();
+            let matching_unbumped = history
+                .iter()
+                .filter(|fb| !is_bumped_feedback(fb))
+                .filter(|fb| fb.expected_slot == Some(new_slot))
+                .filter(|fb| {
+                    let fb_wt = fb
+                        .expected_work_type
+                        .as_deref()
+                        .or(fb.actual_work_type.as_deref())
+                        .map(normalize_work_type_slug);
+                    fb_wt.as_deref() == Some(entry.slug.as_str())
+                })
+                .count();
+            if matching_unbumped < 3 {
+                return None;
+            }
+            let summary_lines = [
+                format!(
+                    "Routing correction on \"{}\": change `{}` usual slot ({} unbumped corrections for `{}`).",
+                    single_line_clean(&feedback.task_title, 100),
+                    entry.slug,
+                    matching_unbumped,
+                    new_slot.as_str()
+                ),
+                String::new(),
+                format!("**`{}`**", entry.slug),
+                format!("- Old default slot: `{}`", entry.default_slot.as_str()),
+                format!("- New default slot: `{}`", new_slot.as_str()),
+            ];
+            let proposal = FeedbackIndexProposal {
+                feedback_id: feedback.id.clone(),
+                to_slug: None,
+                new_to_desc: None,
+                from_slug: None,
+                new_from_desc: None,
+                slot_slug: Some(entry.slug.clone()),
+                new_slot: Some(new_slot),
+                allowed_slug: None,
+                new_allowed_slots: None,
+            };
+            (
+                format!(
+                    "Update `{}` default slot -> `{}`",
+                    entry.slug,
+                    new_slot.as_str()
+                ),
+                format!(
+                    "Review proposed default slot change for `{}` ({} -> {}).",
+                    entry.slug,
+                    entry.default_slot.as_str(),
+                    new_slot.as_str()
+                ),
+                summary_lines.join("\n"),
+                proposal,
+            )
+        } else {
+            let next_allowed = widen_allowed_slots(&entry, new_slot);
+            let old_range = format_allowed_range(&entry.allowed_slots, entry.default_slot);
+            let new_range = format_allowed_range(&next_allowed, entry.default_slot);
+            let summary_lines = [
+                format!(
+                    "Routing correction on \"{}\": widen `{}` allowed slots to include `{}`.",
+                    single_line_clean(&feedback.task_title, 100),
+                    entry.slug,
+                    new_slot.as_str()
+                ),
+                String::new(),
+                format!("**`{}`**", entry.slug),
+                format!("- Old allowed range: {old_range}"),
+                format!("- New allowed range: {new_range}"),
+            ];
+            let proposal = FeedbackIndexProposal {
+                feedback_id: feedback.id.clone(),
+                to_slug: None,
+                new_to_desc: None,
+                from_slug: None,
+                new_from_desc: None,
+                slot_slug: None,
+                new_slot: None,
+                allowed_slug: Some(entry.slug.clone()),
+                new_allowed_slots: Some(next_allowed),
+            };
+            (
+                format!(
+                    "Widen `{}` allowed slots to include `{}`",
+                    entry.slug,
+                    new_slot.as_str()
+                ),
+                format!(
+                    "Review proposed allowed slot range widening for `{}` ({old_range} -> {new_range}).",
+                    entry.slug
+                ),
+                summary_lines.join("\n"),
+                proposal,
+            )
+        }
     };
 
     let proposal_json = serde_json::to_string(&proposal).ok()?;
@@ -950,6 +1125,20 @@ pub fn handle_evolution_decision_resolved(
                     .slot_overrides
                     .insert(slot_slug.to_string(), next_slot);
                 applied_parts.push(format!("`{slot_slug}` slot -> `{}`", next_slot.as_str()));
+            }
+            if let (Some(allowed_slug), Some(next_allowed)) = (
+                proposal.allowed_slug.as_deref(),
+                proposal.new_allowed_slots.as_ref(),
+            ) {
+                overrides
+                    .allowed_overrides
+                    .insert(allowed_slug.to_string(), next_allowed.clone());
+                let range_label = next_allowed
+                    .first()
+                    .copied()
+                    .map(|first| format_allowed_range(next_allowed, first))
+                    .unwrap_or_default();
+                applied_parts.push(format!("`{allowed_slug}` allowed slots -> {range_label}"));
             }
 
             let updated_settings = state.db.patch_settings(PatchSettingsReq {

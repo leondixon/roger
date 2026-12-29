@@ -17,8 +17,8 @@ use axum::{
     Json, Router,
 };
 use roger_protocol::{
-    merged_work_type_index, DismissThreadProposalBody, PatchThreadProposalBody,
-    ThreadProposalBlocker, ThreadProposalResponse,
+    lookup_work_type, merged_work_type_index, DismissThreadProposalBody, PatchThreadProposalBody,
+    RoutingSlot, ThreadProposalBlocker, ThreadProposalResponse,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -150,6 +150,8 @@ pub(super) struct ParsedThreadProposal {
     pub project_id: Option<Option<String>>,
     #[serde(default)]
     pub work_type: Option<String>,
+    #[serde(default, alias = "slot")]
+    pub routing_slot: Option<String>,
     #[serde(default)]
     pub work_key: Option<String>,
     #[serde(default, alias = "node_id")]
@@ -341,6 +343,23 @@ pub(super) fn normalize_proposal_work_type(
     }
 }
 
+pub(super) fn normalize_proposal_routing_slot(
+    db: &Database,
+    work_type: &str,
+    raw: Option<&str>,
+) -> Option<RoutingSlot> {
+    let slot = raw
+        .and_then(RoutingSlot::parse)
+        .filter(|s| s.is_worker_slot())?;
+    let settings = db.get_settings().unwrap_or_default();
+    if let Some(entry) = lookup_work_type(work_type, &settings.work_type_index_overrides) {
+        if !entry.allows_slot(slot) {
+            return None;
+        }
+    }
+    Some(slot)
+}
+
 pub(super) fn resolve_target_task_id(
     db: &Database,
     chat_kind: &str,
@@ -417,6 +436,11 @@ pub(super) fn persist_parsed_proposals(
                     item.work_type.as_deref(),
                     project_id.is_some(),
                 );
+                let routing_slot = normalize_proposal_routing_slot(
+                    &state.db,
+                    &work_type,
+                    item.routing_slot.as_deref(),
+                );
                 let work_key = item
                     .work_key
                     .as_deref()
@@ -439,6 +463,7 @@ pub(super) fn persist_parsed_proposals(
                         prompt: &item.prompt,
                         project_id: project_id.as_deref(),
                         work_type: &work_type,
+                        routing_slot,
                         work_key: work_key.as_deref(),
                         requested_node_id: requested_node_id.as_deref(),
                         target_task_id: None,
@@ -471,6 +496,7 @@ pub(super) fn persist_parsed_proposals(
                         prompt: &item.message,
                         project_id: None,
                         work_type: "bounded_feature",
+                        routing_slot: None,
                         work_key: None,
                         requested_node_id: None,
                         target_task_id: Some(&target_task_id),
@@ -502,6 +528,7 @@ pub(super) fn build_thread_proposal_context_block(
         "### Proposing New Threads".to_string(),
         "This chat is strictly read-only: you cannot edit files or spawn threads directly. Whenever the user asks to start work or you propose concrete follow-up threads, emit inline JSON blocks wrapped in `<new-thread>` and `</new-thread>` tags (at most 4 per reply) so the user can review and start each thread in one click:".to_string(),
         r#"<new-thread>{"title":"Short action title","prompt":"Self-contained instructions for the new thread","project_id":"<project_id or null>","work_type":"<work_type_slug>","work_key":null}</new-thread>"#.to_string(),
+        "- Optional `\"routing_slot\"`: omit to use the work type's default slot, or set a worker slot within its allowed range (e.g. `\"easy\"`, `\"medium\"`, `\"hard\"`, `\"hardest\"`, `\"3d_build\"`, `\"3d_design\"`) when the task is clearly lighter or heavier than usual.".to_string(),
         "- When the new thread must not begin until other threads are merged, add `\"blocked_by\":[\"<task_id>\"]` (thread ids or ticket ids). The app holds it and starts it by itself once every one is merged; if one is cancelled, closed or deleted it stays on hold and the user is told. Never tell the new thread to poll or wait for another thread. Omit the field otherwise.".to_string(),
         "- The block must be valid JSON (escape newlines as \\n and double quotes as \\\").".to_string(),
         "- Use `\"project_id\": null` for repo-less research, or pick an ID from Registered Projects below.".to_string(),
@@ -635,10 +662,36 @@ fn apply_proposal_patch(
         None => existing.project_id.is_some(),
     };
 
+    if let Some(Some(slot)) = body.routing_slot {
+        if !slot.is_worker_slot() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Routing slot '{}' is not a worker slot", slot.as_str()),
+            ));
+        }
+    }
+
     let work_type_patch = body
         .work_type
         .as_deref()
         .map(|raw| normalize_proposal_work_type(db, Some(raw), effective_has_project));
+
+    let routing_slot_patch = match body.routing_slot {
+        Some(slot) => Some(slot),
+        None => match (&work_type_patch, existing.routing_slot) {
+            (Some(new_wt), Some(existing_slot)) if new_wt != &existing.work_type => {
+                let settings = db.get_settings().unwrap_or_default();
+                let allowed = lookup_work_type(new_wt, &settings.work_type_index_overrides)
+                    .is_none_or(|entry| entry.allows_slot(existing_slot));
+                if allowed {
+                    None
+                } else {
+                    Some(None)
+                }
+            }
+            _ => None,
+        },
+    };
 
     let work_key_patch: Option<Option<String>> = match body.work_key.as_ref() {
         Some(None) => Some(None),
@@ -693,6 +746,7 @@ fn apply_proposal_patch(
             prompt: body.prompt.as_deref(),
             project_id: project_patch.as_ref().map(|o| o.as_deref()),
             work_type: work_type_patch.as_deref(),
+            routing_slot: routing_slot_patch,
             work_key: work_key_patch.as_ref().map(|o| o.as_deref()),
             requested_node_id: requested_node_patch.as_ref().map(|o| o.as_deref()),
         },
@@ -799,6 +853,7 @@ pub(super) async fn api_start_thread_proposal(
         || patch_body.prompt.is_some()
         || patch_body.project_id.is_some()
         || patch_body.work_type.is_some()
+        || patch_body.routing_slot.is_some()
         || patch_body.work_key.is_some()
         || patch_body.requested_node_id.is_some()
         || patch_body.blocked_by.is_some();
@@ -891,6 +946,8 @@ pub(super) async fn api_start_thread_proposal(
         source_task_ids,
         project_id: claimed.project_id.clone(),
         work_type: Some(claimed.work_type.clone()),
+        routing_slot: claimed.routing_slot,
+        slot_requested_by_user: true,
         work_key: claimed.work_key.clone(),
         requested_node_id: claimed.requested_node_id.clone(),
         merge_blockers: claimed.blocked_by.clone(),
@@ -1192,7 +1249,8 @@ mod tests {
 
         let p1 = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1201,6 +1259,7 @@ mod tests {
                 prompt: "Initial prompt",
                 project_id: None,
                 work_type: "codebase_research",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: None,
@@ -1210,7 +1269,8 @@ mod tests {
         .unwrap();
         let p2 = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1219,6 +1279,7 @@ mod tests {
                 prompt: "Second prompt",
                 project_id: Some(&project.id),
                 work_type: "bounded_feature",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: None,
@@ -1257,11 +1318,13 @@ mod tests {
             &chat.id,
             &msg.id,
             Some(&project.id),
-            vec![ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
+            vec![ParsedProposal::NewThread(ParsedThreadProposal {
+                blocked_by: None,
                 title: "Routed proposal".to_string(),
                 prompt: "Check routed target".to_string(),
                 project_id: None,
                 work_type: Some("security_or_auth".to_string()),
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: Some("local".to_string()),
             })],
@@ -1631,11 +1694,13 @@ mod tests {
                     message: "Follow up on attached thread".to_string(),
                     title: None,
                 }),
-                ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
+                ParsedProposal::NewThread(ParsedThreadProposal {
+                    blocked_by: None,
                     title: "New companion thread".to_string(),
                     prompt: "Build companion".to_string(),
                     project_id: None,
                     work_type: None,
+                    routing_slot: None,
                     work_key: None,
                     requested_node_id: None,
                 }),
@@ -1693,11 +1758,13 @@ mod tests {
         .unwrap();
 
         let proposal = |requested: Option<&str>| {
-            ParsedProposal::NewThread(ParsedThreadProposal { blocked_by: None,
+            ParsedProposal::NewThread(ParsedThreadProposal {
+                blocked_by: None,
                 title: "Thread".to_string(),
                 prompt: "Do the thing".to_string(),
                 project_id: None,
                 work_type: None,
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: requested.map(str::to_string),
             })
@@ -1846,7 +1913,8 @@ mod tests {
 
         let p_busy = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1855,6 +1923,7 @@ mod tests {
                 prompt: "Original busy prompt",
                 project_id: None,
                 work_type: "bounded_feature",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: Some(&busy_task.id),
@@ -1864,7 +1933,8 @@ mod tests {
         .unwrap();
         let p_blocked = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1873,6 +1943,7 @@ mod tests {
                 prompt: "Should conflict",
                 project_id: None,
                 work_type: "bounded_feature",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: Some(&blocked_task.id),
@@ -1882,7 +1953,8 @@ mod tests {
         .unwrap();
         let p_deleted = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1891,6 +1963,7 @@ mod tests {
                 prompt: "Should 404",
                 project_id: None,
                 work_type: "bounded_feature",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: Some(&deleted_task.id),
@@ -1900,7 +1973,8 @@ mod tests {
         .unwrap();
         let p_completed = store::create_thread_proposal(
             &state.db,
-            CreateThreadProposalParams { blocked_by: &[],
+            CreateThreadProposalParams {
+                blocked_by: &[],
                 chat_kind: "standalone",
                 chat_id: &chat.id,
                 message_id: &msg.id,
@@ -1909,6 +1983,7 @@ mod tests {
                 prompt: "Old draft",
                 project_id: None,
                 work_type: "bounded_feature",
+                routing_slot: None,
                 work_key: None,
                 requested_node_id: None,
                 target_task_id: Some(&completed_task.id),
@@ -1986,6 +2061,220 @@ mod tests {
         assert!(task_msgs.iter().any(|m| m.role == "user" && m.content == "Reopen and verify fix"));
 
         state.orchestrator.unregister_loop_check(&busy_task.id).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn thread_proposal_routing_slot_parse_persist_patch_and_start() {
+        let (base, state, tmp) = spawn_test_server().await;
+        let repo_dir = tmp.join("slot-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let project = state
+            .db
+            .create_project(
+                serde_json::from_value::<CreateProjectReq>(json!({
+                    "name": "Slot Repo",
+                    "path": repo_dir.to_str().unwrap()
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let chat = store::create_standalone_chat(
+            &state.db,
+            CreateOrchStandaloneChatParams {
+                project_id: Some(&project.id),
+                title: "Slot chat",
+                model_override: Some("mock::mock-default"),
+                context_items: &[],
+            },
+        )
+        .unwrap();
+        let msg = store::add_standalone_chat_message(
+            &state.db,
+            &chat.id,
+            "assistant",
+            "Slot proposals",
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+
+        let parsed_valid = parse_thread_proposal_block(
+            r#"{"title":"Hard feature","prompt":"Build it","work_type":"bounded_feature","routing_slot":"hard"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed_valid.routing_slot.as_deref(), Some("hard"));
+
+        let parsed_alias = parse_thread_proposal_block(
+            r#"{"title":"Easy feature","prompt":"Small change","work_type":"bounded_feature","slot":"easy"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed_alias.routing_slot.as_deref(), Some("easy"));
+
+        let parsed_out_of_range = parse_thread_proposal_block(
+            r#"{"title":"Too hard for bounded","prompt":"Out of range","work_type":"bounded_feature","routing_slot":"hardest"}"#,
+        )
+        .unwrap();
+
+        let parsed_invalid = parse_thread_proposal_block(
+            r#"{"title":"Non-worker slot","prompt":"Should drop","work_type":"bounded_feature","routing_slot":"dispatch"}"#,
+        )
+        .unwrap();
+
+        let persisted = persist_parsed_proposals(
+            &state,
+            "standalone",
+            &chat.id,
+            &msg.id,
+            Some(&project.id),
+            vec![
+                ParsedProposal::NewThread(parsed_valid),
+                ParsedProposal::NewThread(parsed_alias),
+                ParsedProposal::NewThread(parsed_out_of_range),
+                ParsedProposal::NewThread(parsed_invalid),
+            ],
+        );
+        assert_eq!(persisted.len(), 4);
+        assert_eq!(persisted[0].routing_slot, Some(RoutingSlot::Hard));
+        assert_eq!(persisted[1].routing_slot, Some(RoutingSlot::Easy));
+        assert_eq!(persisted[2].routing_slot, None);
+        assert_eq!(persisted[3].routing_slot, None);
+
+        let reloaded = store::get_thread_proposal(&state.db, &persisted[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.routing_slot, Some(RoutingSlot::Hard));
+
+        state
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE orch_thread_proposals SET routing_slot = NULL WHERE id = ?1",
+                    rusqlite::params![&persisted[1].id],
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        let legacy_null = store::get_thread_proposal(&state.db, &persisted[1].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy_null.routing_slot, None);
+
+        let client = reqwest::Client::new();
+
+        let invalid_patch = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "routing_slot": "chat" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_patch.status(), StatusCode::BAD_REQUEST);
+
+        let set_easy: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "routing_slot": "easy" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set_easy["proposal"]["routing_slot"], "easy");
+
+        let cleared_on_wt_change: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "work_type": "security_or_auth" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared_on_wt_change["proposal"]["work_type"], "security_or_auth");
+        assert!(cleared_on_wt_change["proposal"]["routing_slot"].is_null());
+
+        let set_hard: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "routing_slot": "hard" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set_hard["proposal"]["routing_slot"], "hard");
+
+        let kept_on_wt_change: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "work_type": "bounded_feature" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(kept_on_wt_change["proposal"]["work_type"], "bounded_feature");
+        assert_eq!(kept_on_wt_change["proposal"]["routing_slot"], "hard");
+
+        let explicit_clear: Value = client
+            .patch(format!(
+                "{base}/api/orchestrator/thread-proposals/{}",
+                persisted[2].id
+            ))
+            .json(&json!({ "routing_slot": null }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(explicit_clear["proposal"]["routing_slot"].is_null());
+
+        let started_resp = client
+            .post(format!(
+                "{base}/api/orchestrator/thread-proposals/{}/start",
+                persisted[0].id
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started_resp.status(), StatusCode::OK);
+        let started: Value = started_resp.json().await.unwrap();
+        assert_eq!(started["proposal"]["routing_slot"], "hard");
+        assert_eq!(started["task"]["routing_slot"], "hard");
+
+        let started_with_override = client
+            .post(format!(
+                "{base}/api/orchestrator/thread-proposals/{}/start",
+                persisted[3].id
+            ))
+            .json(&json!({ "routing_slot": "easy" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started_with_override.status(), StatusCode::OK);
+        let started_override_json: Value = started_with_override.json().await.unwrap();
+        assert_eq!(started_override_json["proposal"]["routing_slot"], "easy");
+        assert_eq!(started_override_json["task"]["routing_slot"], "easy");
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -231,6 +231,10 @@ pub enum OrchEvent {
     Unknown,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "AppSettings is carried inline on SettingsUpdated"
+)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ServerEvent {

@@ -143,6 +143,7 @@ pub(super) async fn api_create_task_routing_feedback(
             actual_agent_id: task.agent_id.clone(),
             actual_model: task.model.clone(),
             actual_slot,
+            actual_base_slot: task.base_routing_slot,
             actual_work_type: task.work_type.clone(),
             expected_agent_id: Some(resolved_expected_agent.clone()),
             expected_model: Some(resolved_expected_model.clone()),

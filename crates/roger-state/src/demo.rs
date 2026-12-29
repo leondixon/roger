@@ -952,11 +952,12 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         chat_id: chat_id.clone(),
                         message_id: assistant_msg_id.clone(),
                         kind: ThreadProposalKind::NewThread,
-                        title: "Add basket delivery edge-case tests".to_string(),
-                        prompt: "Add unit tests in cart.test.js covering empty baskets and discounted subtotals right below the £15 free delivery threshold."
+                        title: "Spec seasonal promo stacking rules".to_string(),
+                        prompt: "Write a short spec for how seasonal banners and promo codes interact when both apply to a basket."
                             .to_string(),
                         project_id: Some(PROJECT_NAME.to_string()),
-                        work_type: "tests_and_qa".to_string(),
+                        work_type: "feature_spec".to_string(),
+                        routing_slot: Some(RoutingSlot::Medium),
                         work_key: None,
                         status: ThreadProposalStatus::Pending,
                         spawned_task_id: None,

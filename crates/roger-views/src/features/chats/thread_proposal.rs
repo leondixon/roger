@@ -65,7 +65,9 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     let tokens = ctx.tokens;
     let chats = &ctx.state.features.chats;
     let starting = chats.starting_proposals.contains(&proposal.id);
-    let routing = ctx.state.preview_work_type_routing(&proposal.work_type);
+    let routing = ctx
+        .state
+        .preview_proposal_routing(&proposal.work_type, proposal.routing_slot);
     let (project_name, project_color) = resolve_project(ctx, proposal.project_id.as_deref());
     let work_type = if proposal.work_type.trim().is_empty() {
         routing.work_type.as_str()
@@ -76,7 +78,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
     let parts = roger_protocol::RoutingBadgeParts {
         slot: Some(routing.slot),
         work_type: (!work_type.is_empty()).then(|| work_type.to_string()),
-        work_type_usual_slot: Some(routing.slot),
+        work_type_usual_slot: Some(routing.default_slot),
         model_label: routing.model_label.clone(),
     };
 
@@ -542,7 +544,9 @@ fn edit_row(
     let prompt_id = proposal_prompt_field(&proposal.id);
     let title_value = ctx.state.field_text(&title_id);
     let prompt_value = ctx.state.field_text(&prompt_id);
-    let routing = ctx.state.preview_work_type_routing(&draft.work_type);
+    let routing = ctx
+        .state
+        .preview_proposal_routing(&draft.work_type, draft.routing_slot);
 
     let title_input = Element::column(Role::Region)
         .with_style(
@@ -744,8 +748,61 @@ fn edit_row(
         selectors = selectors.child(node_btn).children(node_popover.flatten());
     }
 
+    let default_overrides = roger_protocol::WorkTypeIndexOverrides::default();
+    let overrides = ctx
+        .state
+        .settings
+        .as_ref()
+        .map_or(&default_overrides, |s| &s.work_type_index_overrides);
+    let wt_entry = roger_protocol::lookup_work_type(&draft.work_type, overrides);
+    let allowed_slots = wt_entry
+        .as_ref()
+        .map(|e| e.allowed_slots.clone())
+        .filter(|slots| !slots.is_empty())
+        .unwrap_or_else(|| vec![routing.slot]);
+    let default_slot = wt_entry
+        .as_ref()
+        .map_or(routing.default_slot, |e| e.default_slot);
+    let slot_btn_id = format!("proposal-slot-btn-{}", proposal.id);
+    let slot_menu_id = format!("proposal-slot-menu-{}", proposal.id);
+    let slot_open = ctx.ui.popovers.anchor(&slot_menu_id).is_some();
+    let slot_hovered = ctx.is_hovered(&slot_btn_id);
+    let slot_btn = selector_trigger(
+        ctx,
+        &slot_btn_id,
+        &slot_menu_id,
+        format!("Routing slot: {}", routing.slot.label()),
+        slot_open || slot_hovered,
+    )
+    .child(slot_chip(routing.slot, tokens, BadgeSize::Regular))
+    .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+    let slot_popover = slot_open.then(|| {
+        let items: Vec<MenuItem> = allowed_slots
+            .iter()
+            .map(|&slot| {
+                let text = if slot == default_slot {
+                    format!("{} (usual)", slot.label())
+                } else {
+                    slot.label().to_string()
+                };
+                MenuItem::new(
+                    format!("proposal-slot-opt-{}-{}", proposal.id, slot.as_str()),
+                    text,
+                    ChatsAction::SetThreadProposalSlot {
+                        proposal_id: proposal.id.clone(),
+                        routing_slot: (slot != default_slot).then_some(slot),
+                    }
+                    .into(),
+                )
+                .checked(slot == routing.slot)
+            })
+            .collect();
+        menu(ctx.ui, &slot_menu_id, placement, items, tokens)
+    });
+
     let selectors = selectors
-        .child(slot_chip(routing.slot, tokens, BadgeSize::Regular))
+        .child(slot_btn)
+        .children(slot_popover.flatten())
         .child(
             mono_line(format!("→ {}", routing.model_label), 10.5, tokens.text_muted).ellipsis(),
         );

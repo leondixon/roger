@@ -30,6 +30,7 @@ pub enum DockAction {
     FlagModel(String),
     FlagTier(String),
     SetFlagWorkType(Option<String>),
+    FlagToggleOtherSlots,
     FlagToggleSpecific,
     FlagSpecific(String),
     FlagReason(String),

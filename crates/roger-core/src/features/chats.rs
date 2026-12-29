@@ -1,4 +1,4 @@
-use roger_protocol::{CreateStandaloneChatBody, StreamTarget, TerminalTarget};
+use roger_protocol::{CreateStandaloneChatBody, RoutingSlot, StreamTarget, TerminalTarget};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +114,10 @@ pub enum ChatsAction {
     SetThreadProposalWorkType {
         proposal_id: String,
         work_type: String,
+    },
+    SetThreadProposalSlot {
+        proposal_id: String,
+        routing_slot: Option<RoutingSlot>,
     },
     RemoveThreadProposalBlocker {
         proposal_id: String,

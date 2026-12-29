@@ -296,6 +296,10 @@ impl AppState {
                 proposal_id,
                 work_type,
             } => return self.set_thread_proposal_work_type(proposal_id, work_type),
+            ChatsAction::SetThreadProposalSlot {
+                proposal_id,
+                routing_slot,
+            } => return self.set_thread_proposal_slot(proposal_id, routing_slot),
             ChatsAction::RemoveThreadProposalBlocker {
                 proposal_id,
                 blocker_id,

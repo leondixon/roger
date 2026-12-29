@@ -539,7 +539,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
     assert!(ctx_block.contains("### User Model Routing Corrections (Prioritize These)"));
     assert!(ctx_block.contains("[project: `roger`]"));
     assert!(ctx_block.contains("Pull the next highest-priority Linear issue in roger"));
-    assert!(ctx_block.contains("`work_type: \"lookup\"` (`easy` -> `gemini-helium-medium`)"));
+    assert!(ctx_block.contains("prefer work_type: \"lookup\", routing_slot: \"easy\" (`gemini-helium-medium`)"));
     assert!(ctx_block.contains("Simple Linear lookup — should use easy slot"));
 
     let res2: Value = client
@@ -669,6 +669,7 @@ async fn routing_feedback_crud_dispatcher_injection_and_active_switch() {
                 actual_agent_id: "agy".into(),
                 actual_model: "gemini-4-neon-high".into(),
                 actual_slot: Some(RoutingSlot::Hard),
+                actual_base_slot: Some(RoutingSlot::Hard),
                 actual_work_type: None,
                 expected_agent_id: Some("agy".into()),
                 expected_model: Some("gemini-helium-medium".into()),
@@ -1010,11 +1011,13 @@ async fn plan_high_parent_slices_default_to_medium_and_never_inherit_hard_or_har
                     title: "Default slice".into(),
                     prompt: "Implement slice A".into(),
                     work_type: None,
+                    routing_slot: None,
                 },
                 super::super::build_teams::Slice {
                     title: "Easy slice".into(),
                     prompt: "Update docs".into(),
                     work_type: Some("doc_update".into()),
+                    routing_slot: None,
                 },
             ],
         )
@@ -1573,10 +1576,44 @@ async fn routing_feedback_index_proposal_lifecycle_apply_rewrite_dismiss_slot_an
         .description_overrides
         .contains_key("doc_update"));
 
+    for idx in 1..=2 {
+        let t_slot = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: format!("Small fix needs medium #{idx}"),
+                goal: "Fix small edge case".into(),
+                agent_id: "agy".into(),
+                model: "gemini-helium-medium".into(),
+                work_type: Some("small_fix".into()),
+                routing_slot: Some(RoutingSlot::Easy),
+                base_routing_slot: Some(RoutingSlot::Easy),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let res_early: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/tasks/{}/routing-feedback",
+                t_slot.id
+            ))
+            .json(&json!({
+                "expected_slot": "medium",
+                "reason": "small_fix usually needs medium",
+                "switch_active_thread": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(res_early["feedback"]["index_decision_id"].is_null());
+    }
+
     let t_slot = store::create_task(
         &state.db,
         CreateOrchTaskParams {
-            title: "Small fix needs medium".into(),
+            title: "Small fix needs medium #3".into(),
             goal: "Fix small edge case".into(),
             agent_id: "agy".into(),
             model: "gemini-helium-medium".into(),
@@ -1605,7 +1642,7 @@ async fn routing_feedback_index_proposal_lifecycle_apply_rewrite_dismiss_slot_an
         .unwrap();
     let dec_slot_id = res_slot["feedback"]["index_decision_id"]
         .as_str()
-        .expect("slot-only change must propose decision")
+        .expect("3rd unbumped in-range slot correction must propose default change decision")
         .to_string();
     let apply_slot = client
         .post(format!(
@@ -1863,6 +1900,368 @@ async fn routing_feedback_state_specific_reroute_behavior() {
     let after_done = store::get_task(&state.db, &t_done.id).unwrap().unwrap();
     assert_eq!(after_done.work_type.as_deref(), Some("feature_spec"));
     assert_eq!(after_done.model, "opus-medium");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn multi_difficulty_slot_resolution_ranges_user_override_one_way_door_and_fallback_bugfix() {
+    let (_base, state, tmp) = spawn_test_server().await;
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("easy-model".into()),
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("medium-model".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("hard-model".into()),
+            orchestration_hardest_agent: Some("claude".into()),
+            orchestration_hardest_model: Some("hardest-model".into()),
+            orchestration_3d_build_agent: Some("claude".into()),
+            orchestration_3d_build_model: Some("3d-build-model".into()),
+            orchestration_3d_design_agent: Some("claude".into()),
+            orchestration_3d_design_model: Some("3d-design-model".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    for (pick, expected_model) in [
+        (RoutingSlot::Medium, "medium-model"),
+        (RoutingSlot::Hard, "hard-model"),
+        (RoutingSlot::Hardest, "hardest-model"),
+    ] {
+        let routed = super::super::work_types::resolve_work_type_routing_with_caller(
+            &state.db,
+            Some("feature_spec"),
+            false,
+            None,
+            Some(pick),
+            false,
+            None,
+            None,
+            "bounded_feature",
+        )
+        .unwrap();
+        assert_eq!(routed.work_type, "feature_spec");
+        assert_eq!(routed.base_slot, pick);
+        assert_eq!(routed.slot, pick);
+        assert_eq!(routed.model, expected_model);
+    }
+
+    let builtins = roger_protocol::builtin_work_types();
+    assert_eq!(builtins.len(), 43);
+    for entry in &builtins {
+        let routed = super::super::work_types::resolve_work_type_routing_with_caller(
+            &state.db,
+            Some(&entry.slug),
+            false,
+            None,
+            None,
+            false,
+            None,
+            None,
+            "bounded_feature",
+        )
+        .unwrap();
+        assert_eq!(routed.work_type, entry.slug);
+        assert_eq!(routed.base_slot, entry.default_slot);
+        assert_eq!(routed.slot, entry.default_slot);
+    }
+
+    let agent_refused = super::super::work_types::resolve_work_type_routing_with_caller(
+        &state.db,
+        Some("feature_spec"),
+        false,
+        None,
+        Some(RoutingSlot::Easy),
+        false,
+        None,
+        None,
+        "bounded_feature",
+    );
+    let err = agent_refused.expect_err("agent out-of-range pick must be refused");
+    assert!(err.contains("feature_spec"));
+    assert!(err.contains("medium to hardest"));
+
+    let user_allowed = super::super::work_types::resolve_work_type_routing_with_caller(
+        &state.db,
+        Some("feature_spec"),
+        false,
+        None,
+        Some(RoutingSlot::Easy),
+        true,
+        None,
+        None,
+        "bounded_feature",
+    )
+    .expect("user out-of-range pick must be accepted");
+    assert_eq!(user_allowed.base_slot, RoutingSlot::Easy);
+    assert_eq!(user_allowed.slot, RoutingSlot::Easy);
+    assert_eq!(user_allowed.model, "easy-model");
+
+    let bumped_from_pick = super::super::work_types::resolve_work_type_routing_with_caller(
+        &state.db,
+        Some("feature_spec"),
+        true,
+        None,
+        Some(RoutingSlot::Medium),
+        false,
+        None,
+        None,
+        "bounded_feature",
+    )
+    .unwrap();
+    assert_eq!(bumped_from_pick.base_slot, RoutingSlot::Medium);
+    assert_eq!(bumped_from_pick.slot, RoutingSlot::Hard);
+    assert_eq!(
+        bumped_from_pick.escalation_reason.as_deref(),
+        Some("one_way_door")
+    );
+
+    let bumped_at_top = super::super::work_types::resolve_work_type_routing_with_caller(
+        &state.db,
+        Some("feature_spec"),
+        true,
+        None,
+        Some(RoutingSlot::Hardest),
+        false,
+        None,
+        None,
+        "bounded_feature",
+    )
+    .unwrap();
+    assert_eq!(bumped_at_top.base_slot, RoutingSlot::Hardest);
+    assert_eq!(bumped_at_top.slot, RoutingSlot::Hardest);
+    assert_eq!(bumped_at_top.escalation_reason, None);
+
+    let with_fallback = super::super::spawn::spawn_orchestrator_task(
+        &state,
+        super::super::spawn::SpawnTaskRequest {
+            title: "Valid work type with fallback slot".into(),
+            work_type: Some("feature_spec".into()),
+            fallback_slot: Some(RoutingSlot::Easy),
+            start: false,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(with_fallback.task.work_type.as_deref(), Some("feature_spec"));
+    assert_eq!(with_fallback.task.routing_slot, Some(RoutingSlot::Hard));
+    assert_eq!(with_fallback.task.base_routing_slot, Some(RoutingSlot::Hard));
+
+    let prompt_index = super::super::work_types::format_work_type_index_prompt(&state.db);
+    assert!(prompt_index.contains("easy     the answer or edit is obvious"));
+    assert!(prompt_index.contains("high real-world blast radius/stakes"));
+    assert!(prompt_index.contains("`feature_spec` (default hard; medium to hardest):"));
+    assert!(prompt_index.contains("`breaking_data_migration` (default hardest; hardest only):"));
+
+    let ctx = super::super::bus::build_orchestrator_context_block(&state).await;
+    assert!(ctx.contains("real-world blast radius/project stakes"));
+    assert!(ctx.contains("unreleased/local app"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn multi_difficulty_feedback_threshold_bumped_exclusion_and_range_widening() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    for idx in 1..=2 {
+        let task = store::create_task(
+            &state.db,
+            CreateOrchTaskParams {
+                title: format!("Spec unbumped #{idx}"),
+                goal: "Draft spec".into(),
+                agent_id: "claude".into(),
+                model: "opus-medium".into(),
+                work_type: Some("feature_spec".into()),
+                routing_slot: Some(RoutingSlot::Hard),
+                base_routing_slot: Some(RoutingSlot::Hard),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let res: Value = client
+            .post(format!(
+                "{base}/api/orchestrator/tasks/{}/routing-feedback",
+                task.id
+            ))
+            .json(&json!({
+                "expected_slot": "medium",
+                "reason": "Simple spec",
+                "switch_active_thread": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(res["feedback"]["index_decision_id"].is_null());
+        assert_eq!(res["feedback"]["actual_base_slot"], "hard");
+    }
+
+    let bumped_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Spec bumped by one_way_door".into(),
+            goal: "Draft spec with bump".into(),
+            agent_id: "claude".into(),
+            model: "opus-high".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hardest),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            slot_escalation_reason: Some("one_way_door".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_bumped: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            bumped_task.id
+        ))
+        .json(&json!({
+            "expected_slot": "medium",
+            "reason": "Bumped thread should not count toward 3",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_bumped["feedback"]["index_decision_id"].is_null());
+    assert_eq!(res_bumped["feedback"]["actual_base_slot"], "hard");
+
+    let feedback_prompt =
+        super::super::work_types::format_routing_feedback_prompt(&state.db, 10).unwrap();
+    assert!(feedback_prompt.contains("prefer work_type: \"feature_spec\", routing_slot: \"medium\""));
+
+    let third_unbumped = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Spec unbumped #3".into(),
+            goal: "Draft spec #3".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_third: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            third_unbumped.id
+        ))
+        .json(&json!({
+            "expected_slot": "medium",
+            "reason": "Third unbumped correction",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let default_dec_id = res_third["feedback"]["index_decision_id"]
+        .as_str()
+        .expect("3rd unbumped in-range correction must open default-change decision")
+        .to_string();
+    let apply_default = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{default_dec_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "apply_index_change",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply_default.status(), StatusCode::OK);
+    let settings_after_default = state.db.get_settings().unwrap();
+    assert_eq!(
+        lookup_work_type("feature_spec", &settings_after_default.work_type_index_overrides)
+            .unwrap()
+            .default_slot,
+        RoutingSlot::Medium
+    );
+
+    let widen_task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Spec needs easy".into(),
+            goal: "Tiny spec".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_widen: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            widen_task.id
+        ))
+        .json(&json!({
+            "expected_slot": "easy",
+            "reason": "Tiny spec should allow easy",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let widen_dec_id = res_widen["feedback"]["index_decision_id"]
+        .as_str()
+        .expect("out-of-range slot correction must open range-widening decision")
+        .to_string();
+    let apply_widen = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{widen_dec_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "apply_index_change",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply_widen.status(), StatusCode::OK);
+
+    let settings_after_widen = state.db.get_settings().unwrap();
+    let widened_entry =
+        lookup_work_type("feature_spec", &settings_after_widen.work_type_index_overrides).unwrap();
+    assert!(widened_entry.allows_slot(RoutingSlot::Easy));
+    assert_eq!(
+        settings_after_widen
+            .work_type_index_overrides
+            .allowed_overrides
+            .get("feature_spec"),
+        Some(&vec![
+            RoutingSlot::Easy,
+            RoutingSlot::Medium,
+            RoutingSlot::Hard,
+            RoutingSlot::Hardest
+        ])
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

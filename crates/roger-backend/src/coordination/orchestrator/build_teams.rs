@@ -21,6 +21,8 @@ pub struct Slice {
     pub prompt: String,
     #[serde(default)]
     pub work_type: Option<String>,
+    #[serde(default)]
+    pub routing_slot: Option<RoutingSlot>,
 }
 
 pub fn is_writer(task: &OrchTask) -> bool {
@@ -192,12 +194,21 @@ pub async fn run_writers(
         !matches!(parent.agent_id.as_str(), "claude" | "claude-cli" | "agy");
     let mut specs = Vec::with_capacity(slices.len());
     for slice in slices {
-        let resolved = super::work_types::resolve_work_type_routing(
+        if let Some(slot) = slice.routing_slot {
+            if !slot.is_worker_slot() {
+                return Err(format!(
+                    "Invalid routing_slot '{}': expected one of easy, medium, hard, hardest, 3d_build, 3d_design",
+                    slot.as_str()
+                ));
+            }
+        }
+        let resolved = super::work_types::resolve_work_type_routing_with_caller(
             &state.db,
             slice.work_type.as_deref(),
             false,
             None,
-            None,
+            slice.routing_slot,
+            false,
             None,
             None,
             "bounded_feature",
