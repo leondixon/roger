@@ -3,9 +3,10 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/build-web.sh [--debug] [--out DIR]
+Usage: scripts/build-web.sh [--debug] [--out DIR] [--target-dir DIR]
 
 Builds the Roger PWA into target/web (served by the backend at /m/).
+--target-dir sets cargo's target folder (default: $CARGO_TARGET_DIR, else target).
 
 Pipeline: cargo build -p roger-web --target wasm32-unknown-unknown --profile web (the
 size-tuned profile in the root Cargo.toml; --debug uses dev),
@@ -26,11 +27,13 @@ USAGE
 profile=web
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/target/web"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --debug) profile=dev ;;
     --out) out="$2"; shift ;;
+    --target-dir) target_dir="$2"; shift ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
@@ -39,10 +42,10 @@ done
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$root"
 
-cargo build -p roger-web --target wasm32-unknown-unknown --profile "$profile"
+cargo build -p roger-web --target wasm32-unknown-unknown --profile "$profile" --target-dir "$target_dir"
 
 dir="$profile"; [ "$profile" = dev ] && dir=debug
-wasm_in="$root/target/wasm32-unknown-unknown/$dir/roger_web.wasm"
+wasm_in="$target_dir/wasm32-unknown-unknown/$dir/roger_web.wasm"
 want="$(awk '/^name = "wasm-bindgen"$/ {getline; print $3; exit}' Cargo.lock | tr -d '"')"
 have="$(wasm-bindgen --version | awk '{print $2}')"
 if [ "$want" != "$have" ]; then

@@ -1,3 +1,4 @@
+use crate::http::web;
 use crate::hub::backup;
 use crate::hub::{load_or_create_machine_id, read_machine_id};
 use crate::mcp::secrets::write_private;
@@ -722,7 +723,22 @@ fn cmd_serve_https(args: &[String]) -> Result<(), HubCliError> {
     save_config(&config_path, &cfg)?;
     println!("Roger is available at https://{dns_name}/m/");
     println!("Restart the hub so it picks up the new public URL.");
+    if web::resolve_web_dir().is_none() {
+        eprintln!("{}", missing_web_warning(&dns_name, &web::web_dir_search_paths()));
+    }
     Ok(())
+}
+
+fn missing_web_warning(dns_name: &str, searched: &[PathBuf]) -> String {
+    let searched: String = searched
+        .iter()
+        .map(|dir| format!("  {}\n", dir.display()))
+        .collect();
+    format!(
+        "Warning: no web client found, so https://{dns_name}/m/ will answer \"Roger web client not built\".\n\
+         Looked in:\n{searched}\
+         Run the hub from Roger.app, or build the client with scripts/build-web.sh."
+    )
 }
 
 pub fn format_status(config_path: &Path) -> Result<String, HubCliError> {

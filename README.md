@@ -121,7 +121,7 @@ scripts/dev.sh
 | --- | --- |
 | `scripts/dev.sh` | Runs the app and backend in dev mode with hot reload |
 | `scripts/dev.sh --headless` | Runs without a window, Dock icon, or focus stealing (default in agent sessions) |
-| `scripts/bundle-macos.sh` | Builds `Roger.app`, `.dmg`, `.zip`, and `latest-mac.yml` into `release/` |
+| `scripts/bundle-macos.sh` | Builds `Roger.app`, `.dmg`, `.zip`, and `latest-mac.yml` into `release/`. Needs what `scripts/build-web.sh --help` lists |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Runs workspace lints |
 | `cargo nextest run --workspace` | Runs the test suite (build `roger-backend` bins first) |
 

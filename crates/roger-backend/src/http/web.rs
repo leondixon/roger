@@ -24,15 +24,20 @@ pub(crate) fn web_dir_candidates(env_dir: Option<&str>, exe_dir: Option<&Path>) 
     if let Some(exe) = exe_dir {
         out.push(exe.join("web"));
         out.push(exe.join("..").join("web"));
+        out.push(exe.join("..").join("Resources").join("web"));
     }
     out
 }
 
-fn resolve_web_dir() -> Option<PathBuf> {
+pub(crate) fn web_dir_search_paths() -> Vec<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     web_dir_candidates(std::env::var(WEB_DIR_ENV).ok().as_deref(), exe_dir.as_deref())
+}
+
+pub(crate) fn resolve_web_dir() -> Option<PathBuf> {
+    web_dir_search_paths()
         .into_iter()
         .find(|d| d.is_dir())
 }
