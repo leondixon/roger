@@ -1,4 +1,4 @@
-use super::{effective_worker_max_slots, field, CREDENTIALS};
+use super::{effective_worker_max_slots, field, FormError, CREDENTIALS};
 use crate::logic::integrations::dates::parse_iso_ms;
 use crate::{AppState, BackendEffect};
 use roger_core::NativeAction;
@@ -339,25 +339,25 @@ impl AppState {
         let draft = &mut self.features.settings.draft;
         match command {
             ApiCommand::Settings(SettingsCommand::CreateAgent { .. }) => {
-                draft.agent_error = Some(message);
+                draft.agent_error = Some(FormError::Failed(message));
             }
             ApiCommand::Settings(SettingsCommand::Patch { .. }) => {
                 draft.saving_credentials = false;
                 return false;
             }
-            ApiCommand::Mcp(McpCommand::Import { .. }) => draft.mcp.error = Some(message),
+            ApiCommand::Mcp(McpCommand::Import { .. }) => draft.mcp.error = Some(FormError::Failed(message)),
             ApiCommand::Mcp(McpCommand::CreateServer { body }) => {
                 let typed = self.features.shell.fields.get(field::MCP_ID);
                 if typed.is_none_or(|id| id.trim() != body.id) {
                     return false;
                 }
-                draft.mcp.error = Some(message);
+                draft.mcp.error = Some(FormError::Failed(message));
             }
             ApiCommand::Mcp(McpCommand::CreateSetup { .. }) if draft.card_pending => {
                 draft.card_pending = false;
-                draft.card_error = Some(message);
+                draft.card_error = Some(FormError::Failed(message));
             }
-            ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(message),
+            ApiCommand::Worker(WorkerCommand::Pair { .. }) => draft.pair_error = Some(FormError::Failed(message)),
             ApiCommand::Worker(
                 WorkerCommand::UpsertGithubToken { .. } | WorkerCommand::DeleteGithubToken { .. },
             ) => draft.github_token_error = Some(message),

@@ -542,6 +542,7 @@ fn is_non_error_alert(node: &roger_core::SemanticNode) -> bool {
         || id.starts_with("worker-last-error-")
         || id.starts_with("worker-origin-error-")
         || id.starts_with("worker-load-reason-")
+        || id.starts_with("form-invalid-")
         || id.ends_with(":discard")
         || id.contains("-confirm-")
         || matches!(
@@ -1073,6 +1074,80 @@ mod tests {
             inline_errors(&tree, None),
             vec![InlineAlert {
                 message: "Agent exited".to_string(),
+                task_id: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn settings_form_validation_is_not_reported_but_a_refused_pairing_is() {
+        use roger_core::{SettingsAction, SettingsSection, UiAction};
+
+        let tokens = roger_tokens::TokenStore::embedded()
+            .resolve(roger_core::ThemeMode::Dark, roger_core::AccentName::Indigo);
+        let fonts = roger_text::FontEngine::new();
+        let ui = roger_kit::Interaction::default();
+        let render = |state: &roger_state::AppState| {
+            roger_views::render_view_with(
+                state,
+                &tokens,
+                Size::new(1280.0, 820.0),
+                ViewMode::Main,
+                0.0,
+                &ui,
+                1,
+                &fonts,
+            )
+        };
+        let mut state = roger_state::AppState::empty_live(roger_state::DEFAULT_BACKEND_URL, false);
+        state.connection = roger_state::ConnectionStatus::Connected;
+
+        for (section, action, id, message) in [
+            (
+                SettingsSection::Workers,
+                SettingsAction::PairWorker,
+                "form-invalid-worker-pair",
+                "Name, Tailscale URL, and pairing token are required.",
+            ),
+            (
+                SettingsSection::Agents,
+                SettingsAction::SubmitAgent,
+                "form-invalid-agent",
+                "ID, Name, and Command are required.",
+            ),
+            (
+                SettingsSection::McpServers,
+                SettingsAction::SubmitMcp,
+                "form-invalid-mcp",
+                "Server ID is required.",
+            ),
+            (
+                SettingsSection::McpServers,
+                SettingsAction::SetUpWithCard,
+                "form-invalid-mcp-card",
+                "Enter the name of the service first.",
+            ),
+        ] {
+            state.apply_action(UiAction::OpenSettings(section));
+            state.apply_action(action.into());
+            let frame = render(&state);
+            let shown = frame.ui_tree.find_by_test_id(id).expect(id);
+            assert_eq!(shown.role, Role::Alert);
+            assert_eq!(shown.label, message);
+            assert_eq!(inline_errors(&frame.ui_tree, None), Vec::<InlineAlert>::new());
+        }
+
+        state.apply_action(UiAction::OpenSettings(SettingsSection::Workers));
+        state.apply_failure(
+            &roger_protocol::ApiCommand::from(roger_protocol::WorkerCommand::Pair {
+                body: roger_protocol::WorkerPairReq::default(),
+            }),
+            &roger_state::ApiError::local("Worker refused the pairing"),
+        );
+        assert_eq!(
+            inline_errors(&render(&state).ui_tree, None),
+            vec![InlineAlert {
+                message: "Worker refused the pairing".to_string(),
                 task_id: None,
             }]
         );

@@ -402,7 +402,7 @@ fn card_setup(view: &View<'_>) -> Element {
                 ))
                 .child(button),
         )
-        .children(draft.card_error.as_deref().map(|error| view.error(error)))
+        .children(draft.card_error.as_ref().map(|error| view.form_error("mcp-card", error)))
 }
 
 fn form(view: &View<'_>) -> Element {
@@ -433,7 +433,7 @@ fn form(view: &View<'_>) -> Element {
         modes.into_iter().collect(),
     ));
     if let Some(error) = &form.error {
-        card = card.child(view.error(error));
+        card = card.child(view.form_error("mcp", error));
     }
     let submit = SettingsAction::SubmitMcp;
     let input = |id, name, placeholder| {
