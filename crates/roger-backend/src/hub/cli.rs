@@ -71,6 +71,7 @@ pub struct ResolvedHubServe {
     pub data_dir: PathBuf,
     pub token: String,
     pub public_url: Option<String>,
+    pub config_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +149,7 @@ pub fn load_config(path: &Path) -> Result<HubConfigFile, HubCliError> {
     })
 }
 
-fn save_config(path: &Path, cfg: &HubConfigFile) -> Result<(), HubCliError> {
+pub(crate) fn save_config(path: &Path, cfg: &HubConfigFile) -> Result<(), HubCliError> {
     let json =
         serde_json::to_vec_pretty(cfg).map_err(|e| HubCliError::Runtime(e.to_string()))?;
     write_private(path, &json).map_err(HubCliError::Runtime)
@@ -537,6 +538,7 @@ fn resolve_serve_options_with_default_config(
         port,
         data_dir,
         token,
+        config_path: file_cfg.is_some().then_some(config_path),
         public_url: file_cfg.and_then(|c| c.public_url),
     }))
 }
@@ -570,6 +572,7 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
         hub_mode: true,
         hub_name: Some(resolved.name),
         public_url: resolved.public_url,
+        hub_config: resolved.config_path,
     };
 
     tokio::runtime::Builder::new_multi_thread()
@@ -581,6 +584,7 @@ fn cmd_serve(args: &[String]) -> Result<(), HubCliError> {
 }
 
 pub const TAILSCALE_HTTPS_PORT: u16 = 443;
+const TAILSCALE_SERVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn serve_target(bind_ip: IpAddr, port: u16) -> String {
     format!("http://{}", SocketAddr::new(bind_ip, port))
@@ -728,7 +732,7 @@ pub fn publish_https(bind_ip: IpAddr, port: u16, https_port: u16) -> Result<Stri
             "Port {https_port} is already serving something else with `tailscale serve`. Choose another with --https-port."
         )));
     }
-    run_tailscale(&tailscale_serve_args(bind_ip, port, https_port))?;
+    run_tailscale_serve(&tailscale_serve_args(bind_ip, port, https_port))?;
     Ok(public_url_for(&dns_name, https_port))
 }
 
@@ -742,6 +746,45 @@ pub fn unpublish_https(https_port: u16) -> Result<(), HubCliError> {
         "off".to_string(),
     ];
     run_tailscale(&args).map(|_| ())
+}
+
+/// why: when Serve is off for the tailnet, `tailscale serve` prints a link to turn it on and waits.
+fn run_tailscale_serve(args: &[String]) -> Result<(), HubCliError> {
+    let failed = |e: std::io::Error| {
+        HubCliError::Runtime(format!("Failed to run `tailscale {}`: {e}", args.join(" ")))
+    };
+    let mut child = std::process::Command::new("tailscale")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let deadline = std::time::Instant::now() + TAILSCALE_SERVE_TIMEOUT;
+    let mut finished = true;
+    while child.try_wait().map_err(failed)?.is_none() {
+        if std::time::Instant::now() > deadline {
+            finished = false;
+            child.kill().map_err(failed)?;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    if finished && out.status.success() {
+        return Ok(());
+    }
+    let said = [out.stdout, out.stderr]
+        .iter()
+        .map(|text| String::from_utf8_lossy(text).trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let problem = if finished { "failed" } else { "did not finish" };
+    Err(HubCliError::Runtime(format!(
+        "`tailscale {}` {problem}: {said}",
+        args.join(" ")
+    )))
 }
 
 pub fn run_tailscale(args: &[String]) -> Result<String, HubCliError> {

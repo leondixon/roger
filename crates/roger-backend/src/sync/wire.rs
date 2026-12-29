@@ -9,6 +9,7 @@ pub const PUSH_ROUTE: &str = "/api/sync/push";
 pub const RUN_ROUTE: &str = "/api/sync/run";
 pub const START_ROUTE: &str = "/api/sync/start";
 pub const FILES_ROUTE: &str = "/api/sync/files";
+pub const PHONE_APP_ROUTE: &str = "/api/sync/phone-app";
 pub const REPO_UPDATED_ROUTE: &str = "/api/sync/repo-updated";
 pub const REQUEST_HEADER: &str = "x-roger-synced-request";
 
@@ -48,6 +49,16 @@ pub struct RepoUpdatedAsk {
     pub caller: Caller,
     pub project_id: String,
     pub base_branch: String,
+}
+
+/// why: base64 by path, so the whole client arrives in one request or not at all.
+pub type ClientFiles = std::collections::BTreeMap<String, String>;
+
+#[derive(Serialize, Deserialize)]
+pub struct PhoneAppAsk {
+    #[serde(flatten)]
+    pub caller: Caller,
+    pub files: ClientFiles,
 }
 
 /// why: proof that the hub's database still holds what it last told this Mac.

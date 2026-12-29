@@ -151,6 +151,7 @@ mod artifacts;
 mod chats;
 mod decisions;
 mod file_paths;
+mod hub;
 mod linear;
 mod mcp;
 mod plans;
@@ -168,6 +169,7 @@ pub use artifacts::*;
 pub use chats::*;
 pub use decisions::*;
 pub use file_paths::*;
+pub use hub::*;
 pub use linear::*;
 pub use mcp::*;
 pub use plans::*;
@@ -239,4 +241,5 @@ command_groups! {
     Run(RunCommand, RunReply),
     Vault(VaultCommand, VaultReply),
     Worker(WorkerCommand, WorkerReply),
+    Hub(HubCommand, HubReply),
 }

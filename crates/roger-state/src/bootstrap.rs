@@ -25,6 +25,9 @@ impl AppState {
             self.workers = bundle.workers;
             self.sync_worker_alert();
         }
+        if loaded(HubCommand::Info {}.into()) {
+            self.this_machine = bundle.this_machine;
+        }
         if loaded(SettingsCommand::ListAgents {}.into()) {
             self.receive_agents(bundle.agents);
         }

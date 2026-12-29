@@ -13,6 +13,7 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use hub_side::welcome;
 pub use away::{away_middleware, away_tool};
 
 use crate::app::{AppState, AuthContext};
@@ -27,6 +28,7 @@ use axum::{Extension, Json, Router};
 use catalog::CATALOG;
 use chrono::Utc;
 use link::{Link, LinkError};
+use roger_protocol::PhoneApp;
 use roger_sync::{Applied, Journal};
 use serde::Deserialize;
 use serde_json::json;
@@ -35,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use wire::{Asks, Caller, MachineSeen, RepoUpdatedSignal, SyncState, SyncStatus};
+use wire::{Asks, Caller, MachineSeen, ClientFiles, PhoneAppAsk, RepoUpdatedSignal, SyncState, SyncStatus};
 
 #[derive(Default)]
 struct RepoUpdateLog {
@@ -519,6 +521,25 @@ pub(crate) async fn connect_to(state: &AppState, address: &str, token: &str) -> 
 
 pub(crate) fn is_connected(state: &AppState) -> bool {
     state.sync.link().is_some()
+}
+
+impl SyncService {
+    pub(crate) async fn ask_for_phone_app(
+        &self,
+        state: &AppState,
+        files: ClientFiles,
+    ) -> Result<PhoneApp, String> {
+        let (Some(link), Ok(journal)) = (self.link(), self.journal()) else {
+            return Err(
+                "The phone app needs a hub. Connect this Mac to one in Settings, Workers, Hub."
+                    .to_string(),
+            );
+        };
+        let caller = caller(state, &journal)?;
+        link.phone_app(&PhoneAppAsk { caller, files })
+            .await
+            .map_err(|e| format!("The hub did not serve the phone app: {}", e.text()))
+    }
 }
 
 pub(crate) async fn leave_hub(state: &AppState) {
