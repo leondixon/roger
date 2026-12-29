@@ -85,6 +85,7 @@ Defined in `crates/roger-backend/src/coordination/orchestrator/types.rs` and `cr
 | `plan_explainer_status` | E | `plan_explainer.rs` | UI WS | `{ task_id, decision_id, scope, status, reason?, artifact_id? }` |
 | `mcp_setup_updated` | E | `mcp/setup/mod.rs` | UI WS | `McpSetupUpdate` (`setup_id, setup?`) |
 | `worker_pair_card_updated` | E | `orchestrator/pair_card.rs` | UI WS | `WorkerPairCardUpdate` |
+| `workspace_repo_card_updated` | E | `orchestrator/repo_card.rs` | UI WS | `WorkspaceRepoCardUpdate` (`card_id, card?`) |
 | `wakeup_status` | E | `wakeups.rs` | UI WS | `{ text }` |
 | `task_test_run_updated` | E | `test_runner.rs` | UI WS | `{ task_id, run: Option<TaskTestRun> }` |
 | `project_origin_status` | E | `origin_sync.rs` | UI WS | `{ project_id, origin_url?, hub, workers[] }` |
