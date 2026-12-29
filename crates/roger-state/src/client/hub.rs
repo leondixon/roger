@@ -1,6 +1,10 @@
+#[cfg(not(target_arch = "wasm32"))]
 use super::BackendClient;
+#[cfg(not(target_arch = "wasm32"))]
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
-use roger_protocol::{HubInfo, SyncHubConfig, SyncStatus};
+#[cfg(not(target_arch = "wasm32"))]
+use roger_protocol::SyncHubConfig;
+use roger_protocol::{HubInfo, SyncStatus};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use url::{Host, Url};
@@ -47,6 +51,7 @@ pub fn is_loopback_backend_url(raw: &str) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl BackendClient {
     fn sync_http_client(&self, timeout: Duration) -> Option<reqwest::Client> {
         let mut headers = HeaderMap::new();
@@ -106,6 +111,7 @@ impl BackendClient {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn send_sync_request(request: reqwest::RequestBuilder) -> SyncApiOutcome {
     let Ok(response) = request.send().await else {
         return SyncApiOutcome::Unavailable;
@@ -150,9 +156,7 @@ fn is_allowed_plain_http_host(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(raw) => {
             let domain = raw.trim_end_matches('.').to_ascii_lowercase();
-            domain == "localhost"
-                || domain.ends_with(".localhost")
-                || is_tailscale_domain(&domain)
+            domain == "localhost" || domain.ends_with(".localhost") || is_tailscale_domain(&domain)
         }
         Host::Ipv4(ip) => ip.is_loopback() || is_tailscale_ipv4(*ip),
         Host::Ipv6(ip) => {
@@ -194,11 +198,8 @@ pub fn validate_hub_address(raw: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-pub async fn probe_hub(
-    address: &str,
-    token: Option<&str>,
-    timeout: Duration,
-) -> HubProbeOutcome {
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn probe_hub(address: &str, token: Option<&str>, timeout: Duration) -> HubProbeOutcome {
     let normalized = match validate_hub_address(address) {
         Ok(addr) => addr,
         Err(msg) => return HubProbeOutcome::InvalidAddress(msg),

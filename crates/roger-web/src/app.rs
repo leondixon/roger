@@ -1,0 +1,273 @@
+use crate::link::WebLink;
+use crate::source::FrameSource;
+use crate::{surfaces, text_input};
+use roger_core::{
+    Color, FrameOutput, InputEvent, KeyCode, Modifiers, NativeAction, Size, UiAction, ViewMode,
+};
+use roger_kit::{Clipboard, Host, Interaction, MemoryClipboard};
+use roger_state::{AppState, BackendClient, BackendEffect, WakeCallback};
+use roger_text::FontEngine;
+use roger_tokens::TokenStore;
+use std::convert::Infallible;
+use std::path::Path;
+
+const MAX_SETTLE_PASSES: usize = 6;
+
+pub struct RogerFrame {
+    state: AppState,
+    tokens: TokenStore,
+    fonts: FontEngine,
+    ui: Interaction,
+    clipboard: MemoryClipboard,
+    link: Option<WebLink>,
+    last: Option<FrameOutput>,
+    viewport: Size,
+    started_ms: f64,
+    editing: bool,
+}
+
+fn now_sec() -> f64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map_or(0.0, |p| p.now())
+        / 1000.0
+}
+
+impl RogerFrame {
+    pub fn demo(fonts: FontEngine) -> Self {
+        let mut state = AppState::demo();
+        state.read_only = true;
+        Self::with_state(state, fonts, None)
+    }
+
+    pub fn live(origin: &str, fonts: FontEngine, wake: WakeCallback) -> Self {
+        let client = BackendClient::new(origin, None);
+        let mut state = AppState::empty_live(origin, false);
+        match roger_state::prefs::open_prefs(Path::new("")) {
+            Ok(opened) => state.load_prefs(opened.prefs, true),
+            Err(error) => web_sys::console::warn_1(&error.to_string().into()),
+        }
+        let link = WebLink::open(client, wake);
+        Self::with_state(state, fonts, Some(link))
+    }
+
+    fn with_state(state: AppState, fonts: FontEngine, link: Option<WebLink>) -> Self {
+        Self {
+            state,
+            tokens: TokenStore::embedded(),
+            fonts,
+            ui: Interaction::default(),
+            clipboard: MemoryClipboard::default(),
+            link,
+            last: None,
+            viewport: Size::new(390.0, 844.0),
+            started_ms: now_sec() * 1000.0,
+            editing: false,
+        }
+    }
+
+    fn time_sec(&self) -> f32 {
+        ((now_sec() * 1000.0 - self.started_ms) / 1000.0) as f32
+    }
+
+    fn render_once(&mut self) -> FrameOutput {
+        let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+        let time_sec = self.time_sec();
+        let viewport = self.viewport;
+        self.ui.advance(now_sec());
+        self.state.set_slack_room(viewport.width, viewport.height);
+        let Self {
+            ui, state, fonts, ..
+        } = self;
+        let settled = ui.settle_with_text(&tokens, &*fonts, |ui| {
+            Ok::<_, Infallible>(roger_views::render_view_with(
+                state,
+                &tokens,
+                viewport,
+                state.view_mode,
+                time_sec,
+                ui,
+                0,
+                &*fonts,
+            ))
+        });
+        match settled {
+            Ok(frame) => frame,
+            Err(never) => match never {},
+        }
+    }
+
+    fn apply(&mut self, actions: Vec<UiAction>, frame: &FrameOutput) {
+        for action in actions {
+            let first = self.state.apply_action(action);
+            let rest = self.state.take_effects();
+            for effect in first.into_iter().chain(rest) {
+                self.run_effect(effect, frame);
+            }
+        }
+    }
+
+    fn run_effect(&mut self, effect: BackendEffect, frame: &FrameOutput) {
+        match effect {
+            BackendEffect::Ui(command) => self.ui.command(command, frame),
+            BackendEffect::SavePrefs => {
+                if let Err(error) = roger_state::prefs::save_prefs(Path::new(""), &self.state.prefs)
+                {
+                    web_sys::console::warn_1(&error.to_string().into());
+                }
+            }
+            BackendEffect::Native(action) => run_native(action, &mut self.clipboard),
+            other => {
+                if let Some(link) = self.link.as_mut() {
+                    link.run(other, &mut self.state);
+                }
+            }
+        }
+    }
+
+    fn sync_text_input(&mut self, frame: &FrameOutput) {
+        match self.ui.ime_area(frame) {
+            Some(area) => {
+                text_input::focus_text_input(surfaces::on_page(area));
+                self.editing = true;
+            }
+            None if self.editing => {
+                text_input::blur_text_input();
+                self.editing = false;
+            }
+            None => {}
+        }
+    }
+
+    fn fallback_key(&mut self, key: KeyCode, modifiers: Modifiers, frame: &FrameOutput) {
+        if modifiers != Modifiers::default() {
+            return;
+        }
+        let action = match key {
+            KeyCode::Enter => UiAction::SubmitActiveInput,
+            KeyCode::Backspace => UiAction::BackspaceInput,
+            KeyCode::Escape => {
+                self.ui.focus.focused_test_id = None;
+                UiAction::CloseOverlay
+            }
+            _ => return,
+        };
+        self.apply(vec![action], frame);
+    }
+}
+
+impl FrameSource for RogerFrame {
+    fn frame(&mut self, viewport: Size, _scale: f32, _time_sec: f64) -> FrameOutput {
+        self.viewport = viewport;
+        if let Some(link) = self.link.as_mut() {
+            link.drain(&mut self.state);
+        }
+        let mut frame = self.render_once();
+        for _ in 0..MAX_SETTLE_PASSES {
+            let mut actions = self.ui.take_actions();
+            if actions.is_empty() {
+                let focused = self.ui.focus.focused_test_id.as_deref();
+                actions = self.state.terminal_sync(&frame, focused, &self.fonts);
+            }
+            if actions.is_empty() {
+                break;
+            }
+            self.apply(actions, &frame);
+            frame = self.render_once();
+        }
+        self.sync_text_input(&frame);
+        surfaces::sync(&frame.web_surfaces, viewport);
+        self.last = Some(frame.clone());
+        frame
+    }
+
+    fn input(&mut self, event: InputEvent) {
+        if matches!(event, InputEvent::Resize(_)) {
+            return;
+        }
+        let Some(frame) = self.last.clone() else {
+            return;
+        };
+        let now = now_sec();
+        let clipboard = &mut self.clipboard;
+        let route = self.state.terminal_route(
+            &event,
+            self.ui.focus.focused_test_id.as_deref(),
+            self.ui.pointer(),
+            now,
+            &frame,
+            || clipboard.read_text(),
+        );
+        if let Some(route) = route.as_ref().filter(|route| !route.toolkit) {
+            self.apply(route.actions.clone(), &frame);
+            return;
+        }
+        let mut response = self.ui.handle(
+            &event,
+            &mut Host {
+                frame: &frame,
+                measurer: &self.fonts,
+                clipboard: &mut self.clipboard,
+                now,
+            },
+        );
+        if let Some(route) = route {
+            response.actions.extend(route.actions);
+            response.handled |= route.handled;
+        }
+        let handled = response.handled;
+        self.apply(response.actions, &frame);
+        let focus = &self.ui.focus;
+        let holds = self.state.hover_actions(
+            focus.hovered_test_id.as_deref(),
+            focus.focused_test_id.as_deref(),
+        );
+        self.apply(holds, &frame);
+        if handled {
+            return;
+        }
+        match event {
+            InputEvent::KeyDown { key, modifiers } => self.fallback_key(key, modifiers, &frame),
+            InputEvent::TextInput(text) => self.apply(vec![UiAction::TypeText(text)], &frame),
+            _ => {}
+        }
+    }
+
+    fn wants_redraw(&self) -> bool {
+        let now = now_sec();
+        self.ui.is_animating()
+            || self.ui.is_settling(now)
+            || self.link.as_ref().is_some_and(WebLink::has_pending)
+    }
+
+    fn background(&self) -> Color {
+        let tokens = self.tokens.resolve(self.state.theme, self.state.accent);
+        match self.state.view_mode {
+            ViewMode::QuickEntry => Color::TRANSPARENT,
+            ViewMode::Main => tokens.bg_sidebar,
+        }
+    }
+
+    fn status(&self) -> String {
+        format!("{:?}", self.state.connection)
+    }
+}
+
+fn run_native(action: NativeAction, clipboard: &mut MemoryClipboard) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    match action {
+        NativeAction::OpenExternal(url) => {
+            let _ = window.open_with_url_and_target(&url, "_blank");
+        }
+        NativeAction::CopyText(text) => {
+            clipboard.write_text(&text);
+            let _ = window.navigator().clipboard().write_text(&text);
+        }
+        NativeAction::SaveAttachment { url, .. } | NativeAction::CopyImage { url } => {
+            let _ = window.open_with_url_and_target(&url, "_blank");
+        }
+        _ => {}
+    }
+}

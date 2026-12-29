@@ -8,10 +8,10 @@ Global maps: [domain.md](../../domain.md) · [event.md](../../event.md)
 - `crates/roger-protocol/src/` — `{lib,events,snapshot,tasks,decisions,artifacts,chats,common,define,files,hub,integrations,mcp,merge,projects,providers,review,routing,runs,settings,standalone_chats,thread_proposals,tool_activity,workers}.rs` *(shared wire DTOs & event schemas)*
 - `crates/roger-protocol/src/commands/` — `{mod,artifacts,chats,decisions,file_paths,linear,mcp,plans,projects,reviews,runs,settings,slack,streams,tasks,workers}.rs` *(13 typed HTTP command/reply groups + 5 SSE stream contracts)*
 - `crates/roger-state/src/` — `{lib,actions,approvals,bootstrap,clock,decisions,deck,demo,effect,events,fields,followups,native,permissions,regressions,replies,requests,responses,side_chat,stick_to_bottom,threads}.rs` *(root `AppState`, reducers, `BackendEffect`/`HubEffect`)*
-- `crates/roger-state/src/client/` — `{mod,bootstrap,discovery,error,hub,socket,stream,urls}.rs` *(REST, SSE, `/api/ws` link, bootstrap, hub probe/sync)*
+- `crates/roger-state/src/client/` — `{mod,bootstrap,discovery,error,hub,socket,socket_native,socket_web,stream,urls}.rs` *(REST, SSE, `/api/ws` link, bootstrap, hub probe/sync; `socket_native` uses tokio-tungstenite, `socket_web` uses `web_sys::WebSocket` on wasm32)*
 - `crates/roger-state/src/features/` — `mod.rs`, `status_chips.rs`, and 23 sub-state modules (`artifact_stage`, `artifacts/`, `canvas`, `cards/`, `chats/`, `composer`, `define`, `diff`, `dock`, `documents`, `files`, `guide`, `impact`, `inspector`, `linear`, `review`, `run_to_test`, `scripts`, `settings/`, `setup`, `shell/`, `slack`, `terminal`)
 - `crates/roger-state/src/logic/` — `{mod,text}.rs`, `integrations/`, `plan/`, `review/`, `threads/` *(pure stateless projections, parsers, formatters)*
-- `crates/roger-state/src/prefs/` — `{mod,store}.rs` *(atomic local `ui-prefs.json` storage)*
+- `crates/roger-state/src/prefs/` — `{mod,store}.rs` *(atomic local `ui-prefs.json` storage; `window.localStorage` key `roger.ui-prefs` on wasm32)*
 
 ## Sub-Domains
 
@@ -47,6 +47,8 @@ roger-app effect runner ──► BackendClient (client/*) ───────
 - **Enforced boundaries (`scripts/lint-boundaries.py`):**
   - `roger-protocol` is a zero-workspace-dependency leaf (`CRATE_ALLOWED["roger-protocol"] = {}`).
   - `roger-state` may depend only on `{roger-protocol, roger-sync, roger-core, roger-tokens, roger-text, roger-layout, roger-kit}` — forbidden from importing `roger-gpu`, `roger-shell`, `roger-views`, `roger-app`, or backend crates (`roger-db`, `roger-runtime`, `roger-backend`).
+
+- **wasm32 client:** the stack builds for `wasm32-unknown-unknown`. `BackendClient::new(origin, None)` sends no token: fetches use the browser's same-origin credentials (HttpOnly cookie) and `ws_url()` is derived from the origin with no `?token=`. `spawn_link` returns a `LinkHandle` (`JoinHandle` natively, `AbortHandle` on wasm), drives the socket with `web_sys::WebSocket` and `gloo-timers`, and runs on `wasm_bindgen_futures::spawn_local`. Runtime-manifest discovery, `probe_hub` and the loopback `/api/sync/*` calls are native only. `roger-kit`'s terminal is backed by `alacritty_terminal` natively and `vt100` on wasm32 behind the same API; mouse reports, focus events and terminal query replies are not produced on wasm.
 
 ### Links
 

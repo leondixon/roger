@@ -236,6 +236,7 @@ pub(crate) struct Texture {
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
+#[cfg(not(target_arch = "wasm32"))]
 type Job = (String, Arc<dyn ImageResolver>, Option<Waker>);
 
 #[derive(Clone, Default)]
@@ -250,6 +251,7 @@ impl ImageSizes {
 pub struct ImageStore {
     resolver: Arc<dyn ImageResolver>,
     waker: Option<Waker>,
+    #[cfg(not(target_arch = "wasm32"))]
     jobs: Option<Sender<Job>>,
     done_tx: Sender<(String, Option<DecodedImage>)>,
     done: Receiver<(String, Option<DecodedImage>)>,
@@ -301,6 +303,7 @@ impl ImageStore {
         Self {
             resolver: Arc::new(DataUriResolver),
             waker: None,
+            #[cfg(not(target_arch = "wasm32"))]
             jobs: None,
             done_tx,
             done,
@@ -384,8 +387,20 @@ impl ImageStore {
         }
         self.entries.insert(source.to_owned(), Entry::Pending);
         self.in_flight += 1;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let image = decode_source(&self.resolver, source);
+            let _ = self.done_tx.send((source.to_owned(), image));
+            if let Some(wake) = self.waker.clone() {
+                wake();
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let done = &self.done_tx;
+        #[cfg(not(target_arch = "wasm32"))]
         let jobs = self.jobs.get_or_insert_with(|| spawn_worker(done.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
         jobs.send((source.to_owned(), Arc::clone(&self.resolver), self.waker.clone()))
             .expect("the image worker lives as long as its job queue");
     }
@@ -501,6 +516,15 @@ impl ImageStore {
     }
 }
 
+fn decode_source(resolver: &Arc<dyn ImageResolver>, source: &str) -> Option<DecodedImage> {
+    if source.starts_with(roger_core::IMAGE_DIFF_PREFIX) {
+        crate::image_diff::decode_diff(source, resolver.as_ref())
+    } else {
+        resolver.resolve(source).and_then(|b| decode(&b))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_worker(done: Sender<(String, Option<DecodedImage>)>) -> Sender<Job> {
     let (tx, rx) = channel::<Job>();
     std::thread::Builder::new()
@@ -509,11 +533,7 @@ fn spawn_worker(done: Sender<(String, Option<DecodedImage>)>) -> Sender<Job> {
             for (source, resolver, waker) in rx {
                 // why: decoders parse untrusted bytes; a panic in one must not end the worker.
                 let image = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if source.starts_with(roger_core::IMAGE_DIFF_PREFIX) {
-                        crate::image_diff::decode_diff(&source, resolver.as_ref())
-                    } else {
-                        resolver.resolve(&source).and_then(|b| decode(&b))
-                    }
+                    decode_source(&resolver, &source)
                 }))
                 .unwrap_or(None);
                 if done.send((source, image)).is_err() {

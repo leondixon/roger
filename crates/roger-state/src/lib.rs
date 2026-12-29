@@ -22,10 +22,11 @@ pub mod side_chat;
 pub mod stick_to_bottom;
 mod threads;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use client::{default_runtime_manifest_path, discover_runtime_manifest, probe_hub};
 pub use client::{
-    default_runtime_manifest_path, discover_runtime_manifest, probe_hub, reconnect_backoff_ms,
-    validate_hub_address, ApiError, BackendClient, HubProbeOutcome, LinkEvent, WakeCallback,
-    DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
+    reconnect_backoff_ms, validate_hub_address, ApiError, BackendClient, HubProbeOutcome,
+    LinkEvent, LinkHandle, WakeCallback, DEFAULT_BACKEND_URL, HUB_PROBE_TIMEOUT,
 };
 pub use decisions::PlanStage;
 pub use deck::{DeckCard, DeckCardKind, CHAT_CARD_ID};
@@ -392,6 +393,7 @@ pub struct AppState {
     pub repo_indexes: Vec<ProjectRepoIndex>,
     #[serde(default)]
     pub workers: Vec<WorkerNodeView>,
+    pub devices: Vec<roger_protocol::DeviceView>,
     #[serde(default)]
     pub agents: Vec<AgentStatusView>,
     #[serde(default)]
@@ -563,6 +565,7 @@ impl Default for AppState {
             project_origin_statuses: HashMap::new(),
             repo_indexes: Vec::new(),
             workers: Vec::new(),
+            devices: Vec::new(),
             agents: Vec::new(),
             mcp_servers: Vec::new(),
             standalone_chats: Vec::new(),

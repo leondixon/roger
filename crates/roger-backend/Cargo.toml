@@ -17,7 +17,7 @@ path = "src/bin/roger-mock-acp.rs"
 axum = { version = "0.8", features = ["ws"] }
 tokio.workspace = true
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

@@ -27,17 +27,20 @@ pub(crate) struct ServeConfig {
     pub exit_with_launcher: bool,
     pub hub_mode: bool,
     pub hub_name: Option<String>,
+    pub public_url: Option<String>,
 }
 
 pub(crate) fn build_app(state: AppState, auth_token: Arc<String>) -> Router {
     let port = state.port;
     let session_tokens = state.session_tokens.clone();
     let sync = state.sync.clone();
+    let db = state.db.clone();
+    let devices = state.devices.clone();
     let routes = build_router(state.clone())
         .layer(middleware::from_fn_with_state(state, sync::away_middleware))
         .layer(Extension(auth::PreviewSigner(auth_token.clone())));
     sync.use_routes(routes.clone());
-    auth::wrap_router(routes, auth_token, session_tokens, port)
+    auth::wrap_router(routes, auth_token, session_tokens, port, db, devices)
 }
 
 async fn shutdown_signal() {
@@ -195,6 +198,7 @@ pub(crate) async fn serve(config: ServeConfig) {
         exit_with_launcher,
         hub_mode,
         hub_name,
+        public_url,
     } = config;
 
     if hub_mode && auth_token.trim().is_empty() {
@@ -221,6 +225,7 @@ pub(crate) async fn serve(config: ServeConfig) {
 
     let mut state = AppState::new_with_data_dir(db, agents, data_dir, port);
     state.hub_identity.hub = hub_mode;
+    state.devices = crate::auth::devices::DeviceService::new(public_url);
     if let Some(name) = hub_name {
         state.hub_identity.name = name;
     }

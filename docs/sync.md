@@ -31,7 +31,12 @@ Both Rogers must be the same version. If their tables differ, syncing stops and 
 ```bash
 roger-backend hub init --data-dir <folder>   # makes the settings and a token
 roger-backend hub install                    # keeps it running with launchd
+roger-backend hub serve-https                # publishes it over HTTPS on your tailnet (phone app)
 roger-backend hub status
 ```
 
 Then enter its address and token in Settings, Workers, Hub.
+
+`hub serve-https` runs `tailscale serve --bg --https=443 http://<bind-ip>:<port>` (add `--print` to only show it), reads the node's `DNSName` from `tailscale status --json`, prints `https://<name>/m/` and saves `public_url` in the hub config. It refuses to run while Tailscale Funnel is on for port 443. Restart the hub afterwards: the phone app's origin check and pairing links use `public_url`. `ROGER_DEVICE_ORIGINS` (comma-separated origins) allows extra origins for paired phones.
+
+Pair a phone by making a code (`POST /api/devices/pairings` with the hub token), opening `https://<name>/m/` on the phone and entering it. A code works once, for five minutes, and is burned after five wrong tries. The phone then holds a per-device cookie that can be revoked with `DELETE /api/devices/{id}`. Paired phones cannot use `/mcp/*`, the vault, project secrets, workers, sync, device management or integration-token routes, and they never see API keys in settings.

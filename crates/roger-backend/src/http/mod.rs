@@ -1,6 +1,7 @@
 //! HTTP & WebSocket transport layer split into focused thin-adapter submodules.
 
 pub mod chats;
+pub mod devices;
 pub mod github;
 pub mod integrations;
 pub mod projects;
@@ -8,6 +9,7 @@ pub mod settings;
 pub mod system;
 pub mod vault;
 pub mod workers;
+pub mod web;
 pub mod workspace;
 pub mod ws;
 
@@ -31,6 +33,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ws", get(ws::ws_handler))
         .merge(settings::router())
         .merge(crate::hub::router())
+        .merge(devices::router())
+        .merge(web::router())
         .merge(crate::sync::router())
         .merge(system::router())
         .merge(workers::router())

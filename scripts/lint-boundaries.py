@@ -182,6 +182,20 @@ CRATE_ALLOWED = {
             "roger-state",
         }
     ),
+    "roger-web": frozenset(
+        {
+            "roger-protocol",
+            "roger-sync",
+            "roger-core",
+            "roger-tokens",
+            "roger-text",
+            "roger-layout",
+            "roger-gpu",
+            "roger-kit",
+            "roger-state",
+            "roger-views",
+        }
+    ),
     "roger-test": frozenset(
         {
             "roger-protocol",

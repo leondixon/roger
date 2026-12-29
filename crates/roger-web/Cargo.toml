@@ -1,0 +1,37 @@
+[package]
+name = "roger-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+roger-core.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+roger-gpu.workspace = true
+roger-text.workspace = true
+roger-protocol.workspace = true
+roger-tokens.workspace = true
+roger-kit.workspace = true
+roger-state.workspace = true
+roger-views.workspace = true
+futures-util.workspace = true
+web-time.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+console_error_panic_hook.workspace = true
+web-sys = { workspace = true, features = [
+    "Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlTextAreaElement",
+    "CssStyleDeclaration", "DomRect", "EventTarget", "Event", "PointerEvent", "MouseEvent",
+    "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "VisualViewport",
+    "Performance", "console", "AddEventListenerOptions", "Location", "Navigator", "Clipboard",
+    "HtmlIFrameElement", "Node", "DomTokenList",
+] }
+
+[lints]
+workspace = true

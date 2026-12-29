@@ -865,7 +865,7 @@ fn thread_view(ctx: &RenderCtx<'_>, thread: &SlackThread, mut panel: Element) ->
         .child(footer(ctx, thread, &name))
 }
 
-fn panel(ctx: &RenderCtx<'_>) -> Element {
+pub(crate) fn panel(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let overlay = !beside(ctx);
     let mut panel = Element::column(Role::Region)

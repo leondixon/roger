@@ -24,7 +24,31 @@ pub struct RenderCtx<'a> {
     pub(crate) cached_deck_cards: std::cell::OnceCell<Vec<DeckCard>>,
 }
 
+pub const COMPACT_BELOW: f32 = 600.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormFactor {
+    Regular,
+    Compact,
+}
+
+impl FormFactor {
+    pub fn for_width(width: f32) -> Self {
+        if width < COMPACT_BELOW {
+            Self::Compact
+        } else {
+            Self::Regular
+        }
+    }
+}
+
 impl<'a> RenderCtx<'a> {
+    pub fn form_factor(&self) -> FormFactor {
+        FormFactor::for_width(self.viewport.width)
+    }
+    pub fn is_compact(&self) -> bool {
+        self.form_factor() == FormFactor::Compact
+    }
     pub(crate) fn measurer(&self) -> &dyn TextMeasurer {
         self.measurer
             .unwrap_or_else(|| FALLBACK_FONTS.get_or_init(FontEngine::new))
@@ -58,7 +82,11 @@ impl<'a> RenderCtx<'a> {
 
     pub fn wall_time_sec(&self) -> f32 {
         let t = self.ui.motion.now() as f32;
-        if t > 0.0 { t } else { self.time_sec }
+        if t > 0.0 {
+            t
+        } else {
+            self.time_sec
+        }
     }
 
     pub fn rotated_icon(
@@ -124,9 +152,14 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
             precomputed_dock: Some(&dock_threads),
             cached_deck_cards: std::cell::OnceCell::new(),
         };
-        root = root
-            .child(crate::features::shell::build_titlebar(&ws_ctx))
-            .child(build_workspace_frame(&ws_ctx));
+        root = if ctx.is_compact() {
+            root.child(crate::features::shell::compact::top_strip(&ws_ctx))
+                .child(build_compact_frame(&ws_ctx))
+                .child(crate::features::shell::compact::tab_bar(&ws_ctx))
+        } else {
+            root.child(crate::features::shell::build_titlebar(&ws_ctx))
+                .child(build_workspace_frame(&ws_ctx))
+        };
     }
 
     if let Some(shown) = inspector_shown {
@@ -159,7 +192,22 @@ fn build_main_view_inner(ctx: &RenderCtx<'_>) -> Element {
     root = root.children(crate::features::define::popover(ctx));
     root = root.children(crate::features::status_chips::inline_preview(ctx));
 
-    root.children(tooltip_layer(ctx.ui, tokens))
+    root.children(
+        (!ctx.is_compact())
+            .then(|| tooltip_layer(ctx.ui, tokens))
+            .into_iter()
+            .flatten(),
+    )
+}
+
+fn build_compact_frame(ctx: &RenderCtx<'_>) -> Element {
+    let plain = ctx.state.prefs.plain_view;
+    Element::column(Role::Region)
+        .with_test_id("orchestrator-stage")
+        .with_label("Orchestrator stage")
+        .with_style(LayoutStyle::column().grow(1.0).min_h(0.0).w_full().clip())
+        .with_background(ctx.tokens.bg_chat)
+        .children(crate::features::shell::compact::surface(ctx, plain))
 }
 
 fn build_workspace_frame(ctx: &RenderCtx<'_>) -> Element {
