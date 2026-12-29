@@ -4,3 +4,8 @@
 !public/icon.png
 /release/
 !crates/roger-web/www/icons/*.png
+
+# Agent worktrees and local state
+.claude/worktrees/
+.claude/settings.local.json
+.gemini/
