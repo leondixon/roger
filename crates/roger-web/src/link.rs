@@ -1,7 +1,7 @@
 use futures_util::future::{abortable, AbortHandle};
 use roger_protocol::{
     ApiCommand, ApiResponse, ClientWsMessage, StateSnapshotBundle, StreamCommand, StreamEvent,
-    StreamTarget,
+    StreamTarget, DEVICE_FORBIDDEN,
 };
 use roger_state::{ApiError, AppState, BackendClient, BackendEffect, LinkEvent, WakeCallback};
 use std::cell::RefCell;
@@ -183,12 +183,18 @@ impl WebLink {
 
     fn apply(&mut self, answer: Answer, state: &mut AppState) {
         match answer {
-            Answer::Loaded(Ok(bundle)) => state.apply_bootstrap(*bundle),
+            Answer::Loaded(Ok(mut bundle)) => {
+                bundle
+                    .failures
+                    .retain(|failure| !failure.error.starts_with(DEVICE_FORBIDDEN));
+                state.apply_bootstrap(*bundle);
+            }
             Answer::Loaded(Err(error)) => state.load_failed(&error.message),
             Answer::Finished(command, result, took) => {
                 state.record_api_call(&command, result.as_ref().err(), took);
                 match result {
                     Ok(response) => state.apply_response(&command, response),
+                    Err(error) if error.message.starts_with(DEVICE_FORBIDDEN) => {}
                     Err(error) => state.apply_failure(&command, &error),
                 }
             }

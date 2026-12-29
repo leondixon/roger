@@ -4,6 +4,7 @@ pub const DEVICE_TOKEN_PREFIX: &str = "rgd_";
 pub const DEVICE_COOKIE_NAME: &str = "roger_device";
 pub const PAIRING_CODE_TTL_SECS: u64 = 300;
 pub const PAIRING_CODE_MAX_ATTEMPTS: u32 = 5;
+pub const DEVICE_FORBIDDEN: &str = "Forbidden: paired devices cannot access";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

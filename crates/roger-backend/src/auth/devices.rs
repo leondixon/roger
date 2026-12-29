@@ -9,7 +9,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use crate::models::AppSettings;
 use roger_db::DeviceRecord;
 use roger_protocol::{
-    DEVICE_COOKIE_NAME, DEVICE_TOKEN_PREFIX, PAIRING_CODE_MAX_ATTEMPTS, PAIRING_CODE_TTL_SECS,
+    DEVICE_COOKIE_NAME, DEVICE_FORBIDDEN, DEVICE_TOKEN_PREFIX, PAIRING_CODE_MAX_ATTEMPTS, PAIRING_CODE_TTL_SECS,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -321,7 +321,7 @@ pub(crate) fn authenticate_cookie(state_db: &crate::db::Database, token: &str) -
 pub(crate) fn forbidden(method: &Method, path: &str) -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(json!({ "error": format!("Forbidden: paired devices cannot access {method} {path}") })),
+        Json(json!({ "error": format!("{DEVICE_FORBIDDEN} {method} {path}") })),
     )
         .into_response()
 }
