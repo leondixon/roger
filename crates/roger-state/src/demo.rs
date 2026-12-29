@@ -9,12 +9,13 @@ use roger_protocol::{
     builtin_preset_binding, AppSettings, AutonomyMode, BaseSyncOutcome, CatchUpPoint,
     CatchUpSource, Chat, ExternalIntegrationsStatus, IntegrationCheck, IntegrationsStatusResponse,
     LinearAssignedIssue, LinearIssueProject, LinearIssueRef, LinearIssueState, LoadCaps, LoadStage,
-    OrchArtifact, OrchDecision, OrchDecisionOption, OrchDecisionQuestion, OrchStandaloneChat,
-    OrchStandaloneChatMessage, OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask,
-    OrchTaskBlocker, OrchTaskStatus, OrchThreadProposal, OriginSync, PermissionOption,
-    PermissionRequestEvent, Project, ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode,
-    RoutingSlot, SlackConversationKind, SlackMessage, SlackStatus, SlackThread,
-    SlackThreadMessage, ThreadCatchUp, ThreadProposalKind, ThreadProposalStatus, WorkerLoad,
+    OrchActivityStep, OrchActivitySummary, OrchArtifact, OrchDecision, OrchDecisionOption,
+    OrchDecisionQuestion, OrchStandaloneChat, OrchStandaloneChatMessage,
+    OrchStandaloneChatStatus, OrchSuggestedAction, OrchTask, OrchTaskBlocker, OrchTaskStatus,
+    OrchThreadProposal, OriginSync, PermissionOption, PermissionRequestEvent, Project,
+    ProjectOriginStatus, ProjectRepoIndex, RepoDomainNode, RoutingSlot, SlackConversationKind,
+    SlackMessage, SlackStatus, SlackThread, SlackThreadMessage, ThreadCatchUp,
+    ThreadProposalKind, ThreadProposalStatus, ToolCallRecord, WorkerLoad,
     WorkerNodeStatus, WorkerNodeView, WorkerTelemetry,
 };
 use serde_json::json;
@@ -1199,6 +1200,52 @@ fn demo_features() -> FeatureState {
         ],
     );
     features.slack.loaded = true;
+    features.inspector.summaries.insert(
+        "otask_fruit_3".to_string(),
+        OrchActivitySummary {
+            task_id: "otask_fruit_3".to_string(),
+            headline: "Adding the watermelon catalogue item and pixel sprite".to_string(),
+            current_focus: Some("Drawing the 16x16 watermelon sprite and wiring it into the shop grid".to_string()),
+            steps: vec![
+                OrchActivityStep {
+                    phase: "Explore".to_string(),
+                    summary: "Checked existing fruit catalogue entries and sprite sheet indices".to_string(),
+                    status: "done".to_string(),
+                },
+                OrchActivityStep {
+                    phase: "Edit".to_string(),
+                    summary: "Added watermelon pricing and metadata to src/catalogue.js".to_string(),
+                    status: "done".to_string(),
+                },
+                OrchActivityStep {
+                    phase: "Build".to_string(),
+                    summary: "Drawing the watermelon sprite and updating the shop shelf renderer".to_string(),
+                    status: "in_progress".to_string(),
+                },
+            ],
+            source: "ai".to_string(),
+            model: Some(MODEL_HAIKU.to_string()),
+            cached: false,
+            fingerprint: "demo-fruit-3".to_string(),
+            message_count: 2,
+            tool_call_count: 4,
+            updated_at: "2026-12-26T00:49:40.000Z".to_string(),
+        },
+    );
+    features.inspector.tool_calls.insert(
+        "otask_fruit_3".to_string(),
+        vec![
+            ToolCallRecord {
+                id: "tc_demo_1".to_string(),
+                kind: "edit".to_string(),
+                title: "Edit src/sprites/watermelon.js".to_string(),
+                status: "running".to_string(),
+                input: None,
+                output: None,
+                diff: None,
+            },
+        ],
+    );
     features.settings.integrations = Some(IntegrationsStatusResponse {
         antigravity: IntegrationCheck {
             id: "antigravity".to_string(),

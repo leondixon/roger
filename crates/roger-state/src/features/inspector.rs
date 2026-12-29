@@ -335,6 +335,42 @@ impl AppState {
         }
     }
 
+    pub(crate) fn load_live_card_activity(&mut self) {
+        if self.canvas_mode != roger_core::CanvasMode::Cards {
+            return;
+        }
+        let Some(card) = self.selected_deck_card() else {
+            return;
+        };
+        if !matches!(
+            card.kind,
+            crate::DeckCardKind::Thread | crate::DeckCardKind::Review
+        ) {
+            return;
+        }
+        if !self
+            .task_by_id(&card.task_id)
+            .is_some_and(|task| task.status.is_live())
+        {
+            return;
+        }
+        if self
+            .features
+            .inspector
+            .summaries
+            .contains_key(&card.task_id)
+        {
+            return;
+        }
+        let cmd = TaskCommand::ActivitySummary {
+            task_id: card.task_id,
+            refresh: false,
+        };
+        if self.load_error(cmd.clone()).is_none() {
+            self.enqueue(cmd);
+        }
+    }
+
     pub(crate) fn forget_live_turn(&mut self, task_id: &str) {
         self.live_activity.remove(task_id);
         let inspector = &mut self.features.inspector;

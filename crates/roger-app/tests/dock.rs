@@ -923,7 +923,17 @@ fn a_thread_of_any_status_opens_as_a_card_that_clicking_off_removes() {
         ]),
     );
     assert_eq!(app.state().canvas_mode, canvas);
-    assert!(requests(&mut app).is_empty());
+    let sent = requests(&mut app);
+    assert!(
+        sent.iter().all(|cmd| matches!(
+            cmd,
+            ApiCommand::Task(TaskCommand::ActivitySummary {
+                task_id,
+                refresh: false,
+            }) if task_id == "t1"
+        )),
+        "unexpected requests: {sent:?}"
+    );
 }
 
 #[test]
@@ -967,7 +977,14 @@ fn a_building_thread_has_a_deck_tab_only_while_its_clicked_card_is_shown() {
     shots(&mut app, "deck-tabs-building-left");
     assert_eq!(ids(&app), ["t4"]);
     assert_eq!(app.state().selected_task_id.as_deref(), Some("t4"));
-    assert!(requests(&mut app).is_empty());
+    let sent = requests(&mut app);
+    assert_eq!(
+        sent,
+        vec![ApiCommand::Task(TaskCommand::ActivitySummary {
+            task_id: "t1".into(),
+            refresh: false,
+        })]
+    );
 }
 
 #[test]

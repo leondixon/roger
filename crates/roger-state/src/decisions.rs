@@ -198,6 +198,7 @@ impl AppState {
     pub(crate) fn reconcile_card_inputs(&mut self) {
         self.keep_viewed_card();
         self.load_review_card();
+        self.load_live_card_activity();
         self.load_card_artifacts();
         self.load_plan_document();
         let current = self.current_card_inputs();
