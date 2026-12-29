@@ -952,25 +952,6 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         chat_id: chat_id.clone(),
                         message_id: assistant_msg_id.clone(),
                         kind: ThreadProposalKind::NewThread,
-                        title: "Add basket delivery edge-case tests".to_string(),
-                        prompt: "Add unit tests in cart.test.js covering empty baskets and discounted subtotals right below the £15 free delivery threshold."
-                            .to_string(),
-                        project_id: Some(PROJECT_NAME.to_string()),
-                        work_type: "tests_and_qa".to_string(),
-                        work_key: None,
-                        status: ThreadProposalStatus::Pending,
-                        spawned_task_id: None,
-                        position: 1,
-                        created_at: "2026-12-25T14:04:00Z".to_string(),
-                        updated_at: "2026-12-25T14:04:00Z".to_string(),
-                        ..Default::default()
-                    },
-                    OrchThreadProposal {
-                        id: "tprop_demo_3".to_string(),
-                        chat_kind: "standalone".to_string(),
-                        chat_id: chat_id.clone(),
-                        message_id: assistant_msg_id.clone(),
-                        kind: ThreadProposalKind::NewThread,
                         title: "Spec seasonal promo stacking rules".to_string(),
                         prompt: "Write a short spec for how seasonal banners and promo codes interact when both apply to a basket."
                             .to_string(),
@@ -980,7 +961,7 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                         work_key: None,
                         status: ThreadProposalStatus::Pending,
                         spawned_task_id: None,
-                        position: 2,
+                        position: 1,
                         created_at: "2026-12-25T14:04:00Z".to_string(),
                         updated_at: "2026-12-25T14:04:00Z".to_string(),
                         ..Default::default()
@@ -996,7 +977,7 @@ fn demo_standalone_chats() -> Vec<OrchStandaloneChat> {
                             .to_string(),
                         target_task_id: Some("otask_fruit_3".to_string()),
                         status: ThreadProposalStatus::Pending,
-                        position: 3,
+                        position: 2,
                         created_at: "2026-12-25T14:04:00Z".to_string(),
                         updated_at: "2026-12-25T14:04:00Z".to_string(),
                         ..Default::default()

@@ -1177,12 +1177,12 @@ mod tests {
         assert_eq!(override_preview.default_slot, RoutingSlot::Hard);
         assert_eq!(override_preview.slot_label, "medium");
 
-        let prop = state.find_thread_proposal("tprop_demo_3").unwrap();
+        let prop = state.find_thread_proposal("tprop_demo_2").unwrap();
         assert_eq!(prop.work_type, "feature_spec");
         assert_eq!(prop.routing_slot, Some(RoutingSlot::Medium));
 
         state.apply_action(UiAction::from(ChatsAction::EditThreadProposal {
-            proposal_id: "tprop_demo_3".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
         }));
         assert_eq!(
             state
@@ -1195,7 +1195,7 @@ mod tests {
         );
 
         state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
-            proposal_id: "tprop_demo_3".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
             work_type: "bounded_feature".to_string(),
         }));
         assert_eq!(
@@ -1209,8 +1209,8 @@ mod tests {
         );
 
         state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
-            proposal_id: "tprop_demo_3".to_string(),
-            work_type: "lookup".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
+            work_type: "repo_rearchitecture".to_string(),
         }));
         assert_eq!(
             state
@@ -1223,20 +1223,20 @@ mod tests {
         );
 
         state.apply_action(UiAction::from(ChatsAction::SetThreadProposalWorkType {
-            proposal_id: "tprop_demo_3".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
             work_type: "feature_spec".to_string(),
         }));
         state.apply_action(UiAction::from(ChatsAction::SetThreadProposalSlot {
-            proposal_id: "tprop_demo_3".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
             routing_slot: Some(RoutingSlot::Medium),
         }));
         state.apply_action(UiAction::from(ChatsAction::SaveThreadProposal {
-            proposal_id: "tprop_demo_3".to_string(),
+            proposal_id: "tprop_demo_2".to_string(),
             start: false,
         }));
         assert_eq!(
             state
-                .find_thread_proposal("tprop_demo_3")
+                .find_thread_proposal("tprop_demo_2")
                 .unwrap()
                 .routing_slot,
             Some(RoutingSlot::Medium)

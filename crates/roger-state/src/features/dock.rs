@@ -1196,11 +1196,14 @@ mod tests {
         assert_eq!(flag.tier, "medium");
 
         state.apply_action(UiAction::from(DockAction::SetFlagWorkType(Some(
-            "lookup".to_string(),
+            "repo_rearchitecture".to_string(),
         ))));
         let flag = state.features.dock.flag.as_ref().unwrap();
-        assert_eq!(flag.expected_work_type.as_deref(), Some("lookup"));
-        assert_eq!(flag.tier, "easy");
+        assert_eq!(
+            flag.expected_work_type.as_deref(),
+            Some("repo_rearchitecture")
+        );
+        assert_eq!(flag.tier, "hardest");
 
         assert!(!flag.show_other_slots);
         state.apply_action(UiAction::from(DockAction::FlagToggleOtherSlots));
