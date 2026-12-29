@@ -5,6 +5,7 @@ use super::super::bus::{
 use super::super::runner::continue_task_turn;
 use super::super::store::{self, CreateOrchRoutingFeedbackParams, UpdateOrchTaskParams};
 use super::super::types::{cap_text, OrchEvent, OrchTaskStatus, RoutingSlot};
+use super::super::work_types;
 use crate::app::AppState;
 use axum::{
     extract::{Path, State},
@@ -62,10 +63,8 @@ pub(super) async fn api_create_task_routing_feedback(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let resolved_expected_slot = if body.expected_slot.is_some() {
-        body.expected_slot
-    } else if let Some(ref wt) = normalized_expected_work_type {
-        let settings = state.db.get_settings().unwrap_or_default();
+    let settings = state.db.get_settings().unwrap_or_default();
+    let work_type_default_slot = if let Some(ref wt) = normalized_expected_work_type {
         match lookup_work_type(wt, &settings.work_type_index_overrides) {
             Some(entry) => Some(entry.slot),
             None => {
@@ -78,6 +77,8 @@ pub(super) async fn api_create_task_routing_feedback(
     } else {
         None
     };
+
+    let resolved_expected_slot = body.expected_slot.or(work_type_default_slot);
 
     if resolved_expected_slot.is_none()
         && normalized_expected_work_type.is_none()
@@ -131,7 +132,7 @@ pub(super) async fn api_create_task_routing_feedback(
 
     let actual_slot = infer_slot_for_task(&state.db, &task.model, task.routing_slot);
 
-    let feedback = match store::create_routing_feedback(
+    let mut feedback = match store::create_routing_feedback(
         &state.db,
         CreateOrchRoutingFeedbackParams {
             task_id: Some(task.id.clone()),
@@ -154,6 +155,13 @@ pub(super) async fn api_create_task_routing_feedback(
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
+    if let Some((decision_id, outcome)) =
+        work_types::maybe_propose_index_update_from_feedback(&state, &feedback).await
+    {
+        feedback.index_decision_id = Some(decision_id);
+        feedback.index_outcome = Some(outcome);
+    }
+
     let mut updated_task = task.clone();
     let mut switched = false;
     let can_switch = !matches!(
@@ -166,7 +174,7 @@ pub(super) async fn api_create_task_routing_feedback(
             | OrchTaskStatus::Cancelled
     );
 
-    if body.switch_active_thread && can_switch {
+    if can_switch {
         let was_running =
             state.orchestrator.is_task_active(&id).await || task.status == OrchTaskStatus::Running;
         let agent_changed = resolved_expected_agent != task.agent_id;
@@ -175,29 +183,72 @@ pub(super) async fn api_create_task_routing_feedback(
         let work_type_changed = normalized_expected_work_type
             .as_deref()
             .is_some_and(|wt| task.work_type.as_deref() != Some(wt));
+        let any_changed = model_or_agent_changed || slot_changed || work_type_changed;
+
+        let build_patch = |restart_running: bool| UpdateOrchTaskParams {
+            agent_id: Some(resolved_expected_agent.clone()),
+            model: Some(resolved_expected_model.clone()),
+            work_type: normalized_expected_work_type.clone().map(Some),
+            routing_slot: Some(final_expected_slot),
+            base_routing_slot: Some(final_expected_slot),
+            slot_escalation_reason: Some(None),
+            verification_failures_on_slot: Some(0),
+            preferred_agent_id: Some(None),
+            preferred_model: Some(None),
+            status: if restart_running {
+                Some(OrchTaskStatus::Queued)
+            } else {
+                None
+            },
+            current_activity: if restart_running { Some(None) } else { None },
+            ..Default::default()
+        };
 
         if was_running {
-            state.orchestrator.stop_active_task(&id).await;
-        }
-
-        if model_or_agent_changed || slot_changed || work_type_changed {
-            if let Ok(Some(next)) = store::update_task(
-                &state.db,
-                &id,
-                UpdateOrchTaskParams {
-                    agent_id: Some(resolved_expected_agent),
-                    model: Some(resolved_expected_model),
-                    routing_slot: Some(final_expected_slot),
-                    work_type: normalized_expected_work_type.map(Some),
-                    status: if was_running {
-                        Some(OrchTaskStatus::Queued)
-                    } else {
-                        None
-                    },
-                    current_activity: if was_running { Some(None) } else { None },
-                    ..Default::default()
-                },
-            ) {
+            if any_changed {
+                let restart_running = model_or_agent_changed && body.switch_active_thread;
+                if restart_running {
+                    state.orchestrator.stop_active_task(&id).await;
+                }
+                if let Ok(Some(next)) =
+                    store::update_task(&state.db, &id, build_patch(restart_running))
+                {
+                    if restart_running && agent_changed {
+                        let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
+                    }
+                    state
+                        .orchestrator
+                        .publish_event(&state, OrchEvent::TaskUpdated { task: next.clone() });
+                    updated_task = next;
+                    switched = true;
+                }
+                if restart_running && switched {
+                    let restart_prompt = store::list_task_messages(&state.db, &id)
+                        .ok()
+                        .and_then(|msgs| {
+                            msgs.into_iter()
+                                .rev()
+                                .find(|m| m.role == "user" && !m.content.trim().is_empty())
+                                .map(|m| m.content)
+                        })
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| updated_task.goal.clone());
+                    if !restart_prompt.trim().is_empty() {
+                        if let Ok(restarted) = continue_task_turn(
+                            state.clone(),
+                            id.clone(),
+                            restart_prompt,
+                            Vec::new(),
+                        )
+                        .await
+                        {
+                            updated_task = restarted;
+                        }
+                    }
+                }
+            }
+        } else if body.switch_active_thread && any_changed {
+            if let Ok(Some(next)) = store::update_task(&state.db, &id, build_patch(false)) {
                 if agent_changed {
                     let _ = state.acp_manager.evict_chat_sessions(&next.id).await;
                 }
@@ -208,32 +259,16 @@ pub(super) async fn api_create_task_routing_feedback(
                 switched = true;
             }
         }
-
-        if was_running && switched {
-            let restart_prompt = store::list_task_messages(&state.db, &id)
-                .ok()
-                .and_then(|msgs| {
-                    msgs.into_iter()
-                        .rev()
-                        .find(|m| m.role == "user" && !m.content.trim().is_empty())
-                        .map(|m| m.content)
-                })
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| updated_task.goal.clone());
-            if !restart_prompt.trim().is_empty() {
-                if let Ok(restarted) = continue_task_turn(
-                    state.clone(),
-                    id.clone(),
-                    restart_prompt,
-                    Vec::new(),
-                )
-                .await
-                {
-                    updated_task = restarted;
-                }
-            }
-        }
     }
+
+    state.orchestrator.publish_event(
+        &state,
+        OrchEvent::RoutingCorrected {
+            feedback: Box::new(feedback.clone()),
+            task: Box::new(updated_task.clone()),
+            switched,
+        },
+    );
 
     Json(json!({
         "feedback": feedback,

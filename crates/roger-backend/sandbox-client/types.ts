@@ -129,6 +129,7 @@ export interface WorkTypeEntry {
 export interface WorkTypeIndexOverrides {
   added?: WorkTypeEntry[];
   description_overrides?: Record<string, string>;
+  slot_overrides?: Record<string, RoutingSlot>;
   dismissed_slugs?: Record<string, string>;
 }
 
@@ -276,6 +277,8 @@ export interface OrchRoutingFeedback {
   expected_slot: RoutingSlot | string | null;
   expected_work_type: string | null;
   reason: string;
+  index_decision_id?: string | null;
+  index_outcome?: string | null;
   created_at: string;
 }
 
@@ -786,6 +789,12 @@ export type OrchEvent =
       title: string;
       error: string;
       blocker: MergeBlockerInfo | null;
+    }
+  | {
+      kind: 'routing_corrected';
+      feedback: OrchRoutingFeedback;
+      task: OrchTask;
+      switched: boolean;
     };
 
 export interface OrchLiveTaskTelemetry {

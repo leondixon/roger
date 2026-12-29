@@ -116,6 +116,69 @@ text_on_accent = "#141210"
 focus_ring = "#d99b52"
 unread_dot = "#d99b52"
 
+[themes.dark.routing_slots]
+easy = { fg = "#55d6c7", bg = "#55d6c724" }
+medium = { fg = "#8ac3fe", bg = "#8ac3fe24" }
+hard = { fg = "#f4ac6f", bg = "#f4ac6f24" }
+hardest = { fg = "#f89ec1", bg = "#f89ec124" }
+3d_build = { fg = "#adcb77", bg = "#adcb7724" }
+3d_design = { fg = "#c9adfd", bg = "#c9adfd24" }
+
+[themes.dark.work_types.easy]
+lookup = "#6ed5ab"
+ops_status = "#67d6b2"
+mechanical_edit = "#60d6b9"
+small_fix = "#5ad6c0"
+arch_visual = "#55d6c7"
+git_ship = "#51d5ce"
+ticket_admin = "#4ed5d5"
+doc_update = "#4dd4db"
+log_triage = "#4ed3e1"
+
+[themes.dark.work_types.medium]
+bounded_feature = "#65cbf9"
+contained_bug = "#6acafc"
+tests_and_qa = "#70c9ff"
+local_refactor = "#78c7ff"
+build_lint_chore = "#80c5fe"
+ui_tweak = "#86c4fe"
+standard_review = "#8cc2fe"
+codebase_research = "#92c1fe"
+api_or_tool_wiring = "#96bfff"
+browser_e2e_verify = "#9cbefe"
+script_or_fixture = "#a0bcfe"
+skill_or_prompt_edit = "#a5bbfe"
+
+[themes.dark.work_types.hard]
+human_comms = "#fda485"
+feature_spec = "#fca580"
+stateful_bug = "#fba67c"
+module_refactor = "#f9a878"
+high_risk_review = "#f7a974"
+swarm_plan = "#f5ab71"
+ui_ux_design = "#f3ac6d"
+perf_optimization = "#f1ae6a"
+shader_or_graphics = "#eeb068"
+domain_modeling = "#ebb266"
+security_or_auth = "#e8b364"
+plan_redteam = "#e5b562"
+
+[themes.dark.work_types.hardest]
+repo_rearchitecture = "#eca1db"
+core_engine_design = "#f0a0d4"
+schema_or_contract_overhaul = "#f49fcd"
+cross_repo_migration = "#f79ec5"
+deep_root_cause = "#fa9ebe"
+greenfield_system = "#fc9eb6"
+coordination_protocol = "#fe9eae"
+breaking_data_migration = "#ff9ea6"
+
+[themes.dark.work_types.3d_build]
+3d_build = "#adcb77"
+
+[themes.dark.work_types.3d_design]
+3d_design = "#c9adfd"
+
 [themes.light]
 bg_sidebar = "#f4f5f7"
 bg_chat = "#ffffff"
@@ -199,3 +262,66 @@ accent_text = "#8a5414"
 text_on_accent = "#ffffff"
 focus_ring = "#9c6118"
 unread_dot = "#9c6118"
+
+[themes.light.routing_slots]
+easy = { fg = "#026058", bg = "#0260581a" }
+medium = { fg = "#10558f", bg = "#10558f1a" }
+hard = { fg = "#7b4200", bg = "#7b42001a" }
+hardest = { fg = "#813356", bg = "#8133561a" }
+3d_build = { fg = "#455c03", bg = "#455c031a" }
+3d_design = { fg = "#5d4188", bg = "#5d41881a" }
+
+[themes.light.work_types.easy]
+lookup = "#046246"
+ops_status = "#00624b"
+mechanical_edit = "#006150"
+small_fix = "#036054"
+arch_visual = "#026058"
+git_ship = "#035f5c"
+ticket_admin = "#005f5f"
+doc_update = "#065e62"
+log_triage = "#005e66"
+
+[themes.light.work_types.medium]
+bounded_feature = "#025b79"
+contained_bug = "#025a7d"
+tests_and_qa = "#045980"
+local_refactor = "#035884"
+build_lint_chore = "#02578a"
+ui_tweak = "#08558e"
+standard_review = "#17548f"
+codebase_research = "#205290"
+api_or_tool_wiring = "#285191"
+browser_e2e_verify = "#2f4f91"
+script_or_fixture = "#354e91"
+skill_or_prompt_edit = "#3a4d91"
+
+[themes.light.work_types.hard]
+human_comms = "#85371a"
+feature_spec = "#843913"
+stateful_bug = "#833a0a"
+module_refactor = "#823b00"
+high_risk_review = "#7f3f01"
+swarm_plan = "#7c4100"
+ui_ux_design = "#794301"
+perf_optimization = "#764503"
+shader_or_graphics = "#744702"
+domain_modeling = "#714902"
+security_or_auth = "#6f4a03"
+plan_redteam = "#6d4c00"
+
+[themes.light.work_types.hardest]
+repo_rearchitecture = "#78366b"
+core_engine_design = "#7b3565"
+schema_or_contract_overhaul = "#7e345f"
+cross_repo_migration = "#803359"
+deep_root_cause = "#823252"
+greenfield_system = "#84324c"
+coordination_protocol = "#853245"
+breaking_data_migration = "#86323e"
+
+[themes.light.work_types.3d_build]
+3d_build = "#455c03"
+
+[themes.light.work_types.3d_design]
+3d_design = "#5d4188"

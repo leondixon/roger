@@ -23,7 +23,7 @@ use roger_state::features::composer::{
 use roger_state::features::shell::ProjectForm;
 use roger_state::logic::integrations::engine_setup::saved_tier_choices;
 use roger_state::logic::integrations::model_presets::find_matching_preset;
-use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
+use crate::features::routing_badge::{task_classification_badge, BadgeSize};
 use roger_state::logic::threads::thread_context::first_echo_line;
 use roger_state::AppState;
 
@@ -106,42 +106,39 @@ fn project<'a>(ctx: &RenderCtx<'a>, reference: &str) -> Option<&'a Project> {
 pub(crate) fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     let tokens = ctx.tokens;
     let live = ctx.state.is_roger_replying();
-    let models = ctx.state.features.settings.models.as_ref();
     let latest_route = ctx
         .state
         .tasks
         .iter()
         .filter(|task| task.routing_slot.is_some() || task.work_type.is_some())
         .max_by(|a, b| a.created_at.cmp(&b.created_at))
-        .map(|task| format_task_routing_badge(task, models))
-        .filter(|badge| !badge.is_empty());
-    let text = if live {
-        ctx.state
-            .roger_status()
-            .unwrap_or_else(|| "Roger is working…".to_string())
+        .and_then(|task| task_classification_badge(ctx, task, BadgeSize::Compact));
+    let (base_text, route_badge) = if live {
+        (
+            ctx.state
+                .roger_status()
+                .unwrap_or_else(|| "Roger is working…".to_string()),
+            None,
+        )
     } else if let Some(echo) = &ctx.state.features.composer.echo {
-        if let Some(route) = &latest_route {
-            if echo.contains("->") {
-                echo.clone()
-            } else {
-                format!("{echo} · {route}")
-            }
+        if echo.contains("->") {
+            (echo.clone(), None)
         } else {
-            echo.clone()
+            (echo.clone(), latest_route)
         }
     } else {
         let mut messages = ctx.state.features.chats.messages.iter().rev();
         let reply = messages.find(|message| message.role == "assistant")?;
         let line = first_echo_line(&reply.content)?;
-        if let Some(route) = &latest_route {
-            if line.contains("->") {
-                line
-            } else {
-                format!("{line} · {route}")
-            }
+        if line.contains("->") {
+            (line, None)
         } else {
-            line
+            (line, latest_route)
         }
+    };
+    let accessible_label = match &route_badge {
+        Some((_, plain, _)) => format!("{base_text} · {plain}"),
+        None => base_text.clone(),
     };
     let ink = if live {
         tokens.success
@@ -152,27 +149,41 @@ pub(crate) fn echo(ctx: &RenderCtx<'_>) -> Option<Element> {
     if live {
         dot = ctx.pulsing(dot, Wave::breathing(1.6));
     }
-    Some(
-        Element::row(Role::Region)
-            .with_test_id("launcher-echo")
-            .with_label(text.clone())
-            .with_style(
-                LayoutStyle::row()
-                    .min_h(18.0)
-                    .gap(7.0)
-                    .px(10.0)
-                    .align(Align::Center)
-                    .justify(Justify::Center)
-                    .clip(),
-            )
-            .child(dot)
-            .child(label(
-                text,
+    let mut row = Element::row(Role::Region)
+        .with_test_id("launcher-echo")
+        .with_label(accessible_label)
+        .with_style(
+            LayoutStyle::row()
+                .min_h(18.0)
+                .gap(7.0)
+                .px(10.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .clip(),
+        )
+        .child(dot)
+        .child(
+            label(
+                base_text,
                 11.0,
                 FontWeight::Regular,
-                tokens.text_muted,
-            )),
-    )
+                if live {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_muted
+                },
+            )
+            .ellipsis(),
+        );
+    if let Some((badge, _, _)) = route_badge {
+        row = row
+            .child(
+                label("·", 11.0, FontWeight::Regular, tokens.text_muted)
+                    .with_style(LayoutStyle::default().shrink(0.0)),
+            )
+            .child(badge);
+    }
+    Some(row)
 }
 
 fn secret_notice(ctx: &RenderCtx<'_>) -> Option<Element> {

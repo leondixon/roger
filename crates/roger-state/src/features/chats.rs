@@ -295,7 +295,7 @@ impl AppState {
             ChatsAction::SetThreadProposalWorkType {
                 proposal_id,
                 work_type,
-            } => self.set_thread_proposal_work_type(proposal_id, work_type),
+            } => return self.set_thread_proposal_work_type(proposal_id, work_type),
             ChatsAction::RemoveThreadProposalBlocker {
                 proposal_id,
                 blocker_id,

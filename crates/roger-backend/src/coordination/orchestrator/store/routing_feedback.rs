@@ -4,7 +4,7 @@ use crate::db::Database;
 use rusqlite::{params, Row};
 use uuid::Uuid;
 
-const ROUTING_FEEDBACK_COLS: &str = "id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at";
+const ROUTING_FEEDBACK_COLS: &str = "id, task_id, task_title, prompt_snippet, project_id, project_name, actual_agent_id, actual_model, actual_slot, actual_work_type, expected_agent_id, expected_model, expected_slot, expected_work_type, reason, created_at, index_decision_id, index_outcome";
 
 fn row_to_routing_feedback(r: &Row<'_>) -> rusqlite::Result<OrchRoutingFeedback> {
     let actual_slot_raw: Option<String> = r.get(8)?;
@@ -26,6 +26,8 @@ fn row_to_routing_feedback(r: &Row<'_>) -> rusqlite::Result<OrchRoutingFeedback>
         expected_work_type: r.get(13)?,
         reason: r.get(14)?,
         created_at: r.get(15)?,
+        index_decision_id: r.get(16)?,
+        index_outcome: r.get(17)?,
     })
 }
 
@@ -123,6 +125,8 @@ pub fn create_routing_feedback(
         expected_work_type,
         reason,
         created_at: now,
+        index_decision_id: None,
+        index_outcome: None,
     })
 }
 
@@ -156,6 +160,42 @@ pub fn delete_routing_feedback(db: &Database, id: &str) -> Result<bool, String> 
             .execute("DELETE FROM orch_routing_feedback WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(affected > 0)
+    })
+}
+
+pub fn update_routing_feedback_index_status(
+    db: &Database,
+    id: &str,
+    decision_id: Option<&str>,
+    outcome: Option<&str>,
+) -> Result<bool, String> {
+    let decision_id = opt_trimmed(decision_id);
+    let outcome = opt_trimmed(outcome);
+    db.with_conn(|conn| {
+        let affected = conn
+            .execute(
+                "UPDATE orch_routing_feedback SET index_decision_id = ?2, index_outcome = ?3 WHERE id = ?1",
+                params![id, decision_id, outcome],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(affected > 0)
+    })
+}
+
+pub fn update_routing_feedback_outcome_by_decision(
+    db: &Database,
+    decision_id: &str,
+    outcome: &str,
+) -> Result<usize, String> {
+    let outcome = outcome.trim();
+    db.with_conn(|conn| {
+        let affected = conn
+            .execute(
+                "UPDATE orch_routing_feedback SET index_outcome = ?2 WHERE index_decision_id = ?1",
+                params![decision_id, outcome],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(affected)
     })
 }
 

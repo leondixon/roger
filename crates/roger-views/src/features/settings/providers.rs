@@ -555,18 +555,52 @@ fn work_type_index(view: &View<'_>) -> Element {
     let entries = roger_protocol::merged_work_type_index(&overrides);
     let mut rows = column(6.0).with_style(LayoutStyle::column().w_full().gap(6.0).shrink(0.0));
     for slot in roger_protocol::RoutingSlot::WORKER_SLOTS {
-        let slugs: Vec<String> = entries
-            .iter()
-            .filter(|entry| entry.slot == slot)
-            .map(|entry| {
-                if entry.builtin {
-                    entry.slug.clone()
-                } else {
-                    format!("{}*", entry.slug)
-                }
-            })
-            .collect();
-        let slug_text = slugs.join(", ");
+        let (slot_fg, slot_bg_tint) =
+            crate::features::routing_badge::slot_chip_colors(slot, tokens);
+        let slot_entries: Vec<_> = entries.iter().filter(|entry| entry.slot == slot).collect();
+        let mut slug_wrap = Element::row(Role::Region).with_style(
+            LayoutStyle::row()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .wrapping()
+                .align(Align::Center),
+        );
+        for entry in slot_entries {
+            let color =
+                crate::features::routing_badge::work_type_color(&entry.slug, Some(entry.slot), tokens);
+            let display = if entry.builtin {
+                entry.slug.clone()
+            } else {
+                format!("{}*", entry.slug)
+            };
+            let modified = entry.builtin && overrides.is_builtin_modified(&entry.slug);
+            if modified {
+                let reset_id = format!("work-type-reset-{}", entry.slug);
+                let item = Element::row(Role::Region)
+                    .with_style(
+                        LayoutStyle::row()
+                            .gap(4.0)
+                            .align(Align::Center)
+                            .shrink(0.0),
+                    )
+                    .child(label(display, 11.0, FontWeight::Medium, color))
+                    .child(view.button_xs(
+                        &reset_id,
+                        "Reset",
+                        ButtonVariant::Ghost,
+                        None,
+                        SettingsAction::ResetBuiltinWorkType(entry.slug.clone()),
+                    ));
+                slug_wrap = slug_wrap.child(item);
+            } else {
+                slug_wrap = slug_wrap.child(
+                    label(display, 11.0, FontWeight::Medium, color)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                );
+            }
+        }
         rows = rows.child(
             row(8.0)
                 .with_style(
@@ -590,24 +624,11 @@ fn work_type_index(view: &View<'_>) -> Element {
                                 .justify(Justify::Center)
                                 .shrink(0.0),
                         )
-                        .with_background(tokens.accent_soft)
-                        .with_border(Border::new(1.0, tokens.accent_border))
+                        .with_background(slot_bg_tint)
                         .with_radius(4.0)
-                        .child(label(
-                            slot.label(),
-                            10.5,
-                            FontWeight::SemiBold,
-                            tokens.accent_text,
-                        )),
+                        .child(label(slot.label(), 10.5, FontWeight::SemiBold, slot_fg)),
                 )
-                .child(
-                    fill(0.0).child(roger_kit::paragraph(
-                        slug_text,
-                        11.0,
-                        tokens.text_secondary,
-                        1.4,
-                    )),
-                ),
+                .child(slug_wrap),
         );
     }
     let count_pill = Element::row(Role::Badge)
@@ -675,26 +696,44 @@ fn slot_bg(tokens: &roger_core::ResolvedTokens) -> Color {
 fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
     let tokens = view.tokens;
     let models = view.state.features.settings.models.as_ref();
+    let default_overrides = roger_protocol::WorkTypeIndexOverrides::default();
+    let overrides = view
+        .state
+        .settings
+        .as_ref()
+        .map_or(&default_overrides, |s| &s.work_type_index_overrides);
     let short = |model: &str| {
         format_compact_task_model_label(model, models).map_or(model.to_string(), |d| d.label)
     };
+    let from_model = short(&item.actual_model);
     let from = roger_protocol::format_routing_badge(
         item.actual_slot,
         item.actual_work_type.as_deref(),
-        &short(&item.actual_model),
+        &from_model,
     );
-    let expected_model = item.expected_model.as_deref().filter(|m| !m.is_empty());
-    let to = match (item.expected_slot, expected_model) {
-        (Some(slot), Some(model)) => format!("{} · {}", slot.as_str(), short(model)),
-        (Some(slot), None) => slot.as_str().to_string(),
-        (None, Some(model)) => short(model),
-        (None, None) => item
-            .expected_work_type
-            .as_deref()
-            .filter(|w| !w.is_empty())
-            .unwrap_or_default()
-            .to_string(),
-    };
+    let from_parts = roger_protocol::routing_badge_parts(
+        item.actual_slot,
+        item.actual_work_type.as_deref(),
+        &from_model,
+        overrides,
+    );
+    let expected_model = item
+        .expected_model
+        .as_deref()
+        .filter(|m| !m.is_empty())
+        .map(short)
+        .unwrap_or_default();
+    let to_parts = roger_protocol::routing_badge_parts(
+        item.expected_slot,
+        item.expected_work_type.as_deref(),
+        &expected_model,
+        overrides,
+    );
+    let to = roger_protocol::format_routing_badge(
+        to_parts.slot,
+        to_parts.work_type.as_deref(),
+        &to_parts.model_label,
+    );
     let from_tip = item.actual_model.clone();
     let to_tip = item
         .expected_model
@@ -703,23 +742,21 @@ fn refinement(view: &View<'_>, item: &OrchRoutingFeedback) -> Element {
     let mut route_label = format!("{from} → {to}");
     let mut route_row = row(5.0)
         .child(
-            Element::row(Role::Badge)
-                .with_tooltip(from_tip)
-                .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
-                .with_background(tokens.bg_surface_hover)
-                .with_border(Border::new(1.0, tokens.border_subtle))
-                .with_radius(4.0)
-                .child(label(from, 10.5, FontWeight::Regular, tokens.text_muted)),
+            crate::features::routing_badge::classification_badge(
+                &from_parts,
+                tokens,
+                crate::features::routing_badge::BadgeSize::Regular,
+            )
+            .with_tooltip(from_tip),
         )
         .child(label("→", 11.0, FontWeight::Regular, tokens.text_muted))
         .child(
-            Element::row(Role::Badge)
-                .with_tooltip(to_tip)
-                .with_style(LayoutStyle::row().padding(Edges::xy(6.0, 1.0)).align(Align::Center))
-                .with_background(tokens.accent_soft)
-                .with_border(Border::new(1.0, tokens.accent_border))
-                .with_radius(4.0)
-                .child(label(to, 10.5, FontWeight::SemiBold, tokens.accent_text)),
+            crate::features::routing_badge::classification_badge(
+                &to_parts,
+                tokens,
+                crate::features::routing_badge::BadgeSize::Regular,
+            )
+            .with_tooltip(to_tip),
         );
     if let Some(project) = item.project_name.as_deref().filter(|p| !p.is_empty()) {
         route_label = format!("{route_label} · {project}");

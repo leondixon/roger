@@ -1,4 +1,8 @@
 use super::Dock;
+use crate::features::routing_badge::{
+    slot_chip, slot_chip_colors, task_classification_badge, work_type_color,
+    work_type_menu_popover, BadgeSize,
+};
 use crate::features::shell::{dialog_modal, DialogSpec};
 use crate::main_view::RenderCtx;
 use roger_core::{
@@ -6,23 +10,24 @@ use roger_core::{
     UiAction,
 };
 use roger_kit::{
-    button, label, menu, paragraph, popover, spacer, text_field, ButtonVariant, FieldProps,
-    MenuItem,
+    button, label, menu, mono_line, paragraph, popover, spacer, text_field, ButtonVariant,
+    FieldProps, MenuItem,
 };
 use roger_layout::{Align, Element, Justify, LayoutStyle, Placement, Side};
-use roger_protocol::{OrchTaskStatus, TaskCommand};
+use roger_protocol::{lookup_work_type, OrchTaskStatus, TaskCommand};
 use roger_state::features::dock::{
     can_block, is_cancellable, DOCK_BLOCK_PICKER, DOCK_BLOCK_SEARCH, DOCK_FLAG_REASON, DOCK_MENU,
 };
 use roger_state::logic::threads::routing_feedback::{
-    can_switch_thread_model, format_task_routing_badge, resolve_configured_tier_options,
-    slot_description, task_routing_escalation_note, ROUTING_REASON_PRESETS,
+    can_switch_thread_model, resolve_configured_tier_options, slot_description,
+    task_routing_escalation_note, ROUTING_REASON_PRESETS,
 };
 use roger_state::logic::threads::thread_status::describe_thread_status;
 use roger_state::logic::threads::threads_hud::describe_task_loop_badge;
 
 const FLAG_MODAL: &str = "dock-flag";
 const MODEL_MENU: &str = "dock-flag-models";
+const WORK_TYPE_MENU: &str = "dock-flag-work-types";
 const REMOVE_MODAL: &str = "dock-remove";
 
 fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
@@ -33,7 +38,7 @@ fn context_menu(ctx: &RenderCtx<'_>) -> Option<Element> {
     let mut items = vec![
         item(
             "menu-flag",
-            "Flag wrong model…",
+            "Fix classification…",
             DockAction::FlagModel(task.id.clone()).into(),
         )
         .icon(IconKind::Flag)
@@ -355,7 +360,7 @@ fn chip(ctx: &RenderCtx<'_>, id: &str, name: &str, on: bool, action: UiAction) -
 fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let tokens = ctx.tokens;
     let card = Element::column(Role::Dialog)
-        .with_label("Flag wrong model")
+        .with_label("Fix classification")
         .with_style(LayoutStyle::column().w(472.0).p(18.0).gap(12.0))
         .with_background(tokens.bg_surface)
         .with_border(Border::new(1.0, tokens.border_medium))
@@ -369,18 +374,39 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let settings = ctx.state.settings.clone().unwrap_or_default();
     let models = ctx.state.features.settings.models.as_ref();
     let actual = ctx.state.routing_tier_of(task);
-    let used = format_task_routing_badge(task, models);
-    let mut meta = format!("Used: {used}");
-    if let Some(esc) = task_routing_escalation_note(task) {
-        meta = format!("{meta} ({esc})");
+    let used_badge = task_classification_badge(ctx, task, BadgeSize::Regular);
+    let mut used_row = Element::row(Role::Region)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .gap(5.0)
+                .align(Align::Center)
+                .min_w(0.0)
+                .clip(),
+        )
+        .child(
+            label("Used:", 10.5, FontWeight::Regular, tokens.text_muted)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
+    if let Some((badge, _, _)) = used_badge {
+        used_row = used_row.child(badge);
     }
     if let Some(project) = task
         .project_id
         .as_ref()
         .and_then(|id| ctx.state.projects.iter().find(|p| p.id == *id))
     {
-        meta = format!("{meta}   {}", project.name);
+        used_row = used_row.child(
+            label(
+                format!("· {}", project.name),
+                10.5,
+                FontWeight::Regular,
+                tokens.text_muted,
+            )
+            .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
+    let esc_note = task_routing_escalation_note(task);
     let goal = roger_state::logic::threads::status_ref_text::strip_status_refs(&task.goal);
     let prompt: String = if goal.trim().is_empty() {
         task.title.clone()
@@ -415,48 +441,37 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
         let id = format!("dock-flag-tier-{}", option.slot.as_str());
         let name = option.slot.label();
         let desc = slot_description(option.slot);
+        let (slot_fg, slot_bg) = slot_chip_colors(option.slot, tokens);
+        let mut title_row = Element::row(Role::Region)
+            .with_style(LayoutStyle::row().gap(5.0).align(Align::Center))
+            .child(slot_chip(option.slot, tokens, BadgeSize::Compact));
+        if current {
+            title_row = title_row.child(label("Used", 10.0, FontWeight::Regular, tokens.text_muted));
+        }
         let tile = Element::column(Role::Button)
             .with_label(format!("{name}: {}", option.compact_model_label))
             .with_checked(Some(selected))
-            .with_disabled(current)
             .with_action(DockAction::FlagTier(option.slot.as_str().to_string()).into())
-            .with_focusable(!current)
-            .with_cursor(if current {
-                CursorKind::Default
-            } else {
-                CursorKind::Pointer
-            })
+            .with_focusable(true)
+            .with_cursor(CursorKind::Pointer)
             .with_tooltip(desc)
             .with_style(LayoutStyle::column().w_full().p(8.0).gap(3.0).shrink(0.0))
             .with_background(if selected {
-                tokens.accent_soft
+                slot_bg
             } else {
                 tokens.bg_surface_hover
             })
             .with_border(Border::new(
                 1.0,
                 if selected {
-                    tokens.accent_border
+                    slot_fg
                 } else {
                     tokens.border_subtle
                 },
             ))
             .with_radius(tokens.radius_md)
             .with_test_id(id)
-            .child(label(
-                if current {
-                    format!("{name} · Used")
-                } else {
-                    name.to_string()
-                },
-                11.0,
-                FontWeight::SemiBold,
-                if current {
-                    tokens.text_muted
-                } else {
-                    tokens.text_primary
-                },
-            ))
+            .child(title_row)
             .child(paragraph(desc, 10.0, tokens.text_muted, 1.3))
             .child(paragraph(
                 option.compact_model_label.clone(),
@@ -469,7 +484,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
     let header_row = Element::row(Role::Region)
         .with_style(LayoutStyle::row().w_full().align(Align::Center).gap(8.0))
         .child(label(
-            "Flag wrong model",
+            "Fix classification",
             15.0,
             FontWeight::SemiBold,
             tokens.text_strong,
@@ -499,34 +514,124 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 })
                 .child(Element::icon(IconKind::X, tokens.text_muted, 13.0)),
         );
+    let mut context_box = Element::column(Role::Region)
+        .with_label("Thread context")
+        .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0))
+        .with_background(tokens.bg_surface_hover)
+        .with_radius(tokens.radius_md)
+        .child(label(
+            task.title.clone(),
+            12.0,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ))
+        .child(used_row);
+    if let Some(esc) = esc_note {
+        context_box = context_box.child(label(esc, 10.0, FontWeight::Regular, tokens.text_muted));
+    }
+    context_box = context_box.child(paragraph(
+        format!("“{prompt}”"),
+        11.0,
+        tokens.text_secondary,
+        1.4,
+    ));
+
+    let wt_select_id = "dock-flag-work-type";
+    let selected_wt = flag.expected_work_type.as_deref();
+    let selected_wt_entry = selected_wt
+        .and_then(|slug| lookup_work_type(slug, &settings.work_type_index_overrides));
+    let wt_open = ctx.ui.popovers.anchor(WORK_TYPE_MENU).is_some();
+    let wt_hovered = ctx.is_hovered(wt_select_id) || ctx.is_focused(wt_select_id);
+    let mut wt_btn = Element::row(Role::Button)
+        .with_test_id(wt_select_id)
+        .with_label(format!(
+            "Work type: {}",
+            selected_wt.unwrap_or("Select work type")
+        ))
+        .with_action(UiAction::Ui(roger_core::UiCommand::TogglePopover {
+            id: WORK_TYPE_MENU.to_string(),
+            anchor: roger_core::AnchorTo::Node(wt_select_id.to_string()),
+        }))
+        .with_focusable(true)
+        .with_cursor(CursorKind::Pointer)
+        .with_style(
+            LayoutStyle::row()
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .align(Align::Center)
+                .shrink(0.0),
+        )
+        .with_background(if wt_open || wt_hovered {
+            tokens.bg_surface_hover
+        } else {
+            tokens.bg_composer
+        })
+        .with_border(Border::new(
+            1.0,
+            if wt_open {
+                tokens.accent_border
+            } else {
+                tokens.border_medium
+            },
+        ))
+        .with_radius(tokens.radius_sm);
+    if let Some(slug) = selected_wt {
+        let wt_slot = selected_wt_entry.as_ref().map(|e| e.slot);
+        wt_btn = wt_btn.child(mono_line(
+            slug,
+            11.0,
+            work_type_color(slug, wt_slot, tokens),
+        ));
+        if let Some(slot) = wt_slot {
+            wt_btn = wt_btn.child(slot_chip(slot, tokens, BadgeSize::Compact));
+        }
+    } else {
+        wt_btn = wt_btn.child(label(
+            "Select work type…",
+            11.0,
+            FontWeight::Regular,
+            tokens.text_muted,
+        ));
+    }
+    wt_btn = wt_btn
+        .child(spacer())
+        .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
+
+    let wt_popover = wt_open.then(|| {
+        work_type_menu_popover(
+            ctx,
+            WORK_TYPE_MENU,
+            Placement {
+                side: Side::Bottom,
+                align: Align::Start,
+                offset: 4.0,
+            },
+            ctx.state.available_work_types(),
+            selected_wt,
+            "dock-flag-work-type",
+            |slug| DockAction::SetFlagWorkType(Some(slug)).into(),
+        )
+    });
+
     let mut body = card
         .child(header_row)
         .child(paragraph(
-            "Saves context so Roger routes similar prompts better next time.",
+            "Saves context so Roger classifies and routes similar prompts better next time.",
             11.5,
             tokens.text_secondary,
             1.4,
         ))
-        .child(
-            Element::column(Role::Region)
-                .with_label("Thread context")
-                .with_style(LayoutStyle::column().w_full().p(10.0).gap(4.0))
-                .with_background(tokens.bg_surface_hover)
-                .with_radius(tokens.radius_md)
-                .child(label(
-                    task.title.clone(),
-                    12.0,
-                    FontWeight::Medium,
-                    tokens.text_primary,
-                ))
-                .child(label(meta, 10.5, FontWeight::Regular, tokens.text_muted))
-                .child(paragraph(
-                    format!("“{prompt}”"),
-                    11.0,
-                    tokens.text_secondary,
-                    1.4,
-                )),
-        )
+        .child(context_box)
+        .child(label(
+            "Work type",
+            11.5,
+            FontWeight::Medium,
+            tokens.text_primary,
+        ))
+        .child(wt_btn)
+        .children(wt_popover.flatten())
         .child(
             Element::row(Role::Region)
                 .with_style(LayoutStyle::row().w_full().align(Align::Center))
@@ -617,7 +722,8 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
             more_presets = more_presets.child(tile);
         }
     }
-    let can_submit = ctx.state.flag_changes_model();
+    let model_changed = ctx.state.flag_changes_model();
+    let can_submit = ctx.state.flag_has_changes();
     let submitting = ctx.state.is_loading(TaskCommand::SubmitRoutingFeedback {
         task_id: task.id.clone(),
         body: Default::default(),
@@ -639,7 +745,7 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
                 DOCK_FLAG_REASON,
                 FieldProps {
                     value: Some(reason),
-                    placeholder: "Optional note explaining why this model fits better…",
+                    placeholder: "Optional note explaining why this classification fits better…",
                     size: tokens.size_sm,
                     lines: 2..=4,
                     submit_key: SubmitKey::CmdEnter,
@@ -650,17 +756,23 @@ fn flag_card(ctx: &RenderCtx<'_>) -> Element {
             )
             .with_label("Why?"),
         ));
-    if can_switch_thread_model(task.status) {
-        let note = if task.status == OrchTaskStatus::Running {
-            "Stops the in-flight turn and restarts it on the selected model."
+    if can_switch_thread_model(task.status) && model_changed {
+        let (switch_label, note) = if task.status == OrchTaskStatus::Running {
+            (
+                format!("Restart running turn on {target}"),
+                "Stops the in-flight turn and restarts it on the selected model.",
+            )
         } else {
-            "Updates this thread so its next turn runs on the selected model."
+            (
+                format!("Switch this thread to {target} now"),
+                "Updates this thread so its next turn runs on the selected model.",
+            )
         };
         body = body
             .child(check_row(
                 ctx,
                 "dock-flag-switch".to_string(),
-                &format!("Switch this thread to {target} now"),
+                &switch_label,
                 "",
                 flag.switch_now,
                 DockAction::FlagToggleSwitch.into(),

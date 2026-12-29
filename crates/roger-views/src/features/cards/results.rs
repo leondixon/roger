@@ -19,6 +19,7 @@ use roger_layout::{AbsoluteInset, Align, Dim, Element, Justify, LayoutStyle, Pla
 use roger_protocol::{OrchArtifact, OrchDecision, OrchTask};
 use roger_state::features::cards::decision_draft_key;
 use roger_state::fields::note_field;
+use crate::features::routing_badge::{task_classification_badge, BadgeSize};
 use roger_state::logic::threads::routing_feedback::format_task_routing_badge;
 use roger_state::logic::threads::artifacts::list_thread_files;
 use roger_state::logic::threads::subthreads::{
@@ -470,9 +471,10 @@ impl<'a> Results<'a> {
                     wrap: true,
                 },
             ));
-        let model = format_task_routing_badge(sub, ctx.state.features.settings.models.as_ref());
-        if !model.is_empty() && !matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
-            text = text.child(label(model, 10.0, FontWeight::Regular, tokens.text_muted));
+        if !matches!(state, SubthreadState::Failed | SubthreadState::Stopped) {
+            if let Some((badge, _, _)) = task_classification_badge(ctx, sub, BadgeSize::Compact) {
+                text = text.child(badge);
+            }
         }
 
         let mut main = Element::column(Role::Region)

@@ -963,6 +963,12 @@ pub enum OrchEvent {
         node_id: String,
         state: roger_protocol::CheckoutState,
     },
+    RoutingCorrected {
+        feedback: Box<OrchRoutingFeedback>,
+        task: Box<OrchTask>,
+        #[serde(default)]
+        switched: bool,
+    },
 }
 
 impl OrchEvent {
@@ -1005,12 +1011,14 @@ impl OrchEvent {
             Self::TaskTestRunUpdated { .. } => "task_test_run_updated",
             Self::ProjectOriginStatus { .. } => "project_origin_status",
             Self::RepoCheckoutUpdated { .. } => "repo_checkout_updated",
+            Self::RoutingCorrected { .. } => "routing_corrected",
         }
     }
 
     pub fn task_id(&self) -> Option<&str> {
         match self {
             Self::TaskCreated { task } | Self::TaskUpdated { task } => Some(task.id.as_str()),
+            Self::RoutingCorrected { task, .. } => Some(task.id.as_str()),
             Self::TaskProgress { task_id, .. }
             | Self::TaskTurnFinished { task_id, .. }
             | Self::TaskCompleted { task_id, .. }

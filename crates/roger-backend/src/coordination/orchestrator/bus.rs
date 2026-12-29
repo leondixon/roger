@@ -333,7 +333,8 @@ impl OrchestratorCoordinator {
             | OrchEvent::WakeupStatus { .. }
             | OrchEvent::TaskTestRunUpdated { .. }
             | OrchEvent::ProjectOriginStatus { .. }
-            | OrchEvent::RepoCheckoutUpdated { .. } => None,
+            | OrchEvent::RepoCheckoutUpdated { .. }
+            | OrchEvent::RoutingCorrected { .. } => None,
         };
         let _ = self.bus_tx.send(event.clone());
         state
@@ -1298,65 +1299,9 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         "- When visual plan review is requested or helpful, produce `mockup` (self-contained HTML/CSS/SVG), `mermaid`, or `image` artifacts via `task_publish_artifact` or attach them to decisions. Keep `mermaid` diagrams card-readable: prefer `flowchart TD`, <=2 subgraph levels, short labels (<=5 words), and <=16 nodes per diagram.".to_string(),
     ];
 
-    let routing_feedback = store::list_routing_feedback(&state.db, Some(15)).unwrap_or_default();
-    if !routing_feedback.is_empty() {
+    if let Some(feedback_block) = super::work_types::format_routing_feedback_prompt(&state.db, 15) {
         lines.push(String::new());
-        lines.push("### User Model Routing Corrections (Prioritize These)".to_string());
-        lines.push(
-            "The user explicitly flagged the following past threads as routed to the wrong slot or work type. Prioritize these preferences over generic defaults when choosing `work_type` or `routing_slot` for similar requests:"
-                .to_string(),
-        );
-        for fb in &routing_feedback {
-            let proj_tag = fb
-                .project_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|p| format!("[project: `{p}`] "))
-                .unwrap_or_default();
-            let prompt_ref = if !fb.prompt_snippet.trim().is_empty() {
-                compact_single_line(&fb.prompt_snippet, 160)
-            } else {
-                compact_single_line(&fb.task_title, 120)
-            };
-            let actual_meta = match (fb.actual_slot, fb.actual_work_type.as_deref()) {
-                (Some(slot), Some(wt)) => format!(" (`{} · {wt}`)", slot.as_str()),
-                (Some(slot), None) => format!(" (slot `{}`)", slot.as_str()),
-                (None, Some(wt)) => format!(" (work_type `{wt}`)"),
-                (None, None) => String::new(),
-            };
-            let expected_target = match (
-                fb.expected_slot,
-                fb.expected_work_type.as_deref(),
-                fb.expected_model.as_deref(),
-            ) {
-                (Some(slot), Some(wt), Some(model)) => {
-                    format!("`work_type: \"{wt}\"` (`{}` -> `{model}`)", slot.as_str())
-                }
-                (Some(slot), Some(wt), None) => {
-                    format!("`work_type: \"{wt}\"` (`{}`)", slot.as_str())
-                }
-                (Some(slot), None, Some(model)) => {
-                    format!("slot `{}` (`{model}`)", slot.as_str())
-                }
-                (Some(slot), None, None) => format!("slot `{}`", slot.as_str()),
-                (None, Some(wt), Some(model)) => {
-                    format!("`work_type: \"{wt}\"` (`{model}`)")
-                }
-                (None, Some(wt), None) => format!("`work_type: \"{wt}\"`"),
-                (None, None, Some(model)) => format!("`model: \"{model}\"`"),
-                (None, None, None) => "different slot".to_string(),
-            };
-            let reason_part = if fb.reason.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" — Reason: {}", compact_single_line(&fb.reason, 180))
-            };
-            lines.push(format!(
-                "- {proj_tag}\"{prompt_ref}\": used `{}`{actual_meta} → prefer {expected_target}{reason_part}",
-                fb.actual_model
-            ));
-        }
+        lines.push(feedback_block);
     }
 
     let settings = state.db.get_settings().unwrap_or_default();

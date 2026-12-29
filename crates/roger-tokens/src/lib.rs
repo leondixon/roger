@@ -1,8 +1,10 @@
 use parking_lot::RwLock;
 use roger_core::{AccentName, Color, ResolvedTokens, ThemeMode};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::SystemTime;
 use thiserror::Error;
 
@@ -102,6 +104,12 @@ impl AccentSet {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlotChipColors {
+    pub fg: Color,
+    pub bg: Color,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemeTokens {
     pub bg_sidebar: Color,
     pub bg_chat: Color,
@@ -146,9 +154,42 @@ pub struct ThemeTokens {
     pub shadow_toast: Color,
     pub shadow_pill: Color,
     pub accents: AccentSet,
+    pub routing_slots: BTreeMap<String, SlotChipColors>,
+    pub work_types: BTreeMap<String, BTreeMap<String, Color>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+impl ThemeTokens {
+    pub fn slot_colors(&self, slot: &str) -> Option<SlotChipColors> {
+        self.routing_slots.get(slot).copied()
+    }
+
+    pub fn work_type_color(&self, work_type: &str, usual_slot: Option<&str>) -> Option<Color> {
+        let trimmed = work_type.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("unclassified")
+            || trimmed
+                .get(..13)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("unclassified:"))
+        {
+            return None;
+        }
+        if let Some(slot) = usual_slot {
+            if let Some(color) = self
+                .work_types
+                .get(slot)
+                .and_then(|group| group.get(trimmed))
+            {
+                return Some(*color);
+            }
+            return self.slot_colors(slot).map(|c| c.fg);
+        }
+        self.work_types
+            .values()
+            .find_map(|group| group.get(trimmed).copied())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemeSet {
     pub dark: ThemeTokens,
     pub light: ThemeTokens,
@@ -234,6 +275,16 @@ struct RawThemeTokens {
     shadow_toast: String,
     shadow_pill: String,
     accents: RawAccentSet,
+    #[serde(default)]
+    routing_slots: BTreeMap<String, RawSlotChipColors>,
+    #[serde(default)]
+    work_types: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+struct RawSlotChipColors {
+    fg: String,
+    bg: String,
 }
 
 #[derive(Deserialize)]
@@ -349,7 +400,51 @@ fn parse_theme(prefix: &str, raw: RawThemeTokens) -> Result<ThemeTokens, TokenEr
             graphite: parse_accent(&format!("{prefix}.accents.Graphite"), raw.accents.graphite)?,
             amber: parse_accent(&format!("{prefix}.accents.Amber"), raw.accents.amber)?,
         },
+        routing_slots: raw
+            .routing_slots
+            .into_iter()
+            .map(|(slot, pair)| {
+                let fg = parse_color(&format!("{prefix}.routing_slots.{slot}.fg"), &pair.fg)?;
+                let bg = parse_color(&format!("{prefix}.routing_slots.{slot}.bg"), &pair.bg)?;
+                Ok((slot, SlotChipColors { fg, bg }))
+            })
+            .collect::<Result<BTreeMap<_, _>, TokenError>>()?,
+        work_types: raw
+            .work_types
+            .into_iter()
+            .map(|(slot, group)| {
+                let parsed = group
+                    .into_iter()
+                    .map(|(slug, hex)| {
+                        let color =
+                            parse_color(&format!("{prefix}.work_types.{slot}.{slug}"), &hex)?;
+                        Ok((slug, color))
+                    })
+                    .collect::<Result<BTreeMap<_, _>, TokenError>>()?;
+                Ok((slot, parsed))
+            })
+            .collect::<Result<BTreeMap<_, _>, TokenError>>()?,
     })
+}
+
+fn embedded_bundle() -> &'static TokenBundle {
+    static BUNDLE: OnceLock<TokenBundle> = OnceLock::new();
+    BUNDLE.get_or_init(TokenBundle::embedded)
+}
+
+pub fn slot_colors(theme: ThemeMode, slot: &str) -> Option<SlotChipColors> {
+    embedded_bundle().themes.get(theme).slot_colors(slot)
+}
+
+pub fn work_type_color(
+    theme: ThemeMode,
+    work_type: &str,
+    usual_slot: Option<&str>,
+) -> Option<Color> {
+    embedded_bundle()
+        .themes
+        .get(theme)
+        .work_type_color(work_type, usual_slot)
 }
 
 impl TokenBundle {
@@ -615,5 +710,115 @@ impl TokenStore {
 impl Default for TokenStore {
     fn default() -> Self {
         Self::embedded()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linearize(channel: f32) -> f64 {
+        let c = f64::from(channel);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(color: Color) -> f64 {
+        0.2126 * linearize(color.r) + 0.7152 * linearize(color.g) + 0.0722 * linearize(color.b)
+    }
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg.a.clamp(0.0, 1.0);
+        Color::rgb(
+            fg.r * a + bg.r * (1.0 - a),
+            fg.g * a + bg.g * (1.0 - a),
+            fg.b * a + bg.b * (1.0 - a),
+        )
+    }
+
+    fn contrast_ratio(fg: Color, bg: Color) -> f64 {
+        let l1 = luminance(fg);
+        let l2 = luminance(bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn routing_slots_and_work_types_meet_wcag_aa_contrast() {
+        let bundle = TokenBundle::embedded();
+        let slots = ["easy", "medium", "hard", "hardest", "3d_build", "3d_design"];
+
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            let palette = bundle.themes.get(theme);
+            let surfaces = [
+                ("bg_chat", palette.bg_chat),
+                ("bg_surface", palette.bg_surface),
+                ("bg_elevated", palette.bg_elevated),
+            ];
+
+            for slot in slots {
+                let chip = palette
+                    .slot_colors(slot)
+                    .unwrap_or_else(|| panic!("missing slot {slot} in {theme:?}"));
+                for (surface_name, bg) in surfaces {
+                    let direct = contrast_ratio(chip.fg, bg);
+                    assert!(
+                        direct >= 4.5,
+                        "slot {slot} fg on {surface_name} ({theme:?}) contrast {direct:.2} < 4.5"
+                    );
+                    let blended_bg = composite_over(chip.bg, bg);
+                    let on_chip = contrast_ratio(chip.fg, blended_bg);
+                    assert!(
+                        on_chip >= 4.5,
+                        "slot {slot} fg on chip over {surface_name} ({theme:?}) contrast {on_chip:.2} < 4.5"
+                    );
+                }
+            }
+
+            let mut wt_count = 0usize;
+            for (slot, group) in &palette.work_types {
+                for (slug, &color) in group {
+                    wt_count += 1;
+                    for (surface_name, bg) in surfaces {
+                        let ratio = contrast_ratio(color, bg);
+                        assert!(
+                            ratio >= 4.5,
+                            "work_type {slug} ({slot}) on {surface_name} ({theme:?}) contrast {ratio:.2} < 4.5"
+                        );
+                    }
+                }
+            }
+            assert_eq!(wt_count, 43, "expected 43 built-in work types in {theme:?}");
+        }
+    }
+
+    #[test]
+    fn work_type_color_handles_unclassified_custom_and_overridden_slots() {
+        assert_eq!(work_type_color(ThemeMode::Dark, "unclassified", Some("medium")), None);
+        assert_eq!(
+            work_type_color(ThemeMode::Dark, "unclassified:foo", Some("easy")),
+            None
+        );
+        assert_eq!(
+            work_type_color(ThemeMode::Light, "UNCLASSIFIED:bar", Some("hard")),
+            None
+        );
+
+        let easy_fg = slot_colors(ThemeMode::Dark, "easy").unwrap().fg;
+        let hard_fg = slot_colors(ThemeMode::Dark, "hard").unwrap().fg;
+        let lookup_shade = work_type_color(ThemeMode::Dark, "lookup", Some("easy")).unwrap();
+        assert_ne!(lookup_shade, easy_fg);
+
+        assert_eq!(
+            work_type_color(ThemeMode::Dark, "lookup", Some("hard")),
+            Some(hard_fg)
+        );
+        assert_eq!(
+            work_type_color(ThemeMode::Dark, "custom_slug", Some("hard")),
+            Some(hard_fg)
+        );
     }
 }

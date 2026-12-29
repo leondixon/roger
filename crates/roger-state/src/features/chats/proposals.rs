@@ -178,7 +178,11 @@ impl AppState {
         }
     }
 
-    pub(crate) fn set_thread_proposal_work_type(&mut self, proposal_id: String, work_type: String) {
+    pub(crate) fn set_thread_proposal_work_type(
+        &mut self,
+        proposal_id: String,
+        work_type: String,
+    ) -> Option<BackendEffect> {
         if let Some(draft) = self
             .features
             .chats
@@ -188,6 +192,9 @@ impl AppState {
         {
             draft.work_type = work_type;
         }
+        Some(BackendEffect::Ui(UiCommand::ClosePopover {
+            id: format!("proposal-work-type-menu-{proposal_id}"),
+        }))
     }
 
     pub(crate) fn set_thread_proposal_node(

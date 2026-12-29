@@ -1184,3 +1184,685 @@ async fn unclassified_routing_and_evolution_decision_lifecycle() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn routing_correction_updates_classification_atomically_and_broadcasts_event() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Atomic classification update".into(),
+            goal: "Look up latest release tag".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Medium),
+            slot_escalation_reason: Some("one_way_door".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &task.id,
+        store::UpdateOrchTaskParams {
+            verification_failures_on_slot: Some(1),
+            preferred_agent_id: Some(Some("claude".into())),
+            preferred_model: Some(Some("opus-high".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut bus_rx = state.orchestrator.subscribe();
+
+    let resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            task.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "reason": "Simple tag lookup",
+            "switch_active_thread": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["switched"], true);
+
+    let after = store::get_task(&state.db, &task.id).unwrap().unwrap();
+    assert_eq!(after.work_type.as_deref(), Some("lookup"));
+    assert_eq!(after.routing_slot, Some(RoutingSlot::Easy));
+    assert_eq!(after.base_routing_slot, Some(RoutingSlot::Easy));
+    assert_eq!(after.slot_escalation_reason, None);
+    assert_eq!(after.verification_failures_on_slot, 0);
+    assert_eq!(after.preferred_agent_id, None);
+    assert_eq!(after.preferred_model, None);
+    assert_eq!(after.agent_id, "agy");
+    assert_eq!(after.model, "gemini-helium-medium");
+
+    let fb_id = body["feedback"]["id"].as_str().unwrap().to_string();
+    let mut saw_corrected = false;
+    while let Ok(ev) = bus_rx.try_recv() {
+        if let OrchEvent::RoutingCorrected {
+            feedback,
+            task: ev_task,
+            switched,
+        } = ev
+        {
+            if feedback.id == fb_id && ev_task.id == task.id && switched {
+                saw_corrected = true;
+            }
+        }
+    }
+    assert!(saw_corrected, "expected OrchEvent::RoutingCorrected");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn routing_feedback_rejects_unknown_work_type_even_when_expected_slot_is_sent() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Strict work_type validation".into(),
+            goal: "Check validation".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let resp = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            task.id
+        ))
+        .json(&json!({
+            "expected_work_type": "totally_nonexistent_slug",
+            "expected_slot": "easy",
+            "reason": "Should fail strict validation"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn both_classifier_prompts_deduplicate_by_task_id_and_standalone_includes_descriptions() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let task = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Update release notes".into(),
+            goal: "Update CHANGELOG.md for v1.2".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let r1 = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            task.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "reason": "FIRST_CORRECTION_SHOULD_BE_DEDUPED",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+
+    let r2 = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            task.id
+        ))
+        .json(&json!({
+            "expected_work_type": "doc_update",
+            "reason": "SECOND_CORRECTION_IS_LATEST",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+
+    let bus_ctx = super::super::bus::build_orchestrator_context_block(&state).await;
+    assert!(bus_ctx.contains("SECOND_CORRECTION_IS_LATEST"));
+    assert!(!bus_ctx.contains("FIRST_CORRECTION_SHOULD_BE_DEDUPED"));
+
+    let chat = store::create_standalone_chat(
+        &state.db,
+        store::CreateOrchStandaloneChatParams {
+            project_id: None,
+            title: "Classifier prompt test",
+            model_override: None,
+            context_items: &[],
+        },
+    )
+    .unwrap();
+    let standalone_ctx =
+        super::super::standalone_chat::build_standalone_context_block(&state, &chat, &[]).await;
+    assert!(standalone_ctx.contains("SECOND_CORRECTION_IS_LATEST"));
+    assert!(!standalone_ctx.contains("FIRST_CORRECTION_SHOULD_BE_DEDUPED"));
+
+    let lookup_entry = lookup_work_type("lookup", &WorkTypeIndexOverrides::default()).unwrap();
+    assert!(standalone_ctx.contains(&lookup_entry.description));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn routing_feedback_index_proposal_lifecycle_apply_rewrite_dismiss_slot_and_model_only() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_medium_agent: Some("agy".into()),
+            orchestration_medium_model: Some("gemini-4-neon-medium".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let t1 = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Triage Linear inbox".into(),
+            goal: "List top Linear issues".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let res1: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t1.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "reason": "Triage Linear inbox",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fb1_id = res1["feedback"]["id"].as_str().unwrap().to_string();
+    let dec1_id = res1["feedback"]["index_decision_id"]
+        .as_str()
+        .expect("work-type change must propose decision")
+        .to_string();
+    assert_eq!(res1["feedback"]["index_outcome"], "proposed");
+
+    let dec1 = store::get_decision(&state.db, &dec1_id).unwrap().unwrap();
+    assert!(dec1.summary.contains("Includes: Triage Linear inbox"));
+    assert!(dec1.summary.contains("Not for: Triage Linear inbox"));
+    assert!(dec1.options.iter().any(|o| o.id == "apply_index_change" && o.recommended));
+    assert!(dec1.options.iter().any(|o| o.id == "edit_index_change"));
+    assert!(dec1.options.iter().any(|o| o.id == "dismiss"));
+
+    let apply1 = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{dec1_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "apply_index_change",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply1.status(), StatusCode::OK);
+
+    let s1 = state.db.get_settings().unwrap();
+    let lookup1 = lookup_work_type("lookup", &s1.work_type_index_overrides).unwrap();
+    let spec1 = lookup_work_type("feature_spec", &s1.work_type_index_overrides).unwrap();
+    assert!(lookup1.description.contains("Includes: Triage Linear inbox"));
+    assert!(spec1.description.contains("Not for: Triage Linear inbox"));
+    let fb1_after = store::list_routing_feedback(&state.db, Some(20))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.id == fb1_id)
+        .unwrap();
+    assert_eq!(fb1_after.index_outcome.as_deref(), Some("applied"));
+
+    let res2: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t1.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "reason": "Check Slack channel status",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let dec2_id = res2["feedback"]["index_decision_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let apply2 = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{dec2_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "apply_index_change",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply2.status(), StatusCode::OK);
+
+    let s2 = state.db.get_settings().unwrap();
+    let lookup2 = lookup_work_type("lookup", &s2.work_type_index_overrides).unwrap();
+    let spec2 = lookup_work_type("feature_spec", &s2.work_type_index_overrides).unwrap();
+    assert!(lookup2
+        .description
+        .contains("Includes: Check Slack channel status"));
+    assert!(!lookup2.description.contains("Triage Linear inbox"));
+    assert_eq!(lookup2.description.matches("Includes:").count(), 1);
+    assert!(spec2
+        .description
+        .contains("Not for: Check Slack channel status"));
+    assert!(!spec2.description.contains("Triage Linear inbox"));
+    assert_eq!(spec2.description.matches("Not for:").count(), 1);
+
+    let res3: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t1.id
+        ))
+        .json(&json!({
+            "expected_work_type": "doc_update",
+            "reason": "One-off docs note",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fb3_id = res3["feedback"]["id"].as_str().unwrap().to_string();
+    let dec3_id = res3["feedback"]["index_decision_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let dismiss3 = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{dec3_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "dismiss",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dismiss3.status(), StatusCode::OK);
+    let fb3_after = store::list_routing_feedback(&state.db, Some(20))
+        .unwrap()
+        .into_iter()
+        .find(|f| f.id == fb3_id)
+        .unwrap();
+    assert_eq!(fb3_after.index_outcome.as_deref(), Some("dismissed"));
+    let s3 = state.db.get_settings().unwrap();
+    assert!(!s3
+        .work_type_index_overrides
+        .description_overrides
+        .contains_key("doc_update"));
+
+    let t_slot = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Small fix needs medium".into(),
+            goal: "Fix small edge case".into(),
+            agent_id: "agy".into(),
+            model: "gemini-helium-medium".into(),
+            work_type: Some("small_fix".into()),
+            routing_slot: Some(RoutingSlot::Easy),
+            base_routing_slot: Some(RoutingSlot::Easy),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_slot: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_slot.id
+        ))
+        .json(&json!({
+            "expected_slot": "medium",
+            "reason": "small_fix usually needs medium",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let dec_slot_id = res_slot["feedback"]["index_decision_id"]
+        .as_str()
+        .expect("slot-only change must propose decision")
+        .to_string();
+    let apply_slot = client
+        .post(format!(
+            "{base}/api/orchestrator/decisions/{dec_slot_id}/resolve"
+        ))
+        .json(&json!({
+            "option_id": "apply_index_change",
+            "answer": "",
+            "resume": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(apply_slot.status(), StatusCode::OK);
+    let s_slot = state.db.get_settings().unwrap();
+    assert_eq!(
+        s_slot
+            .work_type_index_overrides
+            .slot_overrides
+            .get("small_fix"),
+        Some(&RoutingSlot::Medium)
+    );
+    assert_eq!(
+        lookup_work_type("small_fix", &s_slot.work_type_index_overrides)
+            .unwrap()
+            .slot,
+        RoutingSlot::Medium
+    );
+
+    let t_model = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Model-only swap".into(),
+            goal: "Try alternate model".into(),
+            agent_id: "agy".into(),
+            model: "gemini-4-neon-medium".into(),
+            work_type: None,
+            routing_slot: Some(RoutingSlot::Medium),
+            base_routing_slot: Some(RoutingSlot::Medium),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_model: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_model.id
+        ))
+        .json(&json!({
+            "expected_model": "gemini-4-carbon-high",
+            "reason": "Prefer alternate model only",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(res_model["feedback"]["index_decision_id"].is_null());
+    assert!(res_model["feedback"]["index_outcome"].is_null());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn routing_feedback_state_specific_reroute_behavior() {
+    let (base, state, tmp) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    state
+        .db
+        .patch_settings(PatchSettingsReq {
+            orchestration_easy_agent: Some("agy".into()),
+            orchestration_easy_model: Some("gemini-helium-medium".into()),
+            orchestration_hard_agent: Some("claude".into()),
+            orchestration_hard_model: Some("opus-medium".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let t_queued = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Queued task".into(),
+            goal: "Queued work".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_queued: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_queued.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "switch_active_thread": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_queued["switched"], true);
+    assert_eq!(res_queued["task"]["work_type"], "lookup");
+    assert_eq!(res_queued["task"]["model"], "gemini-helium-medium");
+
+    let t_running = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Running task".into(),
+            goal: "Running work".into(),
+            agent_id: "agy".into(),
+            model: "gemini-helium-medium".into(),
+            work_type: Some("lookup".into()),
+            routing_slot: Some(RoutingSlot::Easy),
+            base_routing_slot: Some(RoutingSlot::Easy),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &t_running.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Running),
+            current_activity: Some(Some("Reading files".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (_run_id, _cancel_rx) = state.orchestrator.register_active_task(&t_running.id).await;
+
+    let res_noop: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_running.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "switch_active_thread": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_noop["switched"], false);
+    assert!(state.orchestrator.is_task_active(&t_running.id).await);
+    assert_eq!(
+        store::get_task(&state.db, &t_running.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        OrchTaskStatus::Running
+    );
+
+    let res_relabel: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_running.id
+        ))
+        .json(&json!({
+            "expected_work_type": "doc_update",
+            "switch_active_thread": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_relabel["switched"], true);
+    assert!(state.orchestrator.is_task_active(&t_running.id).await);
+    let after_relabel = store::get_task(&state.db, &t_running.id).unwrap().unwrap();
+    assert_eq!(after_relabel.work_type.as_deref(), Some("doc_update"));
+    assert_eq!(after_relabel.status, OrchTaskStatus::Running);
+    assert_eq!(after_relabel.current_activity.as_deref(), Some("Reading files"));
+
+    let res_no_restart: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_running.id
+        ))
+        .json(&json!({
+            "expected_work_type": "feature_spec",
+            "switch_active_thread": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_no_restart["switched"], true);
+    assert!(state.orchestrator.is_task_active(&t_running.id).await);
+    let after_no_restart = store::get_task(&state.db, &t_running.id).unwrap().unwrap();
+    assert_eq!(after_no_restart.work_type.as_deref(), Some("feature_spec"));
+    assert_eq!(after_no_restart.routing_slot, Some(RoutingSlot::Hard));
+    assert_eq!(after_no_restart.model, "opus-medium");
+    assert_eq!(after_no_restart.status, OrchTaskStatus::Running);
+    assert_eq!(
+        after_no_restart.current_activity.as_deref(),
+        Some("Reading files")
+    );
+    state.orchestrator.stop_active_task(&t_running.id).await;
+
+    let t_done = store::create_task(
+        &state.db,
+        CreateOrchTaskParams {
+            title: "Finished task".into(),
+            goal: "Already finished".into(),
+            agent_id: "claude".into(),
+            model: "opus-medium".into(),
+            work_type: Some("feature_spec".into()),
+            routing_slot: Some(RoutingSlot::Hard),
+            base_routing_slot: Some(RoutingSlot::Hard),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store::update_task(
+        &state.db,
+        &t_done.id,
+        store::UpdateOrchTaskParams {
+            status: Some(OrchTaskStatus::Completed),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let res_done: Value = client
+        .post(format!(
+            "{base}/api/orchestrator/tasks/{}/routing-feedback",
+            t_done.id
+        ))
+        .json(&json!({
+            "expected_work_type": "lookup",
+            "switch_active_thread": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(res_done["switched"], false);
+    let after_done = store::get_task(&state.db, &t_done.id).unwrap().unwrap();
+    assert_eq!(after_done.work_type.as_deref(), Some("feature_spec"));
+    assert_eq!(after_done.model, "opus-medium");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
