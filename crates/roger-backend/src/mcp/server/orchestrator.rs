@@ -517,7 +517,7 @@ pub fn orchestrator_tools() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "Linked source research thread IDs (or ticket IDs like R-244) whose summaries, sub-threads, and artifacts are seeded into the prompt and become readable via task_get_source."
                     },
-                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', or a paired worker node id ('node_...')." }
+                    "requested_node_id": { "type": "string", "description": "Optional execution node target: 'auto', 'local', 'hub' (the always-on hub itself), or a paired worker node id ('node_...')." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -1415,6 +1415,15 @@ async fn spawn_parent_with_subthreads(state: &AppState, args: &Value) -> Result<
     let requested_node_id = match pending_launcher_node {
         Some(pin) if !pin.eq_ignore_ascii_case("auto") => Some(pin),
         pending => arg_node.or(pending),
+    };
+    let requested_node_id = match requested_node_id {
+        Some(id) if spawn::is_hub_node(&id) => {
+            if !state.hub_identity.hub {
+                return Err("A group of sub-threads can't be started on the hub from here. Start one thread on it with task_spawn, or pick another machine.".to_string());
+            }
+            Some("local".to_string())
+        }
+        other => other,
     };
     if requested_node_id.is_some() {
         refuse_if_excluded(state, requested_node_id.as_deref())?;

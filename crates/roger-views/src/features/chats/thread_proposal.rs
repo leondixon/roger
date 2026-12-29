@@ -1,5 +1,5 @@
 use crate::features::cards::blocked::blocker_chip;
-use crate::features::cards::head::{node_label, node_menu_items, node_status_color};
+use crate::features::cards::head::{node_label, new_thread_node_items, node_status_color};
 use crate::features::routing_badge::{
     classification_badge, slot_chip, work_type_color, work_type_menu_popover, BadgeSize,
 };
@@ -160,7 +160,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         .padding(Edges::new(2.0, 0.0, 0.0, 0.0))
         .shrink(0.0);
 
-    if !ctx.state.workers.is_empty() || proposal.requested_node_id.is_some() {
+    if ctx.state.can_choose_machine() || proposal.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-node-menu-{}", proposal.id);
         let resolved = ctx.state.resolved_proposal_node(proposal);
@@ -200,7 +200,7 @@ fn pending_row(ctx: &RenderCtx<'_>, proposal: &OrchThreadProposal) -> Element {
         };
         let proposal_id = proposal.id.clone();
         let node_popover = open.then(|| {
-            let items = node_menu_items(
+            let items = new_thread_node_items(
                 ctx,
                 &format!("proposal-node-opt-{}", proposal.id),
                 Some(resolved.as_str()),
@@ -689,7 +689,7 @@ fn edit_row(
         .children(wt_popover.flatten());
     selectors.style = selectors.style.w_full().shrink(0.0);
 
-    if !ctx.state.workers.is_empty() || draft.requested_node_id.is_some() {
+    if ctx.state.can_choose_machine() || draft.requested_node_id.is_some() {
         let node_btn_id = format!("proposal-edit-node-btn-{}", proposal.id);
         let node_menu_id = format!("proposal-edit-node-menu-{}", proposal.id);
         let resolved = draft
@@ -727,7 +727,7 @@ fn edit_row(
         .child(Element::icon(IconKind::ChevronDown, tokens.text_muted, 11.0));
         let proposal_id = proposal.id.clone();
         let node_popover = open.then(|| {
-            let items = node_menu_items(
+            let items = new_thread_node_items(
                 ctx,
                 &format!("proposal-edit-node-opt-{}", proposal.id),
                 Some(resolved.as_str()),

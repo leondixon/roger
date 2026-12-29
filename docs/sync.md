@@ -5,7 +5,7 @@ Each Mac runs a full Roger with its own database, and its window only ever talks
 ## Rules
 
 - **A thread runs where it started.** Sub-threads follow their parent. Other Macs show a copy with the home Mac's name.
-- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
+- **A new thread on Auto starts on the hub when it can be reached**, so it keeps running while this Mac sleeps. The hub then picks itself or one of its workers. It starts here if the hub is away or cannot take it. Choose This Mac to keep it here. Choose the hub by name to run it on the hub itself; if the hub cannot take it, nothing starts. Follow-ups from a card, grouped sub-threads and tickets started in a batch still start here.
 - **Writing to a thread that lives elsewhere** (a message, an answer, a plan edit) is saved here first, then carried out at its home. If that is the hub and it can be reached, this happens at once. Otherwise it waits, and Settings shows how many changes are waiting.
 - **Work that needs the thread's files** (diff, merge, terminal) goes through to the hub live, or is refused with the name of the Mac to use.
 - **A change is carried out once.** If a Mac stops halfway, or the change waited over 30 days, a card asks instead of trying again.

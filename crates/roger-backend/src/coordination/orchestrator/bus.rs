@@ -1458,6 +1458,12 @@ pub async fn build_orchestrator_context_block(state: &AppState) -> String {
         }
     }
 
+    if let Some(hub) = state.sync.hub_name() {
+        lines.push(format!(
+            "- `hub` is {hub}, the always-on Roger this one syncs with. Pass `requested_node_id: \"hub\"` to `task_spawn` when the user wants a thread to run on {hub} itself."
+        ));
+    }
+
     lines.extend([
         String::new(),
         "### Orchestrator MCP Tools (`roger-orchestrator`)".to_string(),

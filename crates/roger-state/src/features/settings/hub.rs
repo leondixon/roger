@@ -12,6 +12,9 @@ pub const ACTION_CONNECT: &str = "hub:connect";
 pub const ACTION_DISCONNECT: &str = "hub:disconnect";
 pub const ACTION_PAIR_PHONE: &str = "hub:pair-phone";
 
+/// why: names the hub itself, wherever this window is; the backend sends the thread there.
+pub const HUB_NODE: &str = "hub";
+
 pub const HUB_CHECK_INTERVAL_SECS: u64 = 30;
 pub const HUB_CHECK_MAX_BACKOFF_SECS: u64 = 300;
 pub const HUB_SYNC_VISIBLE_INTERVAL_SECS: u64 = 5;
@@ -392,6 +395,13 @@ impl HubState {
     }
 }
 
+fn hub_label(name: &str) -> String {
+    match name.trim() {
+        "" => "Hub".to_string(),
+        name => format!("{name} (hub)"),
+    }
+}
+
 fn address_key(raw: &str) -> String {
     validate_hub_address(raw).unwrap_or_else(|_| raw.trim().to_string())
 }
@@ -443,6 +453,24 @@ impl AppState {
         self.connection.is_connected()
             && !self.hub_transfer_locked()
             && (self.this_machine.hub || self.features.settings.hub.connected)
+    }
+
+    pub fn this_machine_label(&self) -> String {
+        if self.this_machine.hub {
+            hub_label(&self.this_machine.name)
+        } else {
+            "This Mac".to_string()
+        }
+    }
+
+    pub fn away_hub_label(&self) -> Option<String> {
+        let hub = &self.features.settings.hub;
+        (hub.connected && !self.this_machine.hub)
+            .then(|| hub_label(hub.hub_name.as_deref().unwrap_or_default()))
+    }
+
+    pub fn can_choose_machine(&self) -> bool {
+        !self.workers.is_empty() || self.this_machine.hub || self.away_hub_label().is_some()
     }
 
     pub fn is_hub_section_visible(&self) -> bool {

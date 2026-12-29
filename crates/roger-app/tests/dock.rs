@@ -1419,3 +1419,53 @@ fn thread_open_entry_points_route_to_card_deck_instead_of_inspector() {
     assert_eq!(app.state().canvas_mode, roger_core::CanvasMode::Cards);
     assert_eq!(app.state().selected_task_id.as_deref(), Some("t_src"));
 }
+
+#[test]
+fn a_new_thread_can_be_pinned_to_the_hub_from_another_mac() {
+    let mut state = live();
+    state.settings = Some(roger_protocol::AppSettings::default());
+    state.workers.clear();
+    state.features.settings.hub.connected = true;
+    state.features.settings.hub.hub_name = Some("mini-hub".into());
+    let mut app = harness(state);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "This Mac" },
+            { "op": "assert_node", "test_id": "launcher-node-hub", "label_contains": "mini-hub (hub)" }
+        ]),
+    );
+    shots(&mut app, "hub-picker");
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node-hub" },
+            { "op": "assert_node", "test_id": "launcher-node", "label_contains": "mini-hub (hub)" }
+        ]),
+    );
+    assert_eq!(app.state().features.composer.node_id.as_deref(), Some("hub"));
+}
+
+#[test]
+fn a_window_on_the_hub_calls_it_by_name() {
+    let mut state = live();
+    state.settings = Some(roger_protocol::AppSettings::default());
+    state.workers.clear();
+    state.this_machine = roger_protocol::HubInfo {
+        hub: true,
+        name: "mini-hub".into(),
+        ..Default::default()
+    };
+    let mut app = harness(state);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "launcher-node" },
+            { "op": "assert_node", "test_id": "launcher-node-local", "label_contains": "mini-hub (hub)" },
+            { "op": "assert_absent", "test_id": "launcher-node-hub" }
+        ]),
+    );
+}

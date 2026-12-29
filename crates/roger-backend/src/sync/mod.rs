@@ -540,6 +540,12 @@ impl SyncService {
             .await
             .map_err(|e| format!("The hub did not serve the phone app: {}", e.text()))
     }
+
+    /// why: only a Mac that syncs with a hub has one to name; the hub itself has none.
+    pub(crate) fn hub_name(&self) -> Option<String> {
+        self.link()?;
+        hold(&self.status).hub_name.clone()
+    }
 }
 
 pub(crate) async fn leave_hub(state: &AppState) {
