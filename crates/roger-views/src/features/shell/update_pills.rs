@@ -142,7 +142,9 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>) -> Element {
                 .px(10.0)
                 .gap(6.0)
                 .align(Align::Center)
-                .shrink(0.0),
+                .shrink(0.0)
+                .min_w(0.0)
+                .max_w_full(),
         )
         .with_background(background)
         .with_border(Border::new(1.0, edge))
@@ -162,6 +164,6 @@ fn pill(ctx: &RenderCtx<'_>, pill: Pill<'_>) -> Element {
         }
         el = el.child(icons);
     }
-    el.child(label(pill.label, 11.0, FontWeight::Medium, ink))
+    el.child(label(pill.label, 11.0, FontWeight::Medium, ink).ellipsis())
         .child(Element::icon(tail, tokens.accent_text, 13.0))
 }

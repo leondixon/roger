@@ -5,7 +5,9 @@ use roger_core::{
     Border, CursorKind, Edges, FontWeight, IconKind, LinearAction, NativeAction, Role, Shadow,
     UiAction, WaveSection,
 };
-use roger_kit::{divider, label, mono_line, paragraph, scroll_area, spacer};
+use roger_kit::{
+    divider, label, mono_line, paragraph, scroll_area, split_wrapping_row, wrapping_row,
+};
 use roger_layout::{AbsoluteInset, Align, Element, Justify, LayoutStyle};
 use roger_protocol::{TicketWaveCandidate, TicketWaveResponse};
 use roger_state::features::linear::{wave_groups, WaveCard};
@@ -131,16 +133,7 @@ fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
         refresh = refresh.with_background(tokens.bg_surface_hover);
     }
 
-    Element::row(Role::Region)
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .px(20.0)
-                .py(10.0)
-                .gap(8.0)
-                .align(Align::Center)
-                .shrink(0.0),
-        )
+    let left = wrapping_row(8.0)
         .child(
             Element::container(Role::Region)
                 .with_style(LayoutStyle::default().w(6.0).h(6.0).shrink(0.0))
@@ -153,8 +146,8 @@ fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
             FontWeight::SemiBold,
             tokens.text_primary,
         ))
-        .child(tag(slots, ink, background))
-        .child(spacer())
+        .child(tag(slots, ink, background));
+    let right = wrapping_row(6.0)
         .child(label(
             "Auto-pilot",
             11.0,
@@ -162,7 +155,10 @@ fn head(ctx: &RenderCtx<'_>, wave: &WaveCard) -> Element {
             tokens.text_secondary,
         ))
         .child(switch)
-        .child(refresh)
+        .child(refresh);
+    let mut header = split_wrapping_row(8.0).child(left).child(right);
+    header.style = header.style.px(20.0).py(10.0).shrink(0.0);
+    header
 }
 
 fn empty(ctx: &RenderCtx<'_>, text: &str) -> Element {
@@ -172,6 +168,7 @@ fn empty(ctx: &RenderCtx<'_>, text: &str) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .px(12.0)
                 .py(20.0)
                 .justify(Justify::Center)
@@ -179,34 +176,26 @@ fn empty(ctx: &RenderCtx<'_>, text: &str) -> Element {
         )
         .with_border(Border::new(1.0, ctx.tokens.border_medium))
         .with_radius(ctx.tokens.radius_md)
-        .child(label(
-            text,
-            12.0,
-            FontWeight::Regular,
-            ctx.tokens.text_muted,
-        ))
+        .child(
+            paragraph(text, 12.0, ctx.tokens.text_muted, 1.4)
+                .with_style(LayoutStyle::default().shrink(1.0).min_w(0.0)),
+        )
 }
 
 fn body(ctx: &RenderCtx<'_>, card: &WaveCard) -> Element {
     let tokens = ctx.tokens;
     let manager = &card.manager;
     let wave = manager.wave.as_ref();
-    let mut title = Element::row(Role::Heading)
+    let mut title = split_wrapping_row(8.0)
+        .with_role(Role::Heading)
         .with_label("Suggested Linear wave")
-        .with_style(
-            LayoutStyle::row()
-                .w_full()
-                .gap(8.0)
-                .align(Align::End)
-                .shrink(0.0),
-        )
         .child(label(
             "Suggested Linear wave",
             15.0,
             FontWeight::SemiBold,
             tokens.text_strong,
-        ))
-        .child(spacer());
+        ));
+    title.style = title.style.align(Align::End).shrink(0.0);
     if wave.is_some_and(|wave| wave.truncated) {
         title = title.child(label(
             "Showing top issues (list truncated)",
@@ -254,18 +243,22 @@ fn body(ctx: &RenderCtx<'_>, card: &WaveCard) -> Element {
                 .with_style(
                     LayoutStyle::row()
                         .w_full()
+                        .min_w(0.0)
                         .py(28.0)
                         .gap(8.0)
                         .align(Align::Center)
                         .justify(Justify::Center),
                 )
                 .child(Element::icon(IconKind::Loader2, tokens.text_muted, 14.0))
-                .child(label(
-                    "Analyzing Linear dependencies and open threads…",
-                    12.0,
-                    FontWeight::Regular,
-                    tokens.text_muted,
-                )),
+                .child(
+                    paragraph(
+                        "Analyzing Linear dependencies and open threads…",
+                        12.0,
+                        tokens.text_muted,
+                        1.4,
+                    )
+                    .with_style(LayoutStyle::default().shrink(1.0).min_w(0.0)),
+                ),
         ),
         None => body,
         Some(wave) if !wave.configured => body.child(empty(
@@ -329,8 +322,8 @@ fn checkbox(ctx: &RenderCtx<'_>, checked: bool) -> Element {
 fn pills(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate, chained: bool) -> Element {
     let tokens = ctx.tokens;
     let plain = (tokens.text_secondary, tokens.bg_surface_active);
-    let mut row = Element::row(Role::Region)
-        .with_style(LayoutStyle::row().gap(5.0).align(Align::Center).clip());
+    let mut row = wrapping_row(6.0);
+    row.style = row.style.w_full();
     if chained && !item.blocked_by_keys.is_empty() {
         let text = format!("waits for {}", item.blocked_by_keys.join(", "));
         row = row.child(tag(text, tokens.text_muted, plain.1));
@@ -366,12 +359,14 @@ fn pills(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate, chained: bool) -> Elem
                     .px(5.0)
                     .gap(3.0)
                     .align(Align::Center)
-                    .shrink(0.0),
+                    .shrink(0.0)
+                    .min_w(0.0)
+                    .max_w_full(),
             )
             .with_background(plain.1)
             .with_radius(4.0)
             .child(Element::icon(IconKind::GitBranch, plain.0, 9.0))
-            .child(label(repo, 10.0, FontWeight::Medium, plain.0))
+            .child(label(repo, 10.0, FontWeight::Medium, plain.0).ellipsis())
     };
     if chained {
         if item.related_cluster_id.is_some() {
@@ -425,23 +420,33 @@ fn ticket(
     let checked = card.selected.contains(&item.identifier);
     let spawning = card.manager.is_spawning;
     let id = format!("ticket-wave-item-{}", item.identifier.to_ascii_lowercase());
-    let mut top =
-        Element::row(Role::Region).with_style(LayoutStyle::row().gap(6.0).align(Align::Center));
+    let mut top = Element::row(Role::Region).with_style(
+        LayoutStyle::row()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .align(Align::Center),
+    );
     if chained {
-        top = top.child(mono_line(
-            format!("W{}", item.wave),
-            10.0,
-            tokens.accent_text,
-        ));
+        top = top.child(
+            mono_line(format!("W{}", item.wave), 10.0, tokens.accent_text)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        );
     }
     top = top
-        .child(mono_line(&item.identifier, 11.0, tokens.text_secondary))
-        .child(label(
-            &item.title,
-            12.0,
-            FontWeight::Medium,
-            tokens.text_primary,
-        ));
+        .child(
+            mono_line(&item.identifier, 11.0, tokens.text_secondary)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            label(
+                &item.title,
+                12.0,
+                FontWeight::Medium,
+                tokens.text_primary,
+            )
+            .ellipsis(),
+        );
     let mut choose = Element::row(Role::Switch)
         .with_test_id(id.clone())
         .with_label(format!("{} {}", item.identifier, item.title))
@@ -613,14 +618,26 @@ fn held_row(ctx: &RenderCtx<'_>, card: &WaveCard, item: &TicketWaveCandidate) ->
         )
         .child(
             Element::row(Role::Region)
-                .with_style(LayoutStyle::row().gap(6.0).align(Align::Center))
-                .child(mono_line(&item.identifier, 11.0, tokens.text_secondary))
-                .child(label(
-                    &item.title,
-                    11.0,
-                    FontWeight::Regular,
-                    tokens.text_secondary,
-                )),
+                .with_style(
+                    LayoutStyle::row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .align(Align::Center),
+                )
+                .child(
+                    mono_line(&item.identifier, 11.0, tokens.text_secondary)
+                        .with_style(LayoutStyle::default().shrink(0.0)),
+                )
+                .child(
+                    label(
+                        &item.title,
+                        11.0,
+                        FontWeight::Regular,
+                        tokens.text_secondary,
+                    )
+                    .ellipsis(),
+                ),
         )
         .child(label(
             format!(
@@ -665,6 +682,7 @@ fn blocked_row(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate) -> Element {
         .with_style(
             LayoutStyle::row()
                 .w_full()
+                .min_w(0.0)
                 .px(7.0)
                 .py(5.0)
                 .gap(8.0)
@@ -674,13 +692,19 @@ fn blocked_row(ctx: &RenderCtx<'_>, item: &TicketWaveCandidate) -> Element {
         )
         .with_border(Border::new(1.0, tokens.border_subtle))
         .with_radius(tokens.radius_sm)
-        .child(mono_line(&item.identifier, 11.0, tokens.text_secondary))
-        .child(label(
-            &item.title,
-            11.0,
-            FontWeight::Regular,
-            tokens.text_secondary,
-        ));
+        .child(
+            mono_line(&item.identifier, 11.0, tokens.text_secondary)
+                .with_style(LayoutStyle::default().shrink(0.0)),
+        )
+        .child(
+            label(
+                &item.title,
+                11.0,
+                FontWeight::Regular,
+                tokens.text_secondary,
+            )
+            .ellipsis(),
+        );
     if !item.blocked_by_keys.is_empty() {
         row = row.child(tag(
             format!("blocked by {}", item.blocked_by_keys.join(", ")),
