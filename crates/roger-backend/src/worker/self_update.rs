@@ -715,7 +715,19 @@ pub async fn rebuild_from_git(
 
     run_cmd(
         "cargo",
-        &["build", "--release", "-p", "roger-backend", "--bin", "roger-backend"],
+        &[
+            "build",
+            "--release",
+            // why: the shipped profile compiles on one core, which nearly exhausts the hub's update timeout on a Raspberry Pi.
+            "--config",
+            "profile.release.codegen-units=16",
+            "--config",
+            "profile.release.lto=\"off\"",
+            "-p",
+            "roger-backend",
+            "--bin",
+            "roger-backend",
+        ],
         Some(&source_dir),
         &path_env,
     )
