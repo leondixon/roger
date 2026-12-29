@@ -1,8 +1,8 @@
-use crate::events::{EventHub, ServerEvent};
 use super::locate::augmented_path_os;
 use crate::runtime::acp_transport::BACKEND_AUTH_TOKEN_ENV;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
+use roger_backend_models::events::{CoreEvent, CoreEventPublisher};
 use roger_protocol::BlockDelivery;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -220,7 +220,7 @@ pub fn write_temp_shell_script(content: &str) -> Result<PathBuf, String> {
 #[derive(Clone)]
 pub struct TerminalManager {
     sessions: Arc<Mutex<HashMap<String, Arc<StdMutex<SessionInner>>>>>,
-    events: EventHub,
+    events: Arc<dyn CoreEventPublisher>,
 }
 
 /// Filters out pure shell comment lines (`# ...`) and surrounding blank lines when auto-running
@@ -673,7 +673,7 @@ pub async fn script_search_path() -> &'static OsString {
         .await
 }
 
-fn record_output(session: &StdMutex<SessionInner>, events: &EventHub, id: &str, chunk: &[u8]) {
+fn record_output(session: &StdMutex<SessionInner>, events: &dyn CoreEventPublisher, id: &str, chunk: &[u8]) {
     if let Ok(mut guard) = session.lock() {
         guard.last_activity = Instant::now();
         guard.scrollback.extend_from_slice(chunk);
@@ -682,7 +682,7 @@ fn record_output(session: &StdMutex<SessionInner>, events: &EventHub, id: &str, 
             guard.scrollback.drain(0..excess);
         }
     }
-    events.publish(ServerEvent::TerminalOutput {
+    events.publish_core(CoreEvent::TerminalOutput {
         id: id.to_string(),
         data_b64: STANDARD.encode(chunk),
     });
@@ -732,7 +732,7 @@ fn spawn_pty_script(
 }
 
 impl TerminalManager {
-    pub fn new(events: EventHub) -> Self {
+    pub fn new(events: Arc<dyn CoreEventPublisher>) -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             events,
@@ -815,7 +815,6 @@ impl TerminalManager {
             map.insert(id.clone(), inner.clone());
         }
 
-        // Background reader thread streams PTY output to scrollback + WebSocket EventHub.
         let reader_inner = inner.clone();
         let reader_events = self.events.clone();
         let reader_id = id.clone();
@@ -823,7 +822,7 @@ impl TerminalManager {
             .name(format!("pty-read-{}", &reader_id[..8]))
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
-                    record_output(&reader_inner, &reader_events, &reader_id, chunk);
+                    record_output(&reader_inner, reader_events.as_ref(), &reader_id, chunk);
                 });
 
                 let exit_code = child.wait().ok().map(|s| {
@@ -841,7 +840,7 @@ impl TerminalManager {
                 if let Some(p) = temp_to_remove {
                     let _ = std::fs::remove_file(p);
                 }
-                reader_events.publish(ServerEvent::TerminalExit {
+                reader_events.publish_core(CoreEvent::TerminalExit {
                     id: reader_id,
                     exit_code,
                 });
@@ -887,7 +886,7 @@ impl TerminalManager {
                 }
             }
             Some(BlockInput::Refuse(notice)) => {
-                record_output(&session, &self.events, id, notice.as_bytes());
+                record_output(&session, self.events.as_ref(), id, notice.as_bytes());
             }
             None => {}
         }
@@ -926,9 +925,6 @@ impl TerminalManager {
         true
     }
 
-    /// Spawns a dedicated interactive PTY running a shell script directly under its interpreter,
-    /// preserving controlling TTY semantics for `read -s` prompts and delivering the exact exit code
-    /// via `ServerEvent::TerminalExit`. Cleans up `temp_script_path` automatically on exit/teardown.
     #[expect(clippy::too_many_arguments, reason = "internal helper with explicit parameters")]
     pub async fn create_script_session(
         &self,
@@ -1001,7 +997,7 @@ impl TerminalManager {
             .name(format!("pty-script-{}", &reader_id[..8]))
             .spawn(move || {
                 run_pty_batch_reader(read_file, |chunk| {
-                    record_output(&reader_inner, &reader_events, &reader_id, chunk);
+                    record_output(&reader_inner, reader_events.as_ref(), &reader_id, chunk);
                 });
 
                 let exit_code = child.wait().ok().map(|s| {
@@ -1017,7 +1013,7 @@ impl TerminalManager {
                     guard.info.exit_code = exit_code;
                     guard.write_file = None;
                 }
-                reader_events.publish(ServerEvent::TerminalExit {
+                reader_events.publish_core(CoreEvent::TerminalExit {
                     id: reader_id,
                     exit_code,
                 });
@@ -1087,7 +1083,7 @@ impl TerminalManager {
                         }
                     }
                     let data_b64 = STANDARD.encode(chunk);
-                    reader_events.publish(ServerEvent::TerminalOutput {
+                    reader_events.publish_core(CoreEvent::TerminalOutput {
                         id: reader_id.clone(),
                         data_b64,
                     });
@@ -1108,7 +1104,7 @@ impl TerminalManager {
                     guard.info.exit_code = exit_code;
                     guard.write_file = None;
                 }
-                reader_events.publish(ServerEvent::TerminalExit {
+                reader_events.publish_core(CoreEvent::TerminalExit {
                     id: reader_id,
                     exit_code,
                 });
@@ -1265,6 +1261,7 @@ impl TerminalManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use roger_backend_models::events::CoreEventHub;
 
     #[test]
     fn extract_runnable_strips_comments_and_blanks() {
@@ -1287,7 +1284,7 @@ mod tests {
         std::fs::create_dir_all(&zdotdir).expect("create temp ZDOTDIR");
         std::fs::write(zdotdir.join(".zshrc"), "").expect("write empty .zshrc");
         let zdotdir_str = zdotdir.to_string_lossy().to_string();
-        let events = EventHub::new();
+        let events = Arc::new(CoreEventHub::new());
         let mgr = TerminalManager::new(events);
         let info = mgr
             .create_session_with_env(
@@ -1339,7 +1336,7 @@ mod tests {
 
     #[tokio::test]
     async fn pty_script_session_handles_interactive_read_s_and_cleans_up_temp_file() {
-        let events = EventHub::new();
+        let events = Arc::new(CoreEventHub::new());
         let mgr = TerminalManager::new(events);
         let script = r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -1412,7 +1409,7 @@ fi
 
     #[tokio::test]
     async fn pty_script_session_reports_exact_nonzero_exit_code() {
-        let events = EventHub::new();
+        let events = Arc::new(CoreEventHub::new());
         let mgr = TerminalManager::new(events);
         let tmp_script = write_temp_shell_script("#!/bin/sh\necho FAIL_MARKER\nexit 42\n")
             .expect("write temp script");
@@ -1514,7 +1511,7 @@ fi
 
     #[tokio::test]
     async fn pty_script_session_receives_resolved_search_path() {
-        let mgr = TerminalManager::new(EventHub::new());
+        let mgr = TerminalManager::new(Arc::new(CoreEventHub::new()));
         let tmp_script =
             write_temp_shell_script("echo \"SEARCH_PATH=$PATH\"\n").expect("write temp script");
 

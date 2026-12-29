@@ -152,6 +152,8 @@ impl From<CoreEvent> for ServerEvent {
                 skills,
             },
             CoreEvent::ClaudeUsageUpdated(u) => Self::ClaudeUsageUpdated(u),
+            CoreEvent::TerminalOutput { id, data_b64 } => Self::TerminalOutput { id, data_b64 },
+            CoreEvent::TerminalExit { id, exit_code } => Self::TerminalExit { id, exit_code },
         }
     }
 }

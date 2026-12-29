@@ -113,7 +113,7 @@ impl AppState {
         let approval_gate = ApprovalGate::with_refusal_check(
             crate::coordination::orchestrator::turbo::refuses_outside_actions,
         );
-        let terminals = TerminalManager::new(events.clone());
+        let terminals = TerminalManager::new(Arc::new(events.clone()));
         let agent_updates = AgentUpdateService::new();
         let orchestrator = OrchestratorCoordinator::new();
         let test_runner = TaskTestRunner::default();
