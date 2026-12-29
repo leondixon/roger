@@ -904,6 +904,50 @@ fn a_thread_of_any_status_opens_as_a_card_that_clicking_off_removes() {
 }
 
 #[test]
+fn a_building_thread_has_a_deck_tab_only_while_its_clicked_card_is_shown() {
+    let mut app = harness(loaded());
+    requests(&mut app);
+    run(
+        &mut app,
+        json!([
+            { "op": "assert_node", "test_id": "task-row-t1" },
+            { "op": "assert_absent", "test_id": "deck-tab-1" }
+        ]),
+    );
+    let ids = |app: &TestHarness<_>| -> Vec<String> {
+        let cards = app.state().deck_cards();
+        cards.into_iter().map(|card| card.task_id).collect()
+    };
+    assert_eq!(ids(&app), ["t4"]);
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "task-row-t1" },
+            { "op": "assert_node", "test_id": "thread-card" },
+            { "op": "assert_node", "test_id": "deck-tab-1" }
+        ]),
+    );
+    assert_eq!(ids(&app), ["t4", "t1"]);
+    shots(&mut app, "deck-tabs-building-open");
+
+    run(
+        &mut app,
+        json!([
+            { "op": "click", "test_id": "deck-tab-0" },
+            { "op": "assert_node", "test_id": "failed-card" },
+            { "op": "assert_absent", "test_id": "thread-card" },
+            { "op": "assert_absent", "test_id": "deck-tab-1" },
+            { "op": "assert_node", "test_id": "task-row-t1" }
+        ]),
+    );
+    shots(&mut app, "deck-tabs-building-left");
+    assert_eq!(ids(&app), ["t4"]);
+    assert_eq!(app.state().selected_task_id.as_deref(), Some("t4"));
+    assert!(requests(&mut app).is_empty());
+}
+
+#[test]
 fn a_card_stays_open_while_its_thread_starts_building() {
     let mut app = harness(loaded());
     requests(&mut app);

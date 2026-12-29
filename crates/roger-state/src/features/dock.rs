@@ -437,6 +437,35 @@ impl AppState {
         self.apply_action_inner(UiAction::SetCanvasMode(opened.from_canvas))
     }
 
+    pub(crate) fn drop_left_thread_card(&mut self) {
+        let Some(task_id) = self.thread_card_task_id.clone() else {
+            return;
+        };
+        self.keep_viewed_card();
+        let Some(viewed) = self.selected_deck_card() else {
+            return;
+        };
+        if viewed.task_ids().any(|id| id == task_id) {
+            return;
+        }
+        self.thread_card_task_id = None;
+        if self
+            .opened_card
+            .as_ref()
+            .is_some_and(|opened| opened.task_id == task_id)
+        {
+            self.opened_card = None;
+        }
+        if let Some(index) = self
+            .deck_cards()
+            .iter()
+            .position(|card| card.id == viewed.id)
+        {
+            self.selected_deck_index = index;
+        }
+        self.keep_viewed_card();
+    }
+
     fn remember_opened_card(&mut self, task_id: &str) {
         let (from_canvas, from_card) = match self.opened_card.take() {
             Some(opened) => (opened.from_canvas, opened.from_card),
