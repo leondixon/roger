@@ -408,7 +408,7 @@ pub(super) async fn start_or_hold(
         Ok(()) => None,
     };
 
-    let mut wait_offline_node: Option<(String, String)> = None;
+    let mut wait_offline_node: Option<String> = None;
     let placement = WorkerNodeManager::select_node_for_task(
         state,
         &task,
@@ -430,7 +430,7 @@ pub(super) async fn start_or_hold(
             None
         }
         NodePlacement::WaitForNode { node_id, reason } => {
-            wait_offline_node = Some((node_id.clone(), reason.clone()));
+            wait_offline_node = Some(node_id.clone());
             Some(reason.clone())
         }
         NodePlacement::Local => local_err,
@@ -479,8 +479,8 @@ pub(super) async fn start_or_hold(
     store::hold_prompt(&state.db, task_id, &prompt)?;
     store::set_queued_start(&state.db, task_id, &start)?;
     let queued_task = wait_in_line(state, task_id, &reason)?;
-    if let Some((node_id, wait_reason)) = wait_offline_node {
-        maybe_spawn_offline_fallback(state, task_id, &node_id, &wait_reason);
+    if let Some(node_id) = wait_offline_node {
+        maybe_spawn_offline_fallback(state, task_id, &node_id);
     }
     Ok(queued_task)
 }
@@ -641,6 +641,7 @@ async fn can_leave_queue_avoiding_paused_nodes(
         }
     };
     placed
+        && matches!(store::awaited_run_for_task(&state.db, &task.id), Ok(None))
         && !task.is_blocked()
         && !checkout_queue::is_checkout_in_flight(&task.id)
         && !state.orchestrator.is_task_busy(&task.id).await
@@ -674,7 +675,7 @@ pub async fn admit_or_queue_task(
         )
         .err();
 
-    let mut wait_offline_node: Option<(String, String)> = None;
+    let mut wait_offline_node: Option<String> = None;
     let mut chosen_placement = NodePlacement::Local;
     let wait_reason = if let Some(ref task) = task {
         let placement = WorkerNodeManager::select_node_for_task(
@@ -699,7 +700,7 @@ pub async fn admit_or_queue_task(
                 None
             }
             NodePlacement::WaitForNode { node_id, reason } => {
-                wait_offline_node = Some((node_id, reason.clone()));
+                wait_offline_node = Some(node_id);
                 Some(reason)
             }
             NodePlacement::Local => local_err,
@@ -716,8 +717,8 @@ pub async fn admit_or_queue_task(
                 .orchestrator
                 .publish_event(state, OrchEvent::TaskUpdated { task });
         }
-        if let Some((node_id, wait_reason)) = wait_offline_node {
-            maybe_spawn_offline_fallback(state, task_id, &node_id, &wait_reason);
+        if let Some(node_id) = wait_offline_node {
+            maybe_spawn_offline_fallback(state, task_id, &node_id);
         }
         return Ok(true);
     }
@@ -892,10 +893,11 @@ pub async fn refresh_compute_paused_reasons(state: &AppState, reason: &str) {
 pub async fn release_next_compute_queued(state: &AppState) -> bool {
     let _starts = state.orchestrator.lock_starts().await;
     let settings = state.db.get_settings().unwrap_or_default();
-    let queued = match store::list_compute_queued_tasks(&state.db) {
+    let mut queued = match store::list_compute_queued_tasks(&state.db) {
         Ok(list) => list,
         Err(_) => return false,
     };
+    queued.retain(|task| matches!(store::awaited_run_for_task(&state.db, &task.id), Ok(None)));
 
     let local_err = state
         .compute
@@ -1100,7 +1102,7 @@ pub async fn start_retargeted_queued_task(state: &AppState, task_id: &str) -> Re
     Ok(true)
 }
 
-fn maybe_spawn_offline_fallback(state: &AppState, task_id: &str, node_id: &str, _reason: &str) {
+pub(super) fn maybe_spawn_offline_fallback(state: &AppState, task_id: &str, node_id: &str) {
     if node_id.eq_ignore_ascii_case("auto") || node_id.eq_ignore_ascii_case("local") {
         return;
     }

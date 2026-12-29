@@ -6,6 +6,7 @@ use super::checkout_queue::{
 };
 use super::domain_context::{self, DomainContextDetail};
 use super::fallback::{self, Retarget};
+use super::nodes::ReattachedRun;
 use super::outcome_text::{compact_outcome_fallback, OUTCOME_FALLBACK_MAX_CHARS};
 use super::store::{self, UpdateOrchTaskParams};
 use super::subthreads;
@@ -25,7 +26,7 @@ use crate::workspace::git_diff;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(250);
 const SUMMARY_MILESTONE_HINT_INTERVAL: Duration = Duration::from_secs(1);
@@ -832,12 +833,20 @@ pub async fn send_or_queue_task_message(
     }
     super::home::must_run_here(&state.db, &task_id)?;
     refuse_follow_up_on_excluded_machine(&state, &existing)?;
-    let queued = state
-        .orchestrator
-        .while_task_busy(&task_id, || {
-            store::enqueue_task_message(&state.db, &task_id, &trimmed, &attachments)
-        })
-        .await;
+    let waits_for_worker = matches!(
+        existing.status,
+        OrchTaskStatus::Queued | OrchTaskStatus::NeedsDecision
+    ) && store::awaited_run_for_task(&state.db, &task_id)?.is_some();
+    let queued = if waits_for_worker {
+        Some(store::enqueue_task_message(&state.db, &task_id, &trimmed, &attachments))
+    } else {
+        state
+            .orchestrator
+            .while_task_busy(&task_id, || {
+                store::enqueue_task_message(&state.db, &task_id, &trimmed, &attachments)
+            })
+            .await
+    };
     if let Some(res) = queued {
         res?;
         let task = store::get_task(&state.db, &task_id)?
@@ -1280,6 +1289,7 @@ async fn start_turn(
     // Needs the task to be unregistered, and a failure must stop the turn: without a worktree
     // the agent would run in the primary checkout.
     ensure_task_worktree(&state, &existing).await?;
+    store::abandon_remote_runs(&state.db, &task_id)?;
     let Some((run_id, cancel_rx)) = state.orchestrator.try_register_active_task(&task_id).await
     else {
         return Err(format!("Task '{task_id}' is already running"));
@@ -1448,9 +1458,130 @@ async fn start_turn(
         .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
 
     let returned_task = task.clone();
+    spawn_turn_pipeline(
+        state,
+        task,
+        run_guard,
+        run_id,
+        cancel_rx,
+        TurnSource::Prompt(effective_prompt),
+    );
+    Ok(returned_task)
+}
 
+enum TurnSource {
+    Prompt(String),
+    Reattached(ReattachedRun),
+}
+
+/// why: the worker already holds this turn, so nothing new is sent to it.
+pub(super) async fn reattach_remote_turn(
+    state: AppState,
+    task_id: &str,
+    run: ReattachedRun,
+) -> Result<(), String> {
+    let existing = store::get_task(&state.db, task_id)?
+        .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    state
+        .orchestrator
+        .supersede_handed_back_turn(task_id, SUPERSEDE_RELEASE_TIMEOUT)
+        .await;
+    let Some((run_id, cancel_rx)) = state.orchestrator.try_register_active_task(task_id).await
+    else {
+        return Err(format!("Task '{task_id}' is already running"));
+    };
+    let run_guard = TaskRunGuard {
+        state: state.clone(),
+        task_id: task_id.to_string(),
+        run_id: run_id.clone(),
+        disarmed: false,
+    };
+    let still_working = matches!(
+        existing.status,
+        OrchTaskStatus::Queued | OrchTaskStatus::Running
+    );
+    if still_working {
+        store::set_queue_reason(&state.db, task_id, None)?;
+    } else {
+        state.orchestrator.mark_turn_handed_back(task_id).await;
+    }
+    let task = store::update_task(
+        &state.db,
+        task_id,
+        UpdateOrchTaskParams {
+            status: still_working.then_some(OrchTaskStatus::Running),
+            current_activity: still_working.then(|| Some("Catching up…".to_string())),
+            error: Some(None),
+            ..Default::default()
+        },
+    )?
+    .ok_or_else(|| format!("Task '{task_id}' not found"))?;
+    state
+        .orchestrator
+        .publish_event(&state, OrchEvent::TaskUpdated { task: task.clone() });
+    spawn_turn_pipeline(
+        state,
+        task,
+        run_guard,
+        run_id,
+        cancel_rx,
+        TurnSource::Reattached(run),
+    );
+    Ok(())
+}
+
+/// why: the thread gives up its compute slot while it waits, and the run row remembers the turn.
+pub(super) fn wait_for_worker(state: &AppState, task: &OrchTask, node_id: &str) {
+    // why: a cut off writer has no saved session, so it needs its whole job again.
+    let held = if build_teams::is_writer(task) {
+        format!("{COMPUTE_PAUSE_RESUME_PROMPT}\n\nYour job:\n{}", task.goal)
+    } else {
+        COMPUTE_PAUSE_RESUME_PROMPT.to_string()
+    };
+    let reason = format!("Waiting for {}", super::nodes::worker_name(state, node_id));
+    let parked = store::hold_prompt(&state.db, &task.id, &held)
+        .and_then(|()| store::set_queue_reason(&state.db, &task.id, Some(&reason)))
+        .and_then(|()| {
+            store::update_task(
+                &state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    status: Some(OrchTaskStatus::Queued),
+                    current_activity: Some(Some(reason.clone())),
+                    error: Some(None),
+                    ..Default::default()
+                },
+            )
+        });
+    match parked {
+        Ok(Some(updated)) => {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+            super::ticket_manager::maybe_spawn_offline_fallback(state, &task.id, node_id);
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[orchestrator] cannot make {} wait: {e}", task.id),
+    }
+}
+
+fn spawn_turn_pipeline(
+    state: AppState,
+    task: OrchTask,
+    run_guard: TaskRunGuard,
+    run_id: String,
+    cancel_rx: oneshot::Receiver<()>,
+    source: TurnSource,
+) {
     tokio::spawn(async move {
         let mut run_guard = run_guard;
+        let (effective_prompt, reattached) = match source {
+            TurnSource::Prompt(prompt) => (prompt, None),
+            TurnSource::Reattached(run) => (String::new(), Some(run)),
+        };
+        let remote_run_id = reattached
+            .as_ref()
+            .map_or_else(|| run_id.clone(), |run| run.run_id.clone());
         let messages = store::list_task_messages(&state.db, &task.id).unwrap_or_default();
         let history = task_messages_to_chat_history(&task, messages);
         let mut settings = state.db.get_settings().unwrap_or_default();
@@ -1495,7 +1626,15 @@ async fn start_turn(
         }
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<AcpStreamEvent>(128);
-        let turn_handle = if let Some(remote_node_id) = task.node_id.clone() {
+        let turn_handle = if let Some(run) = reattached {
+            let st = state.clone();
+            let t = task.clone();
+            tokio::spawn(async move {
+                st.workers
+                    .follow_reattached_turn(st.clone(), t, run, acp_tx, cancel_rx)
+                    .await
+            })
+        } else if let Some(remote_node_id) = task.node_id.clone() {
             let st = state.clone();
             let t = task.clone();
             let rid = run_id.clone();
@@ -1751,7 +1890,7 @@ async fn start_turn(
             !final_content.is_empty() || !thoughts.is_empty() || !tool_calls.is_empty();
         // Saved before the task is released so a waiting follow-up lands after it in the thread.
         if has_assistant_payload && state.orchestrator.is_current_run(&task.id, &run_id).await {
-            let _ = store::add_task_message(
+            let saved = store::add_task_message(
                 &state.db,
                 &task.id,
                 "assistant",
@@ -1759,6 +1898,19 @@ async fn start_turn(
                 thoughts,
                 tool_calls,
             );
+            let awaited = stream_err
+                .as_deref()
+                .is_some_and(super::nodes::is_worker_awaited_error);
+            if let (true, Ok(message)) = (awaited, saved) {
+                if let Err(e) = store::add_remote_run_partial(
+                    &state.db,
+                    &task.id,
+                    &remote_run_id,
+                    &message.id,
+                ) {
+                    eprintln!("[orchestrator] cannot mark the partial reply of {}: {e}", task.id);
+                }
+            }
         }
         if let Some(ref note) = dirty_readonly_note {
             if let Ok(Some(current)) = store::get_task(&state.db, &task.id) {
@@ -1898,6 +2050,18 @@ async fn start_turn(
                             .publish_event(&state, OrchEvent::TaskUpdated { task: updated });
                     }
                     state.compute.notify_change();
+                }
+                return;
+            }
+            if super::nodes::is_worker_awaited_error(&err) {
+                if let (Some(current), Some(node_id)) = (current.as_ref(), task.node_id.as_deref()) {
+                    if matches!(
+                        current.status,
+                        OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval
+                    ) {
+                        wait_for_worker(&state, current, node_id);
+                        state.compute.notify_change();
+                    }
                 }
                 return;
             }
@@ -2160,6 +2324,4 @@ async fn start_turn(
             }
         }
     });
-
-    Ok(returned_task)
 }

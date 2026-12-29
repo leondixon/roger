@@ -126,6 +126,15 @@ pub fn add_task_message_with_attachments(
 }
 
 
+pub fn delete_task_message(db: &Database, id: &str) -> Result<(), String> {
+    db.with_conn(|conn| {
+        conn.execute("DELETE FROM orch_task_messages WHERE id = ?1", params![id])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+}
+
+
 pub fn list_task_messages(db: &Database, task_id: &str) -> Result<Vec<OrchTaskMessage>, String> {
     query_task_messages::<ToolCallRecord>(db, task_id)
 }

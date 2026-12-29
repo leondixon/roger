@@ -15,7 +15,8 @@ use crate::models::{
 };
 use crate::runtime::acp_manager::AcpStreamEvent;
 use crate::worker::protocol::{
-    compute_config_hash, normalize_tailscale_url, Admission, CheckoutState, HubToWorkerFrame,
+    compute_config_hash, normalize_tailscale_url, Admission, CatchUp, CheckoutState, FinishedTurn,
+    HubToWorkerFrame, ReturnReport,
     LoadCaps, LoadStage, PatchWorkerReq, RemoteExtraRepo, RemoteTurnDispatch, StagedMediaFile,
     WorkerCapabilities, WorkerCheckoutReq, WorkerCheckoutResp, WorkerConfigSyncBundle,
     WorkerConfigSyncResult, WorkerHeartbeat, WorkerHubBuildInfo, WorkerMismatchKind,
@@ -28,7 +29,9 @@ use crate::worker::protocol::{
 };
 use crate::worker::self_update;
 use crate::workspace::git_diff;
-use roger_protocol::{BaseSyncOutcome, CheckoutFailure, OriginSync, ProjectOriginStatus};
+use roger_protocol::{
+    BaseSyncOutcome, CatchUpState, CheckoutFailure, OriginSync, ProjectOriginStatus, WorkerCatchUp,
+};
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
@@ -203,7 +206,54 @@ pub enum RemoteTurnEvent {
         dirty: bool,
         error: Option<String>,
     },
+    Recovered(Box<FinishedTurn>),
     Disconnected(String),
+    Awaited(String),
+}
+
+pub(super) struct ReattachedRun {
+    pub node_id: String,
+    pub run_id: String,
+    pub base_sha: String,
+    pub progress_rx: mpsc::Receiver<RemoteTurnEvent>,
+}
+
+struct RemoteTurnCtx {
+    task: OrchTask,
+    project: Option<Project>,
+    repo_dir: Option<PathBuf>,
+    branch: String,
+    base_sha: String,
+    session_cwd: String,
+    node_id: String,
+    run_id: String,
+    reattached: bool,
+}
+
+struct PendingReturn {
+    away_secs: u64,
+    sync: tokio::task::JoinHandle<Result<bool, String>>,
+}
+
+const WORKER_AWAITED_ERR_PREFIX: &str = "worker-awaited: ";
+const PREVIOUS_TURN_RELEASE_WAIT: Duration = Duration::from_secs(5);
+
+pub fn is_worker_awaited_error(err: &str) -> bool {
+    err.starts_with(WORKER_AWAITED_ERR_PREFIX)
+}
+
+pub(super) fn worker_name(state: &AppState, node_id: &str) -> String {
+    state
+        .db
+        .get_worker_node(node_id)
+        .ok()
+        .flatten()
+        .map(|n| n.name)
+        .unwrap_or_else(|| node_id.to_string())
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 enum PendingRpc {
@@ -353,6 +403,10 @@ pub enum WorkerCheckoutOutcome {
 }
 
 pub struct WorkerNodeManager {
+    /// why: true while the current connection has sent a return report, false once it dropped.
+    reporters: std::sync::Mutex<HashMap<String, bool>>,
+    returning: std::sync::Mutex<HashMap<String, PendingReturn>>,
+    catch_ups: std::sync::Mutex<HashMap<String, WorkerCatchUp>>,
     connections: Arc<Mutex<HashMap<String, LiveConnection>>>,
     pending_rpcs: Arc<Mutex<HashMap<String, PendingRpc>>>,
     active_runs: Arc<Mutex<HashMap<String, ActiveRemoteRun>>>,
@@ -394,6 +448,9 @@ impl WorkerNodeManager {
             .unwrap_or_else(|_| reqwest::Client::new());
         let (checkout_updates, _) = broadcast::channel(128);
         Self {
+            reporters: Default::default(),
+            returning: Default::default(),
+            catch_ups: Default::default(),
             connections: Arc::new(Mutex::new(HashMap::new())),
             pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
@@ -779,8 +836,27 @@ impl WorkerNodeManager {
             }
         };
 
+        let dropped = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let gone = lock(&self.reporters).get(node_id) == Some(&false);
+                if gone {
+                    return CheckoutState::Failed {
+                        reason: CheckoutFailure::Unreachable,
+                        message: format!("Lost the worker while it cloned {github_repo}"),
+                    };
+                }
+            }
+        };
+        let finished = async {
+            tokio::select! {
+                state = wait_fut => state,
+                state = dropped => state,
+            }
+        };
+
         WorkerCheckoutOutcome::State(
-            match tokio::time::timeout(Duration::from_secs(900), wait_fut).await {
+            match tokio::time::timeout(Duration::from_secs(900), finished).await {
                 Ok(final_state) => final_state,
                 Err(_) => CheckoutState::Failed {
                     reason: CheckoutFailure::Unreachable,
@@ -1075,6 +1151,14 @@ impl WorkerNodeManager {
             };
 
             self.on_worker_reconnected(&state, &node_id);
+            if let Some(reported) = lock(&self.reporters).get_mut(&node_id) {
+                *reported = false;
+            }
+            let away_secs = (node.status == WorkerNodeStatus::Offline)
+                .then_some(node.last_seen_at.as_deref())
+                .flatten()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map(|at| Utc::now().signed_duration_since(at).num_seconds().max(0) as u64);
 
             let (mut ws_sink, mut ws_source) = ws_stream.split();
             let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<HubToWorkerFrame>();
@@ -1101,24 +1185,35 @@ impl WorkerNodeManager {
                 let _ = ws_sink.close().await;
             });
 
-            if node.auto_sync_configs {
-                let hub_hash = Self::hub_config_hash_for_node(&state, &node);
-                if node.synced_config_hash.as_deref() != Some(hub_hash.as_str()) {
-                    let mgr = self.clone();
-                    let st = state.clone();
-                    let nid = node_id.clone();
-                    tokio::spawn(async move {
-                        let _ = mgr.sync_config_to_node(&st, &nid, true).await;
-                    });
-                }
-            }
-
-            {
+            let config_stale = node.auto_sync_configs
+                && node.synced_config_hash.as_deref()
+                    != Some(Self::hub_config_hash_for_node(&state, &node).as_str());
+            let config_sync = config_stale.then(|| {
+                let mgr = self.clone();
+                let st = state.clone();
+                let nid = node_id.clone();
+                tokio::spawn(async move { mgr.sync_config_to_node(&st, &nid, true).await })
+            });
+            let origin_sync = {
                 let st = state.clone();
                 let nid = node_id.clone();
                 tokio::spawn(async move {
                     super::origin_sync::sync_worker_projects_origin(&st, &nid).await;
+                })
+            };
+            if let Some(away_secs) = away_secs {
+                let sync = tokio::spawn(async move {
+                    let updated = match config_sync {
+                        Some(task) => {
+                            task.await.map_err(|e| e.to_string())??;
+                            true
+                        }
+                        None => false,
+                    };
+                    origin_sync.await.map_err(|e| e.to_string())?;
+                    Ok(updated)
                 });
+                lock(&self.returning).insert(node_id.clone(), PendingReturn { away_secs, sync });
             }
 
             let disconnect_reason = loop {
@@ -1224,6 +1319,17 @@ impl WorkerNodeManager {
     }
 
     async fn mark_node_offline(&self, state: &AppState, node_id: &str, reason: &str) {
+        let reported = lock(&self.reporters)
+            .get_mut(node_id)
+            .is_some_and(std::mem::take);
+        lock(&self.returning).remove(node_id);
+        lock(&self.catch_ups).remove(node_id);
+        let was_online = state
+            .db
+            .get_worker_node(node_id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| n.status != WorkerNodeStatus::Offline);
         let is_restarting = {
             let mut guard = self
                 .update_trackers
@@ -1265,7 +1371,7 @@ impl WorkerNodeManager {
         );
         self.publish_views(state);
 
-        let affected_runs: Vec<mpsc::Sender<RemoteTurnEvent>> = {
+        let affected_runs: Vec<(String, ActiveRemoteRun)> = {
             let mut guard = self.active_runs.lock().await;
             let keys: Vec<String> = guard
                 .iter()
@@ -1275,17 +1381,40 @@ impl WorkerNodeManager {
             let mut senders = Vec::with_capacity(keys.len());
             for key in keys {
                 if let Some(run) = guard.remove(&key) {
-                    senders.push(run.progress_tx);
+                    senders.push((key, run));
                 }
             }
             senders
         };
-        for tx in affected_runs {
-            let _ = tx.send(RemoteTurnEvent::Disconnected(reason.to_string())).await;
+        for (task_id, run) in affected_runs {
+            let awaited = reported
+                && store::get_remote_run(&state.db, &task_id, &run.run_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| store::is_run_awaited(&state.db, &row).unwrap_or(false));
+            let event = if awaited {
+                RemoteTurnEvent::Awaited(reason.to_string())
+            } else {
+                RemoteTurnEvent::Disconnected(reason.to_string())
+            };
+            let _ = run.progress_tx.send(event).await;
         }
 
         if let Ok(tasks) = store::list_tasks_here(&state.db) {
             for task in tasks {
+                let awaited = store::awaited_run_for_task(&state.db, &task.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|run| run.node_id == node_id);
+                if awaited {
+                    if was_online
+                        && task.status == OrchTaskStatus::Queued
+                        && !state.orchestrator.is_task_active(&task.id).await
+                    {
+                        ticket_manager::maybe_spawn_offline_fallback(state, &task.id, node_id);
+                    }
+                    continue;
+                }
                 if task.status != OrchTaskStatus::Running {
                     continue;
                 }
@@ -1317,8 +1446,20 @@ impl WorkerNodeManager {
         frame: WorkerToHubFrame,
     ) {
         match frame {
-            WorkerToHubFrame::ReturnReport(_) | WorkerToHubFrame::TurnRecovered(_) => {}
+            WorkerToHubFrame::ReturnReport(report) => {
+                self.handle_return_report(state, node_id, *report).await;
+            }
+            WorkerToHubFrame::TurnRecovered(turn) => {
+                let run_id = turn.run_id.clone();
+                self.apply_finished_turn(state, node_id, *turn).await;
+                let catch_up = CatchUp {
+                    accepted: vec![run_id],
+                    ..Default::default()
+                };
+                let _ = self.send_frame(node_id, HubToWorkerFrame::CatchUp(catch_up)).await;
+            }
             WorkerToHubFrame::WorkerHeartbeat(hb) => {
+                self.forget_runs_of_legacy_worker(state, node_id).await;
                 self.handle_heartbeat(state, node_id, *hb).await;
             }
             WorkerToHubFrame::TaskProgress {
@@ -1637,6 +1778,334 @@ impl WorkerNodeManager {
                 }
             }
         }
+    }
+
+    async fn handle_return_report(
+        self: &Arc<Self>,
+        state: &AppState,
+        node_id: &str,
+        report: ReturnReport,
+    ) {
+        lock(&self.reporters).insert(node_id.to_string(), true);
+        let pending = lock(&self.returning).remove(node_id);
+        if let Some(ref pending) = pending {
+            self.set_catch_up(
+                state,
+                node_id,
+                WorkerCatchUp {
+                    away_secs: pending.away_secs,
+                    ..Default::default()
+                },
+            );
+        }
+        let live: Vec<(String, String)> = self
+            .active_runs
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, run)| run.node_id == node_id)
+            .map(|(task_id, run)| (task_id.clone(), run.run_id.clone()))
+            .collect();
+        for (task_id, run_id) in &live {
+            if let Err(e) = store::record_remote_run(&state.db, task_id, run_id, node_id, "") {
+                eprintln!("[orchestrator] cannot remember the run of {task_id}: {e}");
+            }
+        }
+        super::node_routing::dismiss_pending_offline_fallbacks_for_node(state, node_id).await;
+
+        let mut catch_up = CatchUp::default();
+        let mut turns_received = 0u32;
+        let mut reported: HashSet<String> = HashSet::new();
+        for turn in report.finished {
+            reported.insert(turn.run_id.clone());
+            catch_up.accepted.push(turn.run_id.clone());
+            if self.apply_finished_turn(state, node_id, turn).await {
+                turns_received += 1;
+            }
+        }
+        for turn in report.running {
+            reported.insert(turn.run_id.clone());
+            let row = store::get_remote_run(&state.db, &turn.task_id, &turn.run_id)
+                .ok()
+                .flatten()
+                .filter(|row| row.node_id == node_id);
+            let resumed = match row {
+                Some(row) if store::is_run_awaited(&state.db, &row).unwrap_or(false) => {
+                    self.reattach_run(state, &row).await
+                }
+                _ => false,
+            };
+            if !resumed {
+                catch_up.cancel.push(turn.run_id);
+            }
+        }
+
+        let dispatched_here: HashSet<String> = self
+            .active_runs
+            .lock()
+            .await
+            .values()
+            .map(|run| run.run_id.clone())
+            .collect();
+        for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
+            if !reported.contains(&row.run_id) && !dispatched_here.contains(&row.run_id) {
+                self.requeue_lost_run(state, &row);
+            }
+        }
+
+        for task_id in report.worktrees {
+            if self.is_worktree_obsolete(state, node_id, &task_id) {
+                catch_up.remove_worktrees.push(task_id);
+            }
+        }
+        if let Err(e) = self
+            .send_frame(node_id, HubToWorkerFrame::CatchUp(catch_up))
+            .await
+        {
+            eprintln!("[orchestrator] cannot send catch-up to {node_id}: {e}");
+        }
+
+        if let Some(PendingReturn { away_secs, sync }) = pending {
+            let manager = self.clone();
+            let state = state.clone();
+            let node_id = node_id.to_string();
+            tokio::spawn(async move {
+                let synced = sync.await.map_err(|e| e.to_string()).and_then(|r| r);
+                if !lock(&manager.catch_ups).contains_key(&node_id) {
+                    return;
+                }
+                let (status, config_updated, problem) = match synced {
+                    Ok(updated) => (CatchUpState::Done, updated, None),
+                    Err(e) => (CatchUpState::Failed, false, Some(e)),
+                };
+                manager.set_catch_up(
+                    &state,
+                    &node_id,
+                    WorkerCatchUp {
+                        state: status,
+                        away_secs,
+                        turns_received,
+                        config_updated,
+                        problem,
+                    },
+                );
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn catch_up_for(&self, node_id: &str) -> Option<WorkerCatchUp> {
+        lock(&self.catch_ups).get(node_id).cloned()
+    }
+
+    fn set_catch_up(&self, state: &AppState, node_id: &str, catch_up: WorkerCatchUp) {
+        lock(&self.catch_ups).insert(node_id.to_string(), catch_up);
+        self.publish_views(state);
+    }
+
+    fn is_worktree_obsolete(&self, state: &AppState, node_id: &str, task_id: &str) -> bool {
+        let awaited = store::awaited_run_for_task(&state.db, task_id);
+        if !matches!(awaited, Ok(None)) {
+            return false;
+        }
+        match store::get_task(&state.db, task_id) {
+            Ok(None) => true,
+            Ok(Some(task)) => {
+                matches!(
+                    task.status,
+                    OrchTaskStatus::Cancelled | OrchTaskStatus::Completed
+                ) || task.merged_at.is_some()
+                    || task.node_id.as_deref() != Some(node_id)
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// why: a live turn settles the thread as usual, so a waiting run is registered as one again.
+    async fn reattach_run(self: &Arc<Self>, state: &AppState, row: &store::RemoteRun) -> bool {
+        if self
+            .active_runs
+            .lock()
+            .await
+            .get(&row.task_id)
+            .is_some_and(|r| r.run_id == row.run_id)
+        {
+            return true;
+        }
+        let released = tokio::time::timeout(PREVIOUS_TURN_RELEASE_WAIT, async {
+            while state.orchestrator.is_task_busy(&row.task_id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if released.is_err() {
+            return false;
+        }
+        let (progress_tx, progress_rx) = mpsc::channel::<RemoteTurnEvent>(128);
+        self.active_runs.lock().await.insert(
+            row.task_id.clone(),
+            ActiveRemoteRun {
+                node_id: row.node_id.clone(),
+                run_id: row.run_id.clone(),
+                progress_tx,
+            },
+        );
+        let run = ReattachedRun {
+            node_id: row.node_id.clone(),
+            run_id: row.run_id.clone(),
+            base_sha: row.base_sha.clone(),
+            progress_rx,
+        };
+        match super::runner::reattach_remote_turn(state.clone(), &row.task_id, run).await {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("[orchestrator] cannot pick {} back up: {e}", row.task_id);
+                self.active_runs.lock().await.remove(&row.task_id);
+                false
+            }
+        }
+    }
+
+    async fn apply_finished_turn(
+        self: &Arc<Self>,
+        state: &AppState,
+        node_id: &str,
+        turn: FinishedTurn,
+    ) -> bool {
+        let Some(row) = store::get_remote_run(&state.db, &turn.task_id, &turn.run_id)
+            .ok()
+            .flatten()
+            .filter(|row| row.node_id == node_id)
+        else {
+            return false;
+        };
+        if row.state == store::RemoteRunState::Settled {
+            return false;
+        }
+        let applied = store::is_run_awaited(&state.db, &row).unwrap_or(false)
+            && self.reattach_run(state, &row).await;
+        if let Err(e) = store::set_remote_run_state(
+            &state.db,
+            &row.task_id,
+            &row.run_id,
+            store::RemoteRunState::Settled,
+        ) {
+            eprintln!("[orchestrator] cannot settle the run of {}: {e}", row.task_id);
+        }
+        if !applied {
+            self.note_unapplied_turn(state, node_id, &turn);
+            return false;
+        }
+        let tx = self
+            .active_runs
+            .lock()
+            .await
+            .remove(&row.task_id)
+            .map(|r| r.progress_tx);
+        match tx {
+            Some(tx) => tx
+                .send(RemoteTurnEvent::Recovered(Box::new(turn)))
+                .await
+                .is_ok(),
+            None => false,
+        }
+    }
+
+    fn note_unapplied_turn(&self, state: &AppState, node_id: &str, turn: &FinishedTurn) {
+        let Ok(Some(task)) = store::get_task(&state.db, &turn.task_id) else {
+            return;
+        };
+        let detail = turn
+            .error
+            .as_deref()
+            .map(|e| format!(": {e}"))
+            .unwrap_or_default();
+        let note = format!(
+            "{} came back with the result of an earlier run of this thread. It was not applied, as that run was no longer awaited. It ended with `{}`{detail}.",
+            worker_name(state, node_id),
+            turn.outcome
+        );
+        match store::add_task_message(&state.db, &task.id, "assistant", &note, Vec::new(), Vec::new())
+        {
+            Ok(_) => state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task }),
+            Err(e) => eprintln!("[orchestrator] cannot note a late result on {}: {e}", task.id),
+        }
+    }
+
+    /// why: the worker restarted and lost the turn, so it runs again from the held resume prompt.
+    fn requeue_lost_run(&self, state: &AppState, row: &store::RemoteRun) {
+        let awaited = store::is_run_awaited(&state.db, row).unwrap_or(false);
+        if let Err(e) = store::set_remote_run_state(
+            &state.db,
+            &row.task_id,
+            &row.run_id,
+            store::RemoteRunState::Settled,
+        ) {
+            eprintln!("[orchestrator] cannot settle the run of {}: {e}", row.task_id);
+            return;
+        }
+        let Ok(Some(task)) = store::get_task(&state.db, &row.task_id) else {
+            return;
+        };
+        if !awaited || task.status != OrchTaskStatus::Queued {
+            return;
+        }
+        let reason = format!("Resuming on {}", worker_name(state, &row.node_id));
+        let _ = store::set_queue_reason(&state.db, &task.id, Some(&reason));
+        if let Ok(Some(updated)) = store::update_task(
+            &state.db,
+            &task.id,
+            UpdateOrchTaskParams {
+                current_activity: Some(None),
+                ..Default::default()
+            },
+        ) {
+            state
+                .orchestrator
+                .publish_event(state, OrchEvent::TaskUpdated { task: updated });
+        }
+    }
+
+    /// why: a heartbeat with no report before it is an older build, which kept nothing.
+    async fn forget_runs_of_legacy_worker(&self, state: &AppState, node_id: &str) {
+        if lock(&self.reporters).get(node_id) == Some(&true) {
+            return;
+        }
+        lock(&self.reporters).remove(node_id);
+        lock(&self.returning).remove(node_id);
+        let live: HashSet<String> = self
+            .active_runs
+            .lock()
+            .await
+            .values()
+            .map(|run| run.run_id.clone())
+            .collect();
+        for row in store::unsettled_remote_runs_on(&state.db, node_id).unwrap_or_default() {
+            if !live.contains(&row.run_id) {
+                self.requeue_lost_run(state, &row);
+            }
+        }
+    }
+
+    /// why: a clone cut off by a drop is retried on return, unlike one the worker itself refused.
+    pub(super) async fn lost_contact_with(&self, state: &AppState, node_id: &str, error: &str) -> bool {
+        if !lock(&self.reporters).contains_key(node_id) {
+            return false;
+        }
+        let offline = state
+            .db
+            .get_worker_node(node_id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| n.status == WorkerNodeStatus::Offline);
+        offline
+            || is_worker_offline_error(
+                &self
+                    .offline_if_unreachable(state, node_id, error.to_string())
+                    .await,
+            )
     }
 
     async fn handle_heartbeat(self: &Arc<Self>, state: &AppState, node_id: &str, hb: WorkerHeartbeat) {
@@ -4420,7 +4889,7 @@ impl WorkerNodeManager {
         prompt: String,
         mut context_block: String,
         acp_tx: mpsc::Sender<AcpStreamEvent>,
-        mut cancel_rx: oneshot::Receiver<()>,
+        cancel_rx: oneshot::Receiver<()>,
     ) -> Result<(), String> {
         let project = match task
             .project_id
@@ -4600,7 +5069,7 @@ impl WorkerNodeManager {
             .flatten()
             .map(|s| s.session_id);
 
-        let (progress_tx, mut progress_rx) = mpsc::channel::<RemoteTurnEvent>(128);
+        let (progress_tx, progress_rx) = mpsc::channel::<RemoteTurnEvent>(128);
         self.active_runs.lock().await.insert(
             task.id.clone(),
             ActiveRemoteRun {
@@ -4664,6 +5133,9 @@ impl WorkerNodeManager {
         };
 
         self.record_dispatch(&node_id, &task.id);
+        if lock(&self.reporters).contains_key(&node_id) {
+            store::record_remote_run(&state.db, &task.id, &run_id, &node_id, &base_sha)?;
+        }
         let start_req_id = Uuid::new_v4().to_string();
         if let Err(err) = self
             .send_frame(
@@ -4678,9 +5150,81 @@ impl WorkerNodeManager {
             self.clear_dispatch(&node_id, &task.id);
             self.active_runs.lock().await.remove(&task.id);
             state.session_tokens.revoke_for_chat(&task.id);
+            store::set_remote_run_state(
+                &state.db,
+                &task.id,
+                &run_id,
+                store::RemoteRunState::Settled,
+            )?;
             return Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{err}"));
         }
 
+        let ctx = RemoteTurnCtx {
+            task,
+            project,
+            repo_dir,
+            branch,
+            base_sha,
+            session_cwd,
+            node_id,
+            run_id,
+            reattached: false,
+        };
+        self.follow_remote_turn(state, ctx, progress_rx, acp_tx, cancel_rx)
+            .await
+    }
+
+    pub(super) async fn follow_reattached_turn(
+        &self,
+        state: AppState,
+        task: OrchTask,
+        run: ReattachedRun,
+        acp_tx: mpsc::Sender<AcpStreamEvent>,
+        cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        let project = match task.project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(pid) => state.db.get_project(pid)?,
+            None => None,
+        };
+        let repo_path = project
+            .as_ref()
+            .map(|p| resolve_task_repo_path(p, task.repo_id.as_deref()).to_string());
+        let ctx = RemoteTurnCtx {
+            repo_dir: repo_path.as_deref().map(PathBuf::from),
+            session_cwd: repo_path.unwrap_or_else(|| format!("remote-scratch:{}", task.id)),
+            branch: task.branch.clone().unwrap_or_default(),
+            base_sha: run.base_sha,
+            node_id: run.node_id,
+            run_id: run.run_id,
+            reattached: true,
+            project,
+            task,
+        };
+        self.follow_remote_turn(state, ctx, run.progress_rx, acp_tx, cancel_rx)
+            .await
+    }
+
+    async fn follow_remote_turn(
+        &self,
+        state: AppState,
+        ctx: RemoteTurnCtx,
+        mut progress_rx: mpsc::Receiver<RemoteTurnEvent>,
+        acp_tx: mpsc::Sender<AcpStreamEvent>,
+        mut cancel_rx: oneshot::Receiver<()>,
+    ) -> Result<(), String> {
+        let RemoteTurnCtx {
+            task,
+            project,
+            repo_dir,
+            branch,
+            base_sha,
+            session_cwd,
+            node_id,
+            run_id,
+            reattached,
+        } = ctx;
+        let mut held_back: Vec<AcpStreamEvent> = Vec::new();
+        let mut awaited = false;
         let mut outcome_res = Ok(());
         let mut worker_finished = false;
         let mut worker_head_sha: Option<String> = None;
@@ -4688,15 +5232,66 @@ impl WorkerNodeManager {
             tokio::select! {
                 _ = &mut cancel_rx => {
                     self.cancel_remote_turn(&node_id, &task.id, &run_id, "cancelled").await;
+                    if let Err(e) = store::set_remote_run_state(&state.db, &task.id, &run_id, store::RemoteRunState::Settled) {
+                        eprintln!("[orchestrator] cannot settle the run of {}: {e}", task.id);
+                    }
                     break;
                 }
                 ev = progress_rx.recv() => {
+                    let ev = match ev {
+                        // why: the full turn replaces whatever was streamed before and after the drop.
+                        Some(RemoteTurnEvent::Recovered(turn)) => {
+                            let turn = *turn;
+                            if reattached {
+                                held_back.clear();
+                                let has_payload = !turn.content.is_empty()
+                                    || !turn.thought.is_empty()
+                                    || !turn.tool_calls.is_empty();
+                                if has_payload {
+                                    if let Ok(Some(row)) = store::get_remote_run(&state.db, &task.id, &run_id) {
+                                        for id in row.partial_message_ids {
+                                            if let Err(e) = store::delete_task_message(&state.db, &id) {
+                                                eprintln!("[orchestrator] cannot replace the partial reply of {}: {e}", task.id);
+                                            }
+                                        }
+                                    }
+                                }
+                                if !turn.thought.is_empty() {
+                                    let _ = acp_tx.send(AcpStreamEvent::Thought(turn.thought)).await;
+                                }
+                                for tc in turn.tool_calls {
+                                    let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
+                                }
+                                if !turn.content.is_empty() {
+                                    let _ = acp_tx.send(AcpStreamEvent::Delta(turn.content)).await;
+                                }
+                            }
+                            Some(RemoteTurnEvent::Finished {
+                                outcome: turn.outcome,
+                                acp_session_id: turn.acp_session_id,
+                                head_sha: turn.head_sha,
+                                dirty: turn.dirty,
+                                error: turn.error,
+                            })
+                        }
+                        other => other,
+                    };
                     match ev {
                         Some(RemoteTurnEvent::Delta(d)) => {
-                            let _ = acp_tx.send(AcpStreamEvent::Delta(d)).await;
+                            let event = AcpStreamEvent::Delta(d);
+                            if reattached {
+                                held_back.push(event);
+                            } else {
+                                let _ = acp_tx.send(event).await;
+                            }
                         }
                         Some(RemoteTurnEvent::Thought(t)) => {
-                            let _ = acp_tx.send(AcpStreamEvent::Thought(t)).await;
+                            let event = AcpStreamEvent::Thought(t);
+                            if reattached {
+                                held_back.push(event);
+                            } else {
+                                let _ = acp_tx.send(event).await;
+                            }
                         }
                         Some(RemoteTurnEvent::ToolCall(tc)) => {
                             let _ = acp_tx.send(AcpStreamEvent::ToolCall(tc)).await;
@@ -4718,6 +5313,12 @@ impl WorkerNodeManager {
                             error,
                         }) => {
                             worker_finished = true;
+                            for event in held_back.drain(..) {
+                                let _ = acp_tx.send(event).await;
+                            }
+                            if let Err(e) = store::set_remote_run_state(&state.db, &task.id, &run_id, store::RemoteRunState::Settled) {
+                                eprintln!("[orchestrator] cannot settle the run of {}: {e}", task.id);
+                            }
                             if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty()) {
                                 let _ = state.db.upsert_acp_session(&crate::db::PersistedAcpSession {
                                     chat_id: task.id.clone(),
@@ -4782,6 +5383,12 @@ impl WorkerNodeManager {
                             }
                             break;
                         }
+                        Some(RemoteTurnEvent::Awaited(reason)) => {
+                            awaited = true;
+                            outcome_res = Err(format!("{WORKER_AWAITED_ERR_PREFIX}{reason}"));
+                            break;
+                        }
+                        Some(RemoteTurnEvent::Recovered(_)) => {}
                         Some(RemoteTurnEvent::Disconnected(reason)) => {
                             outcome_res = Err(format!("{WORKER_OFFLINE_ERR_PREFIX}{reason}"));
                             break;
@@ -4797,7 +5404,10 @@ impl WorkerNodeManager {
 
         self.clear_dispatch(&node_id, &task.id);
         self.active_runs.lock().await.remove(&task.id);
-        state.session_tokens.revoke_for_chat(&task.id);
+        // why: an awaited turn is still running over there and keeps calling tools with this token.
+        if !awaited {
+            state.session_tokens.revoke_for_chat(&task.id);
+        }
         if let (Some(project), Some(repo_dir)) = (project.as_ref(), repo_dir.as_ref()) {
             if worker_finished
                 && project.default_use_worktree
@@ -11472,5 +12082,558 @@ for raw in sys.stdin:
             false,
         );
         assert_eq!(placement, NodePlacement::Local);
+    }
+}
+
+#[cfg(test)]
+mod returning_worker_tests {
+    use super::super::checkout_queue::{self, CheckoutPlan, PlannedCheckout};
+    use super::*;
+    use crate::coordination::orchestrator::restart_resume::claim_interrupted_threads;
+    use crate::coordination::orchestrator::{node_routing, runner, task_lifecycle, turbo};
+    use crate::db::Database;
+    use crate::runtime::agent_registry::AgentRegistry;
+    use std::future::Future;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::WebSocketStream;
+
+    const NODE: &str = "node_mini";
+    const PARTIAL: &str = "Half of the answer";
+    const FULL: &str = "Half of the answer and the other half";
+
+    struct Conn(WebSocketStream<tokio::net::TcpStream>);
+
+    impl Conn {
+        async fn send(&mut self, frame: WorkerToHubFrame) {
+            let text = serde_json::to_string(&frame).unwrap();
+            self.0.send(Message::Text(text.into())).await.unwrap();
+        }
+
+        async fn next_matching<T>(&mut self, pick: impl Fn(HubToWorkerFrame) -> Option<T>) -> T {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let message = self.0.next().await.expect("hub closed").unwrap();
+                    if let Message::Text(text) = message {
+                        if let Some(found) = serde_json::from_str(&text).ok().and_then(&pick) {
+                            return found;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("the hub never sent the frame")
+        }
+
+        async fn dispatch(&mut self) -> RemoteTurnDispatch {
+            self.next_matching(|frame| match frame {
+                HubToWorkerFrame::TaskStartTurn { dispatch, .. } => Some(dispatch),
+                _ => None,
+            })
+            .await
+        }
+
+        async fn catch_up(&mut self) -> CatchUp {
+            self.next_matching(|frame| match frame {
+                HubToWorkerFrame::CatchUp(catch_up) => Some(catch_up),
+                HubToWorkerFrame::TaskStartTurn { .. } => panic!("the turn was dispatched twice"),
+                _ => None,
+            })
+            .await
+        }
+
+        async fn report(&mut self, report: ReturnReport) {
+            self.send(WorkerToHubFrame::ReturnReport(Box::new(report))).await;
+            self.heartbeat().await;
+        }
+
+        async fn heartbeat(&mut self) {
+            self.send(WorkerToHubFrame::WorkerHeartbeat(Box::new(heartbeat()))).await;
+        }
+    }
+
+    fn capabilities() -> WorkerCapabilities {
+        WorkerCapabilities {
+            protocol_version: Some(WORKER_PROTOCOL_VERSION),
+            max_concurrent_tasks: 2,
+            supports_projectless_tasks: true,
+            ..Default::default()
+        }
+    }
+
+    fn heartbeat() -> WorkerHeartbeat {
+        WorkerHeartbeat {
+            node_id: NODE.into(),
+            worker_version: "0.0.1".into(),
+            protocol_version: WORKER_PROTOCOL_VERSION,
+            hostname: "mini".into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            target: Some(crate::worker::builds::current_target_triple().to_string()),
+            build_id: self_update::build_id().map(str::to_string),
+            commit: None,
+            can_self_update: Some(false),
+            can_git_update: None,
+            status: WorkerNodeStatus::Online,
+            capabilities: capabilities(),
+            telemetry: WorkerTelemetry {
+                max_slots: 2,
+                ..Default::default()
+            },
+            synced_config_hash: None,
+            synced_config_at: None,
+            timestamp: Utc::now().to_rfc3339(),
+        }
+    }
+
+    struct Hub {
+        state: AppState,
+        dir: PathBuf,
+        listener: TcpListener,
+    }
+
+    impl Drop for Hub {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn open_state(dir: &Path) -> AppState {
+        let db = Database::open(dir).unwrap();
+        let agents = AgentRegistry::open(dir).unwrap();
+        agents.register_fast_mock();
+        let state = AppState::new_with_data_dir(db, agents, dir.to_path_buf(), 0);
+        state
+            .mcp
+            .secrets()
+            .set(&worker_token_secret_key(NODE), "tok")
+            .unwrap();
+        state
+    }
+
+    impl Hub {
+        async fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("roger-returning-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let state = open_state(&dir);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let now = Utc::now().to_rfc3339();
+            state
+                .db
+                .insert_worker_node(&WorkerNodeRecord {
+                    id: NODE.into(),
+                    name: "Mini".into(),
+                    tailscale_url: format!("http://{}", listener.local_addr().unwrap()),
+                    token_secret_key: worker_token_secret_key(NODE),
+                    enabled: true,
+                    no_project_work: false,
+                    auto_sync_configs: false,
+                    routing_priority: 100,
+                    max_slots_override: None,
+                    status: WorkerNodeStatus::Online,
+                    capabilities: capabilities(),
+                    telemetry: heartbeat().telemetry,
+                    synced_config_hash: None,
+                    synced_config_at: None,
+                    last_seen_at: Some(now.clone()),
+                    last_error: None,
+                    created_at: now.clone(),
+                    updated_at: now,
+                })
+                .unwrap();
+            Self { state, dir, listener }
+        }
+
+        async fn accept(&self) -> Conn {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let (stream, _) = self.listener.accept().await.unwrap();
+                Conn(tokio_tungstenite::accept_async(stream).await.unwrap())
+            })
+            .await
+            .expect("the hub never connected")
+        }
+
+        async fn connect(&self) -> Conn {
+            self.state
+                .workers
+                .ensure_connection(self.state.clone(), NODE.into())
+                .await;
+            self.accept().await
+        }
+
+        fn task(&self, id: &str) -> OrchTask {
+            store::get_task(&self.state.db, id).unwrap().unwrap()
+        }
+
+        fn replies(&self, id: &str) -> Vec<String> {
+            store::list_task_messages(&self.state.db, id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.role == "assistant")
+                .map(|m| m.content)
+                .collect()
+        }
+
+        async fn until<F: Future<Output = bool>>(&self, what: &str, check: impl Fn() -> F) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !check().await {
+                assert!(Instant::now() < deadline, "timed out: {what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        async fn until_idle(&self, id: &str, status_is_not: &[OrchTaskStatus]) {
+            self.until("the thread to settle", || async {
+                !status_is_not.contains(&self.task(id).status)
+                    && !self.state.orchestrator.is_task_active(id).await
+            })
+            .await;
+        }
+
+        async fn start_thread(&self, conn: &mut Conn) -> (String, RemoteTurnDispatch) {
+            self.until("the worker to be online", || async {
+                self.state
+                    .db
+                    .get_worker_node(NODE)
+                    .unwrap()
+                    .is_some_and(|n| n.status == WorkerNodeStatus::Online)
+                    && self.state.workers.connections.lock().await[NODE].connected
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let task = store::create_task(
+                &self.state.db,
+                store::CreateOrchTaskParams {
+                    title: "Remote work".into(),
+                    goal: "Work".into(),
+                    agent_id: "mock".into(),
+                    model: "mock-default".into(),
+                    requested_node_id: Some(NODE.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            store::update_task(
+                &self.state.db,
+                &task.id,
+                UpdateOrchTaskParams {
+                    node_id: Some(Some(NODE.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            runner::spawn_task_turn(self.state.clone(), task.id.clone(), "Go".into())
+                .await
+                .unwrap();
+            let dispatch = conn.dispatch().await;
+            conn.send(WorkerToHubFrame::TaskProgress {
+                task_id: task.id.clone(),
+                run_id: dispatch.run_id.clone(),
+                delta: Some(PARTIAL.into()),
+                thought: None,
+                tool_call: None,
+                files_changed: false,
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            (task.id, dispatch)
+        }
+
+        async fn until_waiting(&self, id: &str) {
+            self.until("the thread to wait", || async {
+                let task = self.task(id);
+                task.current_activity.as_deref() == Some("Waiting for Mini")
+                    || task.status == OrchTaskStatus::NeedsDecision
+            })
+            .await;
+            self.until_idle(id, &[OrchTaskStatus::Running]).await;
+        }
+    }
+
+    fn finished(dispatch: &RemoteTurnDispatch) -> FinishedTurn {
+        FinishedTurn {
+            task_id: dispatch.task_id.clone(),
+            run_id: dispatch.run_id.clone(),
+            outcome: "completed".into(),
+            content: FULL.into(),
+            ..Default::default()
+        }
+    }
+
+    fn running(dispatch: &RemoteTurnDispatch) -> ReturnReport {
+        ReturnReport {
+            running: vec![crate::worker::protocol::TurnRef {
+                task_id: dispatch.task_id.clone(),
+                run_id: dispatch.run_id.clone(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    const UNSETTLED: &[OrchTaskStatus] = &[
+        OrchTaskStatus::Running,
+        OrchTaskStatus::Queued,
+        OrchTaskStatus::NeedsDecision,
+    ];
+
+    #[tokio::test]
+    async fn a_turn_finished_while_away_is_delivered_once() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until_waiting(&id).await;
+        assert_eq!(turbo::running_here(&hub.state), 0);
+        assert_eq!(hub.state.orchestrator.active_task_count(), 0);
+
+        let mut conn = hub.accept().await;
+        conn.report(ReturnReport {
+            finished: vec![finished(&dispatch)],
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        hub.until_idle(&id, UNSETTLED).await;
+        assert_eq!(hub.replies(&id), vec![FULL.to_string()]);
+        hub.until("the catch-up to finish", || async {
+            hub.state
+                .workers
+                .catch_up_for(NODE)
+                .is_some_and(|c| c.state == CatchUpState::Done && c.turns_received == 1)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_turn_still_running_on_return_carries_on() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until_waiting(&id).await;
+
+        let mut conn = hub.accept().await;
+        conn.report(running(&dispatch)).await;
+        assert_eq!(conn.catch_up().await, CatchUp::default());
+        assert_eq!(hub.task(&id).status, OrchTaskStatus::Running);
+        conn.send(WorkerToHubFrame::TurnRecovered(Box::new(finished(&dispatch))))
+            .await;
+        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        hub.until_idle(&id, UNSETTLED).await;
+        assert_eq!(hub.replies(&id), vec![FULL.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_hub_restart_in_between_still_delivers() {
+        let mut hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until_waiting(&id).await;
+        hub.state.workers.stop_connection(NODE, Duration::from_secs(5)).await.unwrap();
+
+        hub.state = open_state(&hub.dir);
+        let claimed = claim_interrupted_threads(&hub.state, &[], &[]).await;
+        assert!(claimed.ids.is_empty());
+        assert!(claimed.id_set().contains(&id));
+
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport {
+            finished: vec![finished(&dispatch)],
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(conn.catch_up().await.accepted, vec![dispatch.run_id.clone()]);
+        hub.until_idle(&id, UNSETTLED).await;
+        assert_eq!(hub.replies(&id).last().map(String::as_str), Some(FULL));
+    }
+
+    #[tokio::test]
+    async fn a_hub_crash_mid_turn_keeps_waiting_rather_than_resuming() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, _dispatch) = hub.start_thread(&mut conn).await;
+
+        let restarted = open_state(&hub.dir);
+        let claimed = claim_interrupted_threads(&restarted, &[], &[]).await;
+        assert!(claimed.ids.is_empty());
+        let task = hub.task(&id);
+        assert_eq!(task.status, OrchTaskStatus::Queued);
+        assert_eq!(task.queue_reason.as_deref(), Some("Waiting for Mini"));
+        hub.state.orchestrator.stop_active_task(&id).await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_while_away_cancels_and_cleans_up_on_return() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until_waiting(&id).await;
+        task_lifecycle::cancel_task_impl(&hub.state, &id).await.unwrap();
+
+        let mut conn = hub.accept().await;
+        conn.report(ReturnReport {
+            worktrees: vec![id.clone()],
+            ..running(&dispatch)
+        })
+        .await;
+        let catch_up = conn.catch_up().await;
+        assert_eq!(catch_up.cancel, vec![dispatch.run_id.clone()]);
+        assert_eq!(catch_up.remove_worktrees, vec![id.clone()]);
+        assert_eq!(hub.task(&id).status, OrchTaskStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn running_elsewhere_ignores_the_late_result() {
+        let hub = Hub::new().await;
+        hub.state
+            .db
+            .patch_settings(crate::models::PatchSettingsReq {
+                acp_permission_mode: Some("bypass".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until("the run-elsewhere card", || async {
+            hub.task(&id).status == OrchTaskStatus::NeedsDecision
+        })
+        .await;
+        let card = store::list_decisions(&hub.state.db, Some(&id))
+            .unwrap()
+            .into_iter()
+            .find(|d| d.status == "pending")
+            .unwrap();
+        let option = card
+            .options
+            .iter()
+            .find(|o| o.label == "Run on Local")
+            .unwrap()
+            .id
+            .clone();
+        store::resolve_decision(&hub.state.db, &card.id, "Run on Local", None).unwrap();
+        node_routing::handle_node_routing_decision_resolved(
+            &hub.state,
+            &card,
+            Some(&option),
+            "Run on Local",
+        )
+        .await
+        .unwrap();
+        hub.until_idle(&id, UNSETTLED).await;
+        assert_eq!(hub.task(&id).node_id, None);
+
+        let mut conn = hub.accept().await;
+        conn.report(ReturnReport {
+            finished: vec![finished(&dispatch)],
+            worktrees: vec![id.clone()],
+            ..Default::default()
+        })
+        .await;
+        let catch_up = conn.catch_up().await;
+        assert_eq!(catch_up.accepted, vec![dispatch.run_id.clone()]);
+        assert_eq!(catch_up.remove_worktrees, vec![id.clone()]);
+        let replies = hub.replies(&id);
+        assert!(replies.iter().all(|r| r != FULL), "{replies:?}");
+        assert!(
+            replies.last().unwrap().contains("no longer awaited"),
+            "{replies:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_run_the_worker_lost_is_queued_to_resume() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.report(ReturnReport::default()).await;
+        let (id, _dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until_waiting(&id).await;
+
+        let mut conn = hub.accept().await;
+        conn.send(WorkerToHubFrame::ReturnReport(Box::default())).await;
+        conn.catch_up().await;
+        let task = hub.task(&id);
+        assert_eq!(task.queue_reason.as_deref(), Some("Resuming on Mini"));
+        assert!(store::awaited_run_for_task(&hub.state.db, &id).unwrap().is_none());
+        conn.heartbeat().await;
+        assert_eq!(conn.dispatch().await.task_id, id);
+        hub.state.orchestrator.stop_active_task(&id).await;
+    }
+
+    #[tokio::test]
+    async fn an_older_worker_behaves_as_before() {
+        let hub = Hub::new().await;
+        let mut conn = hub.connect().await;
+        conn.heartbeat().await;
+        let (id, dispatch) = hub.start_thread(&mut conn).await;
+        drop(conn);
+        hub.until("the thread to queue", || async {
+            hub.task(&id).queue_reason.as_deref() == Some("Worker offline")
+                || hub.task(&id).status == OrchTaskStatus::NeedsDecision
+        })
+        .await;
+        hub.until_idle(&id, &[OrchTaskStatus::Running]).await;
+        assert!(store::get_remote_run(&hub.state.db, &id, &dispatch.run_id)
+            .unwrap()
+            .is_none());
+        assert_eq!(hub.replies(&id), vec![PARTIAL.to_string()]);
+        assert!(hub.state.workers.catch_up_for(NODE).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_clone_cut_off_by_a_drop_waits_instead_of_failing() {
+        let hub = Hub::new().await;
+        let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", unused.local_addr().unwrap());
+        drop(unused);
+        let mut node = hub.state.db.get_worker_node(NODE).unwrap().unwrap();
+        hub.state.db.delete_worker_node(NODE).unwrap();
+        node.tailscale_url = url;
+        hub.state.db.insert_worker_node(&node).unwrap();
+        lock(&hub.state.workers.reporters).insert(NODE.into(), true);
+
+        let task = store::create_task(
+            &hub.state.db,
+            store::CreateOrchTaskParams {
+                title: "Clone first".into(),
+                goal: "Work".into(),
+                agent_id: "mock".into(),
+                model: "mock-default".into(),
+                requested_node_id: Some(NODE.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let plan = CheckoutPlan {
+            local_repos: Vec::new(),
+            worker_node_id: Some(NODE.into()),
+            worker_name: Some("Mini".into()),
+            worker_repos: vec![PlannedCheckout {
+                repo_id: "repo".into(),
+                github_repo: "acme/app".into(),
+                remote_url: "https://github.com/acme/app.git".into(),
+                base_branch: None,
+                saved_path: None,
+                is_target: true,
+                can_bundle_fallback: false,
+            }],
+            queue_reason: "Cloning".into(),
+        };
+        checkout_queue::spawn_checkout_and_start(hub.state.clone(), task.id.clone(), plan, false);
+        hub.until("the thread to wait", || async {
+            !checkout_queue::is_checkout_in_flight(&task.id)
+        })
+        .await;
+        let after = hub.task(&task.id);
+        assert_ne!(after.status, OrchTaskStatus::Failed, "{:?}", after.error);
+        assert_eq!(after.queue_reason.as_deref(), Some("Waiting for Mini"));
     }
 }

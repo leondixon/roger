@@ -91,6 +91,21 @@ pub async fn claim_interrupted_threads(
 
     let mut interrupted = Vec::new();
     for task in tasks {
+        match store::awaited_run_for_task(&state.db, &task.id) {
+            Ok(Some(run)) => {
+                if matches!(
+                    task.status,
+                    OrchTaskStatus::Running | OrchTaskStatus::NeedsApproval
+                ) {
+                    state.orchestrator.clear_queued_merge_state(&task.id).await;
+                    super::runner::wait_for_worker(state, &task, &run.node_id);
+                }
+                claimed.waiting.push(task.id);
+                continue;
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[orchestrator] cannot look for the run of {}: {e}", task.id),
+        }
         let reloaded = reload_ids.contains(&task.id);
         if claimed.waiting.contains(&task.id)
             || !(reloaded || enabled)
