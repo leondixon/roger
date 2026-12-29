@@ -139,6 +139,8 @@ pub struct WorkerNodeView {
     pub update_status: WorkerUpdateStatus,
     pub last_seen_at: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<roger_protocol::WorkerCatchUp>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -197,6 +199,7 @@ impl WorkerNodeView {
             update_status,
             last_seen_at: rec.last_seen_at,
             last_error: rec.last_error,
+            catch_up: None,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         }

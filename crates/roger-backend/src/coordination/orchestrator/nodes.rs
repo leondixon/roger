@@ -1893,8 +1893,7 @@ impl WorkerNodeManager {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn catch_up_for(&self, node_id: &str) -> Option<WorkerCatchUp> {
+    fn catch_up_for(&self, node_id: &str) -> Option<WorkerCatchUp> {
         lock(&self.catch_ups).get(node_id).cloned()
     }
 
@@ -2604,7 +2603,11 @@ impl WorkerNodeManager {
             .get(&rec.id)
             .map(NodeUpdateTracker::to_status)
             .unwrap_or_default();
-        WorkerNodeView::from_record_with_update(rec, hub_hash_opt, update_status)
+        let catch_up = self.catch_up_for(&rec.id);
+        WorkerNodeView {
+            catch_up,
+            ..WorkerNodeView::from_record_with_update(rec, hub_hash_opt, update_status)
+        }
     }
 
     pub fn list_views(&self, state: &AppState) -> Result<Vec<WorkerNodeView>, String> {
@@ -12402,6 +12405,9 @@ mod returning_worker_tests {
                 .is_some_and(|c| c.state == CatchUpState::Done && c.turns_received == 1)
         })
         .await;
+        let views = hub.state.workers.list_views(&hub.state).unwrap();
+        let published = views.iter().find(|view| view.id == NODE).unwrap();
+        assert_eq!(published.catch_up, hub.state.workers.catch_up_for(NODE));
     }
 
     #[tokio::test]
